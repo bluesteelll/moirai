@@ -29,7 +29,10 @@ fn p11_holds_on_generated_files() {
     const TEST: &str = "p11_holds_on_generated_files";
     let tally = RefCell::new(Tally::default());
     let anchors = RefCell::new(Anchors::new());
-    // (cases, contents whose FL-1 N stream differs from the model's, cases whose two span_hash values differ)
+    // (cases, contents whose FL-1 `atext` differs from the model's, cases whose two span_hash values differ).
+    // The counter measures the equality of the two sides' normalised anchor texts (`moirai_files::text::atext`
+    // against `moirai_model::r4::text::atext`), which are the input of each side's N construction; FL-1's N
+    // stream itself has no public API, so nothing more is claimed here.
     let exactness = RefCell::new((0u64, 0u64, 0u64));
     common::runner(TEST, 256)
         .run(&gen_anchor::case(), |case| {
@@ -61,7 +64,7 @@ fn p11_holds_on_generated_files() {
     moirai_replay::job_log(&t.outcome_line());
     moirai_replay::job_log(&t.reach_line());
     moirai_replay::job_log(&format!(
-        "p11 exactness: {cases} cases, {n_disagreements} contents whose FL-1 N stream differs from the model's, {span_hash_divergences} cases whose two span_hash values differ"
+        "p11 exactness: {cases} cases, {n_disagreements} contents whose FL-1 atext differs from the model's, {span_hash_divergences} cases whose two span_hash values differ"
     ));
     assert_eq!(t.cases, cases);
     assert_eq!(
@@ -109,7 +112,7 @@ fn p11_holds_on_generated_files() {
         );
         assert_eq!(
             n_disagreements, 0,
-            "a content whose FL-1 N stream differs from the model's"
+            "a content whose FL-1 atext differs from the model's"
         );
         assert_eq!(
             span_hash_divergences, 0,
