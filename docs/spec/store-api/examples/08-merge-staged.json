@@ -559,7 +559,8 @@
             "#1",
             "#2",
             "#3"
-          ]
+          ],
+          "stale_resolutions": []
         },
         "next": null,
         "dropped": null,
