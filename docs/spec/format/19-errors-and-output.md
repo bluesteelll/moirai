@@ -29,7 +29,7 @@
 
 | What | Owner |
 |---|---|
-| Every LQ diagnostic (`E001`–`E505`, `W01`–`W09`, `N01`–`N12`): name, severity, text, JSON object | [LQ/errors] |
+| Every LQ diagnostic (`E001`–`E505`, `W01`–`W10`, `N01`–`N13`): name, severity, text, JSON object | [LQ/errors] |
 | LQ result shapes, the header fields of LQ results and their order, the reading echo, footers, cursors, `TX` results | [LQ/envelope] |
 | The R-16 state, detail and header strings (`files: no tree bound`, the reader note and its slot values) | [F18 §4] |
 | The value-conflict classes (codes 1–63, §12.1) and the text form of conflict and violation keys | [F12] |
@@ -612,7 +612,8 @@ error[<name>]: <message>
 1. **LQ warnings** are `Wnn: <message>` ([LQ/errors §4.2]).
 2. **This chapter's warnings**: line 1 `warning[<name>]: <message>`, continuation lines indented two spaces, at most 600 B.
 3. **Place**: in the footer block after the LQ warnings, in the order raised; under `--ids`, on stderr (§6.3). `doctor`
-   prints them as its body lines.
+   prints them as its body lines. A verb that works on no view (§4.1 item 3) prints them as body lines after its own
+   first line, in the order raised; under `--ids`, on stderr (review pass 2, A2-6).
 4. JSON: in the envelope's `warnings` array, as `{"code":<name>,"name":<name>,"message":<string>,"detail":[<string>...]}`
    ([LQ/errors §4.3]).
 
@@ -832,6 +833,10 @@ After [LQ/errors §4.1]'s common keys (§8.6), in this order:
 | `user_config_unresolved` | `doctor` ([F02 §7.3] rule 2, [OS/path §10]) | `warning[user_config_unresolved]: the user configuration file has no location (<variable> is unset or not absolute)` |
 | `purge_pending` | `doctor`, plain and `--fsck`, while an active extent holds a `BodyDrop` record of origin `command` ([F13 §3.10], [F16] P-101; spec sync 3); never `doctor --verify` ([API §8.6]) | `warning[purge_pending]: a body purge of <store> is pending; dropped bodies may still be in its files; moirai gc finishes it` |
 | `graph_only_revert` | `revert` or `cherry-pick` of a commit whose group carried an `FsIntentDone` ([40 §3.6], [API §11.10]; pass 1, A1-39) | `warning[graph_only_revert]: <c8> moved files on disk; moirai file revert <c8> moves them back` |
+| `stale_resolution` | `merge --continue` ([API §11.8], [F12 §9.4] step 2), one per staged resolution that did not apply | `warning[stale_resolution]: the staged resolution for <skey> did not apply; the key keeps the candidate's value` (review pass 2, A2-6) |
+| `resolver_version` | the first result of a process whose resolver version differs from the version recorded in the runtime rows it reads ([F18 §2.10]) | `warning[resolver_version]: this process's anchor resolver version differs from the version recorded in the runtime rows it reads; this is the process's first result` (review pass 2, A2-6) |
+| `main_tree_unwritten` | `init` in a tree other than the main worktree, when the user entry `stores.<store-id>.files.main-tree = <treepath>` cannot be written ([CFG §7.6] rule `main-tree`; `<store-id>` is the store's 32 lower-case hexadecimal id, [CFG §2.3]) | `warning[main_tree_unwritten]: could not write the user entry stores.<store-id>.files.main-tree = <treepath> for this store: no user location or a sandbox; the main worktree applies, and doctor warns` (review pass 2, A2-6) |
+| `budget_clamped` | a query or `TX` whose `--budget <bkey>=<bval>` (or the MCP `budget` parameter) exceeds the caller's ceiling `query.caps.<role>.<bkey>` ([CFG §10.5]; [LQ/errors §5.4]) — `<bkey>` is a budget key of [CFG §10.5] (`work`, `mem`, `wmem`, `rows`, `bytes`, `visited`, `refs`, `fs`, `deadline-cli`, `deadline-mcp`), `<bval>` the value the caller requested and `<role>` the caller's role (`general-purpose` for an unleased caller) | `warning[budget_clamped]: --budget <bkey>=<N> is above the ceiling <N> of role <role>; <bkey> runs at <N>` (review pass 2, A2-7) |
 
 ### 10.5 Refusals named by other chapters
 
@@ -1060,7 +1065,8 @@ On a write (a verb, `tx`, `apply`, MCP `write`) a structural violation refuses t
 
 | Class | On a write | On the merge family |
 |---|---|---|
-| `HierarchyCycle`, `DepthExceeded` | E405, rule `forest depth 12 (I4)` | staged |
+| `HierarchyCycle` | E405, rule `forest without cycles (I4)` | staged |
+| `DepthExceeded` | E405, rule `forest depth 12 (I4)` | staged |
 | `Cycle` | E405, rule `acyclic precedence (I5')` | staged |
 | `DanglingEdge` | E405, rule `live endpoints (I2)` | staged |
 | `Cardinality` | E405, rule `canonical duplicate target (I7)` for `duplicate_of`; for `runs_in` and `answers` the rule `at most one <edge> (cardinality)` ([LQ/errors §5.5]) | staged |

@@ -12,7 +12,7 @@
 ## 1. Scope
 
 1.1. This chapter owns every LQ diagnostic code: `E001`–`E009`, `E101`–`E118`, `E201`–`E202`, `E301`–`E308`, `E401`–`E411`,
-`E501`–`E505`, `W01`–`W10` and `N01`–`N12`. For each it fixes the name, the severity, the exit code, the component that raises it,
+`E501`–`E505`, `W01`–`W10` and `N01`–`N13`. For each it fixes the name, the severity, the exit code, the component that raises it,
 the frozen text and the JSON object. The texts freeze with the query surface at WP-72 (GT13); before that, WP-73 may change a text, a lint or a code's trigger,
 and after it a changed text is a new grammar version ([50 §7.4] item 6).
 
@@ -408,17 +408,30 @@ E114's bound is [LQ/lexical §8]'s (0 … 2^32 − 1).
 | E504 | `cancelled` | none | none |
 | E505 | `fs: <N> units used; <n> links unverified` | none | `--budget fs=<N>` |
 
+**A request above the ceiling.** A `--budget <bkey>=<bval>` or the MCP `budget` parameter above the caller's ceiling
+`query.caps.<role>.<bkey>` ([CFG §10.5]) is not refused: `<bkey>` runs at the ceiling, the result's warnings carry
+`budget_clamped` ([F19 §10.4]), which names `<bkey>`, the requested value and the applied one, and the envelope's `budget`
+object shows the applied value as the `<bkey>_limit` member where [LQ/envelope §7.5] defines one — `work_limit` always, and
+`visited_limit`, `refs_limit` and `fs_limit` when the query used them, for `work`, `visited`, `refs` and `fs`. `rows`, `bytes`
+and `mem` have no limit member (`mem`'s is omitted because it depends on the process's headroom; E502's text carries it), and
+`wmem`, `deadline-cli` and `deadline-mcp` have no member in the object at all: for those six keys the warning is where the
+applied value is printed. `<bkey>` is a budget key of [CFG §10.5] (`work`, `mem`, `wmem`, `rows`, `bytes`, `visited`, `refs`,
+`fs`, `deadline-cli`, `deadline-mcp`), `<bval>` the value the caller requested and `<role>` the caller's role
+(`general-purpose` for an unleased caller). The as-of cap `query.asof.max-ops.cli`/`.mcp` ([CFG §10.5]) is not a `--budget`
+key — E303 refuses an as-of view beyond it, and the object's `asof_ops` and `asof_limit` report the cap. `mem` and `wmem`
+are then taken as min(requested, headroom) as [CFG §10.5] states (review pass 2, A2-7; [CFG] open point 13).
+
 A resumable plan cut by E501–E505 prints its rows and the continuation footer of [LQ/envelope §6.4] instead of this error text:
 the footer *is* the error's text ([50 §5.10] "rows so far + footer + cursor, exit 10"), and the JSON envelope carries both
 `data` and an `errors` entry. A blocking plan prints this error text with the EXPLAIN excerpt of [LQ/envelope §10] as detail
 lines (at most 6), no rows and no cursor ([50 §5.6]).
 
 5.5. **Transaction errors (E401–E411).** Every E4xx text is raised before any append ([50 §3.10] item 5). The texts of a
-refusal of one statement — E401, E403, E404, E405, E409, E410 and E406's statement case — name it by its 1-based index in
+refusal of one statement — E401, E403, E404's statement cases, E405, E409, E410 and E406's statement case — name it by its 1-based index in
 the block (for a deferred validator, E405, the block's last statement; for the `Schema` command, [API §9.8], the 1-based
 item index) and report `nothing was written` as their closing detail line; so does E402. The refusals of the block or the
-call as a whole — E406's unleased, MCP and safelist cases, E407, E408 and E411 — name no statement and have no closing line,
-as their rows show (spec sync 2b). E401 and E402 are decided against
+call as a whole — E404's `claim` case ([API §10.1]), E406's unleased, MCP and safelist cases, E407, E408 and E411 — name no
+statement and have no closing line, as their rows show (spec sync 2b; review pass 2, A2-5). E401 and E402 are decided against
 the tip the block commits on: `MATCH` targets are re-evaluated under the writer byte whenever a commit, a marker or a lease
 touched what they read ([50 §3.10] item 3 and [50 §5.9] step 4 as amended for the A1 re-review's S-06, [AR §4.5] step 7), so a
 runtime predicate such as `t.ready` or `t.claimed` in a target is checked against the current runtime tables.
@@ -429,7 +442,8 @@ runtime predicate such as `t.ready` or `t.claimed` in a target is checked agains
 | E402 | `<ref> moved: IF TIP <c8>, the tip is <c8> (rev <rev>)`; `IF TARGETS <digest>: the targets now digest to <digest>` | `nothing was written` | `run the block with DRY again and apply its digest` |
 | E403 | `statement <i>: ASSERT is false` | the assertion's `ELSE` text as `"<text>"` when present; `nothing was written` | none |
 | E404 | `statement <i>: <id> <from> -> <to> refused: <why>` — `<why>` is `<n> children are open`, `verdict <id> <outcome> gates it`, `done -> open needs REOPEN` or the machine's rule name. For a `Create` of a rule or a decision that names a status other than the one [RULES/status-machines] GR-019 gives it (spec sync 3): `statement <i>: a new <kind> starts <status>, not <named> (GR-019)`. For a `PATCH` (spec sync 3): `statement <i>: PATCH <id>.body refused: the removed text occurs <n> times`, `<n>` being 0 or at least 2 (the count of byte offsets where the text matches, overlapping ones included, [LQ/std §7.2]), or `statement <i>: PATCH <id>.body refused: the removed text is empty` | the open children or gating verdicts (at most 10); for a `PATCH` whose text occurs 2 or more times, one line per occurrence (at most 10), `occurrence at line <l>`, `<l>` the 1-based line of the body where it starts; `nothing was written` | for `done -> open`: `write REOPEN <id> REASON '<reason>'`; for GR-019: `create it without a status; a later write moves it`; for a `PATCH` whose text occurs 0 times: `copy the removed text exactly from moirai show <id> --full`; 2 or more times: `add neighbouring lines to the removed text until it occurs once`; empty: `name the text to replace, or write the whole body with SET <id>.body = $text`; else none |
-| E405 | `statement <i>: <rule> would be violated` — `<rule>` is `acyclic precedence (I5')`, `forest depth 12 (I4)`, `live endpoints (I2)`, `one active superseder (I6)`, `canonical duplicate target (I7)`, `named-query cycle (QueryCycle)`, `at most one <edge> (cardinality)` (`runs_in`, `answers`), `named queries bind (QueryInvalid)`, `schema conformance (I11)` ([F19 §12.4], its open point 16) | the cycle or the offending edge, one line; `nothing was written` | none |
+| E404 (claim, [API §10.1]) | `claim <id> refused: <clause>` — `<clause>` is `not live`, `not unblocked`, `leased by <holder> on <ref> (<lease>)`, `done on <ref>`, `deleted on <ref>`, `excluded (I26′)` or `deferred until <datetime>` (review pass 2, A2-5; [API] open point 12) | for `not unblocked`: the open children (at most 10); for the other clauses: none | for `not live` and `deleted on <ref>`: `read the tombstone with moirai show <id>`; for `not unblocked`, `excluded (I26′)` and `deferred until <datetime>`: `claim --next`; for `leased by …`: `ask <holder> to release the lease`; for `done on <ref>`: `write REOPEN <id> REASON '<reason>'` |
+| E405 | `statement <i>: <rule> would be violated` — `<rule>` is `acyclic precedence (I5')`, `forest without cycles (I4)`, `forest depth 12 (I4)`, `live endpoints (I2)`, `one active superseder (I6)`, `canonical duplicate target (I7)`, `named-query cycle (QueryCycle)`, `at most one <edge> (cardinality)` (`runs_in`, `answers`), `named queries bind (QueryInvalid)`, `schema conformance (I11)` ([F19 §12.4], its open point 16) | the cycle or the offending edge, one line; `nothing was written` | none |
 | E406 | `statement <i>: role <role> may not <action>` | `nothing was written` | the refusing rule as [RULES/role-write-policy] WZ-001 renders it: `no <table> row lets <role> <op> <kind>` followed by `.<field>` when the op sets a field, `<table>` being the `role-write-policy` table whose check refused (`role-statements`, `role-create`, `role-values`, `role-fields`, `role-status` or `role-edges`, WR-009), e.g. `no role-fields row lets developer set decision.authority` (spec sync 2a) |
 | E406 (unleased, frozen) | `this write needs a lease` | none | `an orchestrator presents its session lease with --lease (mint it once per session: moirai claim --role orchestrator --session)`. The design writes the text as one line; this row renders it split at its semicolon into message and help, with no other change ([F19 §11.3]; pass 1, A1-51) |
 | E406 (MCP, CLI-only statements) | `<stmt> runs only through moirai tx, for the orchestrator and the owner` — `<stmt>` is `node DELETE`, `RESOLVE`, `DEFINE QUERY` or `DROP QUERY` | none | none |
@@ -492,6 +506,7 @@ the statement prefix, and its help names the one fix I32′ allows, `RELEASE` (`
 | E402 | `"statement":null`, `"tip":<commit>`, `"expected_tip":<commit or null>`, `"targets":<32 hex or null>`, `"written":false` |
 | E404, `PATCH` case | `"statement":<int>`, `"occurrences":<int or null>` (null for an empty removed text), `"lines":[<int>...]` (the detail lines' `<l>`, at most 10; `[]` with fewer than 2 occurrences), `"written":false` (spec sync 3) |
 | E403, E404 (other cases), E405, E406, E409 (other cases), E410 | `"statement":<int>`, `"written":false`; for E405 of a deferred validator the block's last statement, for the `Schema` command the item index (§5.5); for E406's verb-level cases (unleased, MCP, safelist) `"statement":null` (spec sync 2b) |
+| E404, `claim` case ([API §10.1]) | `"statement":null`, `"written":false` (review pass 2, A2-5) |
 | E409, lease case | `"statement":<int>`, `"leases":[{"node":"#N","id":<string>,"holder":<string>,"branch":<string>}...]` (the line-1 lease, then the leases of the detail lines, at most 10 more, in the text's order; spec sync 2b; `id`, `holder` and `branch` as the `lease` object of [LQ/envelope §7.4]), `"written":false` (pass 1, round 3, closure NC-8) |
 | E407 | `"lease":<string>`, `"holder":<string or null>`, `"written":false` |
 | E408 | `"key":<string or null>` (`null` for a default key), `"original":{"rev":<int>,"commit":<commit>,"ref":<string>}` or `null` when the entry records no commit ([API §7.4]; pass 1, A1-52) |
