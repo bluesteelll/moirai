@@ -570,8 +570,9 @@ The same steps as §7.4, with these differences (this resolves [F02] open point 
      - every other `--set` store key.
 - **Rule `main-tree`** (§10.1). When `init` runs inside a git repository in a tree other than the main worktree ([F02 §2.1]),
   it writes the user entry `stores.<store-id>.files.main-tree = <tree>` by §7.5 after the store is complete, `<tree>` being the
-  canonical top level of the tree it ran in ([OS/path]). Failure to write it (no user location, a sandbox) is a notice, never a
-  failure of `init`; without the entry the main worktree applies and `doctor` warns ([40 §5.1]).
+  canonical top level of the tree it ran in ([OS/path]). Failure to write it (no user location, a sandbox) is the
+  `main_tree_unwritten` warning of [F19 §10.4], never a failure of `init`; without the entry the main worktree applies
+  and `doctor` warns ([40 §5.1]).
 - `init --link` writes no configuration.
 
 ## 8. `HEAD.config_gen` (frozen)

@@ -250,7 +250,7 @@ change an answer, and `unverified` is the only output that depends on the budget
   `FSINTENT`, `TREES` and `DIRMAP`.
 - *Visible*: every `--json` link object carries the resolver version under which it was computed ([F19] names the member),
   and the first result of a process whose resolver version differs from the version recorded in the runtime rows it reads
-  carries a notice ([LQ/errors] numbers it; open point 25). Rows of another version count as absent ([F20 §1.3]).
+  carries the `resolver_version` warning of [F19 §10.4] (open point 25). Rows of another version count as absent ([F20 §1.3]).
 
 ### 2.11 I-F11 — hands off project files
 
@@ -1015,8 +1015,9 @@ are fixed here, and the thresholds they mention are [F20]'s holes.
 24. **I-F5's list** (§2.5) adds `links mentions` ([40 §3.7]: "never") and `file where` (a read by [40 §4.1] P1), and states
     that the LQ link built-ins are part of the read that evaluates them.
 25. **I-F10's "visible" version bump** (§2.10). [F20 §1.3] delegates "every rendered link result carries the version" to this
-    chapter. Resolution: the JSON link object carries it; text lines do not repeat it, and a notice marks the first result
-    after a resolver-version change ([LQ/errors] numbers the notice; WP-19).
+    chapter. Resolution: the JSON link object carries it; text lines do not repeat it, and the `resolver_version` warning
+    of [F19 §10.4] marks the first result of a process whose resolver version differs from the version recorded in the
+    runtime rows it reads ([F18 §2.10]; review pass 2, A2-6).
 26. **I-F8's root clause extended** (§2.8). Review S-19 asks for "an artifact's `path` root must equal its `root` field". This
     chapter applies the same clause to `origin_path`, every alias and the `path_moves` entries, which carry roots the same
     way, and states that `abs` root nodes have no `path_moves`.
