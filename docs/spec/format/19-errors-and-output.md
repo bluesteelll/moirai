@@ -1065,7 +1065,8 @@ On a write (a verb, `tx`, `apply`, MCP `write`) a structural violation refuses t
 
 | Class | On a write | On the merge family |
 |---|---|---|
-| `HierarchyCycle`, `DepthExceeded` | E405, rule `forest depth 12 (I4)` | staged |
+| `HierarchyCycle` | E405, rule `forest without cycles (I4)` | staged |
+| `DepthExceeded` | E405, rule `forest depth 12 (I4)` | staged |
 | `Cycle` | E405, rule `acyclic precedence (I5')` | staged |
 | `DanglingEdge` | E405, rule `live endpoints (I2)` | staged |
 | `Cardinality` | E405, rule `canonical duplicate target (I7)` for `duplicate_of`; for `runs_in` and `answers` the rule `at most one <edge> (cardinality)` ([LQ/errors §5.5]) | staged |
