@@ -1,0 +1,43 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "name": "Moirai MCode layer pointer",
+            "command": "python .minimax/session_context.py",
+            "commandWindows": "python .minimax/session_context.py",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "bash",
+        "hooks": [
+          {
+            "type": "command",
+            "name": "Moirai git and process guardrails",
+            "command": "python .minimax/guard_tool.py",
+            "commandWindows": "python .minimax/guard_tool.py",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "write|edit",
+        "hooks": [
+          {
+            "type": "command",
+            "name": "Moirai lockfile and .claude guard",
+            "command": "python .minimax/guard_tool.py",
+            "commandWindows": "python .minimax/guard_tool.py",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}
