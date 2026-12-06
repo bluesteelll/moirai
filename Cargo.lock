@@ -316,6 +316,7 @@ name = "moirai-replay"
 version = "0.0.0"
 dependencies = [
  "moirai-files",
+ "moirai-model",
  "proptest",
  "serde_json",
 ]
