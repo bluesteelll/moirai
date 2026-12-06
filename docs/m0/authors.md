@@ -121,6 +121,7 @@ to this file, reviewed like any other.
 | `.claude/settings.json` | R-HARN | attribution off (A2); a change needs the owner's approval |
 | `.claude/agents/**` | R-HARN | the stage-role agents of the unit workflow (docs/m0/workflow.md); a change needs the owner's approval |
 | `.claude/workflows/**` | R-HARN | the named workflow `unit` (docs/m0/workflow.md); a change needs the owner's approval |
+| `.minimax/**` | R-HARN | the MCode layer (docs/m0/workflow-mcode.md): the project hooks `hooks.json` with their scripts, and the project skills under `skills/`; a change needs the owner's approval |
 | `LICENSES/**` | R-FL1A | the Unicode-3.0 text (PLAN §2.4) |
 | `NOTICE` | R-FL1A | append-only: the third-party section after the owner's text, which never changes (§6 item 5) |
 | `LICENSE`, `README.md`, `AGENTS.md`, `CLAUDE.md` | owner only | |
