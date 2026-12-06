@@ -27,8 +27,13 @@
 //! of its deciding code: A3's located_span runs for every kind with a quote, range included, and A2's changed is
 //! computed for any located span, whether or not it is the hint. A1's pair_end and A3's located_span are reached
 //! only when the cascade's hint step ([F20 §6.2] step 1, which runs first on both sides) does not answer on the
-//! current content, so both classes also require the hint step to be silent for both anchors: the predicate is
-//! then exactly its deciding code's domain, and a case the cascade answers at the hint is never excused.
+//! current content, so both classes also require the hint step to be silent for both anchors: a case the cascade
+//! answers at the hint is never excused. With the hint silent the predicate is the deciding code's domain on every
+//! case of this corpus, not on an arbitrary anchor: the cascade has a second early exit between the hint step and
+//! exact_hits, `a.kind == Kind::Lines || a.text_unavailable` (crates/moirai-model/src/r4/anchor.rs:1009), which the
+//! classes do not read. For a quote or range anchor only `text_unavailable` can fire it, and this corpus never
+//! produces one: a case's contents are bounded by CASE_BOUND with `within_bound` asserted for every case, which is
+//! inside MAX_READ_BYTES, and n_of answers None for a content that is not text.
 //!
 //! A case that satisfies several predicates is counted in the first of A1, A2, A3, A4; the per-half reach
 //! (Judgement::reach) is measured for every predicate independently.
