@@ -1308,7 +1308,8 @@ DR-003), in the commit group with the `Lease` record.
 it ([F05 §4.7]).
 
 **Refusals.** A task that is not live or not ready: E404, exit 6, naming the failing clause (live, `unblocked`, leased by
-`<holder>`, done or deleted on `<branch>`, deferred until) (open point 12); the minting and claiming rows: E406, exit 6.
+`<holder>`, done or deleted on `<branch>`, excluded (I26′), deferred until) (open point 12); the minting and claiming
+rows: E406, exit 6.
 
 **Yields** (one row per lease, in allocation order; a lease the claim returned again counts in `ids` order):
 `{"lease":"L-n","token":<int>,"branch":…,"expires":<deadline>,"task":<"#N" or null>,"role":…,"holder":…,
@@ -2309,6 +2310,7 @@ point 29).
     **Decided 2026-09-28** (owner question OQ-F-2, option (a); `reviews/owner-questions.md`): `std.ready` orders by
     `priority, id`; [50 §4.1]'s text is edited at WP-81a.
 12. **`claim` of a task that is not ready** is E404 (exit 6) with the failing clause (§10.1). [LQ/errors] adds the case text.
+    **Pass 2 (A2-5): closed.** [LQ/errors §5.5] carries E404's claim case and §5.7 its JSON keys.
 13. **`complete --outcome failed|abandoned`** ([RULES/status-machines] CO-002, CO-003; [RULES/role-write-policy] WS-004).
     Confirmed: every outcome writes status `done` ([AR §6.2]: "writes `done` on the lease's branch"; [50 §4.2]), so a failed task
     is excluded from dispatch until reopened. The outcome is recorded twice: in the versioned `resolution` (`completed`, `rework`,
