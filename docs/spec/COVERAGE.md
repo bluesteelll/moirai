@@ -58,8 +58,11 @@
 - **CONFLICTING** (pass 1, A1-61). A row whose cited sections contradict each other is not counted as mapped: its cell ends
   with **CONFLICTING**, the findings that resolve it and the role that owes the fix. The row counts as mapped again when those
   findings close. [PLAN §7] E1 requires none at the freeze, as for UNMAPPED.
-- **Verification.** Every citation below was opened on 2026-09-28: the section exists in the chapter as written and states
-  the part named after it. Rule files are cited by their row ids; they specify semantics, never bytes ([RULES/README]).
+- **Verification.** Every citation below was opened on 2026-09-28, the last full check of every citation of this file:
+  the section exists in the chapter as written and states the part named after it. Rule files are cited by their row ids;
+  they specify semantics, never bytes ([RULES/README]). §2 records the pass-1 closure rounds, and review pass 2's
+  finding A2-22 re-checked the three rows it names; no record states the re-opening of the rows the commits after
+  2026-09-28 (2026-10-05, 2026-10-06, 2026-10-16 and 2026-10-24) changed.
 
 ## 2. Summary
 
