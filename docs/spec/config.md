@@ -857,7 +857,9 @@ owner-authority knowledge start authoritative is policy a project may tighten, s
 its class is O while N13 is a `reserved` code ([LQ/errors §5.1]) that no comparison covers ([API §16.3]); if M9 makes the
 model raise it, the key becomes class V and its [RULES/policy-keys] row takes that class and a model function. Like every
 key of §10.1–§10.11, each has a row in [RULES/policy-keys] and in the model's registry, which the model checks against
-this chapter ([RULES/policy-keys] §1).
+this chapter ([RULES/policy-keys] §1). `similar()`'s work is counted in `work` units: the budget is
+`query.budget.default.work` (default 2,000,000), raised per call by `--budget work=<v>` up to `query.caps.<role>.work`
+([LQ/std §2.16]); a cut of it gives no notice (review pass 2, P2-10).
 
 ### 10.6 File links (R4)
 
