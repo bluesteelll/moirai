@@ -109,6 +109,11 @@ Workflow.md §5 and §6 apply as written, with these differences:
   binds the Claude Code layer.
 - **Search.** `rg` is not installed on this machine; agents use the `grep` tool, scoped to allowed roots, and the
   git pathspec forms of the role files' "Reading limit".
+- **Server hygiene.** The bridge starts one rust-analyzer per tree it is asked about, and each holds about 1.5 GB of
+  commit charge: a unit agent's queries in its worktree start a server for that worktree, and a query on a crate
+  directory starts another. The orchestrator stops every server a tree no longer needs
+  (`lsp__lsp_stop_server`) before a kit start, because the pre-flight refuses below 4 GB of free commit charge
+  (R-10).
 - **The kit.** Unchanged: `C:/orch/moirai/kit`, Windows PowerShell 5.1, `start-gate.ps1`, `wait-gate.ps1`,
   `stop-gate.ps1`, `preflight.ps1`, `cargo.ps1`, `kit-hash.ps1`, `selftest.ps1`.
 - **Other tools.** `web_search` and `web_fetch` for research; the `context7` MCP server for crate documentation

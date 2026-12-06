@@ -100,6 +100,8 @@ leaves the next stage reading nothing. Confirm each report path exists before yo
   Claude Code layer; the reading limit still binds: scope every query to files the role may read, and never run a
   workspace-wide symbol or reference search when the role has barred paths.
 - `rg` is not installed: search with the `grep` tool, scoped to allowed roots.
+- One rust-analyzer per tree, about 1.5 GB of commit charge each: the orchestrator stops every server a tree no
+  longer needs before a kit start, because the pre-flight refuses below 4 GB of free commit charge.
 - A file an agent needs but may not read is a review finding in its report, never a read.
 
 ## Git
