@@ -202,8 +202,8 @@ Checked in this order before anything is written; the first failure refuses the 
 <!-- table: delete-steps -->
 | row | step | action | basis | source | note |
 |---|---|---|---|---|---|
-| DS-001 | 1 | preconditions | design | [AR §4.5] step 4; [50 §3.10] item 5 | The DP rows, in order, on the candidate. |
-| DS-002 | 2 | deleted-set | design | [AR §3.3] `parent`; [AR §5d.3] | The target, plus every descendant under `--cascade`. |
+| DS-001 | 1 | preconditions | design | [AR §4.5] step 4; [50 §3.10] item 5 | The DP rows, in order, on the candidate; the deleted set of DS-002 is computed inside this step, after DP-004 (see DS-002). |
+| DS-002 | 2 | deleted-set | design | [AR §3.3] `parent`; [AR §5d.3] | The target, plus every descendant under `--cascade`. The set is computed inside step 1, after DP-004, so that DP-005 and DP-010 test a set that exists; DP-010's note says the same. |
 | DS-003 | 3 | internal-edges | proposed | [AR §3.4] I39′; [OP-8] | An edge with both ends in the deleted set: a historical edge is retained as its source's tombstone out-edge; a structural edge is dropped (no live dependent remains to protect). |
 | DS-004 | 4 | edge-policy | design | [AR §5d.3] "the writer walks #40's reverse list (O(degree))"; [AR §3.3] | Every other edge of every node in the deleted set takes its `edge-policy` row. |
 | DS-005 | 5 | delete-ops | design | [AR §4.3] `Delete{id, reason, replaced_by, before-image}` | One `Delete` per deleted node, with its before-image, the reason and `replaced_by`. Under `--cascade` every node of the deleted set takes the delete's one `reason` and `replaced_by`, descendants included: DS-004 already re-points the deleted descendants' `blocks` and `gates` edges to the replacement under the `replaced-by` option (EG-006, EG-007, EG-012, EG-013), so the replacement stands for the whole deleted set, and one statement carries one reason ([API §9.2] `delete`; spec sync 2b). |
