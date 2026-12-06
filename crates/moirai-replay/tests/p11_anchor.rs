@@ -7,9 +7,11 @@
 //!
 //! **What is asserted here** ([F20 §6.6]; the unit's cut §5.3): P11 on every case outside the four buckets, the
 //! floor on the asserted cases as a ratio, the reach of the seven states and of the halves of A1, A2 and A3 that
-//! can be produced, the empty markers and the per-case bound. **What is measured and printed only**: the bucket
-//! counts, the in-bucket violations, the refused and unmapped counts and the per-field capture divergences, which
-//! the next commit pins at the `pr` tier.
+//! can be produced, the empty markers and the per-case bound. **What is pinned at the `pr` tier only** (R-206 item
+//! 3, R-209 item 2): the bucket counts, the in-bucket violations, the refused and unmapped counts, the asserted
+//! cases and the exactness counters. At the `nightly` and `exit` tiers the same quantities are printed and only the
+//! tier-independent assertions hold, because a literal measured on 256 cases cannot hold on 4096 cases from
+//! another seed.
 //!
 //! A violation outside the buckets is a red gate that goes to triage and is never widened away; a violation inside
 //! a bucket is a finding for R-FL1A, R-MODEL and R-SPEC-R.
@@ -89,4 +91,29 @@ fn p11_holds_on_generated_files() {
         "a captured anchor carries a marker"
     );
     assert_eq!(t.within_bound, t.cases, "a case is past the per-case bound");
+    if common::tier() == "pr" {
+        // The measured literals of this head with this corpus (R-206 item 3). Widening a predicate or the corpus,
+        // or repairing a pending finding, turns one of them red; a follow-up unit re-pins.
+        assert_eq!(
+            t.buckets,
+            [64, 0, 18, 0],
+            "the bucket counts A1, A2, A3, A4"
+        );
+        assert_eq!(t.refused, 11, "the refused cases");
+        assert_eq!(t.unmapped, 0, "the unmapped cases");
+        assert_eq!(t.asserted, 163, "the asserted cases");
+        assert_eq!(
+            t.in_bucket_violations,
+            [0, 0, 0, 0],
+            "the in-bucket violations of A1, A2, A3, A4"
+        );
+        assert_eq!(
+            n_disagreements, 0,
+            "a content whose FL-1 N stream differs from the model's"
+        );
+        assert_eq!(
+            span_hash_divergences, 0,
+            "a case whose two span_hash values differ"
+        );
+    }
 }
