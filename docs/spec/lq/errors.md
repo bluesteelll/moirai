@@ -403,7 +403,7 @@ E114's bound is [LQ/lexical §8]'s (0 … 2^32 − 1).
 | E305 | `<revspec> is read-only: <why>` — `<why>` is `a commit`, `a tag`, `an orphans ref` (a parked ref, [F12 §2.2]), `a past view`, `field <field> is masked on plan branches`, `a staging ref accepts only RESOLVE` or `an import ref accepts only RESOLVE` (a plain write on `import/*`; `RESOLVE` lands there, [F12 §3.7], §9.6 and its open point 21; spec sync 2a) | none | `write on a branch tip: TX ON <ref> { ... }` |
 | E306 | `cursor <cursor> belongs to another query or is damaged` | none | `run the query again without --cursor` |
 | E501 | `budget: work <N> exhausted after <id>`; for a write whose phase-1 working set exceeds `wmem` ([F17 §4.4] W2, [CFG §10.5]): `budget: wmem <N> B exceeded by statement <i>`; for an agent write whose changeset exceeds the inline bound ([F17 §4.4] W1, W4): `budget: the changeset needs <N> B; an agent write holds at most <N> B (store.commit.inline-max-bytes)`; for the deterministic caps of a `TX` block ([CFG §10.5]; spec sync 2b): `budget: the block has <n> statements; the cap is <N> (tx.max-statements)` and `budget: the block writes more than <N> ops (tx.max-ops)` | for `wmem`, the inline bound and the caps: `nothing was written` | `add an anchor, a LIMIT, or --budget work=<N>`; for `wmem`: `--budget wmem=<N> (at most <ceiling>), or split the block` (pass 1, P1-11); for the inline bound: `split the block into smaller TX blocks; a wmem raise does not help` (pass 1, round 1, P1-11); for the caps: `split the block into smaller TX blocks` |
-| E502 | `budget: mem <N> B exhausted` | none | `add an anchor or a LIMIT, or --budget mem=<N>` |
+| E502 | `budget: mem <N> B exhausted` | none | `add an anchor or a LIMIT, or --budget mem=<N> (at most <ceiling>)` |
 | E503 | `deadline of <n> ms reached` | none | `add an anchor or a LIMIT` |
 | E504 | `cancelled` | none | none |
 | E505 | `fs: <N> units used; <n> links unverified` | none | `--budget fs=<N>` |
@@ -419,7 +419,9 @@ applied value is printed. `<bkey>` is a budget key of [CFG §10.5] (`work`, `mem
 `fs`, `deadline-cli`, `deadline-mcp`), `<bval>` the value the caller requested and `<role>` the caller's role
 (`general-purpose` for an unleased caller). The as-of cap `query.asof.max-ops.cli`/`.mcp` ([CFG §10.5]) is not a `--budget`
 key — E303 refuses an as-of view beyond it, and the object's `asof_ops` and `asof_limit` report the cap. `mem` and `wmem`
-are then taken as min(requested, headroom) as [CFG §10.5] states (review pass 2, A2-7; [CFG] open point 13).
+are then applied as min(requested, headroom) as [CFG §10.5] states, never below 256 KiB while private bytes
+can be read; a request above `query.caps.<role>.<bkey>` runs at the ceiling, as this paragraph states above;
+`<bval>` remains the value the caller requested, before the clamp (review pass 2, A2-7; [CFG] open point 13).
 
 A resumable plan cut by E501–E505 prints its rows and the continuation footer of [LQ/envelope §6.4] instead of this error text:
 the footer *is* the error's text ([50 §5.10] "rows so far + footer + cursor, exit 10"), and the JSON envelope carries both
