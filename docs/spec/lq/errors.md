@@ -12,7 +12,7 @@
 ## 1. Scope
 
 1.1. This chapter owns every LQ diagnostic code: `E001`–`E009`, `E101`–`E118`, `E201`–`E202`, `E301`–`E308`, `E401`–`E411`,
-`E501`–`E505`, `W01`–`W10` and `N01`–`N12`. For each it fixes the name, the severity, the exit code, the component that raises it,
+`E501`–`E505`, `W01`–`W10` and `N01`–`N13`. For each it fixes the name, the severity, the exit code, the component that raises it,
 the frozen text and the JSON object. The texts freeze with the query surface at WP-72 (GT13); before that, WP-73 may change a text, a lint or a code's trigger,
 and after it a changed text is a new grammar version ([50 §7.4] item 6).
 

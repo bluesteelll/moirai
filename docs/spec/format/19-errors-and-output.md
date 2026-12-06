@@ -29,7 +29,7 @@
 
 | What | Owner |
 |---|---|
-| Every LQ diagnostic (`E001`–`E505`, `W01`–`W09`, `N01`–`N12`): name, severity, text, JSON object | [LQ/errors] |
+| Every LQ diagnostic (`E001`–`E505`, `W01`–`W10`, `N01`–`N13`): name, severity, text, JSON object | [LQ/errors] |
 | LQ result shapes, the header fields of LQ results and their order, the reading echo, footers, cursors, `TX` results | [LQ/envelope] |
 | The R-16 state, detail and header strings (`files: no tree bound`, the reader note and its slot values) | [F18 §4] |
 | The value-conflict classes (codes 1–63, §12.1) and the text form of conflict and violation keys | [F12] |
