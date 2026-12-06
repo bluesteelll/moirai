@@ -2000,7 +2000,7 @@ A member this chapter does not define is a comparison failure, except the additi
 | `Query` with `mode` `explain` or `profile` | everything but the exit code | the plan lines are not frozen ([LQ/envelope §10.2]) |
 | `FileMv`, `FileRm`, `FileRevert`; `Runtime` `intents` | the intent id (`i-<n>`) | it is the lsn of the `FsIntent` record ([F05 §9.15]); intents are compared in the order they were opened |
 | `MergeContinue` | `data.stale_resolutions` | the stale resolutions are the engine's overlay diagnostic of [F12 §9.4] step 2; the model does not produce the member (review pass 2, A2-6) |
-| every envelope | the entries of `warnings` whose code is `stale_resolution`, `resolver_version` or `main_tree_unwritten` ([F19 §10.4]) | environment diagnostics of the engine, which the model does not raise (the family W row is the precedent; review pass 2, A2-6) |
+| every envelope | the entries of `warnings` whose code is `stale_resolution`, `resolver_version`, `main_tree_unwritten` or `budget_clamped` ([F19 §10.4]) | environment and budget diagnostics of the engine, which the model does not raise (the family W row is the precedent; review pass 2, A2-6, A2-7) |
 
 ### 16.4 Outcomes that are not compared
 

@@ -408,6 +408,19 @@ E114's bound is [LQ/lexical §8]'s (0 … 2^32 − 1).
 | E504 | `cancelled` | none | none |
 | E505 | `fs: <N> units used; <n> links unverified` | none | `--budget fs=<N>` |
 
+**A request above the ceiling.** A `--budget <bkey>=<bval>` or the MCP `budget` parameter above the caller's ceiling
+`query.caps.<role>.<bkey>` ([CFG §10.5]) is not refused: `<bkey>` runs at the ceiling, the result's warnings carry
+`budget_clamped` ([F19 §10.4]), which names `<bkey>`, the requested value and the applied one, and the envelope's `budget`
+object shows the applied value as the `<bkey>_limit` member where [LQ/envelope §7.5] defines one — `work_limit` always, and
+`visited_limit`, `refs_limit` and `fs_limit` when the query used them, for `work`, `visited`, `refs` and `fs`. `rows`, `bytes`
+and `mem` have no limit member (`mem`'s is omitted because it depends on the process's headroom; E502's text carries it), and
+`wmem`, `deadline-cli` and `deadline-mcp` have no member in the object at all: for those six keys the warning is where the
+applied value is printed. `<bkey>` is a budget key of [CFG §10.5] (`work`, `mem`, `wmem`, `rows`, `bytes`, `visited`, `refs`,
+`fs`, `deadline-cli`, `deadline-mcp`), `<bval>` the value the caller requested and `<role>` the caller's role
+(`general-purpose` for an unleased caller). The as-of cap `query.asof.max-ops.cli`/`.mcp` ([CFG §10.5]) is not a `--budget`
+key — E303 refuses an as-of view beyond it, and the object's `asof_ops` and `asof_limit` report the cap. `mem` and `wmem`
+are then taken as min(requested, headroom) as [CFG §10.5] states (review pass 2, A2-7; [CFG] open point 13).
+
 A resumable plan cut by E501–E505 prints its rows and the continuation footer of [LQ/envelope §6.4] instead of this error text:
 the footer *is* the error's text ([50 §5.10] "rows so far + footer + cursor, exit 10"), and the JSON envelope carries both
 `data` and an `errors` entry. A blocking plan prints this error text with the EXPLAIN excerpt of [LQ/envelope §10] as detail

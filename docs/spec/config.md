@@ -810,8 +810,8 @@ the per-call raise, §10.5), as if the headroom were large (open point 15).
 **Budget keys** ([50 §5.10]). `query.budget.default.<b>` is the budget a query gets without a per-call raise;
 `query.caps.<role>.<b>` is the ceiling up to which a caller whose presented lease has role `<role>` ([90 §4.1] rights
 row) may raise it with `--budget` or the MCP `budget` parameter; an unleased caller has the role `general-purpose`. A
-requested value above the ceiling is handled as [LQ/errors] states (open point 13). The effective `mem` is min(value,
-headroom), never below 256 KiB (§10.4). **`wmem`** (pass 1, P1-11) is the write working set of phase 1 ([AR §4.5]
+requested value above the ceiling is clamped to it and reported as [LQ/errors §5.4] states (open point 13). The effective
+`mem` is min(value, headroom), never below 256 KiB (§10.4). **`wmem`** (pass 1, P1-11) is the write working set of phase 1 ([AR §4.5]
 step 4, [F17 §4.4] W2): a budget like the others, requested by `query.budget.default.wmem` or a per-call
 `--budget wmem=<v>` up to `query.caps.<role>.wmem`, and effective as max(256 KiB, min(requested, headroom)). It replaces
 the former `tx.wmem-max` (§6.4), which could never bind under W2's old `min(1 MiB, headroom)`. A raise of `wmem` never
@@ -1153,6 +1153,9 @@ This chapter's own holes. The store-parameter holes (`F17-ckpt-ops`, `F17-ckpt-b
     [LQ/errors] should word per role. How a request above the
     ceiling is answered (clamped with a notice, or refused) is [LQ/errors]'s; proposal: clamp and show the applied value in
     the `budget` object, with a notice. **Pass 1 (A1-53):** E304's help renders the caller's own ceiling ([LQ/errors §5.4]).
+    **Pass 2 (A2-7): closed.** [LQ/errors §5.4] clamps a request above the ceiling to the ceiling, reports it with the
+    `budget_clamped` warning of [F19 §10.4] and shows the applied value in the envelope's `budget` object where
+    [LQ/envelope §7.5] defines a limit member; the six keys with none are named there.
 14. **The RSS-gate keys** (§10.4). [50 §5.10] asks for "a named store parameter (chapter 17 or the configuration registry)"
     for the process kind's RSS gate; [F17] does not register it, so this chapter does (`mem.rss-gate.*`). The design writes
     the gates in MB; the defaults read MB as 10^6 bytes (4,000,000 and 16,000,000, canonically `4000000` and `15625KiB`), the
