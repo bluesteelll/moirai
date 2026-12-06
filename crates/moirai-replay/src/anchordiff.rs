@@ -513,8 +513,11 @@ pub fn a1_class_of(nt: &NText, quote: &[u8], end: &[u8], hint: Option<(u32, u32)
 /// Whether the cascade's hint step answers `fresh` at the hint on `nt`, for an anchor under `span` watch: the hint
 /// must be valid inside N and the anchor's span hash must equal the hash of the hint's span text there. FL-1's own
 /// span hash over the hint's lines has no public API, so FL-1's side is computed with the model's `xxh3` over the
-/// model's N; the two agree on every anchor this corpus captures (the `span_hash` field diverges in 0 cases) and
-/// the two N streams agree (the exactness counters).
+/// model's N. The two stored span hashes agree on every anchor this corpus captures (the `span_hash` field diverges
+/// in 0 cases). The exactness counters do not measure the N streams: they compare the two sides' normalised anchor
+/// texts (`moirai_files::text::atext` against `moirai_model::r4::text::atext`), and FL-1's N stream itself has no
+/// public API. What makes the two N streams coincide in this corpus is the generator's invariant that no line has
+/// leading or trailing whitespace (`tests/gen_anchor/mod.rs`, kept by `flip`), which no shape breaks.
 #[must_use]
 pub fn hint_span_answers(nt: &NText, hint: Option<(u32, u32)>, span_hash: Option<u64>) -> bool {
     let Some((h1, h2)) = hint else {
