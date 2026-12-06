@@ -25,7 +25,10 @@
 //! Each predicate is CLASS ∧ MODEL-HALF ∧ FL1-HALF. The CLASS is computed on the input the deciding code reads (the
 //! **current** content's normalised text, R-206 item 1), with public API only. A predicate covers the whole domain
 //! of its deciding code: A3's located_span runs for every kind with a quote, range included, and A2's changed is
-//! computed for any located span, whether or not it is the hint.
+//! computed for any located span, whether or not it is the hint. A1's pair_end and A3's located_span are reached
+//! only when the cascade's hint step ([F20 §6.2] step 1, which runs first on both sides) does not answer on the
+//! current content, so both classes also require the hint step to be silent for both anchors: the predicate is
+//! then exactly its deciding code's domain, and a case the cascade answers at the hint is never excused.
 //!
 //! A case that satisfies several predicates is counted in the first of A1, A2, A3, A4; the per-half reach
 //! (Judgement::reach) is measured for every predicate independently.
@@ -507,6 +510,42 @@ pub fn a1_class_of(nt: &NText, quote: &[u8], end: &[u8], hint: Option<(u32, u32)
     })
 }
 
+/// Whether the cascade's hint step answers `fresh` at the hint on `nt`, for an anchor under `span` watch: the hint
+/// must be valid inside N and the anchor's span hash must equal the hash of the hint's span text there. FL-1's own
+/// span hash over the hint's lines has no public API, so FL-1's side is computed with the model's `xxh3` over the
+/// model's N; the two agree on every anchor this corpus captures (the `span_hash` field diverges in 0 cases) and
+/// the two N streams agree (the exactness counters).
+#[must_use]
+pub fn hint_span_answers(nt: &NText, hint: Option<(u32, u32)>, span_hash: Option<u64>) -> bool {
+    let Some((h1, h2)) = hint else {
+        return false;
+    };
+    let (h1u, h2u) = (h1 as usize, h2 as usize);
+    if h1u == 0 || h2u > nt.len() || h1u > h2u {
+        return false;
+    }
+    Some(xxh3(nt.st(h1u, h2u))) == span_hash
+}
+
+/// Whether the model's hint step answers for `a` on `nt`. A `header`-watched anchor's hint hash has no public
+/// API, so the step is taken to answer: a case whose deciding code cannot be shown to have run is not excused.
+#[must_use]
+pub fn model_hint_answers(nt: &NText, a: &MAnchor) -> bool {
+    match a.watch {
+        MWatch::Span => hint_span_answers(nt, a.hint, a.span_hash),
+        MWatch::Header => true,
+    }
+}
+
+/// Whether FL-1's hint step answers for `a` on `nt`; `header` watch as in model_hint_answers.
+#[must_use]
+pub fn fl1_hint_answers(nt: &NText, a: &FlAnchor) -> bool {
+    match a.watch {
+        FlWatch::Span => hint_span_answers(nt, map_span(a.hint), a.span_hash),
+        FlWatch::Header => true,
+    }
+}
+
 /// The four bucket predicates of a case, in the order of BUCKET_NAMES.
 #[must_use]
 pub fn buckets(case: &Case, s: &Sides<'_>) -> [Predicate; 4] {
@@ -523,6 +562,8 @@ fn a1(case: &Case, s: &Sides<'_>) -> Predicate {
     let f = s.fl1;
     let class = m.kind == MKind::Range
         && f.kind == AnchorKind::Range
+        && !model_hint_answers(&nt, m)
+        && !fl1_hint_answers(&nt, f)
         && a1_class_of(&nt, &m.quote, &m.end, m.hint)
         && match &f.texts {
             Some(Texts::Held { quote, end, .. }) => a1_class_of(
@@ -587,6 +628,8 @@ fn a3(case: &Case, s: &Sides<'_>) -> Predicate {
     let hit = located_hit(&nt, m);
     let class = matches!(m.kind, MKind::Quote | MKind::Range)
         && matches!(f.kind, AnchorKind::Quote | AnchorKind::Range)
+        && !model_hint_answers(&nt, m)
+        && !fl1_hint_answers(&nt, f)
         && hit.is_some_and(|(h, z)| h == nt.start(nt.line_of(h)) || (z > h && nt.n[z - 1] == 0x0A));
     let model_half = hit.is_some_and(|(h, z)| {
         let want = (
@@ -1298,12 +1341,30 @@ mod tests {
         assert_eq!(c.lines_min, (1, 2));
     }
 
-    fn a1_case() -> (Case, FlAnchor, MAnchor, AResult, Resolution) {
-        let ls: Vec<String> = (1..=7)
+    /// The seven lines of A1's hand-built case.
+    fn a1_lines() -> Vec<String> {
+        (1..=7)
             .map(|i| format!("line{i:02} {}", "x".repeat(30)))
-            .collect();
+            .collect()
+    }
+
+    /// A1's current content: the span's last two lines repeated after the span, so the end quote recurs, and with
+    /// `changed` one byte of the span's middle line altered, so the hint's span text no longer hashes to the
+    /// captured span hash and the cascade's hint step is silent.
+    fn a1_current(ls: &[String], changed: bool) -> String {
+        let mut cur = ls.to_vec();
+        if changed {
+            let mut b = cur[3].as_bytes().to_vec();
+            b[4] = b'q';
+            cur[3] = String::from_utf8(b).expect("ascii");
+        }
+        format!("{}\n{}\n{}\n", cur.join("\n"), ls[4], ls[5])
+    }
+
+    fn a1_case() -> (Case, FlAnchor, MAnchor, AResult, Resolution) {
+        let ls = a1_lines();
         let original = ls.join("\n") + "\n";
-        let current = format!("{original}{}\n{}\n", ls[4], ls[5]);
+        let current = a1_current(&ls, true);
         let nt = n_of(original.as_bytes()).expect("text");
         let span_text = nt.st(2, 6);
         let quote = cutp(span_text, Consts::DRAFT.quote_default).to_vec();
@@ -1334,7 +1395,10 @@ mod tests {
             model_res: &m_res,
         };
         let p = buckets(&case, &sides)[0];
-        assert!(p.class, "the end quote recurs in the current content");
+        assert!(
+            p.class,
+            "the end quote recurs in the current content and the hint step is silent there"
+        );
         assert!(p.model_half && p.fl1_half);
         assert!(p.holds(), "the case is in A1");
         let same = Case {
@@ -1342,6 +1406,16 @@ mod tests {
             ..case.clone()
         };
         assert!(!buckets(&same, &sides)[0].class);
+        // The recurrence alone does not make the class: with the hint's span text unchanged the cascade answers
+        // at the hint step and pair_end never runs, so the case is not excused.
+        let hint_answers = Case {
+            current: a1_current(&a1_lines(), false).into_bytes(),
+            ..case.clone()
+        };
+        assert!(
+            !buckets(&hint_answers, &sides)[0].class,
+            "the hint step answers, so pair_end never runs"
+        );
     }
 
     #[test]
@@ -1402,6 +1476,28 @@ mod tests {
             ..case.clone()
         };
         assert!(!buckets(&same, &sides)[2].class);
+        // The same class with a span hash that matches the hint's span text in the current content: the hint step
+        // answers fresh at the hint and located_span never runs, so the case is not excused.
+        let answering = Some(xxh3(n_of(current.as_bytes()).expect("text").st(2, 2)));
+        let fl1_a = fl_anchor(
+            AnchorKind::Quote,
+            b"bbb",
+            None,
+            (2, 2),
+            FlWatch::Span,
+            answering,
+        );
+        let model_a = m_anchor(MKind::Quote, b"bbb", b"", (2, 2), MWatch::Span, answering);
+        let answering_sides = Sides {
+            fl1: &fl1_a,
+            model: &model_a,
+            fl1_res: Some(&f_res),
+            model_res: &m_res,
+        };
+        assert!(
+            !buckets(&case, &answering_sides)[2].class,
+            "the hint step answers, so located_span never runs"
+        );
     }
 
     #[test]

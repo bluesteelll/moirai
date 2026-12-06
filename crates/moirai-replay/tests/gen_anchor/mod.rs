@@ -518,8 +518,12 @@ impl Shape {
                         bom,
                     };
                     let intent = Intent::Lines { first: 2, last: 6 };
-                    // The span's last two lines, repeated right after the span: the end quote recurs.
                     let mut v = o.lines.clone();
+                    // One byte of the span's middle line changed: the hint's span text no longer hashes to the
+                    // captured span hash, so the cascade's hint step is silent and the exact step pairs the end
+                    // quote (pair_end).
+                    v[3] = flip(&v[3], salt);
+                    // The span's last two lines, repeated right after the span: the end quote recurs.
                     let (a, b) = (v[4].clone(), v[5].clone());
                     v.insert(6, b);
                     v.insert(6, a);
@@ -542,7 +546,11 @@ impl Shape {
                         bom,
                     };
                     let intent = Intent::Lines { first: 2, last: 6 };
-                    let current = o.text();
+                    // One line inserted above the span: the hint's lines no longer hold the captured span text,
+                    // so the hint step is silent and the exact step pairs the two overlapping quotes.
+                    let mut v = o.lines.clone();
+                    v.insert(0, unique(1000, salt ^ 0x5a5a));
+                    let current = text_of(&v, crlf, bom);
                     case_of(
                         &o,
                         intent,

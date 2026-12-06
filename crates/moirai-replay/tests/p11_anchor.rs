@@ -96,12 +96,12 @@ fn p11_holds_on_generated_files() {
         // or repairing a pending finding, turns one of them red; a follow-up unit re-pins.
         assert_eq!(
             t.buckets,
-            [64, 0, 18, 0],
+            [59, 0, 13, 0],
             "the bucket counts A1, A2, A3, A4"
         );
         assert_eq!(t.refused, 11, "the refused cases");
         assert_eq!(t.unmapped, 0, "the unmapped cases");
-        assert_eq!(t.asserted, 163, "the asserted cases");
+        assert_eq!(t.asserted, 173, "the asserted cases");
         assert_eq!(
             t.in_bucket_violations,
             [0, 0, 0, 0],
