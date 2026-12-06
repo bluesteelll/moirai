@@ -18,6 +18,8 @@ path = "src/lib.rs"
 
 [dependencies]
 moirai-files.workspace = true
+# WP-77: the P11 differential (src/anchordiff.rs) against WP-92's brute-force anchor resolver.
+moirai-model.workspace = true
 # WP-74: the JSON Lines records of `moirai-tsoracle` (its crate documentation, "Output").
 serde_json.workspace = true
 
