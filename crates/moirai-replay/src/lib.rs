@@ -16,6 +16,7 @@
 //! | Rust scope scanner ([F21 §3.9]; WP-63's acceptance; [40 §8.3.4] row 8) | `moirai_files::scan` (`scan`, and `Scanner` fed in chunks) | `moirai-tsoracle`'s claimed items ([`tsoracle`], compared by [`scandiff`]), and the construction of generated sources | `tests/scan_oracle.rs` |
 //! | Markdown and TOML scope scanners ([F21 §4], §5) | `moirai_files::scan` (`scan`, and `Scanner` fed in chunks) | the construction of generated documents only: no M0 oracle has these grammars | `tests/scan_synth.rs` |
 //! | ignore matcher ([F20 §4.4]; WP-61b's acceptance) | `moirai_files::ignore` (`IgnoreStack::check` in `Mode::Git`, `PatternList`) | `git check-ignore --no-index`, verbose (`-v -n`) and plain, under both `core.ignorecase` values, in a scratch repository per test, over named and generated trees with virtual files (absent paths whose names hold `*`, `?` or trailing spaces and dots), and against `Mode::NoGit` on trees git's answers also decide ([`ignorediff`]) | `tests/ignore_git.rs` |
+//! | P11 ([F20 §6.6]; [40 §8.3.2]; WP-77's acceptance) | `moirai_files::anchor::Anchors::resolve` (WP-64) | WP-92's brute force, `moirai_model::r4::anchor::resolve` ([`anchordiff`]) | `tests/p11_anchor.rs` |
 //! | never-candidate patterns ([F20 §4.7.1], §4.7.2; WP-61b) | `moirai_files::ignore` (`matches_name_pattern`, `never_pattern`) | `git check-ignore --no-index -v` with `core.ignorecase = true`, the pattern list reversed in the root `.gitignore` ([`ignorediff::check_names`]) | `tests/ignore_git.rs` |
 //!
 //! **Where they run.** The replay job of `pr.yml` builds `moirai-tsoracle` unpoisoned and then runs this crate's
@@ -39,6 +40,7 @@
 //! counts only; `MOIRAI_REPLAY_NAME_ITEMS=1` ([`scandiff::NAME_ITEMS_ENV`]) names them too, for an author who may read
 //! every crate, in their own work tree.
 
+pub mod anchordiff;
 pub mod git;
 pub mod ignorediff;
 pub mod scandiff;
