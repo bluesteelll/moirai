@@ -1079,7 +1079,7 @@ P₂ its second parent (kinds 1, 2) or its origin (kinds 3, 4), and D₁ = the c
    `SetEdgeProps`). For each resolved key k, take the newest commit of G that resolved it, and let D_k be the first parent
    of the newest staged commit of G that precedes that commit. The resolution applies — k takes its value at tip(G) — when
    k's value in state(D₁) equals its value in state(D_k); otherwise it is **stale**: k keeps the candidate's value and the
-   command prints one notice per stale key.
+   command prints one `stale_resolution` warning of [F19 §10.4] per stale key.
 3. **Validate** the overlaid candidate in I37′ order ([F13 §5]) over the merge's own states: step 1's base, state(D₁) as
    dst and state(P₂) as src (for kinds 3 and 4, the DM row's base and source). On a key the overlay set (an applying
    resolution), these are dropped: step 1's conflict value, the typed rules' violations, V01's key (a key RS-007's
@@ -1264,8 +1264,9 @@ rule 3 (open points 11 and 13), not measured values.
     [LQ/errors] N05 needs a form that names no single LCA commit (for example `their merge base (<k> LCAs)`).
 23. **`merge --continue` when dst moved** (§9.4). [AR §5a.7] step 8 and PR-014 re-apply the staged resolutions "against the
     current dst tip"; the design does not say what happens to a key dst changed after staging. §9.4 recomputes the
-    candidate and drops a resolution whose key dst changed since the tip it was made against, with a notice; when dst did
-    not move the result equals PR-014's. **Done** (pass 1, round 1): [RULES/merge-table] PR-014 states the same rule.
+    candidate and drops a resolution whose key dst changed since the tip it was made against, with one
+    `stale_resolution` warning of [F19 §10.4] per stale key; when dst did not move the result equals PR-014's.
+    **Done** (pass 1, round 1): [RULES/merge-table] PR-014 states the same rule.
 24. **The staging ref's vector and fork fields** (§9.2): a staging ref is a fork of dst at its tip, so its view, its
     absorbed vector and its first commit's `ref_old` follow the ordinary fork rules; staging commits emit no markers
     (RE-004), so the vector only serves reads of the staged view.

@@ -570,8 +570,9 @@ The same steps as §7.4, with these differences (this resolves [F02] open point 
      - every other `--set` store key.
 - **Rule `main-tree`** (§10.1). When `init` runs inside a git repository in a tree other than the main worktree ([F02 §2.1]),
   it writes the user entry `stores.<store-id>.files.main-tree = <tree>` by §7.5 after the store is complete, `<tree>` being the
-  canonical top level of the tree it ran in ([OS/path]). Failure to write it (no user location, a sandbox) is a notice, never a
-  failure of `init`; without the entry the main worktree applies and `doctor` warns ([40 §5.1]).
+  canonical top level of the tree it ran in ([OS/path]). Failure to write it (no user location, a sandbox) is the
+  `main_tree_unwritten` warning of [F19 §10.4], never a failure of `init`; without the entry the main worktree applies
+  and `doctor` warns ([40 §5.1]).
 - `init --link` writes no configuration.
 
 ## 8. `HEAD.config_gen` (frozen)
@@ -809,8 +810,8 @@ the per-call raise, §10.5), as if the headroom were large (open point 15).
 **Budget keys** ([50 §5.10]). `query.budget.default.<b>` is the budget a query gets without a per-call raise;
 `query.caps.<role>.<b>` is the ceiling up to which a caller whose presented lease has role `<role>` ([90 §4.1] rights
 row) may raise it with `--budget` or the MCP `budget` parameter; an unleased caller has the role `general-purpose`. A
-requested value above the ceiling is handled as [LQ/errors] states (open point 13). The effective `mem` is min(value,
-headroom), never below 256 KiB (§10.4). **`wmem`** (pass 1, P1-11) is the write working set of phase 1 ([AR §4.5]
+requested value above the ceiling is clamped to it and reported as [LQ/errors §5.4] states (open point 13). The effective
+`mem` is min(value, headroom), never below 256 KiB (§10.4). **`wmem`** (pass 1, P1-11) is the write working set of phase 1 ([AR §4.5]
 step 4, [F17 §4.4] W2): a budget like the others, requested by `query.budget.default.wmem` or a per-call
 `--budget wmem=<v>` up to `query.caps.<role>.wmem`, and effective as max(256 KiB, min(requested, headroom)). It replaces
 the former `tx.wmem-max` (§6.4), which could never bind under W2's old `min(1 MiB, headroom)`. A raise of `wmem` never
@@ -856,7 +857,9 @@ owner-authority knowledge start authoritative is policy a project may tighten, s
 its class is O while N13 is a `reserved` code ([LQ/errors §5.1]) that no comparison covers ([API §16.3]); if M9 makes the
 model raise it, the key becomes class V and its [RULES/policy-keys] row takes that class and a model function. Like every
 key of §10.1–§10.11, each has a row in [RULES/policy-keys] and in the model's registry, which the model checks against
-this chapter ([RULES/policy-keys] §1).
+this chapter ([RULES/policy-keys] §1). `similar()`'s work is counted in `work` units: the budget is
+`query.budget.default.work` (default 2,000,000), raised per call by `--budget work=<v>` up to `query.caps.<role>.work`
+([LQ/std §2.16]); a cut of it gives no notice (review pass 2, P2-10).
 
 ### 10.6 File links (R4)
 
@@ -1152,6 +1155,9 @@ This chapter's own holes. The store-parameter holes (`F17-ckpt-ops`, `F17-ckpt-b
     [LQ/errors] should word per role. How a request above the
     ceiling is answered (clamped with a notice, or refused) is [LQ/errors]'s; proposal: clamp and show the applied value in
     the `budget` object, with a notice. **Pass 1 (A1-53):** E304's help renders the caller's own ceiling ([LQ/errors §5.4]).
+    **Pass 2 (A2-7): closed.** [LQ/errors §5.4] clamps a request above the ceiling to the ceiling, reports it with the
+    `budget_clamped` warning of [F19 §10.4] and shows the applied value in the envelope's `budget` object where
+    [LQ/envelope §7.5] defines a limit member; the six keys with none are named there.
 14. **The RSS-gate keys** (§10.4). [50 §5.10] asks for "a named store parameter (chapter 17 or the configuration registry)"
     for the process kind's RSS gate; [F17] does not register it, so this chapter does (`mem.rss-gate.*`). The design writes
     the gates in MB; the defaults read MB as 10^6 bytes (4,000,000 and 16,000,000, canonically `4000000` and `15625KiB`), the

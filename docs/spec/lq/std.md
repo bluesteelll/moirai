@@ -276,8 +276,11 @@ corpus statistic, clock or randomness.
   - y yields a row when `shared` = |d(n) ∩ d(y)| ≥ 2 and J = |d(n) ∩ d(y)| / |d(n) ∪ d(y)| ≥ `min`. J is compared and
     ordered as an exact rational; the `score` column is J rounded half-even to 3 decimals, as `search()`'s score is
     ([LQ/envelope §5.2]); `rank` numbers the rows from 1 in the order (J descending, then y's `#N` ascending).
-  - Work: one unit per term compared; the engine may take the candidates from the full-text postings ([F09 §12]), the
-    model compares every candidate.
+  - Work: one unit per term compared, counted in the `work` budget of [CFG §10.5] (`query.budget.default.work`, default
+    2,000,000; a per-call raise `--budget work=<v>`, `<v>` being the value the caller requests, up to the caller's `work`
+    ceiling in `query.caps`); the engine may take the candidates from the full-text postings ([F09 §12]), the model
+    compares every candidate. N13's run of `similar()` is computed on the new tip after the commit, outside the writer
+    byte, and a budget cut gives no notice of its own ([CFG §10.5], [LQ/errors §5.6] N13; review pass 2, P2-10).
 - **`harvest()`** (relation; runtime, so its readers are live, §2.5) yields one row per row of the store-local harvest
   table ([API §8.8]): `source` text, `path` text, `head` text (32 hex), `seen` int, `done` int, `next` int, `lost` int,
   `ranges` int. `done` is the number of bytes the live ranges cover; `next` the end of the run of live ranges that starts

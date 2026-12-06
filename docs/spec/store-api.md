@@ -1308,7 +1308,8 @@ DR-003), in the commit group with the `Lease` record.
 it ([F05 §4.7]).
 
 **Refusals.** A task that is not live or not ready: E404, exit 6, naming the failing clause (live, `unblocked`, leased by
-`<holder>`, done or deleted on `<branch>`, deferred until) (open point 12); the minting and claiming rows: E406, exit 6.
+`<holder>`, done or deleted on `<branch>`, excluded (I26′), deferred until) (open point 12); the minting and claiming
+rows: E406, exit 6.
 
 **Yields** (one row per lease, in allocation order; a lease the claim returned again counts in `ids` order):
 `{"lease":"L-n","token":<int>,"branch":…,"expires":<deadline>,"task":<"#N" or null>,"role":…,"holder":…,
@@ -1558,7 +1559,10 @@ These members are the items [60 §4.4] item 5 compares.
 Both take `src` and `into` (default: the current branch's single open staging ref; with several, both are required: `usage`,
 exit 2). `MergeContinue` re-runs [AR §5a.7] steps 5–8 against `into`'s current tip with the staged resolutions as an overlay; on
 success it lands the merge commit on `into` and deletes the staging ref (a `RefUpdate`, reason 2) in one group; otherwise it
-stages again. Its result is `Merge`'s. `MergeAbort` deletes the staging ref (a `RefUpdate`, reason 2); `data` =
+stages again. Its result is `Merge`'s, plus `stale_resolutions`: `[{"key":<key text>}…]`, one member per staged
+resolution that did not apply ([F12 §9.4] step 2), `[]` when every one applied; each also raises the `stale_resolution`
+warning of [F19 §10.4] (review pass 2, A2-6). The member is excluded from the comparison of §16.1 (§16.3). `MergeAbort`
+deletes the staging ref (a `RefUpdate`, reason 2); `data` =
 `{"staging_ref":…}`.
 
 ### 11.9 `Sync`
@@ -1995,6 +1999,8 @@ A member this chapter does not define is a comparison failure, except the additi
 | `ImageExport`, `ImageImport` | git object ids, `cursor_seq`, `git_commits` | the model produces no git bytes ([60 §4.3]); GT8 checks them |
 | `Query` with `mode` `explain` or `profile` | everything but the exit code | the plan lines are not frozen ([LQ/envelope §10.2]) |
 | `FileMv`, `FileRm`, `FileRevert`; `Runtime` `intents` | the intent id (`i-<n>`) | it is the lsn of the `FsIntent` record ([F05 §9.15]); intents are compared in the order they were opened |
+| `MergeContinue` | `data.stale_resolutions` | the stale resolutions are the engine's overlay diagnostic of [F12 §9.4] step 2; the model does not produce the member (review pass 2, A2-6) |
+| every envelope | the entries of `warnings` whose code is `stale_resolution`, `resolver_version`, `main_tree_unwritten` or `budget_clamped` ([F19 §10.4]) | environment and budget diagnostics of the engine, which the model does not raise (the family W row is the precedent; review pass 2, A2-6, A2-7) |
 
 ### 16.4 Outcomes that are not compared
 
@@ -2309,6 +2315,7 @@ point 29).
     **Decided 2026-09-28** (owner question OQ-F-2, option (a); `reviews/owner-questions.md`): `std.ready` orders by
     `priority, id`; [50 §4.1]'s text is edited at WP-81a.
 12. **`claim` of a task that is not ready** is E404 (exit 6) with the failing clause (§10.1). [LQ/errors] adds the case text.
+    **Pass 2 (A2-5): closed.** [LQ/errors §5.5] carries E404's claim case and §5.7 its JSON keys.
 13. **`complete --outcome failed|abandoned`** ([RULES/status-machines] CO-002, CO-003; [RULES/role-write-policy] WS-004).
     Confirmed: every outcome writes status `done` ([AR §6.2]: "writes `done` on the lease's branch"; [50 §4.2]), so a failed task
     is excluded from dispatch until reopened. The outcome is recorded twice: in the versioned `resolution` (`completed`, `rework`,
