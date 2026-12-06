@@ -27,8 +27,13 @@
 //! of its deciding code: A3's located_span runs for every kind with a quote, range included, and A2's changed is
 //! computed for any located span, whether or not it is the hint. A1's pair_end and A3's located_span are reached
 //! only when the cascade's hint step ([F20 §6.2] step 1, which runs first on both sides) does not answer on the
-//! current content, so both classes also require the hint step to be silent for both anchors: the predicate is
-//! then exactly its deciding code's domain, and a case the cascade answers at the hint is never excused.
+//! current content, so both classes also require the hint step to be silent for both anchors: a case the cascade
+//! answers at the hint is never excused. With the hint silent the predicate is the deciding code's domain on every
+//! case of this corpus, not on an arbitrary anchor: the cascade has a second early exit between the hint step and
+//! exact_hits, `a.kind == Kind::Lines || a.text_unavailable` (crates/moirai-model/src/r4/anchor.rs:1009), which the
+//! classes do not read. For a quote or range anchor only `text_unavailable` can fire it, and this corpus never
+//! produces one: a case's contents are bounded by CASE_BOUND with `within_bound` asserted for every case, which is
+//! inside MAX_READ_BYTES, and n_of answers None for a content that is not text.
 //!
 //! A case that satisfies several predicates is counted in the first of A1, A2, A3, A4; the per-half reach
 //! (Judgement::reach) is measured for every predicate independently.
@@ -513,8 +518,11 @@ pub fn a1_class_of(nt: &NText, quote: &[u8], end: &[u8], hint: Option<(u32, u32)
 /// Whether the cascade's hint step answers `fresh` at the hint on `nt`, for an anchor under `span` watch: the hint
 /// must be valid inside N and the anchor's span hash must equal the hash of the hint's span text there. FL-1's own
 /// span hash over the hint's lines has no public API, so FL-1's side is computed with the model's `xxh3` over the
-/// model's N; the two agree on every anchor this corpus captures (the `span_hash` field diverges in 0 cases) and
-/// the two N streams agree (the exactness counters).
+/// model's N. The two stored span hashes agree on every anchor this corpus captures (the `span_hash` field diverges
+/// in 0 cases). The exactness counters do not measure the N streams: they compare the two sides' normalised anchor
+/// texts (`moirai_files::text::atext` against `moirai_model::r4::text::atext`), and FL-1's N stream itself has no
+/// public API. What makes the two N streams coincide in this corpus is the generator's invariant that no line has
+/// leading or trailing whitespace (`tests/gen_anchor/mod.rs`, kept by `flip`), which no shape breaks.
 #[must_use]
 pub fn hint_span_answers(nt: &NText, hint: Option<(u32, u32)>, span_hash: Option<u64>) -> bool {
     let Some((h1, h2)) = hint else {
