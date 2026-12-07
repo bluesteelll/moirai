@@ -1172,8 +1172,7 @@ rule 3 (open points 11 and 13), not measured values.
    a conflict value {class from the key's value rows on (b, flat(o), flat(t)), else the conflicted side's class; base b;
    ours flat(o); theirs flat(t)} — so no merge input leaves the model in `SpecGap`. **Pass 1 (P1-21): adopted** as the
    normative rule of §5.4's last paragraph. **Done** (round 1): [RULES/merge-table] MR-005 (`conflict-plain-base`) with
-   RS-015 states it. **Decided 2026-09-28** (OQ-M-1 (a)): the owner accepted the changed rows; the re-signature in
-   `rules/SIGNED.md` follows under V3.
+   RS-015 states it. **Decided 2026-09-28** (OQ-M-1 (a)): the owner accepted the changed rows.
 4. **The provisional value and the `prov` byte** (§6.3). Readers, indexes, derived predicates and I26′'s `term()` need a
    plain value of a conflicted key, which no chapter defined. For every key but existence it is derived from the sides
    (`ours`, else `theirs` when `ours` is `absent`), which also covers [RULES/merge-table] RS-011 ("the modified definition
