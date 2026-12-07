@@ -1,0 +1,370 @@
+//! The body shapes of §5.3, §5.4, §5.5 and §5.7, at L1 only (WP-71a, rung 1).
+
+use crate::input::{Body, Flag, NodeRow, Row, Shape, Value, kind_keys};
+use crate::value::{quote, render_value};
+
+/// The flags of a node line, in the order §5.3 prints them.
+const FLAG_ORDER: [Flag; 5] = [
+    Flag::Blocked,
+    Flag::Suspect,
+    Flag::Conflicted,
+    Flag::DeletedElsewhere,
+    Flag::SettledElsewhere,
+];
+
+/// The upper-case text of a flag.
+fn flag_text(flag: Flag) -> &'static str {
+    match flag {
+        Flag::Blocked => "BLOCKED",
+        Flag::Suspect => "SUSPECT",
+        Flag::Conflicted => "CONFLICTED",
+        Flag::DeletedElsewhere => "DELETED-ELSEWHERE",
+        Flag::SettledElsewhere => "SETTLED-ELSEWHERE",
+    }
+}
+
+/// §5.3's node line: the ten fields in order, separated by one space. `with_extras` selects §5.4's `name=value`
+/// columns, which are inserted before the flags; an absent value is omitted. The kind keys of §5.3 item 7 print in
+/// the chapter's order whatever order the input gives them; a key the row's kind does not carry is not printed,
+/// and a key whose value is empty is omitted.
+pub fn render_node_line(row: &NodeRow, with_extras: bool) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    let id = row.id;
+    parts.push(format!("#{id}"));
+    parts.push(row.kind.clone());
+    match &row.tombstone {
+        Some(_) => parts.push("deleted".to_string()),
+        None => parts.push(row.status.clone()),
+    }
+    if row.kind == "task" {
+        if let Some(priority) = row.priority {
+            parts.push(format!("P{priority}"));
+        }
+    } else if row.kind == "finding" {
+        if let Some(severity) = &row.severity {
+            parts.push(severity.clone());
+        }
+        if let Some(f_kind) = &row.f_kind {
+            parts.push(f_kind.clone());
+        }
+        if let Some(round) = row.round {
+            parts.push(format!("r{round}"));
+        }
+        if let Some(local_id) = &row.local_id {
+            parts.push(local_id.clone());
+        }
+    }
+    let criticality = row.criticality.as_deref().unwrap_or("normal");
+    if criticality != "normal" {
+        parts.push(criticality.to_string());
+    }
+    let authority = row.authority.as_deref().unwrap_or("agent");
+    if authority != "agent" {
+        parts.push(authority.to_string());
+    }
+    parts.push(quote(&row.title));
+    for name in kind_keys(&row.kind) {
+        for (key, value) in &row.keys {
+            if key == name && !value.is_empty() {
+                parts.push(format!("{name}:{value}"));
+                break;
+            }
+        }
+    }
+    if with_extras {
+        for (name, value) in &row.extras {
+            if !matches!(value, Value::Absent) {
+                parts.push(format!("{name}={}", render_value(value)));
+            }
+        }
+    }
+    for flag in FLAG_ORDER {
+        if row.flags.contains(&flag) {
+            parts.push(flag_text(flag).to_string());
+        }
+    }
+    if let Some(tombstone) = &row.tombstone {
+        let seq = tombstone.seq;
+        let c8 = &tombstone.c8;
+        let actor = &tombstone.actor;
+        let reason = quote(&tombstone.reason);
+        let mut clause = format!("(rev {seq} {c8} by {actor} {reason}");
+        if let Some(replacement) = &tombstone.replacement {
+            clause.push_str(&format!(" -> {replacement}"));
+        }
+        clause.push(')');
+        parts.push(clause);
+    }
+    parts.join(" ")
+}
+
+/// The width of a cell in Unicode scalar values.
+fn scalars(text: &str) -> usize {
+    text.chars().count()
+}
+
+/// The body of a result: the rows in the result's shape, each line ended by LF.
+pub fn render_body(body: &Body) -> String {
+    match body.shape {
+        Shape::Table => render_table(body),
+        Shape::Node | Shape::NodeWithExtras => {
+            let with_extras = matches!(body.shape, Shape::NodeWithExtras);
+            let mut out = String::new();
+            for row in &body.rows {
+                if let Row::Node(node) = row {
+                    out.push_str(&render_node_line(node, with_extras));
+                    out.push('\n');
+                }
+            }
+            out
+        }
+        // §5.7's tree: each row is a node line indented by two spaces per depth, the root at depth 0.
+        Shape::Tree => {
+            let mut out = String::new();
+            for row in &body.rows {
+                if let Row::Node(node) = row {
+                    for _ in 0..node.depth {
+                        out.push_str("  ");
+                    }
+                    out.push_str(&render_node_line(node, false));
+                    out.push('\n');
+                }
+            }
+            out
+        }
+    }
+}
+
+/// §5.5's table: the line of column names, then one line per row; columns are separated by two spaces, every
+/// column but the last is padded to the width in Unicode scalar values of its widest cell on the page (the name
+/// line included), and no line has a trailing space - a cell that renders empty at the end of a row leaves no
+/// trailing separator, so the line's trailing spaces are dropped.
+///
+/// A table with no column name prints no name line, so a body with neither names nor rows prints nothing. A table
+/// body holds cell rows: a node row prints no line, and no rung-1 case carries one.
+pub fn render_table(body: &Body) -> String {
+    let mut rows: Vec<Vec<String>> = Vec::new();
+    if !body.columns.is_empty() {
+        rows.push(body.columns.clone());
+    }
+    for row in &body.rows {
+        if let Row::Cells(cells) = row {
+            rows.push(cells.iter().map(render_value).collect());
+        }
+    }
+    let width = rows.iter().map(Vec::len).max().unwrap_or(0);
+    let mut widths = vec![0usize; width];
+    for row in &rows {
+        for (index, cell) in row.iter().enumerate() {
+            widths[index] = widths[index].max(scalars(cell));
+        }
+    }
+    let mut out = String::new();
+    for row in &rows {
+        let last = row.len().saturating_sub(1);
+        let mut line = String::new();
+        for (index, cell) in row.iter().enumerate() {
+            if index > 0 {
+                line.push_str("  ");
+            }
+            line.push_str(cell);
+            if index < last {
+                for _ in 0..widths[index].saturating_sub(scalars(cell)) {
+                    line.push(' ');
+                }
+            }
+        }
+        out.push_str(line.trim_end_matches(' '));
+        out.push('\n');
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::input::{Body, Flag, NodeRow, Row, Shape, Tombstone, Value};
+
+    fn node(id: u64, kind: &str, status: &str) -> NodeRow {
+        NodeRow {
+            id,
+            kind: kind.to_string(),
+            status: status.to_string(),
+            priority: None,
+            severity: None,
+            f_kind: None,
+            round: None,
+            local_id: None,
+            criticality: None,
+            authority: None,
+            title: "Title here".to_string(),
+            keys: Vec::new(),
+            extras: Vec::new(),
+            flags: Vec::new(),
+            tombstone: None,
+            depth: 0,
+        }
+    }
+
+    fn cell(text: &str) -> Value {
+        Value::Text {
+            text: text.to_string(),
+            free: false,
+        }
+    }
+
+    fn row(cells: &[&str]) -> Row {
+        Row::Cells(cells.iter().map(|text| cell(text)).collect())
+    }
+
+    fn table(columns: &[&str], rows: Vec<Row>) -> Body {
+        Body {
+            shape: Shape::Table,
+            columns: columns.iter().map(|name| name.to_string()).collect(),
+            rows,
+        }
+    }
+
+    #[test]
+    fn a_table_pads_to_the_widest_cell_in_scalars_and_leaves_no_trailing_space() {
+        let body = table(&["a", "bb"], vec![row(&["1", "22"]), row(&["333", "4"])]);
+        let text = render_table(&body);
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines[0], "a    bb");
+        assert_eq!(lines[1], "1    22");
+        assert_eq!(lines[2], "333  4");
+        for line in &lines {
+            assert!(!line.ends_with(' '), "no trailing space: {line:?}");
+        }
+        let wide = table(
+            &["x", "y"],
+            vec![row(&["\u{e9}", "1"]), row(&["\u{e9}\u{e9}", "2"])],
+        );
+        let text = render_table(&wide);
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines[0], "x     y");
+        assert_eq!(lines[1], "\"\u{e9}\"   1");
+        assert_eq!(lines[2], "\"\u{e9}\u{e9}\"  2");
+        for line in &lines {
+            assert!(!line.ends_with(' '), "no trailing space: {line:?}");
+        }
+        // A cell that renders empty at the end of a row leaves no trailing separator either: the two spaces
+        // before it are not the end of the line.
+        let ragged = table(
+            &["a", ""],
+            vec![Row::Cells(vec![cell("1"), Value::Enum(String::new())])],
+        );
+        let text = render_table(&ragged);
+        assert_eq!(text, "a\n1\n");
+        for line in text.lines() {
+            assert!(!line.ends_with(' '), "no trailing space: {line:?}");
+        }
+    }
+
+    #[test]
+    fn a_node_line_prints_its_fields_in_the_order_of_5_3() {
+        let mut row = node(51, "task", "open");
+        row.priority = Some(1);
+        row.criticality = Some("critical".to_string());
+        row.authority = Some("owner".to_string());
+        row.keys = vec![("parent".to_string(), "#9".to_string())];
+        row.flags = vec![Flag::Blocked];
+        let expected = "#51 task open P1 critical owner \"Title here\" parent:#9 BLOCKED";
+        assert_eq!(render_node_line(&row, false), expected);
+        // §5.3 item 7: the kind keys print in the chapter's order whatever order the input gives them, a key the
+        // row's kind does not carry is not printed, and an empty value is omitted.
+        let mut unordered = node(52, "task", "open");
+        unordered.priority = Some(2);
+        unordered.keys = vec![
+            ("children".to_string(), "2/5".to_string()),
+            ("about".to_string(), "#133".to_string()),
+            ("parent".to_string(), "#9".to_string()),
+        ];
+        let expected = "#52 task open P2 \"Title here\" parent:#9 children:2/5";
+        assert_eq!(render_node_line(&unordered, false), expected);
+        let mut empty = node(53, "finding", "open");
+        empty.keys = vec![("about".to_string(), String::new())];
+        let expected = "#53 finding open \"Title here\"";
+        assert_eq!(render_node_line(&empty, false), expected);
+    }
+
+    #[test]
+    fn a_tombstone_row_prints_its_rev_clause() {
+        let mut row = node(77, "task", "open");
+        row.priority = Some(3);
+        row.tombstone = Some(Tombstone {
+            seq: 1203,
+            c8: "c1a2b3c4".to_string(),
+            actor: "dev#2".to_string(),
+            reason: "superseded".to_string(),
+            replacement: Some("#88".to_string()),
+        });
+        let expected =
+            "#77 task deleted P3 \"Title here\" (rev 1203 c1a2b3c4 by dev#2 \"superseded\" -> #88)";
+        assert_eq!(render_node_line(&row, false), expected);
+        let mut plain = row.clone();
+        if let Some(tombstone) = plain.tombstone.as_mut() {
+            tombstone.replacement = None;
+        }
+        let expected =
+            "#77 task deleted P3 \"Title here\" (rev 1203 c1a2b3c4 by dev#2 \"superseded\")";
+        assert_eq!(render_node_line(&plain, false), expected);
+    }
+
+    #[test]
+    fn priority_prints_as_p0_to_p4_in_a_node_line_and_as_an_integer_in_a_table() {
+        for priority in 0..=4 {
+            let mut row = node(51, "task", "open");
+            row.priority = Some(priority);
+            let line = render_node_line(&row, false);
+            assert!(line.contains(&format!("P{priority}")), "{line}");
+        }
+        assert_eq!(render_value(&Value::Priority(2)), "2");
+    }
+
+    #[test]
+    fn a_node_with_extras_prints_name_value_before_the_flags() {
+        let mut row = node(90, "task", "open");
+        row.priority = Some(2);
+        row.extras = vec![
+            ("weight".to_string(), Value::Int(3)),
+            (
+                "target".to_string(),
+                Value::Node {
+                    id: 90,
+                    deleted: false,
+                },
+            ),
+            ("note".to_string(), Value::Absent),
+        ];
+        row.flags = vec![Flag::Suspect];
+        let expected = "#90 task open P2 \"Title here\" weight=3 target=#90 SUSPECT";
+        assert_eq!(render_node_line(&row, true), expected);
+        let without = "#90 task open P2 \"Title here\" SUSPECT";
+        assert_eq!(render_node_line(&row, false), without);
+    }
+
+    #[test]
+    fn a_tree_row_indents_two_spaces_per_depth() {
+        let mut root = node(301, "task", "open");
+        root.depth = 0;
+        let mut child = node(302, "task", "open");
+        child.depth = 1;
+        let mut grandchild = node(303, "task", "done");
+        grandchild.depth = 2;
+        let body = Body {
+            shape: Shape::Tree,
+            columns: Vec::new(),
+            rows: vec![
+                Row::Node(Box::new(root)),
+                Row::Node(Box::new(child)),
+                Row::Node(Box::new(grandchild)),
+            ],
+        };
+        let text = render_body(&body);
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines[0], "#301 task open \"Title here\"");
+        assert_eq!(lines[1], "  #302 task open \"Title here\"");
+        assert_eq!(lines[2], "    #303 task done \"Title here\"");
+    }
+}

@@ -262,6 +262,7 @@ dependencies = [
  "moirai-harness-stub",
  "moirai-model",
  "moirai-tokcount",
+ "serde_json",
 ]
 
 [[package]]
