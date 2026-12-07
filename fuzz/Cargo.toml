@@ -155,3 +155,17 @@ path = "fuzz_targets/sketch_classify.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "scan_selector_parse"
+path = "fuzz_targets/scan_selector_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "scan_find_form"
+path = "fuzz_targets/scan_find_form.rs"
+test = false
+doc = false
+bench = false
