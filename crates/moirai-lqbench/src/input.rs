@@ -1,0 +1,1083 @@
+//! The renderer's input model and its strict JSON loader (WP-71a, rung 1).
+//!
+//! The renderer takes one `Input` value and nothing here reads `moirai-model`, so the goldens stay authored from
+//! the chapter text. The loader is hand-written over `serde_json::Value` - the crate may declare `serde_json`
+//! only, so there is no `serde` derive - and it refuses an unknown key, a missing or mistyped required field, a
+//! non-finite `f64`, a `count` on a code whose text carries none, a foreign occurrence of W06 or N09, two
+//! occurrences of one code that disagree on `count`, and a diagnostic whose rendered text exceeds 600 bytes.
+
+use serde_json::{Map, Value as Json};
+
+/// The loader's refusal: the path and the reason, in one line.
+pub type LoadError = String;
+
+/// What the loader returns.
+pub type LoadResult<T> = Result<T, LoadError>;
+
+/// A parsed JSON object.
+pub type Fields = Map<String, Json>;
+
+/// The byte bound of one printed diagnostic (`docs/spec/lq/errors.md:209-210`).
+pub const DIAGNOSTIC_LIMIT: usize = 600;
+
+/// The codes whose text carries a count (`docs/spec/lq/errors.md:213-214`).
+const COUNTED_CODES: [&str; 7] = ["W01", "W04", "W05", "W10", "N09", "N10", "N13"];
+
+const ROOT_KEYS: &[&str] = &["header", "reads", "body", "footer"];
+
+const HEADER_KEYS: &[&str] = &[
+    "branch",
+    "rev",
+    "view",
+    "descriptor",
+    "rows",
+    "recompute",
+    "schema",
+    "behind",
+];
+
+const NODE_KEYS: &[&str] = &[
+    "id",
+    "kind",
+    "status",
+    "priority",
+    "severity",
+    "f_kind",
+    "round",
+    "local_id",
+    "criticality",
+    "authority",
+    "title",
+    "keys",
+    "extras",
+    "flags",
+    "tombstone",
+    "depth",
+];
+
+const TOMBSTONE_KEYS: &[&str] = &["seq", "c8", "actor", "reason", "replacement"];
+
+/// The whole input of one render: the four parts of the layout of a text result.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Input {
+    pub header: Header,
+    pub reads: Vec<String>,
+    pub body: Body,
+    pub footer: Footer,
+}
+
+/// The read header's fields; `search`, `moved` and `dropped` left rung 1 and have no field.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Header {
+    pub branch: String,
+    pub rev: Rev,
+    pub view: Option<View>,
+    pub descriptor: Option<Descriptor>,
+    pub rows: u64,
+    pub recompute: Option<Recompute>,
+    pub schema: Option<u64>,
+    pub behind: Option<u64>,
+}
+
+impl Header {
+    /// A header with the base fields only: one ref, one sequence number, an optional view flag, a row count.
+    pub fn base(branch: &str, seq: u64, view: Option<View>, rows: u64) -> Header {
+        Header {
+            branch: branch.to_string(),
+            rev: Rev::Seq(seq),
+            view,
+            descriptor: None,
+            rows,
+            recompute: None,
+            schema: None,
+            behind: None,
+        }
+    }
+}
+
+/// The rev part: one sequence number, or the composite of several parts.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Rev {
+    Seq(u64),
+    Composite {
+        parts: Vec<RevPart>,
+        ops: Vec<SetOp>,
+    },
+}
+
+/// One part of a composite rev part: an optional revspec, the sequence number and the ` (as-of)` mark.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RevPart {
+    pub revspec: Option<String>,
+    pub seq: u64,
+    pub as_of: bool,
+}
+
+/// The written set operator between two parts of a composite rev part.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SetOp {
+    Union,
+    UnionAll,
+    Except,
+    Intersect,
+}
+
+/// The view flag: at most one per header.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum View {
+    AsOf { revspec: String },
+    Staged,
+    Live,
+}
+
+/// At most one descriptor per header.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Descriptor {
+    Across { pairs: Vec<(String, String)> },
+    Diff { range: String, lca: Option<Lca> },
+}
+
+/// The LCA clause of a `diff` descriptor.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Lca {
+    pub seq: u64,
+    pub c8: String,
+}
+
+/// The `recompute` extra: the node count and the op count, in either spelling of the clause.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Recompute {
+    ReverseApplied { nodes: u64, ops: u64 },
+    Replayed { nodes: u64, ops: u64 },
+}
+
+/// The body: the shape, the column names and the rows.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Body {
+    pub shape: Shape,
+    pub columns: Vec<String>,
+    pub rows: Vec<Row>,
+}
+
+/// The shapes rung 1 renders, at L1 only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shape {
+    Node,
+    NodeWithExtras,
+    Table,
+    Tree,
+}
+
+/// One row: a node line's fields, or a table row's cells.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Row {
+    Node(NodeRow),
+    Cells(Vec<Value>),
+}
+
+/// The fields of a node line, in the order the line prints them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NodeRow {
+    pub id: u64,
+    pub kind: String,
+    pub status: String,
+    pub priority: Option<u64>,
+    pub severity: Option<String>,
+    pub f_kind: Option<String>,
+    pub round: Option<u64>,
+    pub local_id: Option<String>,
+    pub criticality: Option<String>,
+    pub authority: Option<String>,
+    pub title: String,
+    pub keys: Vec<(String, String)>,
+    pub extras: Vec<(String, Value)>,
+    pub flags: Vec<Flag>,
+    pub tombstone: Option<Tombstone>,
+    pub depth: u64,
+}
+
+/// A node line's flag, in the order the line prints them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Flag {
+    Blocked,
+    Suspect,
+    Conflicted,
+    DeletedElsewhere,
+    SettledElsewhere,
+}
+
+/// The tombstone clause of a node line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Tombstone {
+    pub seq: u64,
+    pub c8: String,
+    pub actor: String,
+    pub reason: String,
+    pub replacement: Option<String>,
+}
+
+/// A value of §5.2; `duration` left rung 1, so it has no variant.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Value {
+    Node {
+        id: u64,
+        deleted: bool,
+    },
+    Edge {
+        src: String,
+        kind: String,
+        dst: String,
+        flagged: bool,
+    },
+    AtEdge {
+        src: String,
+        anchor_id: String,
+        anchor_kind: String,
+    },
+    Int(i64),
+    F64(f64),
+    Bool(bool),
+    Absent,
+    Enum(String),
+    Priority(u64),
+    Revision(u64),
+    Commit(String),
+    Timestamp(String),
+    Text {
+        text: String,
+        free: bool,
+    },
+    List(Vec<Value>),
+    Map(Vec<(String, Value)>),
+}
+
+/// The footer block's facts: the facts of the two renderer diagnostics and the foreign diagnostics.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Footer {
+    pub live_page: bool,
+    pub duplicate_rows: u64,
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+/// The class of a footer diagnostic.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DiagClass {
+    Warning,
+    Notice,
+    Config,
+}
+
+/// One occurrence of a foreign diagnostic; the renderer authors the text of no code but W06 and N09.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Diagnostic {
+    pub code: String,
+    pub class: DiagClass,
+    pub message: String,
+    pub detail: Vec<String>,
+    pub count: Option<u64>,
+}
+
+/// Whether a code's text carries a count.
+pub fn is_counted_code(code: &str) -> bool {
+    COUNTED_CODES.contains(&code)
+}
+
+/// The text of one printed diagnostic: the class prefix, the message with the summed count substituted for
+/// `<n>`, and the detail lines with the class's continuation indent, each line ended by LF.
+pub fn diagnostic_text(diagnostic: &Diagnostic) -> String {
+    let code = &diagnostic.code;
+    let prefix = format!("{code}: ");
+    let indent = " ".repeat(prefix.len());
+    let message = match diagnostic.count {
+        Some(count) => diagnostic.message.replace("<n>", &count.to_string()),
+        None => diagnostic.message.clone(),
+    };
+    let mut text = prefix;
+    text.push_str(&message);
+    text.push('\n');
+    for line in &diagnostic.detail {
+        text.push_str(&indent);
+        text.push_str(line);
+        text.push('\n');
+    }
+    text
+}
+
+/// The printed diagnostics of a footer: once per code, in the order of first appearance, with the first
+/// occurrence's values and the counts summed; two occurrences that disagree on `count` are refused.
+pub fn printed_diagnostics(diagnostics: &[Diagnostic]) -> LoadResult<Vec<Diagnostic>> {
+    let mut printed: Vec<Diagnostic> = Vec::new();
+    for diagnostic in diagnostics {
+        let mut seen = false;
+        for first in &mut printed {
+            if first.code == diagnostic.code {
+                seen = true;
+                match (first.count, diagnostic.count) {
+                    (Some(total), Some(count)) => first.count = Some(total + count),
+                    (None, None) => {}
+                    _ => {
+                        let code = &diagnostic.code;
+                        let reason = "two occurrences disagree on count";
+                        return Err(format!("diagnostic {code}: {reason}"));
+                    }
+                }
+            }
+        }
+        if !seen {
+            printed.push(diagnostic.clone());
+        }
+    }
+    Ok(printed)
+}
+
+/// Loads one input from JSON text.
+pub fn load(text: &str) -> LoadResult<Input> {
+    let value: Json = match serde_json::from_str(text) {
+        Ok(value) => value,
+        Err(error) => return Err(format!("input: invalid JSON: {error}")),
+    };
+    load_value(&value)
+}
+
+/// Loads one input from a parsed JSON value.
+pub fn load_value(value: &Json) -> LoadResult<Input> {
+    let root = object(value, "input")?;
+    check_keys(&root, ROOT_KEYS, "input")?;
+    let header = load_header(req_object(&root, "header", "input")?)?;
+    let reads = load_reads(req_array(&root, "reads", "input")?)?;
+    let body = load_body(req_object(&root, "body", "input")?)?;
+    let footer = load_footer(req_object(&root, "footer", "input")?)?;
+    Ok(Input {
+        header,
+        reads,
+        body,
+        footer,
+    })
+}
+
+fn required(path: &str, key: &str, expected: &str) -> LoadError {
+    format!("{path}: required field `{key}` must be {expected}")
+}
+
+fn mistyped(path: &str, key: &str, expected: &str) -> LoadError {
+    format!("{path}: field `{key}` must be {expected} or null")
+}
+
+fn check_keys(o: &Fields, allowed: &[&str], path: &str) -> LoadResult<()> {
+    for key in o.keys() {
+        if !allowed.contains(&key.as_str()) {
+            return Err(format!("{path}: unknown key `{key}`"));
+        }
+    }
+    Ok(())
+}
+
+fn object(value: &Json, path: &str) -> LoadResult<Fields> {
+    match value {
+        Json::Object(map) => Ok(map.clone()),
+        _ => Err(format!("{path}: must be an object")),
+    }
+}
+
+fn req_object(o: &Fields, key: &str, path: &str) -> LoadResult<Fields> {
+    match o.get(key) {
+        Some(value) => object(value, &format!("{path}.{key}")),
+        None => Err(required(path, key, "an object")),
+    }
+}
+
+fn req_array(o: &Fields, key: &str, path: &str) -> LoadResult<Vec<Json>> {
+    match o.get(key) {
+        Some(Json::Array(items)) => Ok(items.clone()),
+        _ => Err(required(path, key, "an array")),
+    }
+}
+
+fn req_string(o: &Fields, key: &str, path: &str) -> LoadResult<String> {
+    match o.get(key).and_then(Json::as_str) {
+        Some(text) => Ok(text.to_string()),
+        None => Err(required(path, key, "a string")),
+    }
+}
+
+fn opt_string(o: &Fields, key: &str, path: &str) -> LoadResult<Option<String>> {
+    let present = o.get(key);
+    if present.is_none_or(Json::is_null) {
+        return Ok(None);
+    }
+    match present.and_then(Json::as_str) {
+        Some(text) => Ok(Some(text.to_string())),
+        None => Err(mistyped(path, key, "a string")),
+    }
+}
+
+fn req_u64(o: &Fields, key: &str, path: &str) -> LoadResult<u64> {
+    match o.get(key).and_then(Json::as_u64) {
+        Some(count) => Ok(count),
+        None => Err(required(path, key, "a non-negative integer")),
+    }
+}
+
+fn opt_u64(o: &Fields, key: &str, path: &str) -> LoadResult<Option<u64>> {
+    let present = o.get(key);
+    if present.is_none_or(Json::is_null) {
+        return Ok(None);
+    }
+    match present.and_then(Json::as_u64) {
+        Some(count) => Ok(Some(count)),
+        None => Err(mistyped(path, key, "a non-negative integer")),
+    }
+}
+
+fn req_i64(o: &Fields, key: &str, path: &str) -> LoadResult<i64> {
+    match o.get(key).and_then(Json::as_i64) {
+        Some(number) => Ok(number),
+        None => Err(required(path, key, "an integer")),
+    }
+}
+
+fn req_bool(o: &Fields, key: &str, path: &str) -> LoadResult<bool> {
+    match o.get(key).and_then(Json::as_bool) {
+        Some(flag) => Ok(flag),
+        None => Err(required(path, key, "a boolean")),
+    }
+}
+
+fn req_string_array(o: &Fields, key: &str, path: &str) -> LoadResult<Vec<String>> {
+    let items = req_array(o, key, path)?;
+    let mut out: Vec<String> = Vec::new();
+    for (index, item) in items.iter().enumerate() {
+        match item.as_str() {
+            Some(text) => out.push(text.to_string()),
+            None => return Err(format!("{path}.{key}[{index}]: must be a string")),
+        }
+    }
+    Ok(out)
+}
+
+fn load_header(o: Fields) -> LoadResult<Header> {
+    let path = "input.header";
+    check_keys(&o, HEADER_KEYS, path)?;
+    let branch = req_string(&o, "branch", path)?;
+    let rev = load_rev(req_object(&o, "rev", path)?)?;
+    let view = load_view(&o, path)?;
+    let descriptor = load_descriptor(&o, path)?;
+    let rows = req_u64(&o, "rows", path)?;
+    let recompute = load_recompute(&o, path)?;
+    let schema = opt_u64(&o, "schema", path)?;
+    let behind = opt_u64(&o, "behind", path)?;
+    Ok(Header {
+        branch,
+        rev,
+        view,
+        descriptor,
+        rows,
+        recompute,
+        schema,
+        behind,
+    })
+}
+
+fn load_rev(o: Fields) -> LoadResult<Rev> {
+    let path = "input.header.rev";
+    let kind = req_string(&o, "kind", path)?;
+    match kind.as_str() {
+        "seq" => {
+            check_keys(&o, &["kind", "seq"], path)?;
+            Ok(Rev::Seq(req_u64(&o, "seq", path)?))
+        }
+        "composite" => {
+            check_keys(&o, &["kind", "parts", "ops"], path)?;
+            let items = req_array(&o, "parts", path)?;
+            let mut parts: Vec<RevPart> = Vec::new();
+            for (index, item) in items.iter().enumerate() {
+                let item_path = format!("{path}.parts[{index}]");
+                parts.push(load_rev_part(object(item, &item_path)?)?);
+            }
+            let items = req_array(&o, "ops", path)?;
+            let mut ops: Vec<SetOp> = Vec::new();
+            for (index, item) in items.iter().enumerate() {
+                let item_path = format!("{path}.ops[{index}]");
+                ops.push(load_set_op(item, &item_path)?);
+            }
+            Ok(Rev::Composite { parts, ops })
+        }
+        other => Err(format!("{path}: unknown kind `{other}`")),
+    }
+}
+
+fn load_rev_part(o: Fields) -> LoadResult<RevPart> {
+    let path = "input.header.rev.parts[]";
+    check_keys(&o, &["revspec", "seq", "as_of"], path)?;
+    let revspec = opt_string(&o, "revspec", path)?;
+    let seq = req_u64(&o, "seq", path)?;
+    let as_of = req_bool(&o, "as_of", path)?;
+    Ok(RevPart {
+        revspec,
+        seq,
+        as_of,
+    })
+}
+
+fn load_set_op(value: &Json, path: &str) -> LoadResult<SetOp> {
+    match value.as_str() {
+        Some("UNION") => Ok(SetOp::Union),
+        Some("UNION ALL") => Ok(SetOp::UnionAll),
+        Some("EXCEPT") => Ok(SetOp::Except),
+        Some("INTERSECT") => Ok(SetOp::Intersect),
+        _ => Err(format!("{path}: must be a written set operator")),
+    }
+}
+
+fn load_view(o: &Fields, path: &str) -> LoadResult<Option<View>> {
+    match o.get("view") {
+        None | Some(Json::Null) => Ok(None),
+        Some(value) => {
+            let view_path = format!("{path}.view");
+            let view = object(value, &view_path)?;
+            let kind = req_string(&view, "kind", &view_path)?;
+            let out = match kind.as_str() {
+                "as-of" => {
+                    check_keys(&view, &["kind", "revspec"], &view_path)?;
+                    let revspec = req_string(&view, "revspec", &view_path)?;
+                    View::AsOf { revspec }
+                }
+                "staged" => {
+                    check_keys(&view, &["kind"], &view_path)?;
+                    View::Staged
+                }
+                "live" => {
+                    check_keys(&view, &["kind"], &view_path)?;
+                    View::Live
+                }
+                other => return Err(format!("{view_path}: unknown kind `{other}`")),
+            };
+            Ok(Some(out))
+        }
+    }
+}
+
+fn load_descriptor(o: &Fields, path: &str) -> LoadResult<Option<Descriptor>> {
+    match o.get("descriptor") {
+        None | Some(Json::Null) => Ok(None),
+        Some(value) => {
+            let dpath = format!("{path}.descriptor");
+            let d = object(value, &dpath)?;
+            let kind = req_string(&d, "kind", &dpath)?;
+            let out = match kind.as_str() {
+                "across" => {
+                    check_keys(&d, &["kind", "pairs"], &dpath)?;
+                    let items = req_array(&d, "pairs", &dpath)?;
+                    let mut pairs: Vec<(String, String)> = Vec::new();
+                    for (index, item) in items.iter().enumerate() {
+                        let item_path = format!("{dpath}.pairs[{index}]");
+                        let pair = object(item, &item_path)?;
+                        check_keys(&pair, &["ref", "c8"], &item_path)?;
+                        let name = req_string(&pair, "ref", &item_path)?;
+                        let c8 = req_string(&pair, "c8", &item_path)?;
+                        pairs.push((name, c8));
+                    }
+                    Descriptor::Across { pairs }
+                }
+                "diff" => {
+                    check_keys(&d, &["kind", "range", "lca"], &dpath)?;
+                    let range = req_string(&d, "range", &dpath)?;
+                    let lca = match d.get("lca") {
+                        None | Some(Json::Null) => None,
+                        Some(value) => {
+                            let lpath = format!("{dpath}.lca");
+                            let l = object(value, &lpath)?;
+                            check_keys(&l, &["seq", "c8"], &lpath)?;
+                            let seq = req_u64(&l, "seq", &lpath)?;
+                            let c8 = req_string(&l, "c8", &lpath)?;
+                            Some(Lca { seq, c8 })
+                        }
+                    };
+                    Descriptor::Diff { range, lca }
+                }
+                other => return Err(format!("{dpath}: unknown kind `{other}`")),
+            };
+            Ok(Some(out))
+        }
+    }
+}
+
+fn load_recompute(o: &Fields, path: &str) -> LoadResult<Option<Recompute>> {
+    match o.get("recompute") {
+        None | Some(Json::Null) => Ok(None),
+        Some(value) => {
+            let rpath = format!("{path}.recompute");
+            let r = object(value, &rpath)?;
+            check_keys(&r, &["kind", "nodes", "ops"], &rpath)?;
+            let kind = req_string(&r, "kind", &rpath)?;
+            let nodes = req_u64(&r, "nodes", &rpath)?;
+            let ops = req_u64(&r, "ops", &rpath)?;
+            match kind.as_str() {
+                "reverse-applied" => Ok(Some(Recompute::ReverseApplied { nodes, ops })),
+                "replayed" => Ok(Some(Recompute::Replayed { nodes, ops })),
+                other => Err(format!("{rpath}: unknown kind `{other}`")),
+            }
+        }
+    }
+}
+
+fn load_reads(items: Vec<Json>) -> LoadResult<Vec<String>> {
+    let mut out: Vec<String> = Vec::new();
+    for (index, item) in items.iter().enumerate() {
+        match item.as_str() {
+            Some(text) => out.push(text.to_string()),
+            None => return Err(format!("input.reads[{index}]: must be a string")),
+        }
+    }
+    Ok(out)
+}
+
+fn load_body(o: Fields) -> LoadResult<Body> {
+    let path = "input.body";
+    check_keys(&o, &["shape", "columns", "rows"], path)?;
+    let shape = match req_string(&o, "shape", path)?.as_str() {
+        "node" => Shape::Node,
+        "node-with-extras" => Shape::NodeWithExtras,
+        "table" => Shape::Table,
+        "tree" => Shape::Tree,
+        other => return Err(format!("{path}: unknown shape `{other}`")),
+    };
+    let columns = req_string_array(&o, "columns", path)?;
+    let items = req_array(&o, "rows", path)?;
+    let mut rows: Vec<Row> = Vec::new();
+    for (index, item) in items.iter().enumerate() {
+        let item_path = format!("{path}.rows[{index}]");
+        rows.push(load_row(item, &item_path)?);
+    }
+    Ok(Body {
+        shape,
+        columns,
+        rows,
+    })
+}
+
+fn load_row(value: &Json, path: &str) -> LoadResult<Row> {
+    let o = object(value, path)?;
+    if o.get("node").is_some() {
+        check_keys(&o, &["node"], path)?;
+        let node = req_object(&o, "node", path)?;
+        return Ok(Row::Node(load_node_row(node)?));
+    }
+    if o.get("cells").is_some() {
+        check_keys(&o, &["cells"], path)?;
+        let items = req_array(&o, "cells", path)?;
+        let mut cells: Vec<Value> = Vec::new();
+        for (index, item) in items.iter().enumerate() {
+            let item_path = format!("{path}.cells[{index}]");
+            cells.push(load_value_cell(item, &item_path)?);
+        }
+        return Ok(Row::Cells(cells));
+    }
+    Err(format!(
+        "{path}: required field `node` or `cells` is missing"
+    ))
+}
+
+fn load_node_row(o: Fields) -> LoadResult<NodeRow> {
+    let path = "input.body.rows[].node";
+    check_keys(&o, NODE_KEYS, path)?;
+    let id = req_u64(&o, "id", path)?;
+    let kind = req_string(&o, "kind", path)?;
+    let status = req_string(&o, "status", path)?;
+    let priority = opt_u64(&o, "priority", path)?;
+    let severity = opt_string(&o, "severity", path)?;
+    let f_kind = opt_string(&o, "f_kind", path)?;
+    let round = opt_u64(&o, "round", path)?;
+    let local_id = opt_string(&o, "local_id", path)?;
+    let criticality = opt_string(&o, "criticality", path)?;
+    let authority = opt_string(&o, "authority", path)?;
+    let title = req_string(&o, "title", path)?;
+    let keys = load_pairs(&o, "keys", path)?;
+    let extras = load_named_values(&o, "extras", path)?;
+    let flags = load_flags(&o, path)?;
+    let tombstone = load_tombstone(&o, path)?;
+    let depth = req_u64(&o, "depth", path)?;
+    Ok(NodeRow {
+        id,
+        kind,
+        status,
+        priority,
+        severity,
+        f_kind,
+        round,
+        local_id,
+        criticality,
+        authority,
+        title,
+        keys,
+        extras,
+        flags,
+        tombstone,
+        depth,
+    })
+}
+
+fn load_pairs(o: &Fields, key: &str, path: &str) -> LoadResult<Vec<(String, String)>> {
+    let items = req_array(o, key, path)?;
+    let mut out: Vec<(String, String)> = Vec::new();
+    for (index, item) in items.iter().enumerate() {
+        let item_path = format!("{path}.{key}[{index}]");
+        let pair = object(item, &item_path)?;
+        check_keys(&pair, &["name", "value"], &item_path)?;
+        let name = req_string(&pair, "name", &item_path)?;
+        let value = req_string(&pair, "value", &item_path)?;
+        out.push((name, value));
+    }
+    Ok(out)
+}
+
+fn load_named_values(o: &Fields, key: &str, path: &str) -> LoadResult<Vec<(String, Value)>> {
+    let items = req_array(o, key, path)?;
+    let mut out: Vec<(String, Value)> = Vec::new();
+    for (index, item) in items.iter().enumerate() {
+        let item_path = format!("{path}.{key}[{index}]");
+        let pair = object(item, &item_path)?;
+        check_keys(&pair, &["name", "value"], &item_path)?;
+        let name = req_string(&pair, "name", &item_path)?;
+        let value = match pair.get("value") {
+            Some(value) => load_value_cell(value, &item_path)?,
+            None => return Err(format!("{item_path}: required field `value` is missing")),
+        };
+        out.push((name, value));
+    }
+    Ok(out)
+}
+
+fn load_flags(o: &Fields, path: &str) -> LoadResult<Vec<Flag>> {
+    let items = req_array(o, "flags", path)?;
+    let mut out: Vec<Flag> = Vec::new();
+    for (index, item) in items.iter().enumerate() {
+        let flag = match item.as_str() {
+            Some("BLOCKED") => Flag::Blocked,
+            Some("SUSPECT") => Flag::Suspect,
+            Some("CONFLICTED") => Flag::Conflicted,
+            Some("DELETED-ELSEWHERE") => Flag::DeletedElsewhere,
+            Some("SETTLED-ELSEWHERE") => Flag::SettledElsewhere,
+            _ => return Err(format!("{path}.flags[{index}]: unknown flag")),
+        };
+        out.push(flag);
+    }
+    Ok(out)
+}
+
+fn load_tombstone(o: &Fields, path: &str) -> LoadResult<Option<Tombstone>> {
+    match o.get("tombstone") {
+        None | Some(Json::Null) => Ok(None),
+        Some(value) => {
+            let tpath = format!("{path}.tombstone");
+            let t = object(value, &tpath)?;
+            check_keys(&t, TOMBSTONE_KEYS, &tpath)?;
+            let seq = req_u64(&t, "seq", &tpath)?;
+            let c8 = req_string(&t, "c8", &tpath)?;
+            let actor = req_string(&t, "actor", &tpath)?;
+            let reason = req_string(&t, "reason", &tpath)?;
+            let replacement = opt_string(&t, "replacement", &tpath)?;
+            Ok(Some(Tombstone {
+                seq,
+                c8,
+                actor,
+                reason,
+                replacement,
+            }))
+        }
+    }
+}
+
+fn f64_from_text(text: &str, path: &str) -> LoadResult<f64> {
+    let value = text.parse::<f64>();
+    match value {
+        Ok(number) if number.is_finite() => Ok(number),
+        Ok(_) => Err(format!("{path}: the non-finite f64 `{text}` is refused")),
+        Err(_) => Err(required(path, "f64", "decimal text")),
+    }
+}
+
+fn load_value_cell(value: &Json, path: &str) -> LoadResult<Value> {
+    let o = object(value, path)?;
+    let type_name = req_string(&o, "type", path)?;
+    match type_name.as_str() {
+        "node" => {
+            check_keys(&o, &["type", "node", "deleted"], path)?;
+            let id = req_u64(&o, "node", path)?;
+            let deleted = req_bool(&o, "deleted", path)?;
+            Ok(Value::Node { id, deleted })
+        }
+        "edge" => {
+            check_keys(&o, &["type", "src", "kind", "dst", "flagged"], path)?;
+            let src = req_string(&o, "src", path)?;
+            let kind = req_string(&o, "kind", path)?;
+            let dst = req_string(&o, "dst", path)?;
+            let flagged = req_bool(&o, "flagged", path)?;
+            Ok(Value::Edge {
+                src,
+                kind,
+                dst,
+                flagged,
+            })
+        }
+        "at_edge" => {
+            check_keys(&o, &["type", "src", "anchor_id", "anchor_kind"], path)?;
+            let src = req_string(&o, "src", path)?;
+            let anchor_id = req_string(&o, "anchor_id", path)?;
+            let anchor_kind = req_string(&o, "anchor_kind", path)?;
+            Ok(Value::AtEdge {
+                src,
+                anchor_id,
+                anchor_kind,
+            })
+        }
+        "int" | "counter" => {
+            check_keys(&o, &["type", "int"], path)?;
+            Ok(Value::Int(req_i64(&o, "int", path)?))
+        }
+        "f64" => {
+            check_keys(&o, &["type", "f64"], path)?;
+            let text = req_string(&o, "f64", path)?;
+            Ok(Value::F64(f64_from_text(&text, path)?))
+        }
+        "bool" => {
+            check_keys(&o, &["type", "bool"], path)?;
+            Ok(Value::Bool(req_bool(&o, "bool", path)?))
+        }
+        "absent" => {
+            check_keys(&o, &["type"], path)?;
+            Ok(Value::Absent)
+        }
+        "enum" => {
+            check_keys(&o, &["type", "enum"], path)?;
+            Ok(Value::Enum(req_string(&o, "enum", path)?))
+        }
+        "priority" => {
+            check_keys(&o, &["type", "priority"], path)?;
+            Ok(Value::Priority(req_u64(&o, "priority", path)?))
+        }
+        "revision" => {
+            check_keys(&o, &["type", "revision"], path)?;
+            Ok(Value::Revision(req_u64(&o, "revision", path)?))
+        }
+        "commit" => {
+            check_keys(&o, &["type", "commit"], path)?;
+            Ok(Value::Commit(req_string(&o, "commit", path)?))
+        }
+        "timestamp" => {
+            check_keys(&o, &["type", "timestamp"], path)?;
+            Ok(Value::Timestamp(req_string(&o, "timestamp", path)?))
+        }
+        "text" | "sym" | "path" => {
+            check_keys(&o, &["type", "text", "free"], path)?;
+            let text = req_string(&o, "text", path)?;
+            let free = req_bool(&o, "free", path)?;
+            Ok(Value::Text { text, free })
+        }
+        "list" | "set" => {
+            check_keys(&o, &["type", "list"], path)?;
+            let items = req_array(&o, "list", path)?;
+            let mut out: Vec<Value> = Vec::new();
+            for (index, item) in items.iter().enumerate() {
+                let item_path = format!("{path}.list[{index}]");
+                out.push(load_value_cell(item, &item_path)?);
+            }
+            Ok(Value::List(out))
+        }
+        "map" => {
+            check_keys(&o, &["type", "map"], path)?;
+            let items = req_array(&o, "map", path)?;
+            let mut out: Vec<(String, Value)> = Vec::new();
+            for (index, item) in items.iter().enumerate() {
+                let item_path = format!("{path}.map[{index}]");
+                let entry = object(item, &item_path)?;
+                check_keys(&entry, &["key", "value"], &item_path)?;
+                let key = req_string(&entry, "key", &item_path)?;
+                let value = match entry.get("value") {
+                    Some(value) => load_value_cell(value, &item_path)?,
+                    None => return Err(format!("{item_path}: required field `value` is missing")),
+                };
+                out.push((key, value));
+            }
+            Ok(Value::Map(out))
+        }
+        other => Err(format!("{path}: unknown type `{other}`")),
+    }
+}
+
+fn load_footer(o: Fields) -> LoadResult<Footer> {
+    let path = "input.footer";
+    check_keys(&o, &["live_page", "duplicate_rows", "diagnostics"], path)?;
+    let live_page = req_bool(&o, "live_page", path)?;
+    let duplicate_rows = req_u64(&o, "duplicate_rows", path)?;
+    let items = req_array(&o, "diagnostics", path)?;
+    let mut diagnostics: Vec<Diagnostic> = Vec::new();
+    for (index, item) in items.iter().enumerate() {
+        let item_path = format!("{path}.diagnostics[{index}]");
+        let diagnostic = object(item, &item_path)?;
+        diagnostics.push(load_diagnostic(diagnostic, &item_path)?);
+    }
+    check_diagnostics(&diagnostics)?;
+    Ok(Footer {
+        live_page,
+        duplicate_rows,
+        diagnostics,
+    })
+}
+
+fn load_diagnostic(o: Fields, path: &str) -> LoadResult<Diagnostic> {
+    check_keys(&o, &["code", "class", "message", "detail", "count"], path)?;
+    let code = req_string(&o, "code", path)?;
+    let class_name = req_string(&o, "class", path)?;
+    let class = match class_name.as_str() {
+        "W" => DiagClass::Warning,
+        "N" => DiagClass::Notice,
+        "CFG" => DiagClass::Config,
+        other => return Err(format!("{path}: unknown class `{other}`")),
+    };
+    let message = req_string(&o, "message", path)?;
+    let detail = req_string_array(&o, "detail", path)?;
+    let count = opt_u64(&o, "count", path)?;
+    Ok(Diagnostic {
+        code,
+        class,
+        message,
+        detail,
+        count,
+    })
+}
+
+fn check_diagnostics(diagnostics: &[Diagnostic]) -> LoadResult<()> {
+    for diagnostic in diagnostics {
+        let code = &diagnostic.code;
+        if code == "W06" || code == "N09" {
+            let reason = "the renderer owns W06 and N09";
+            return Err(format!("diagnostic {code}: {reason}"));
+        }
+        if diagnostic.count.is_some() && !is_counted_code(code) {
+            let reason = "count refused, the text carries none";
+            return Err(format!("diagnostic {code}: {reason}"));
+        }
+    }
+    let printed = printed_diagnostics(diagnostics)?;
+    for diagnostic in &printed {
+        let text = diagnostic_text(diagnostic);
+        if text.len() > DIAGNOSTIC_LIMIT {
+            let code = &diagnostic.code;
+            let length = text.len();
+            let bound = DIAGNOSTIC_LIMIT;
+            return Err(format!(
+                "diagnostic {code}: {length} bytes over the {bound} bound"
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const BASE: &str = r#"{
+  "header": {
+    "branch": "lane/t",
+    "rev": { "kind": "seq", "seq": 7 },
+    "rows": 2
+  },
+  "reads": [],
+  "body": {
+    "shape": "table",
+    "columns": ["v"],
+    "rows": [ { "cells": [ { "type": "int", "int": 1 } ] } ]
+  },
+  "footer": { "live_page": false, "duplicate_rows": 0, "diagnostics": [] }
+}"#;
+
+    fn diagnostic_json(code: &str, class: &str, message: &str, count: Option<u64>) -> String {
+        let mut out = format!("{{ \"code\": \"{code}\", \"class\": \"{class}\", ");
+        out.push_str("\"message\": \"");
+        out.push_str(message);
+        out.push_str("\", \"detail\": []");
+        if let Some(count) = count {
+            let tail = format!(", \"count\": {count}");
+            out.push_str(&tail);
+        }
+        out.push_str(" }");
+        out
+    }
+
+    fn with_diagnostic(diagnostic: &str) -> String {
+        let entry = format!("\"diagnostics\": [ {diagnostic} ]");
+        BASE.replace(r#""diagnostics": []"#, &entry)
+    }
+
+    #[test]
+    fn an_unknown_key_is_refused() {
+        assert!(load(BASE).is_ok(), "the base input loads");
+        let text = BASE.replace(r#""rows": 2"#, r#""rows": 2, "bogus": 1"#);
+        let error = load(&text).expect_err("an unknown key is refused");
+        assert!(error.contains("unknown key"), "{error}");
+        assert!(error.contains("bogus"), "{error}");
+    }
+
+    #[test]
+    fn a_missing_required_field_is_refused() {
+        let text = BASE.replace(r#""branch": "lane/t","#, "");
+        let error = load(&text).expect_err("a missing required field is refused");
+        assert!(error.contains("branch"), "{error}");
+        let mistyped = BASE.replace(r#""rows": 2"#, r#""rows": "two""#);
+        let error = load(&mistyped).expect_err("a mistyped required field is refused");
+        assert!(error.contains("rows"), "{error}");
+    }
+
+    #[test]
+    fn a_diagnostic_longer_than_600_bytes_is_refused() {
+        let long = "x".repeat(700);
+        let text = with_diagnostic(&diagnostic_json("W02", "W", &long, None));
+        let error = load(&text).expect_err("a diagnostic over the bound is refused");
+        assert!(error.contains("600"), "{error}");
+        let short = "y".repeat(590);
+        let text = with_diagnostic(&diagnostic_json("W02", "W", &short, None));
+        assert!(load(&text).is_ok(), "a diagnostic within the bound loads");
+    }
+
+    #[test]
+    fn a_non_finite_f64_is_refused() {
+        for text_value in ["NaN", "inf", "infinity"] {
+            let cell = format!("{{ \"type\": \"f64\", \"f64\": \"{text_value}\" }}");
+            let text = BASE.replace(r#"{ "type": "int", "int": 1 }"#, &cell);
+            let error = load(&text).expect_err("a non-finite f64 is refused");
+            assert!(error.contains("non-finite"), "{error}");
+        }
+        let cell = r#"{ "type": "f64", "f64": "28.6" }"#;
+        let text = BASE.replace(r#"{ "type": "int", "int": 1 }"#, cell);
+        assert!(load(&text).is_ok(), "a finite f64 loads");
+    }
+
+    #[test]
+    fn a_count_on_an_uncounted_code_is_refused() {
+        let diagnostic = diagnostic_json("W02", "W", "m", Some(2));
+        let text = with_diagnostic(&diagnostic);
+        let error = load(&text).expect_err("a count on an uncounted code is refused");
+        assert!(error.contains("count"), "{error}");
+    }
+
+    #[test]
+    fn a_foreign_w06_or_n09_diagnostic_is_refused() {
+        for (code, class) in [("W06", "W"), ("N09", "N")] {
+            let diagnostic = diagnostic_json(code, class, "m", None);
+            let text = with_diagnostic(&diagnostic);
+            let error = load(&text).expect_err("a foreign W06 or N09 is refused");
+            assert!(error.contains(code), "{error}");
+        }
+    }
+
+    #[test]
+    fn two_occurrences_of_one_code_disagreeing_on_count_are_refused() {
+        let first = diagnostic_json("W01", "W", "m <n>", Some(1));
+        let second = diagnostic_json("W01", "W", "m <n>", None);
+        let text = with_diagnostic(&format!("{first}, {second}"));
+        let error = load(&text).expect_err("two occurrences disagreeing on count are refused");
+        assert!(error.contains("count"), "{error}");
+    }
+}

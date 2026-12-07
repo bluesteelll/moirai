@@ -1,0 +1,55 @@
+# fixtures/lqbench/render - the WP-71a rung-1 goldens
+
+One golden per case: the bytes `render()` returns for the case's input, LF-ended and nothing else. The harness
+`crates/moirai-lqbench/tests/render_goldens.rs` loads `cases.json`, renders each case and compares the bytes; its
+index test fails on an orphan golden or a case without one, and its part-limit test re-derives the header's parts
+from the golden and checks them against F19 §4.2.
+
+## Layout
+
+| Path | Content |
+|---|---|
+| `cases.json` | `{ "<case-id>": { <input> }, ... }` - one object per case, strict keys |
+| `<case-id>.txt` | the golden bytes: exactly what `render()` returns, LF-ended |
+| `README.md` | the layout, the case index and the chapter lines each case exercises |
+
+## Case index
+
+| Case id | Commit | What it exercises | Chapter lines |
+|---|---|---|---|
+| `header-base` | C1 | `branch: <ref> \| rev <seq> \| 1 row`; the singular `row` | `docs/spec/lq/envelope.md:58-63` |
+
+## The input of a case
+
+The four parts mirror the layout of a text result. The loader refuses an unknown key and a missing or mistyped
+required field, so every key below is required unless it says otherwise.
+
+| Part | Keys |
+|---|---|
+| `header` | `branch` (string), `rev` (`{"kind":"seq","seq":<n>}` or `{"kind":"composite","parts":[...],"ops":[...]}`), `rows` (<n>), and the optional `view` (`{"kind":"as-of","revspec":"<revspec>"}`, `{"kind":"staged"}` or `{"kind":"live"}`), `descriptor` (`{"kind":"across","pairs":[{"ref":"<ref>","c8":"<c8>"}]}` or `{"kind":"diff","range":"<range>","lca":{"seq":<n>,"c8":"<c8>"}}`), `recompute` (`{"kind":"reverse-applied"\|"replayed","nodes":<n>,"ops":<n>}`), `schema` (<n>) and `behind` (<n>) |
+| `reads` | the echo lines as strings without the `reads: ` prefix, in query order |
+| `body` | `shape` (`node`, `node-with-extras`, `table` or `tree`), `columns` (the `AS` names) and `rows` (each `{"node":{...}}` or `{"cells":[<value>]}`) |
+| `footer` | `live_page` (bool), `duplicate_rows` (<n>) and `diagnostics` (each `code`, `class` (`W`, `N` or `CFG`), `message`, `detail` and the optional `count`) |
+
+A value is a tagged object: `{"type":"node","node":<n>,"deleted":<bool>}`,
+`{"type":"edge","src":..,"kind":..,"dst":..,"flagged":<bool>}`,
+`{"type":"at_edge","src":..,"anchor_id":..,"anchor_kind":..}`, `{"type":"int","int":<n>}` (or `counter`),
+`{"type":"f64","f64":"<decimal text>"}`, `{"type":"bool","bool":<bool>}`, `{"type":"absent"}`,
+`{"type":"enum","enum":"<name>"}`, `{"type":"priority","priority":<n>}`, `{"type":"revision","revision":<n>}`,
+`{"type":"commit","commit":"<c8>"}`, `{"type":"timestamp","timestamp":"<YYYY-MM-DDTHH:MMZ>"}`,
+`{"type":"text","text":"<text>","free":<bool>}` (or `sym`, `path`), `{"type":"list","list":[<value>]}` (or `set`)
+and `{"type":"map","map":[{"key":"<k>","value":<value>}]}`. An `f64` is written as its decimal text and parsed
+with `str::parse::<f64>()`; a non-finite one is refused. A node row carries `id`, `kind`, `status`, `title`,
+`depth`, `keys` (`[{"name":..,"value":..}]`), `extras` (`[{"name":..,"value":<value>}]`), `flags` and the
+optional `tombstone`, `priority`, `severity`, `f_kind`, `round`, `local_id`, `criticality` and
+`authority`.
+
+## Authoring rules
+
+- A golden is authored from the chapter text, never copied from an example of [50 §2.9] or from the chapters' own
+  example lines; its values are fresh, synthetic data.
+- No golden pins a candidate of `HOLE(LQ-display-spelling)`, and no golden contains `NaN` or `Infinity`.
+- A header part stays within its F19 §4.2 limit: base <= 60 B (80 B for a staging view), files <= 80 B, extras
+  <= 60 B for all the extras of the line together, continuation <= 30 B.
+- `header-base` states the page's row count (`rows: 1`) as a fact of the input and carries an empty body: rung 1
+  renders no body row in this case, and each case that exercises a shape has a golden of its own.

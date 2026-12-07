@@ -1,0 +1,20 @@
+{
+  "header-base": {
+    "header": {
+      "branch": "lane/u06-base",
+      "rev": { "kind": "seq", "seq": 1203 },
+      "rows": 1
+    },
+    "reads": [],
+    "body": {
+      "shape": "table",
+      "columns": [],
+      "rows": []
+    },
+    "footer": {
+      "live_page": false,
+      "duplicate_rows": 0,
+      "diagnostics": []
+    }
+  }
+}

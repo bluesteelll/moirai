@@ -17,6 +17,7 @@ path = "src/lib.rs"
 moirai-model.workspace = true
 moirai-harness-stub.workspace = true
 moirai-tokcount.workspace = true
+serde_json.workspace = true
 
 [lints]
 workspace = true

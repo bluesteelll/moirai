@@ -4,3 +4,10 @@
 //!
 //! Test-only crate; checked by GT20 (e) on every target. Filled by WP-70, WP-71a, WP-71b and WP-72 (R-BENCH).
 //! Sources: [50 §7.4], [90 §8.3], [60 §3.1] item 10; `docs/m0/PLAN.md` §2.2, §3.2 item 10.
+//!
+//! WP-71a's reference renderer: `input` holds the render input model and its strict loader, `header` the header
+//! line with the per-part byte counts of F19 §4.2, and `render` the assembly of §2.4's order.
+
+pub mod header;
+pub mod input;
+pub mod render;
