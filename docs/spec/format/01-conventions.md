@@ -43,6 +43,7 @@ them.
 | `[LQ/<file> §x]` | a file of the query-language contract, `docs/spec/lq/<file>` |
 | `[API §x]` | `docs/spec/store-api.md` |
 | `[CFG §x]` | `docs/spec/config.md` |
+| `[MP §x]` | the measurement protocol, `docs/spec/measurement-protocol.md`, section x; `[MP]` alone is the whole file |
 | `[RULES/<file>]` | a rule table, `docs/spec/rules/<file>` |
 | `[AR §x]` | `docs/ARCHITECTURE-RESEARCH.md` |
 | `[40 §x]`, `[50 §x]`, `[60 §x]`, `[80 §x]`, `[90 §x]` | the normative designs in `docs/research/design/` |

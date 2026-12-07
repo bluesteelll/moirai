@@ -13,8 +13,8 @@ finding ([F01 §2.4]). The execution plan is `docs/m0/PLAN.md`.
 
 [F01] holds the full rules. In short:
 - **Citations.** Format chapters are cited `[FNN §x.y]`. The other parts are cited `[OS/<file> §x]`, `[LQ/<file> §x]`,
-  `[API §x]`, `[CFG §x]` and `[RULES/<file>]`. Design documents are cited `[AR §x]`, `[40 §x]`, `[50 §x]`, `[60 §x]`,
-  `[80 §x]` and `[90 §x]` ([F01 §2.2]).
+  `[API §x]`, `[CFG §x]`, `[MP §x]` and `[RULES/<file>]`. Design documents are cited `[AR §x]`, `[40 §x]`, `[50 §x]`,
+  `[60 §x]`, `[80 §x]` and `[90 §x]` ([F01 §2.2]).
 - **Chapter structure.** Every chapter opens with a header block (title, chapter, status, work package, sources,
   dependencies) and ends with Coverage, Holes, and Open points for the review ([F01 §2.3]).
 - **Named holes.** A value an M0 measurement decides is written `HOLE(<id>)` and listed in its chapter's Holes table;
@@ -112,7 +112,7 @@ The query surface is frozen only after GT13 (WP-72).
 | [store-api.md](store-api.md) | [API] | The logical `Store` API: typed commands and results, the caller context, the injected deterministic environment, idempotency, `state(ref)` and its digests, the model-engine comparison and its exclusions | WP-25 (R-SPEC-F) | draft, pass 1 pending |
 | [store-api/examples/](store-api/examples/) (20 files) | [API §19] | Example commands and results in the `--json v1` data shape, at least one pair per command family | WP-25 (R-SPEC-F) | draft, pass 1 pending |
 | [config.md](config.md) | [CFG] | Configuration syntax, precedence, the unknown-key rule, the registry format, `HEAD.config_gen`, the key registry | WP-18a (R-SPEC-F) | draft, pass 1 pending |
-| measurement-protocol.md | — | The measurement protocol that freezes [60 §5.1] | WP-50 (R-HARN-I) | planned |
+| measurement-protocol.md | [MP] | The measurement protocol that freezes [60 §5.1] | WP-50 (R-HARN-I) | planned |
 
 ### Rules — `rules/`
 
