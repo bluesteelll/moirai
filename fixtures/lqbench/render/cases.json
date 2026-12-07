@@ -16,5 +16,118 @@
       "duplicate_rows": 0,
       "diagnostics": []
     }
+  },
+  "header-composite": {
+    "header": {
+      "branch": "lane/u06-composite",
+      "rev": {
+        "kind": "composite",
+        "parts": [
+          { "revspec": null, "seq": 1203, "as_of": false },
+          { "revspec": "lane/u06-other", "seq": 1187, "as_of": false }
+        ],
+        "ops": [ "UNION" ]
+      },
+      "rows": 3
+    },
+    "reads": [],
+    "body": {
+      "shape": "table",
+      "columns": [],
+      "rows": []
+    },
+    "footer": {
+      "live_page": false,
+      "duplicate_rows": 0,
+      "diagnostics": []
+    }
+  },
+  "header-across": {
+    "header": {
+      "branch": "lane/u06-across",
+      "rev": { "kind": "seq", "seq": 1203 },
+      "descriptor": {
+        "kind": "across",
+        "pairs": [
+          { "ref": "lane/u06-a", "c8": "c1a2b3c4" },
+          { "ref": "lane/u06-b", "c8": "d5e6f708" }
+        ]
+      },
+      "rows": 4
+    },
+    "reads": [],
+    "body": {
+      "shape": "table",
+      "columns": [],
+      "rows": []
+    },
+    "footer": {
+      "live_page": false,
+      "duplicate_rows": 0,
+      "diagnostics": []
+    }
+  },
+  "header-diff": {
+    "header": {
+      "branch": "lane/u06-diff",
+      "rev": { "kind": "seq", "seq": 1203 },
+      "descriptor": {
+        "kind": "diff",
+        "range": "u06-a..u06-b",
+        "lca": { "seq": 1187, "c8": "c1a2b3c4" }
+      },
+      "rows": 2
+    },
+    "reads": [],
+    "body": {
+      "shape": "table",
+      "columns": [],
+      "rows": []
+    },
+    "footer": {
+      "live_page": false,
+      "duplicate_rows": 0,
+      "diagnostics": []
+    }
+  },
+  "header-view-asof": {
+    "header": {
+      "branch": "lane/u06-a",
+      "rev": { "kind": "seq", "seq": 1203 },
+      "view": { "kind": "as-of", "revspec": "u06-b" },
+      "rows": 2,
+      "recompute": { "kind": "reverse-applied", "nodes": 2, "ops": 2 }
+    },
+    "reads": [],
+    "body": {
+      "shape": "table",
+      "columns": [],
+      "rows": []
+    },
+    "footer": {
+      "live_page": false,
+      "duplicate_rows": 0,
+      "diagnostics": []
+    }
+  },
+  "header-extras": {
+    "header": {
+      "branch": "lane/u06-extras",
+      "rev": { "kind": "seq", "seq": 1203 },
+      "rows": 5,
+      "schema": 3,
+      "behind": 12
+    },
+    "reads": [],
+    "body": {
+      "shape": "table",
+      "columns": [],
+      "rows": []
+    },
+    "footer": {
+      "live_page": false,
+      "duplicate_rows": 0,
+      "diagnostics": []
+    }
   }
 }

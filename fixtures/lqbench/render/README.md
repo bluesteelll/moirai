@@ -18,6 +18,11 @@ from the golden and checks them against F19 §4.2.
 | Case id | Commit | What it exercises | Chapter lines |
 |---|---|---|---|
 | `header-base` | C1 | `branch: <ref> \| rev <seq> \| 1 row`; the singular `row` | `docs/spec/lq/envelope.md:58-63` |
+| `header-composite` | C2 | two parts joined by a set operator, one part with a `<revspec> = ` prefix, no `<c8>` | `docs/spec/lq/envelope.md:81` |
+| `header-across` | C2 | `across <ref> <c8>, <ref> <c8>` alone in its extras part | `docs/spec/lq/envelope.md:83`, `:96-99` |
+| `header-diff` | C2 | `diff <range> (LCA rev <seq> <c8>)` alone in its extras part | `docs/spec/lq/envelope.md:84`, `:96-99` |
+| `header-view-asof` | C2 | `as-of (USE <revspec>)` and the `recompute` extra alone in its part | `docs/spec/lq/envelope.md:82`, `:91`, `:96-99` |
+| `header-extras` | C2 | the `schema` and `behind` extras in one extras part | `docs/spec/lq/envelope.md:92-93`, `:96-99` |
 
 ## The input of a case
 

@@ -224,3 +224,28 @@ fn header_parts_stay_within_the_limits_of_f19_4_2() {
 fn header_base() {
     check_case("header-base");
 }
+
+#[test]
+fn header_composite() {
+    check_case("header-composite");
+}
+
+#[test]
+fn header_across() {
+    check_case("header-across");
+}
+
+#[test]
+fn header_diff() {
+    check_case("header-diff");
+}
+
+#[test]
+fn header_view_asof() {
+    check_case("header-view-asof");
+}
+
+#[test]
+fn header_extras() {
+    check_case("header-extras");
+}
