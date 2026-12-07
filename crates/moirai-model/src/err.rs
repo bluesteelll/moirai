@@ -460,8 +460,8 @@ mod tests {
             .all(|cell| !cell.is_empty() && cell.bytes().all(|b| b == b'-'))
     }
 
-    /// The code tokens of a Code cell: `E` and three ASCII digits, `W` or `N` and two, the byte before not
-    /// ASCII-alphanumeric and the byte after not an ASCII digit.
+    /// The code tokens of a Code cell: `E` and three ASCII digits, `W` or `N` and two, the byte before and the
+    /// byte after not ASCII-alphanumeric.
     fn code_tokens(cell: &str) -> Vec<&str> {
         let bytes = cell.as_bytes();
         let mut tokens = Vec::new();
@@ -479,7 +479,7 @@ mod tests {
             if end <= bytes.len()
                 && bytes[i + 1..end].iter().all(|b| b.is_ascii_digit())
                 && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric())
-                && (end == bytes.len() || !bytes[end].is_ascii_digit())
+                && (end == bytes.len() || !bytes[end].is_ascii_alphanumeric())
             {
                 tokens.push(&cell[i..end]);
                 i = end;
@@ -610,6 +610,32 @@ mod tests {
             }
         }
         out
+    }
+
+    /// The code column of [LQ/errors §5.6]'s table, row for row: the 23 warning and notice codes the chapter's
+    /// own summary table ([LQ/errors §5.1]) defines.
+    #[test]
+    fn the_warning_and_notice_codes_are_the_rows_of_5_6() {
+        const WANT: [&str; 23] = [
+            "W01", "W02", "W03", "W04", "W05", "W06", "W07", "W08", "W09", "W10", "N01", "N02",
+            "N03", "N04", "N05", "N06", "N07", "N08", "N09", "N10", "N11", "N12", "N13",
+        ];
+        let text = include_str!("../../../docs/spec/lq/errors.md");
+        let lines: Vec<&str> = text.lines().collect();
+        let found = select_section(&lines, "5.6.");
+        let rows: &[&str] = match found.tables.first() {
+            Some(table) => table.rows.as_slice(),
+            None => &[] as &[&str],
+        };
+        let got: Vec<Vec<&str>> = rows
+            .iter()
+            .map(|row| code_tokens(row.split('|').nth(1).unwrap_or_default()))
+            .collect();
+        let want: Vec<Vec<&str>> = WANT.iter().map(|code| vec![*code]).collect();
+        assert_eq!(
+            got, want,
+            "the code column of [LQ/errors §5.6] is not the chapter's 23 warning and notice codes, row for row"
+        );
     }
 
     #[test]
