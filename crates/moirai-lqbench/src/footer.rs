@@ -4,10 +4,10 @@
 
 use crate::input::{DiagClass, Diagnostic, Footer, diagnostic_text, printed_diagnostics};
 
-/// W06's frozen text without its prefix (`docs/spec/lq/errors.md:484`).
+/// W06's frozen text without its prefix (`docs/spec/lq/errors.md:491`).
 const W06_MESSAGE: &str = "live result: rows may have entered or left since page 1";
 
-/// N09's frozen text without its prefix (`docs/spec/lq/errors.md:497`); `<n>` is the page's duplicate row count.
+/// N09's frozen text without its prefix (`docs/spec/lq/errors.md:504`); `<n>` is the page's duplicate row count.
 const N09_MESSAGE: &str = "<n> duplicate rows on this page; RETURN DISTINCT removes them";
 
 /// The rank of a class in the footer: `W` warnings, then `N` notices, then the `CFG` diagnostics.
