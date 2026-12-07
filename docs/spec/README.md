@@ -1,5 +1,14 @@
 # moirai specification
 
+| | |
+|---|---|
+| Title | The specification's index: for every file of `docs/spec/` its citation tag, what it specifies, the work package and the author role that wrote it, and the status its own header block states |
+| Chapter | `docs/spec/README.md` (an index; no citation tag) |
+| Status | draft, pass 1 pending |
+| Work package | WP-10 (R-SPEC-F) |
+| Sources | [F01 §2.2] (citation form); [F01 §2.3] (chapter structure and the status vocabulary); [F01 §2.4] rule 4 (the chapter map in `docs/spec/README.md` is authoritative for a structure's bytes); the header block of every file this index lists |
+| Depends on | the header block of every chapter and file this index lists; [F01] |
+
 This directory holds moirai's specification: the on-disk format v1, the OS layer, the query-language contract, the
 logical `Store` API, the configuration system and the measurement protocol. Milestone M0 writes it, reviews it, fills
 its named holes from the M0 measurements, and freezes it with the tag `format-v1` ([60 §3.1], [PLAN §3.2] item 1 and
