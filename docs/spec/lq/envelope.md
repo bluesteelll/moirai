@@ -65,7 +65,10 @@ dropped     = "dropped " count
 more        = "more: cursor " cursor                ; cursor: section 8.3
 files       = "files @ " treelabel " (" gitbranch " " head7 [", dirty " count [" " age]] ")"
             / "files: no tree bound"                ; the reader note is line 2 (section 2.4)
-extra       = search / recompute / schema / behind / moved
+extra       = search-terms / search-scope / search-tier / recompute / schema / behind / moved
+search-terms = "search: " count " terms"
+search-scope = "titles+abstracts" / "titles+abstracts+bodies"
+search-tier  = "index" / "scan"
 seq, count  = 1*DIGIT                              ; no leading zeros, no grouping
 ```
 
@@ -87,7 +90,7 @@ The remaining names (`ref`, `revspec`, `composite`, `across`, `diff`, `treelabel
 | `more` | the continuation cursor, when the result was paginated ([90 §6.3]) |
 | `files` | for file-bearing results ([AR §7.1]): the tree label, the tree's git branch, the first 7 hex digits of its git `HEAD`, and its dirty row count with the row's age (`<n>s`, `<n>m`, `<n>h` or `<n>d` then ` ago`, the largest unit with a non-zero floor); `files: no tree bound` when no tree is bound |
 | `treelabel`, `gitbranch` | the tree's display label: its path relative to the parent directory of the main worktree, or, for a tree outside it, its last two path components, cut from the left with `...` to ≤ 20 B; the git branch's name cut from the left with `...` to ≤ 16 B ([AR §7.1] header rules, the A1 re-review's A-M3). The canonical path goes only to JSON `tree` and `file where` |
-| `search` | three fields: `search: <n> terms`, `titles+abstracts` or `titles+abstracts+bodies`, and `index` (tier 2) or `scan` (tier 1) ([50 §2.9] Q8) |
+| `search` | three fields printed together on the header line in this order, each preceded by the separator `SEP` of §3.1: `search: <n> terms`, then `titles+abstracts` or `titles+abstracts+bodies`, then `index` (tier 2) or `scan` (tier 1) ([50 §2.9] Q8); they are the `search-terms`, `search-scope` and `search-tier` extras of §3.1, and [F19 §4.2] counts each field with the separator that precedes it |
 | `recompute` | `derived recomputed for <n> nodes (<m> ops reverse-applied)` or `(<m> ops replayed)` ([50 §2.9] Q11) |
 | `schema` | `schema v<n>` on catalog results (`schema()`, `schema_edges()`, `queries()`) |
 | `behind` | `behind main <n>` when the view is the tip of a work branch other than `main` and `main` has `<n>` > 0 commits it has not absorbed ([AR §7.1]) |
