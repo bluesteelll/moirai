@@ -291,7 +291,7 @@ mod tests {
     use super::*;
     use crate::input::{
         Body, DetailBody, DetailField, DetailRow, DropReason, Flag, NodeRow, Row, Shape, Tombstone,
-        Value,
+        Value, load,
     };
 
     fn node(id: u64, kind: &str, status: &str) -> NodeRow {
@@ -531,6 +531,105 @@ inherited:#342 labels:perf,storage lease:dev#4(2h) children:3/7";
             "  work_kind: refactor\n",
             "  acceptance: \"the index compacts without a reader stall\"\n",
             "  estimate: 12\n",
+        );
+        assert_eq!(text, expected);
+    }
+
+    #[test]
+    fn an_owner_quote_field_line_prints_quoted_in_the_field_block_group() {
+        // §5.16's last sentence: `owner_quote` prints as a detail field line in the field-block group ([F08 §8.4.2]
+        // code 4) at its `decl`, always quoted. The text below is bare-eligible, so a `free: false` value would
+        // print it bare and this pin would go red.
+        let row = DetailRow {
+            node: node(204, "task", "in_progress"),
+            fields: vec![
+                detail_field(
+                    "owner_quote",
+                    4,
+                    25,
+                    Value::Text {
+                        text: "owner-ruling-settled".to_string(),
+                        free: true,
+                    },
+                ),
+                detail_field(
+                    "due",
+                    3,
+                    16,
+                    Value::Timestamp("2026-04-09T17:30Z".to_string()),
+                ),
+                detail_field("resolution", 1, 4, Value::Enum("wontfix".to_string())),
+                detail_field("work_kind", 4, 20, Value::Enum("refactor".to_string())),
+            ],
+            body: None,
+        };
+        let text = render_detail_row(&row);
+        let expected = concat!(
+            "#204 task in_progress \"Title here\"\n",
+            "  resolution: wontfix\n",
+            "  due: 2026-04-09T17:30Z\n",
+            "  work_kind: refactor\n",
+            "  owner_quote: \"owner-ruling-settled\"\n",
+        );
+        assert_eq!(text, expected);
+    }
+
+    fn detail_input(fields: &str) -> String {
+        format!(
+            r##"{{
+  "header": {{ "branch": "lane/t", "rev": {{ "kind": "seq", "seq": 7 }}, "rows": 1 }},
+  "reads": [],
+  "body": {{
+    "shape": "detail",
+    "columns": [],
+    "rows": [ {{ "detail": {{ "node": {{ "id": 204, "kind": "task", "status": "in_progress", "title": "T",
+      "keys": [], "extras": [], "flags": [], "depth": 0 }}, "fields": [ {fields} ] }} }} ]
+  }},
+  "footer": {{ "live_page": false, "duplicate_rows": 0, "diagnostics": [] }}
+}}"##
+        )
+    }
+
+    #[test]
+    fn a_loaded_owner_quote_field_prints_quoted_in_the_field_block_group() {
+        // The loader and the printer over one case: the accepted `owner_quote` form loads and prints as a quoted
+        // detail line in the field-block group at its `decl`, after the code-1 and the code-3 groups. The loaded
+        // field is pinned as well, so a field stored under another code or another `decl` is caught.
+        let fields = concat!(
+            r#"{ "name": "owner_quote", "code": 4, "decl": 25, "value": { "type": "text", "text": "owner-ruling-settled", "free": true } }"#,
+            ", ",
+            r#"{ "name": "due", "code": 3, "decl": 16, "value": { "type": "timestamp", "timestamp": "2026-04-09T17:30Z" } }"#,
+            ", ",
+            r#"{ "name": "resolution", "code": 1, "decl": 4, "value": { "type": "enum", "enum": "wontfix" } }"#,
+            ", ",
+            r#"{ "name": "work_kind", "code": 4, "decl": 20, "value": { "type": "enum", "enum": "refactor" } }"#,
+        );
+        let input = load(&detail_input(fields)).expect("an owner_quote of storage code 4 loads");
+        let row = match &input.body.rows[0] {
+            Row::Detail(row) => row,
+            other => panic!("a detail row is loaded, not {other:?}"),
+        };
+        let field = row
+            .fields
+            .iter()
+            .find(|field| field.name == "owner_quote")
+            .expect("the owner_quote field is loaded");
+        assert_eq!(field.code, 4);
+        assert_eq!(field.decl, 25);
+        assert_eq!(
+            field.value,
+            Value::Text {
+                text: "owner-ruling-settled".to_string(),
+                free: true,
+            }
+        );
+        let text = render_detail_row(row);
+        let expected = concat!(
+            "#204 task in_progress \"T\"\n",
+            "  resolution: wontfix\n",
+            "  due: 2026-04-09T17:30Z\n",
+            "  work_kind: refactor\n",
+            "  owner_quote: \"owner-ruling-settled\"\n",
         );
         assert_eq!(text, expected);
     }

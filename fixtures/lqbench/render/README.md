@@ -65,9 +65,12 @@ A detail row (`"shape": "detail"`) carries `node` (a node row, as above) and `fi
 `decl` its declaration order, the two facts §5.6's order is computed from. A field whose code is 2 (flags), 5 (the
 title) or 6 (the body) is refused, because §5.6 says they never print as a detail line; a code outside 1-6 is
 refused as unknown; `uid` is refused because the chapter prints it only with `--uid`, which this rung does not
-model, and `authority` and `owner_quote` because §5.16's last sentence fixes no form for them. The renderer
-prints the groups in the order code 1, code 3, code 4, each group in ascending `decl`, ties by field name in
-ascending byte order; the input's own order is not the printed order.
+model, and `authority` because §5.6 says it never prints as a detail line (§5.3 item 5 prints it on the node line).
+`owner_quote` is accepted in the one form §5.16's last sentence fixes: a free text of storage code 4, which prints
+as a detail field line, always quoted, in the field-block group at its `decl`; any other storage code and any value
+that is not a free text - an absent value included - is refused. The renderer prints the groups in the order code 1,
+code 3, code 4, each group in ascending `decl`, ties by field name in ascending byte order; the input's own order is
+not the printed order.
 
 A detail row's optional `body` carries `{"id":"<id>","actor":"<actor>","rev":<n>,"text":"<bytes>","dropped":null}`
 or `"text": null` with `"dropped": "secret"`, `"private"` or `"other"`: `id`, `actor` and `rev` in both
