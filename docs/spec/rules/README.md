@@ -263,7 +263,7 @@ A column written `basis:enum` or `disposition:enum` without a set uses the share
   `docs/spec/rules/` are the only copy: nothing is duplicated under the model crate (see Open point 1).
   `include_str!` makes rustc record each file as a build dependency, so an edit rebuilds the model.
 - **Parsing.** All files are parsed once per test process into typed Rust tables behind a `OnceLock`, before any
-  model function runs. Any violation of §2–§7 panics with the file, the line, the table id and the column; a rule
+  model function runs. Any violation of §2–§5 and §7 panics with the file, the line, the table id and the column; a rule
   file never parses partially and is never skipped.
 - **Referential checks at load.** Row ids are unique across files; every token a decision table uses is defined by a
   vocabulary table; every merge class used by `field-class` or `edge-class` exists in `merge-classes`, and its rules
@@ -296,10 +296,8 @@ None. The contract contains no value that an M0 measurement decides.
    "published as `docs/spec/rules/*.md`". This contract keeps a single copy in `docs/spec/rules/`, included by relative
    path, because two copies could diverge. Proposed: PLAN.md's wording is corrected to "the model includes
    `docs/spec/rules/*.md`".
-2. **Unsigned tables before the freeze.** Unsigned files fail only in tier `exit`, so pass-1 work is not blocked
-   while the owner signs table by table (V3, weeks 3–4). The review confirms that this matches E1's intent. The owner
-   accepted the rows review pass 1 changed on 2026-09-28 (owner question OQ-M-1, option (a)); their signatures in
-   `SIGNED.md` follow under V3.
+2. **Rows accepted in review pass 1.** The owner accepted the rows review pass 1 changed on 2026-09-28 (owner
+   question OQ-M-1, option (a)); their signatures in `SIGNED.md` follow under V3.
 3. **`gap` rows fail every tier.** A row with basis `gap` makes any case that reaches it fail. This forces each gap to
    be closed by the review before E5; until then, randomized suites that hit a gap report it as a specification
    finding rather than a model bug. The review confirms this is the wanted pressure.
