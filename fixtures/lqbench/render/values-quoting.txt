@@ -1,0 +1,27 @@
+branch: lane/u06-values | rev 1203 | 25 rows
+field        sample
+node         #51
+tombstone    #52(deleted)
+edge         #12 BLOCKS #13
+flagged      #14 GATES #15 flagged
+at_edge      #16 AT a31 file
+int          42
+counter      -7
+f64          17.5
+f64-whole    1200.0
+f64-small    1.2e-7
+bool         true
+absent       -
+enum         triage
+priority     2
+revision     1203
+commit       c1a2b3c4
+timestamp    2026-03-04T05:06Z
+text-bare    crates/ecs/src
+text-quoted  "two words"
+free-text    "Wire the lease"
+escapes      "tab\there \"quoted\" back\\slash \u{1}"
+list         [1,2,x]
+set          [3]
+map          {k1:1,k2:v2}
+long         "abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefg..."

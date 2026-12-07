@@ -218,11 +218,11 @@ W and N rows carry no exit code).
 
 ## 5. The code table
 
-5.1. **Summary.** "Raised by" names the component of [50 §5.1]'s pipeline. "M0" says whether the reference model's LQ-3
-(WP-93a/b) or the LQ-Bench reference renderer (WP-71a) must produce the code at M0 (`model`, `renderer`), or whether it
-exists only in the product (`product`: it depends on a planner, a memory account, a clock or a shell the model does not have),
-or whether it is reserved for a later milestone that names it (`reserved`: nothing raises it at M0, and no comparison
-covers it, [API §16.3]; spec sync 3). "Fix" says whether the text carries a mechanical replacement (§2.4).
+5.1. **Summary.** "Raised by" names the component of [50 §5.1]'s pipeline. "M0" names who must produce the code at M0: the
+reference model's LQ-3 (WP-93a/b) or the LQ-Bench reference renderer (WP-71a) (`model`, `renderer`); or it exists only in the
+product (`product`: it depends on a planner, a memory account, a clock or a shell the model does not have); or it is reserved
+for a later milestone that names it (`reserved`: nothing raises it at M0, and no comparison covers it, [API §16.3]; spec sync
+3). "Fix" says whether the text carries a mechanical replacement (§2.4).
 
 | Code | Name | Sev. | Exit | Raised by | M0 | Fix |
 |---|---|---|---|---|---|---|
@@ -308,6 +308,13 @@ W09 and N12 are added by this chapter (open points 5 and 6); W09's name is the o
 and N names are added by this chapter for the JSON form; [50 §5.2] gives only codes and descriptions (open point 7). The
 detection points of the lexer and parser codes are [LQ/lexical §1] and [LQ/grammar-v1.ebnf §P, §R]; this chapter owns their
 texts.
+
+W06 and N09 are produced at M0 by the renderer, from the page it prints and its cursor state alone, reading nothing beyond
+that page. W06 is decided from the page's cursor state. N09 is decided from the page's rows: two rows of a page are duplicates
+when their rendered lines are byte-identical once the runtime decorations are removed ([LQ/envelope §5.3]), `<n>` is the
+number of rows that repeat an earlier row's line, and N09 is raised when `<n>` > 0. E306 `cursor_mismatch` is an instance of
+the same rule whose decision needs [LQ/envelope §8]'s cursor validation, which u06's rung 3 implements; this chapter settles
+no predicate for E306.
 
 5.2. **Lexer and parser errors (E0xx, E113, E114, E308).** One row per detection case of [LQ/lexical §1], [LQ/lexical §5]–§7 and
 [LQ/grammar-v1.ebnf §P, §R]; the case names the rule it implements.
@@ -458,7 +465,7 @@ runtime predicate such as `t.ready` or `t.claimed` in a target is checked agains
 | E408 | `key <key> was used for a different payload` or `key <key> was used on <ref>`; for a default key ([AR §6.4]): `this write's default key was used for a different payload` or `this write's default key was used on <ref>` | `original: rev <rev> <c8> on <ref>` when the entry records a commit; `original: recorded without a commit` otherwise ([API §7.4]; pass 1, A1-52) | `use a new key for a new write`; for a default key: `pass an explicit key, or --no-dedupe` |
 | E409 | `statement <i>: DELETE <id> refused: restricted references`; for a root node in the deleted set ([F08 §11.3], [RULES/delete-policy-matrix] DP-010): `statement <i>: DELETE <id> refused: <id> is a root node`, naming the root node of the deleted set with the smallest `#N`; for a live lease without `RELEASE` (I32′, [RULES/delete-policy-matrix] DP-005, [API §9.1]): `statement <i>: DELETE <id> refused: leased by <holder> on <ref> (<lease>)`, naming the first live task lease on a node of the deleted set in `LEASES` order ([F11 §6]: `#N`, then lease id), with `<ref>` its branch, and preceded by that node's `<id> ` when it is not the target (`DELETE #40 refused: #41 leased by dev#2 on lane/y (L-19)`); for an invalid replacement ([RULES/delete-policy-matrix] DP-007): `statement <i>: DELETE <id> refused: replacement <id> <why>`, `<why>` being `is not live`, `is in the deleted set` or `does not fit <id> -[:<edge>]-> <id>` (the first re-pointed edge, drawn as re-pointed, whose end does not accept the replacement's kind) | for restricted references, the references (at most 10): `<id> -[:<edge>]-> <id>`; for a lease, every other live task lease on the deleted set in the same order (at most 10): `<id> leased by <holder> on <ref> (<lease>)`; for a replacement that does not fit, every other such edge (at most 10): `<id> -[:<edge>]-> <id>`; edges are listed, and the first one chosen, in (source `#N`, edge name bytewise, destination `#N`) order; then, in every case, `nothing was written` | `add POLICY CASCADE or POLICY REPARENT, or REPLACED BY <id>`; for a root node: none; for a lease: `add RELEASE to release the lease; a triage note goes to the tombstone (moirai rm --release)`; for a replacement: `name a live replacement outside the deleted set that every re-pointed edge accepts` |
 | E410 | `statement <i>: UNLESS EXISTS matched <n> nodes; create-or-bind needs at most 1` | the matches (at most 10); `nothing was written` | `narrow the UNLESS EXISTS pattern` |
-| E411 | `free-form TX is refused for a model with the <profile> profile` — `<profile>` the caller's profile whose `query.safelist.model.<profile>` is `named-only` or `dry-targets` (`unknown` by default; spec sync 2b) | `use the named mutation <name> (the write tool: name and params)` when one matches the block's statements, else `no named mutation matches; ask the orchestrator`; with `query.safelist.model.unknown = dry-targets`: `or run the block with DRY and apply it with IF TARGETS` | none |
+| E411 | `free-form TX is refused for a model with the <profile> profile` — `<profile>` the caller's profile whose `query.safelist.model.<profile>` is `named-only` or `dry-targets` (`unknown` by default; spec sync 2b); for the `unknown` profile the refusal applies only to a caller with a session identity ([API §4.2] CX-4) or with `ctx.door` = `mcp` ([API §9.1]; [RULES/role-write-policy] WR-012), so a CLI block with neither is not refused (review pass 2, A2-4) | `use the named mutation <name> (the write tool: name and params)` when one matches the block's statements, else `no named mutation matches; ask the orchestrator`; with `query.safelist.model.unknown = dry-targets`: `or run the block with DRY and apply it with IF TARGETS` | none |
 
 E411 is the one new code of [90 §10.1] (the gap of PLAN §3.3, row "unknown-model write error code number"): E4 because it is a
 write refusal decided before execution, exit 6 because it is a policy refusal like E406 ([AR §7.1]: 6 covers role policy).
