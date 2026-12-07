@@ -39,6 +39,13 @@ members = ["."]
 [lib]
 path = "src/lib.rs"
 
+[[bin]]
+name = "path_spec"
+path = "fuzz_targets/path_spec.rs"
+test = false
+doc = false
+bench = false
+
 [dependencies]
 # Licence "(MIT OR Apache-2.0) AND NCSA": NCSA is allowed in fuzz/Cargo.lock only (PLAN §2.4).
 # Exact pin (tools.md §4.1).
