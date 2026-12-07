@@ -68,3 +68,31 @@ unsafe_code = "forbid"
 # removes this table, and a dependency no target uses warns again. Stable cargo (the gate's `cargo metadata` and
 # `cargo fmt` over this manifest) accepts the table and stays silent.
 unused_dependencies = "allow"
+
+[[bin]]
+name = "scan_rust"
+path = "fuzz_targets/scan_rust.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "scan_markdown"
+path = "fuzz_targets/scan_markdown.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "scan_toml"
+path = "fuzz_targets/scan_toml.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "scan_chunks"
+path = "fuzz_targets/scan_chunks.rs"
+test = false
+doc = false
+bench = false
