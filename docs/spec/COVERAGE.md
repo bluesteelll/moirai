@@ -58,11 +58,14 @@
 - **CONFLICTING** (pass 1, A1-61). A row whose cited sections contradict each other is not counted as mapped: its cell ends
   with **CONFLICTING**, the findings that resolve it and the role that owes the fix. The row counts as mapped again when those
   findings close. [PLAN §7] E1 requires none at the freeze, as for UNMAPPED.
-- **Verification.** Every citation below was opened on 2026-09-28, the last full check of every citation of this file:
-  the section exists in the chapter as written and states the part named after it. Rule files are cited by their row ids;
-  they specify semantics, never bytes ([RULES/README]). §2 records the pass-1 closure rounds, and review pass 2's
-  finding A2-22 re-checked the three rows it names; no record states the re-opening of the rows the commits after
-  2026-09-28 (2026-10-05, 2026-10-06, 2026-10-16 and 2026-10-24) changed.
+- **Verification.** This record covers the citations as this file stood on 2026-09-28, when every citation of the file was
+  opened: the section exists in the chapter as written and states the part named after it. Rule files are cited by their row
+  ids; they specify semantics, never bytes ([RULES/README]). §2 records the pass-1 closure rounds 1-3 and the rows each
+  re-checked, and review pass 2's finding A2-22 re-checked the three rows it names. Eleven commits touched this file between
+  2026-09-28 and this record - 0c965ee (2026-12-06), b3f7908, ef5291a, 4a5b35c, c333a89, fbd8111 and e7ab7fe (2026-10-24),
+  2cf99c6 and 9d02adb (2026-10-16), c6c2214 (2026-10-06) and 6663348 (2026-10-05) - and the commit that writes this record
+  is a twelfth; no record states which rows they changed or that those rows' citations were re-opened. A row added or
+  changed after 2026-09-28 is outside this record until its citations are re-opened and the date is written here.
 
 ## 2. Summary
 
