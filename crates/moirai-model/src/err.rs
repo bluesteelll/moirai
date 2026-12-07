@@ -394,11 +394,6 @@ mod tests {
     /// ([LQ/errors §5.1]) defines, and every row of those tables names at least one code.
     #[test]
     fn the_text_tables_name_only_codes_of_the_summary() {
-        const HEADERS: [&str; 3] = [
-            "| Code | Message (line 1) | Detail lines | Help |",
-            "| Code | Text (first line; continuation lines indented five spaces) |",
-            "| Code | Keys |",
-        ];
         let text = include_str!("../../../docs/spec/lq/errors.md");
         let lines: Vec<&str> = text.lines().collect();
         // The defined set is the chapter's own summary table: every data row whose Name cell is not the em dash.
@@ -421,46 +416,36 @@ mod tests {
             }
             defined.push(cells[1]);
         }
-        let mut selected = [0usize; 3];
-        for (i, line) in lines.iter().enumerate() {
-            let Some(header) = HEADERS.iter().position(|h| h == line) else {
-                continue;
-            };
-            // An occurrence of a header string is a table only when the next line is a separator row and the table
-            // holds at least one data row; a prose or fenced mention selects nothing.
-            if !lines.get(i + 1).copied().is_some_and(is_separator) {
-                continue;
-            }
-            let rows: Vec<&str> = lines[i + 2..]
-                .iter()
-                .copied()
-                .take_while(|row| row.starts_with('|'))
-                .filter(|row| !is_separator(row))
-                .collect();
-            if rows.is_empty() {
-                continue;
-            }
-            selected[header] += 1;
-            for row in rows {
-                let cell = row.split('|').nth(1).unwrap_or_default();
-                let tokens = code_tokens(cell);
-                assert!(
-                    !tokens.is_empty(),
-                    "a row of a text table names no code: {row}"
-                );
-                for token in tokens {
+        for prefix in ["5.4.", "5.5.", "5.6.", "5.7."] {
+            let found = select_section(&lines, prefix);
+            // The assertion states what it selected, per section: exactly one heading, exactly one table, at least
+            // one data row, and no stray line inside the table's region.
+            assert!(
+                found.headings == 1
+                    && found.tables.len() == 1
+                    && found
+                        .tables
+                        .first()
+                        .is_some_and(|table| !table.rows.is_empty() && table.stray.is_none()),
+                "{}",
+                describe_section(prefix, &found)
+            );
+            for table in &found.tables {
+                for row in &table.rows {
+                    let cell = row.split('|').nth(1).unwrap_or_default();
+                    let tokens = code_tokens(cell);
                     assert!(
-                        defined.contains(&token),
-                        "{token} is named by a text table but not defined by [LQ/errors §5.1]: {row}"
+                        !tokens.is_empty(),
+                        "a row of a text table names no code: {row}"
                     );
+                    for token in tokens {
+                        assert!(
+                            defined.contains(&token),
+                            "{token} is named by a text table but not defined by [LQ/errors §5.1]: {row}"
+                        );
+                    }
                 }
             }
-        }
-        for (i, header) in HEADERS.iter().enumerate() {
-            assert!(
-                selected[i] > 0,
-                "no text table of [LQ/errors] has the header {header}"
-            );
         }
     }
 
@@ -503,6 +488,128 @@ mod tests {
             }
         }
         tokens
+    }
+
+    /// A table of a section of [LQ/errors]: its header line, its data rows, and the first line of its region that is
+    /// neither a row nor a five-space continuation.
+    struct Table<'a> {
+        header: &'a str,
+        rows: Vec<&'a str>,
+        stray: Option<&'a str>,
+    }
+
+    /// What the selection found in one section of [LQ/errors]: the lines that start with its prefix, and every table
+    /// of the span.
+    struct Found<'a> {
+        headings: usize,
+        tables: Vec<Table<'a>>,
+    }
+
+    /// A heading of [LQ/errors]: a line that starts with `## `, or whose first whitespace-delimited token has the
+    /// shape `N.N.` or `N.Na.`.
+    fn is_heading(line: &str) -> bool {
+        if line.starts_with("## ") {
+            return true;
+        }
+        let Some(token) = line.split_whitespace().next() else {
+            return false;
+        };
+        let Some(stem) = token.strip_suffix('.') else {
+            return false;
+        };
+        let Some((major, minor)) = stem.split_once('.') else {
+            return false;
+        };
+        let minor = minor
+            .strip_suffix(|c: char| c.is_ascii_lowercase())
+            .unwrap_or(minor);
+        !major.is_empty()
+            && major.bytes().all(|b| b.is_ascii_digit())
+            && !minor.is_empty()
+            && minor.bytes().all(|b| b.is_ascii_digit())
+    }
+
+    /// The tables of the section of [LQ/errors] whose heading starts with `prefix`. The span runs from the line
+    /// after the heading to the line before the next heading; a table is a line that starts with `|` whose next
+    /// line is a separator row, and its region is every line after that separator up to the first blank line or the
+    /// end of the span. A line of the region is a row when it starts with `|` (separator rows excluded), a
+    /// continuation when it is indented exactly five spaces, and a defect otherwise.
+    fn select_section<'a>(lines: &[&'a str], prefix: &str) -> Found<'a> {
+        let mut headings = 0;
+        let mut start = 0;
+        for (i, line) in lines.iter().enumerate() {
+            if line.starts_with(prefix) {
+                headings += 1;
+                if headings == 1 {
+                    start = i + 1;
+                }
+            }
+        }
+        if headings == 0 {
+            return Found {
+                headings,
+                tables: Vec::new(),
+            };
+        }
+        let end = lines[start..]
+            .iter()
+            .position(|line| is_heading(line))
+            .map_or(lines.len(), |offset| start + offset);
+        let mut tables = Vec::new();
+        let mut i = start;
+        while i + 1 < end {
+            if !(lines[i].starts_with('|') && is_separator(lines[i + 1])) {
+                i += 1;
+                continue;
+            }
+            let header = lines[i];
+            let mut rows = Vec::new();
+            let mut stray = None;
+            let mut j = i + 2;
+            while j < end && !lines[j].trim().is_empty() {
+                let line = lines[j];
+                if line.starts_with('|') {
+                    if !is_separator(line) {
+                        rows.push(line);
+                    }
+                } else if !(line.starts_with("     ") && !line[5..].starts_with(' '))
+                    && stray.is_none()
+                {
+                    stray = Some(line);
+                }
+                j += 1;
+            }
+            tables.push(Table {
+                header,
+                rows,
+                stray,
+            });
+            i = j;
+        }
+        Found { headings, tables }
+    }
+
+    /// What the selection found in a section, for the failure message: the section, how many headings and tables
+    /// were found and, for each table, its header line, its row count and the offending line when there is one.
+    fn describe_section(prefix: &str, found: &Found<'_>) -> String {
+        let mut out = format!(
+            "[LQ/errors] section {prefix}: found {} headings and {} tables",
+            found.headings,
+            found.tables.len()
+        );
+        for table in &found.tables {
+            out.push_str(&format!(
+                "; the table {:?} holds {} rows",
+                table.header,
+                table.rows.len()
+            ));
+            if let Some(line) = table.stray {
+                out.push_str(&format!(
+                    ", and its region holds a line that is neither a row nor a five-space continuation: {line}"
+                ));
+            }
+        }
+        out
     }
 
     #[test]
