@@ -64,3 +64,7 @@ optional `tombstone`, `priority`, `severity`, `f_kind`, `round`, `local_id`, `cr
   <= 60 B for all the extras of the line together, continuation <= 30 B.
 - `header-base` states the page's row count (`rows: 1`) as a fact of the input and carries an empty body: rung 1
   renders no body row in this case, and each case that exercises a shape has a golden of its own.
+- The `CFG` diagnostic of `footer-diagnostics` names `CFG01` and carries the text `docs/spec/config.md` freezes for
+  that code (`config: <file> is malformed (<reason>); its <scope> keys use their defaults`) with fresh substitutions,
+  and no `detail` line: no chapter gives `CFG01` a continuation text. The seven-space continuation of a `CFG`
+  diagnostic is exercised by `footer::tests::a_configuration_diagnostic_prints_its_prefix_and_seven_space_continuations`.
