@@ -1,0 +1,4 @@
+branch: lane/u06-echo | rev 1203 | 1 row
+reads: #212 GATES #218 | verdict #212 gates the completion of #218
+reads: #212 CHILD_OF #205 | #212 is a child of #205
+#212 task open P1 "Gate the completion"

@@ -1,0 +1,295 @@
+{
+  "header-base": {
+    "header": {
+      "branch": "lane/u06-base",
+      "rev": { "kind": "seq", "seq": 1203 },
+      "rows": 1
+    },
+    "reads": [],
+    "body": {
+      "shape": "table",
+      "columns": [],
+      "rows": []
+    },
+    "footer": {
+      "live_page": false,
+      "duplicate_rows": 0,
+      "diagnostics": []
+    }
+  },
+  "header-composite": {
+    "header": {
+      "branch": "lane/u06-composite",
+      "rev": {
+        "kind": "composite",
+        "parts": [
+          { "revspec": null, "seq": 1203, "as_of": false },
+          { "revspec": "lane/u06-other", "seq": 1187, "as_of": false }
+        ],
+        "ops": [ "UNION" ]
+      },
+      "rows": 3
+    },
+    "reads": [],
+    "body": {
+      "shape": "table",
+      "columns": [],
+      "rows": []
+    },
+    "footer": {
+      "live_page": false,
+      "duplicate_rows": 0,
+      "diagnostics": []
+    }
+  },
+  "header-across": {
+    "header": {
+      "branch": "lane/u06-across",
+      "rev": { "kind": "seq", "seq": 1203 },
+      "descriptor": {
+        "kind": "across",
+        "pairs": [
+          { "ref": "lane/u06-a", "c8": "c1a2b3c4" },
+          { "ref": "lane/u06-b", "c8": "d5e6f708" }
+        ]
+      },
+      "rows": 4
+    },
+    "reads": [],
+    "body": {
+      "shape": "table",
+      "columns": [],
+      "rows": []
+    },
+    "footer": {
+      "live_page": false,
+      "duplicate_rows": 0,
+      "diagnostics": []
+    }
+  },
+  "header-diff": {
+    "header": {
+      "branch": "lane/u06-diff",
+      "rev": { "kind": "seq", "seq": 1203 },
+      "descriptor": {
+        "kind": "diff",
+        "range": "u06-a..u06-b",
+        "lca": { "seq": 1187, "c8": "c1a2b3c4" }
+      },
+      "rows": 2
+    },
+    "reads": [],
+    "body": {
+      "shape": "table",
+      "columns": [],
+      "rows": []
+    },
+    "footer": {
+      "live_page": false,
+      "duplicate_rows": 0,
+      "diagnostics": []
+    }
+  },
+  "header-view-asof": {
+    "header": {
+      "branch": "lane/u06-a",
+      "rev": { "kind": "seq", "seq": 1203 },
+      "view": { "kind": "as-of", "revspec": "u06-b" },
+      "rows": 2,
+      "recompute": { "kind": "reverse-applied", "nodes": 2, "ops": 2 }
+    },
+    "reads": [],
+    "body": {
+      "shape": "table",
+      "columns": [],
+      "rows": []
+    },
+    "footer": {
+      "live_page": false,
+      "duplicate_rows": 0,
+      "diagnostics": []
+    }
+  },
+  "header-extras": {
+    "header": {
+      "branch": "lane/u06-extras",
+      "rev": { "kind": "seq", "seq": 1203 },
+      "rows": 5,
+      "schema": 3,
+      "behind": 12
+    },
+    "reads": [],
+    "body": {
+      "shape": "table",
+      "columns": [],
+      "rows": []
+    },
+    "footer": {
+      "live_page": false,
+      "duplicate_rows": 0,
+      "diagnostics": []
+    }
+  }
+,
+  "values-quoting": {
+    "header": {
+      "branch": "lane/u06-values",
+      "rev": { "kind": "seq", "seq": 1203 },
+      "rows": 25
+    },
+    "reads": [],
+    "body": {
+      "shape": "table",
+      "columns": [ "field", "sample" ],
+      "rows": [
+        { "cells": [ {"type":"text","text":"node","free":false}, {"type":"node","node":51,"deleted":false} ] },
+        { "cells": [ {"type":"text","text":"tombstone","free":false}, {"type":"node","node":52,"deleted":true} ] },
+        { "cells": [ {"type":"text","text":"edge","free":false}, {"type":"edge","src":"#12","kind":"BLOCKS","dst":"#13","flagged":false} ] },
+        { "cells": [ {"type":"text","text":"flagged","free":false}, {"type":"edge","src":"#14","kind":"GATES","dst":"#15","flagged":true} ] },
+        { "cells": [ {"type":"text","text":"at_edge","free":false}, {"type":"at_edge","src":"#16","anchor_id":"a31","anchor_kind":"file"} ] },
+        { "cells": [ {"type":"text","text":"int","free":false}, {"type":"int","int":42} ] },
+        { "cells": [ {"type":"text","text":"counter","free":false}, {"type":"counter","int":-7} ] },
+        { "cells": [ {"type":"text","text":"f64","free":false}, {"type":"f64","f64":"17.5"} ] },
+        { "cells": [ {"type":"text","text":"f64-whole","free":false}, {"type":"f64","f64":"1200.0"} ] },
+        { "cells": [ {"type":"text","text":"f64-small","free":false}, {"type":"f64","f64":"0.00000012"} ] },
+        { "cells": [ {"type":"text","text":"bool","free":false}, {"type":"bool","bool":true} ] },
+        { "cells": [ {"type":"text","text":"absent","free":false}, {"type":"absent"} ] },
+        { "cells": [ {"type":"text","text":"enum","free":false}, {"type":"enum","enum":"triage"} ] },
+        { "cells": [ {"type":"text","text":"priority","free":false}, {"type":"priority","priority":2} ] },
+        { "cells": [ {"type":"text","text":"revision","free":false}, {"type":"revision","revision":1203} ] },
+        { "cells": [ {"type":"text","text":"commit","free":false}, {"type":"commit","commit":"c1a2b3c4"} ] },
+        { "cells": [ {"type":"text","text":"timestamp","free":false}, {"type":"timestamp","timestamp":"2026-03-04T05:06Z"} ] },
+        { "cells": [ {"type":"text","text":"text-bare","free":false}, {"type":"text","text":"crates/ecs/src","free":false} ] },
+        { "cells": [ {"type":"text","text":"text-quoted","free":false}, {"type":"text","text":"two words","free":false} ] },
+        { "cells": [ {"type":"text","text":"free-text","free":false}, {"type":"text","text":"Wire the lease","free":true} ] },
+        { "cells": [ {"type":"text","text":"escapes","free":false}, {"type":"text","text":"tab\there \"quoted\" back\\slash \u0001","free":false} ] },
+        { "cells": [ {"type":"text","text":"list","free":false}, {"type":"list","list":[{"type":"int","int":1},{"type":"int","int":2},{"type":"text","text":"x","free":false}]} ] },
+        { "cells": [ {"type":"text","text":"set","free":false}, {"type":"set","list":[{"type":"int","int":3}]} ] },
+        { "cells": [ {"type":"text","text":"map","free":false}, {"type":"map","map":[{"key":"k1","value":{"type":"int","int":1}},{"key":"k2","value":{"type":"text","text":"v2","free":false}}]} ] },
+        { "cells": [ {"type":"text","text":"long","free":false}, {"type":"text","text":"abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij","free":true} ] }
+      ]
+    },
+    "footer": {
+      "live_page": false,
+      "duplicate_rows": 0,
+      "diagnostics": []
+    }
+  }
+,
+  "shape-node": {
+    "header": {
+      "branch": "lane/u06-node",
+      "rev": { "kind": "seq", "seq": 1203 },
+      "rows": 4
+    },
+    "reads": [],
+    "body": {
+      "shape": "node",
+      "columns": [],
+      "rows": [
+        { "node": { "id": 204, "kind": "task", "status": "in_progress", "priority": 2, "title": "Compact the index segments", "keys": [ { "name": "children", "value": "2/5" }, { "name": "parent", "value": "#187" } ], "extras": [], "flags": [ "CONFLICTED" ], "depth": 0 } },
+        { "node": { "id": 2087, "kind": "finding", "status": "open", "severity": "blocker", "f_kind": "correctness", "round": 3, "local_id": "K3", "title": "Segment compaction races the reader", "keys": [ { "name": "about", "value": "#912" } ], "extras": [], "flags": [], "depth": 0 } },
+        { "node": { "id": 655, "kind": "rule", "status": "proposed", "criticality": "high", "authority": "orchestrator", "title": "Keep a fixture's values synthetic", "keys": [ { "name": "applies_to", "value": "fixtures/lqbench/**" } ], "extras": [], "flags": [], "depth": 0 } },
+        { "node": { "id": 77, "kind": "task", "status": "open", "priority": 3, "title": "Retired lane task", "keys": [], "extras": [], "flags": [], "tombstone": { "seq": 1203, "c8": "c1a2b3c4", "actor": "dev#2", "reason": "superseded", "replacement": "#88" }, "depth": 0 } }
+      ]
+    },
+    "footer": {
+      "live_page": false,
+      "duplicate_rows": 0,
+      "diagnostics": []
+    }
+  },
+  "shape-node-extras": {
+    "header": {
+      "branch": "lane/u06-extras-node",
+      "rev": { "kind": "seq", "seq": 1203 },
+      "rows": 1
+    },
+    "reads": [],
+    "body": {
+      "shape": "node-with-extras",
+      "columns": [ "weight", "target", "note" ],
+      "rows": [
+        { "node": { "id": 90, "kind": "task", "status": "open", "priority": 2, "title": "Fold the shard map", "keys": [], "extras": [ { "name": "weight", "value": { "type": "int", "int": 3 } }, { "name": "target", "value": { "type": "node", "node": 90, "deleted": false } }, { "name": "note", "value": { "type": "absent" } } ], "flags": [ "SUSPECT" ], "depth": 0 } }
+      ]
+    },
+    "footer": {
+      "live_page": false,
+      "duplicate_rows": 0,
+      "diagnostics": []
+    }
+  }
+,
+  "echo-placement": {
+    "header": {
+      "branch": "lane/u06-echo",
+      "rev": { "kind": "seq", "seq": 1203 },
+      "rows": 1
+    },
+    "reads": [
+      "#212 GATES #218 | verdict #212 gates the completion of #218",
+      "#212 CHILD_OF #205 | #212 is a child of #205",
+      "#212 GATES #218 | verdict #212 gates the completion of #218"
+    ],
+    "body": {
+      "shape": "node",
+      "columns": [],
+      "rows": [
+        { "node": { "id": 212, "kind": "task", "status": "open", "priority": 1, "title": "Gate the completion", "keys": [], "extras": [], "flags": [], "depth": 0 } }
+      ]
+    },
+    "footer": {
+      "live_page": false,
+      "duplicate_rows": 0,
+      "diagnostics": []
+    }
+  }
+,
+  "footer-diagnostics": {
+    "header": {
+      "branch": "lane/u06-footer",
+      "rev": { "kind": "seq", "seq": 1203 },
+      "rows": 0
+    },
+    "reads": [],
+    "body": {
+      "shape": "table",
+      "columns": [],
+      "rows": []
+    },
+    "footer": {
+      "live_page": true,
+      "duplicate_rows": 2,
+      "diagnostics": [
+        { "code": "W05", "class": "W", "message": "derived state recomputed for <n> nodes at lane/u06-base", "detail": [], "count": 1 },
+        { "code": "N02", "class": "N", "message": "lane/u06-a is a staging ref: read-only except RESOLVE", "detail": [ "resolve: TX ON lane/u06-a { RESOLVE 'k1' TAKE OURS }, then moirai merge --continue lane/u06-a --into main" ], "count": null },
+        { "code": "W05", "class": "W", "message": "derived state recomputed for <n> nodes at lane/u06-base", "detail": [], "count": 2 },
+        { "code": "N02", "class": "N", "message": "lane/u06-b is a staging ref: read-only except RESOLVE", "detail": [ "resolve: TX ON lane/u06-b { RESOLVE 'k2' TAKE THEIRS }, then moirai merge --continue lane/u06-b --into main" ], "count": null },
+        { "code": "CFG01", "class": "CFG", "message": "config: lane/u06-footer/config is malformed (NUL at byte 41); its store keys use their defaults", "detail": [], "count": null }
+      ]
+    }
+  }
+,
+  "shape-tree": {
+    "header": {
+      "branch": "lane/u06-tree",
+      "rev": { "kind": "seq", "seq": 1203 },
+      "rows": 3
+    },
+    "reads": [],
+    "body": {
+      "shape": "tree",
+      "columns": [],
+      "rows": [
+        { "node": { "id": 301, "kind": "task", "status": "open", "priority": 1, "title": "Root of the lane", "keys": [], "extras": [], "flags": [], "depth": 0 } },
+        { "node": { "id": 302, "kind": "task", "status": "open", "priority": 2, "title": "Child of the root", "keys": [], "extras": [], "flags": [], "depth": 1 } },
+        { "node": { "id": 303, "kind": "task", "status": "done", "priority": 3, "title": "Grandchild of the root", "keys": [], "extras": [], "flags": [], "depth": 2 } }
+      ]
+    },
+    "footer": {
+      "live_page": false,
+      "duplicate_rows": 0,
+      "diagnostics": []
+    }
+  }
+}
