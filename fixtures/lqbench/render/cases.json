@@ -375,5 +375,34 @@
       "duplicate_rows": 0,
       "diagnostics": []
     }
+  },
+  "footer-dropped-bodies": {
+    "header": {
+      "branch": "lane/u18-footer-bodies",
+      "rev": { "kind": "seq", "seq": 1203 },
+      "rows": 1
+    },
+    "reads": [],
+    "body": {
+      "shape": "detail",
+      "columns": [],
+      "rows": [
+        { "detail": {
+            "node": { "id": 512, "kind": "task", "status": "open", "priority": 3, "title": "Audit the projection", "keys": [], "extras": [], "flags": [], "depth": 0 },
+            "fields": [
+              { "name": "work_kind", "code": 4, "decl": 20, "value": { "type": "enum", "enum": "audit" } }
+            ]
+          } }
+      ]
+    },
+    "footer": {
+      "live_page": false,
+      "duplicate_rows": 0,
+      "bodies_dropped": true,
+      "diagnostics": [
+        { "code": "W04", "class": "W", "message": "filtering on body scans <n> bodies (charged to the work budget)", "detail": [], "count": 2 },
+        { "code": "N04", "class": "N", "message": "lane/u18-a@2026-03-04T05:06Z resolved to rev 1187 c1a2b3c4", "detail": [], "count": null }
+      ]
+    }
   }
 }

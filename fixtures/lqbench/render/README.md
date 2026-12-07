@@ -32,6 +32,7 @@ from the golden and checks them against F19 §4.2.
 | `shape-detail` | C8 | a node line, then `  <name>: <value>` field lines in the chapter's order: code 1, code 3, code 4, each group in ascending `decl` | `docs/spec/lq/envelope.md:248-252` |
 | `shape-detail-body` | C9 | the fenced body with its `<id>`, byte count, actor and rev, and the closing fence | `docs/spec/lq/envelope.md:300-303` |
 | `shape-detail-dropped` | C9 | `[body dropped: <reason>]` in place of the fence | `docs/spec/lq/envelope.md:304-305` |
+| `footer-dropped-bodies` | C10 | `dropped: bodies (add --full)` after the warnings and notices | `docs/spec/lq/envelope.md:321-322`, `:324-325` |
 
 ## The input of a case
 
@@ -43,7 +44,7 @@ required field, so every key below is required unless it says otherwise.
 | `header` | `branch` (string), `rev` (`{"kind":"seq","seq":<n>}` or `{"kind":"composite","parts":[...],"ops":[...]}`), `rows` (<n>), and the optional `view` (`{"kind":"as-of","revspec":"<revspec>"}`, `{"kind":"staged"}` or `{"kind":"live"}`), `descriptor` (`{"kind":"across","pairs":[{"ref":"<ref>","c8":"<c8>"}]}` or `{"kind":"diff","range":"<range>","lca":{"seq":<n>,"c8":"<c8>"}}`), `recompute` (`{"kind":"reverse-applied"\|"replayed","nodes":<n>,"ops":<n>}`), `schema` (<n>) and `behind` (<n>) |
 | `reads` | the echo lines as strings without the `reads: ` prefix, in query order |
 | `body` | `shape` (`node`, `node-with-extras`, `table`, `tree` or `detail`), `columns` (the `AS` names) and `rows` (each `{"node":{...}}`, `{"cells":[<value>]}` or `{"detail":{"node":{...},"fields":[<field>]}}`) |
-| `footer` | `live_page` (bool), `duplicate_rows` (<n>) and `diagnostics` (each `code`, `class` (`W`, `N` or `CFG`), `message`, `detail` and the optional `count`) |
+| `footer` | `live_page` (bool), `duplicate_rows` (<n>), `diagnostics` (each `code`, `class` (`W`, `N` or `CFG`), `message`, `detail` and the optional `count`) and the optional `bodies_dropped` (bool; absent or `null` means `false`, a mistyped value is refused) |
 
 A value is a tagged object: `{"type":"node","node":<n>,"deleted":<bool>}`,
 `{"type":"edge","src":..,"kind":..,"dst":..,"flagged":<bool>}`,
@@ -74,6 +75,10 @@ reason, a text that does not end with LF and a text over 65,536 bytes (`BODY_LIM
 `docs/spec/format/08-data-model.md:477`). The renderer prints the opening fence, the body bytes and the closing
 fence, growing the closing fence by one `-` on each side while a body line equals it, or the one line
 `[body dropped: <reason>]` in place of the fence.
+
+A footer that states `bodies_dropped: true` prints `dropped: bodies (add --full)` after the whole diagnostics
+block. A case that prints a fenced body together with a positive `bodies_dropped` is refused: §5.16 fences a
+body only with `--full`, and §6.2's line states that a projected body was replaced by its length.
 
 ## Authoring rules
 

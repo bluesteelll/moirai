@@ -291,6 +291,11 @@ fn shape_detail_dropped() {
 }
 
 #[test]
+fn footer_dropped_bodies() {
+    check_case("footer-dropped-bodies");
+}
+
+#[test]
 fn shape_tree() {
     check_case("shape-tree");
 }

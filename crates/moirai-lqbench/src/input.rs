@@ -7,8 +7,8 @@
 //! occurrences of one code that disagree on `count`, a kind key the row's kind does not carry, a diagnostic
 //! whose rendered text exceeds 600 bytes, a detail field whose storage code never prints as a detail line, an
 //! unknown storage code, a `uid`, `authority` or `owner_quote` detail field, a body carrying both or neither
-//! of a text and a drop reason, an unknown drop reason, a body text that does not end with LF, and a body over
-//! the 65,536-byte bound.
+//! of a text and a drop reason, an unknown drop reason, a body text that does not end with LF, a body over the
+//! 65,536-byte bound, a mistyped `bodies_dropped`, and a fenced body together with a positive `bodies_dropped`.
 
 use serde_json::{Map, Value as Json};
 
@@ -322,6 +322,7 @@ pub enum Value {
 pub struct Footer {
     pub live_page: bool,
     pub duplicate_rows: u64,
+    pub bodies_dropped: bool,
     pub diagnostics: Vec<Diagnostic>,
 }
 
@@ -413,6 +414,7 @@ pub fn load_value(value: &Json) -> LoadResult<Input> {
     let reads = load_reads(req_array(&root, "reads", "input")?)?;
     let body = load_body(req_object(&root, "body", "input")?)?;
     let footer = load_footer(req_object(&root, "footer", "input")?)?;
+    check_bodies_dropped(&body, &footer)?;
     Ok(Input {
         header,
         reads,
@@ -1104,11 +1106,50 @@ fn load_value_cell(value: &Json, path: &str) -> LoadResult<Value> {
     }
 }
 
+/// §5.16 fences a body only with `--full`, and §6.2's `dropped: bodies (add --full)` line states that a
+/// projected body was replaced by its length, so a row that prints a fenced body and a positive
+/// `bodies_dropped` contradict each other and are refused (R-332 item 5). A body whose bytes the owner
+/// dropped, and a row without a body, are not fenced bodies.
+fn check_bodies_dropped(body: &Body, footer: &Footer) -> LoadResult<()> {
+    if !footer.bodies_dropped {
+        return Ok(());
+    }
+    for row in &body.rows {
+        let Row::Detail(detail) = row else {
+            continue;
+        };
+        let Some(detail_body) = &detail.body else {
+            continue;
+        };
+        if detail_body.text.is_some() {
+            let reason = "bodies_dropped is set while a row prints a fenced body";
+            return Err(format!("input.footer: {reason}"));
+        }
+    }
+    Ok(())
+}
+
 fn load_footer(o: Fields) -> LoadResult<Footer> {
     let path = "input.footer";
-    check_keys(&o, &["live_page", "duplicate_rows", "diagnostics"], path)?;
+    check_keys(
+        &o,
+        &[
+            "live_page",
+            "duplicate_rows",
+            "bodies_dropped",
+            "diagnostics",
+        ],
+        path,
+    )?;
     let live_page = req_bool(&o, "live_page", path)?;
     let duplicate_rows = req_u64(&o, "duplicate_rows", path)?;
+    // The key is optional so that every rung-1 case keeps loading; a mistyped value is `mistyped`, like every
+    // other optional key of the loader, and no `opt_bool` is added to the crate (R-332 item 6).
+    let bodies_dropped = match o.get("bodies_dropped") {
+        None | Some(Json::Null) => false,
+        Some(Json::Bool(flag)) => *flag,
+        _ => return Err(mistyped(path, "bodies_dropped", "a boolean")),
+    };
     let items = req_array(&o, "diagnostics", path)?;
     let mut diagnostics: Vec<Diagnostic> = Vec::new();
     for (index, item) in items.iter().enumerate() {
@@ -1120,6 +1161,7 @@ fn load_footer(o: Fields) -> LoadResult<Footer> {
     Ok(Footer {
         live_page,
         duplicate_rows,
+        bodies_dropped,
         diagnostics,
     })
 }
@@ -1451,6 +1493,54 @@ mod tests {
         assert!(
             load(&detail_body_input(&body)).is_ok(),
             "a body at the bound loads"
+        );
+    }
+
+    #[test]
+    fn a_mistyped_bodies_dropped_is_refused() {
+        // R-332 item 6: `bodies_dropped` is optional, and a mistyped value is `mistyped` like every other
+        // optional key of the loader; absent and null mean false.
+        let mistyped = BASE.replace(
+            r#""duplicate_rows": 0"#,
+            r#""duplicate_rows": 0, "bodies_dropped": "yes""#,
+        );
+        let error = load(&mistyped).expect_err("a mistyped bodies_dropped is refused");
+        assert!(error.contains("bodies_dropped"), "{error}");
+        assert!(load(BASE).is_ok(), "an absent bodies_dropped loads");
+        let null = BASE.replace(
+            r#""duplicate_rows": 0"#,
+            r#""duplicate_rows": 0, "bodies_dropped": null"#,
+        );
+        assert!(load(&null).is_ok(), "a null bodies_dropped loads");
+        let set = BASE.replace(
+            r#""duplicate_rows": 0"#,
+            r#""duplicate_rows": 0, "bodies_dropped": true"#,
+        );
+        assert!(load(&set).is_ok(), "a boolean bodies_dropped loads");
+    }
+
+    #[test]
+    fn a_fenced_body_with_a_positive_bodies_dropped_is_refused() {
+        // R-332 item 5: §5.16 fences a body only with `--full`, and §6.2's line states that a projected body
+        // was replaced by its length, so a fenced body and a positive `bodies_dropped` contradict each other.
+        let fenced =
+            r##"{ "id": "#318", "actor": "dev#2", "rev": 1203, "text": "a\n", "dropped": null }"##;
+        let fact = r#""duplicate_rows": 0, "bodies_dropped": true"#;
+        let text = detail_body_input(fenced).replace(r#""duplicate_rows": 0"#, fact);
+        let error =
+            load(&text).expect_err("a fenced body with a positive bodies_dropped is refused");
+        assert!(error.contains("bodies_dropped"), "{error}");
+        let dropped = r##"{ "id": "#318", "actor": "dev#2", "rev": 1203, "text": null, "dropped": "secret" }"##;
+        let text = detail_body_input(dropped).replace(r#""duplicate_rows": 0"#, fact);
+        assert!(
+            load(&text).is_ok(),
+            "a dropped body with a positive bodies_dropped loads"
+        );
+        let row =
+            detail_input(&detail_field("estimate", 4, 25)).replace(r#""duplicate_rows": 0"#, fact);
+        assert!(
+            load(&row).is_ok(),
+            "a row without a body with a positive bodies_dropped loads"
         );
     }
 
