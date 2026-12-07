@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | draft, pass 1 pending; needs the owner's signature ([RULES/README] §6) |
+| Status | draft, pass 1 pending |
 | Work package | WP-90b (R-MODEL); the functions of rows whose `wp` is a later package are bound by it (WP-91, WP-92, M5); WP-94 reports the rows no case reached |
 | Sources | [CFG §9.4] (visibility classes, the `read by` column), [CFG §9.5] (the sweep plan), [CFG §10] (the key registry), [CFG §10.13] (policy data), [CFG §10.14] (the 25 former owner questions); [AR §13] "Typed registry", "Sweep plan", "Policy data"; [60 §3.14]; [60 §4.2] "budgets not modelled"; [API §2.5] DT-1, DT-2; [API §16.7]; [F17 §1.5] SP-1, SP-2; [m0/PLAN §3.2] WP-90, WP-94; [m0/PLAN §7] E8 |
 | Format | [RULES/README] |

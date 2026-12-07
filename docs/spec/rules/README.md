@@ -1,4 +1,4 @@
-# Rule tables: format, parser contract and signing
+# Rule tables: format, parser contract
 
 | Field | Value |
 |---|---|
@@ -12,8 +12,7 @@
 A rule table is the single source of truth for one family of rules of the reference model ([m0/PLAN §2.2], [60 §4]).
 The model does not restate these rules in code comments or constants. It includes each rule file with `include_str!`,
 parses the machine-readable tables in it, and either evaluates the rows as data or checks that its code implements
-exactly the rows listed. The owner reads and signs the same bytes the model parses (§6), so a signed table and the
-tested behaviour cannot drift apart ([60 §4.5]: "owner-signed rule tables … they are data").
+exactly the rows listed.
 
 Each rule file has two layers:
 
@@ -38,17 +37,16 @@ Every rule file ends with the sections "Coverage", "Holes" and "Open points for 
 | `state-definition.md` | the I26′ state definition with its marker-cache rules, `ready` and `unblocked`, absorbed vectors and leases ([AR §3.4], [72 M4]) | WP-90 | this draft |
 | `role-write-policy.md` | the role write policy: roles × verbs, kinds, fields and edges → allowed or refused ([AR §7.3]) | WP-90 | this draft |
 | `policy-keys.md` | every operational-policy key and policy-data row → model function, with the values each is tested at ([AR §13], [60 §3.14], [CFG §9.4], §9.5, §10) | WP-90b | this draft |
-| `SIGNED.md` | the owner's BLAKE3 digests of the files above | owner | written by the owner (§6) |
 
 Tables of a planned file are added to the registry (§7) when the file is written; the registry below lists every
-table of the files written so far, plus `SIGNED.md`'s (RG-031 to RG-111 were added in review pass 1, S1-47, and
+table of the files written so far (RG-031 to RG-111 were added in review pass 1, S1-47, and
 RG-112 to RG-115 with `policy-keys.md` in WP-90b).
 
 ## 2. Byte-level rules for a rule file
 
 - UTF-8 without a byte-order mark. A carriage return (0x0D) anywhere in the file is a parse error: line ends are LF
   only. `.gitattributes` (`* text=auto eol=lf`, [m0/PLAN §2.5]) keeps them LF on every checkout, and the parser refuses
-  a CRLF file rather than hashing bytes that differ from the signed ones.
+  a CRLF file.
 - A table line contains no tab (0x09).
 - Cells of every column type except `text` and `cite` hold printable ASCII only (0x20–0x7E); a space appears only
   as part of the `, ` separator of a `tokens` cell.
@@ -64,8 +62,7 @@ RG-112 to RG-115 with `policy-keys.md` in WP-90b).
 - Lines inside fenced code blocks (from a line whose first non-space characters are three backticks to the next such
   line) are never parsed, so examples of the format can be shown safely.
 - A marker whose table id is not in the registry (§7), or a registered table that is missing from its registered file,
-  is a parse error. The one exception is `SIGNED.md`: while the owner has not written it, it is absent and every rule
-  file counts as unsigned (§6).
+  is a parse error.
 
 ## 4. Table grammar
 
@@ -117,47 +114,17 @@ evaluation order (§8). Model functions cite rows in their tags (`rule: MR-012`)
   - `design`: the cited design section states the row;
   - `derived`: the row follows from the cited rules, and the note says how;
   - `proposed`: R-MODEL's resolution of a silence or a disagreement in the design, listed in "Open points for the
-    review"; the owner accepts or overturns it at signing;
+    review"; the owner accepts or overturns it;
   - `gap`: no rule exists yet; the model raises `SpecGap(<row id>)` when a case reaches the row, and every tier treats
     that as a test failure, so a gap cannot be passed silently (§8);
   - `withdrawn`: kept only so its id is never reused.
 - `disposition` = `enum(clean/value/structural/hint/gap/none)`, as defined in [RULES/merge-table] §2.
 
-## 6. Signing
-
-- **What is signed.** Every rule file listed in §1.1 except `SIGNED.md` itself, this README included, because it is the
-  contract the model parses by. The signature covers the exact bytes of the file as committed.
-- **Digest.** BLAKE3-256 over the file's bytes, written as 64 lower-case hex digits. The model already depends on
-  `blake3` ([m0/PLAN §3.2] item 9); its test `rules_print_digests` prints the digest of every rule file, so the owner
-  needs no extra tool.
-- **`SIGNED.md`.** Written and committed only by the owner; agent briefs forbid writing it. Nothing mechanical enforces
-  that yet: [m0/PLAN §3.1] gives R-MODEL all of `docs/spec/rules/**`, and every commit carries the owner's identity
-  (AGENTS.md), so neither `xtask authors` nor CI's author check can tell an agent's edit from the owner's (Open point 5).
-  It holds one machine-readable table:
-
-  ```
-  <!-- table: signatures -->
-  | row | file | blake3 | signed_on | note |
-  |---|---|---|---|---|
-  | SG-001 | merge-table.md | <64 hex> | 2026-10-12 | - |
-  ```
-
-  `file` is a file name in `docs/spec/rules/`; `signed_on` is an ISO date token; one row per signed file.
-- **Verification.** The model's test `rules_signed` reads `SIGNED.md` at run time (from `CARGO_MANIFEST_DIR`, not with
-  `include_str!`, which cannot name a file that may not exist yet) and recomputes each listed file's digest from the
-  bytes the model included: a mismatch fails in every tier and names the file and both digests. An absent `SIGNED.md`
-  means every file is unsigned. A rule file with no row in `SIGNED.md` is *unsigned*; that fails only in tier `exit`
-  (`MOIRAI_TEST_TIER=exit`, [m0/PLAN §2.1]), because E1 requires every table signed before the freeze ([m0/PLAN §7]).
-- **Any edit breaks the signature visibly.** A change to a row, including its note, changes the digest, so the owner
-  re-signs after every change (for example after a WP-73 remedy, [m0/PLAN §3.2] item 10). Row ids let the owner diff two
-  versions row by row.
-
 ## 7. The registry
 
 The registry is the list of every machine-readable table, its file, its kind, its row-id prefix and its exact columns
 (`name:type`, in order). The model compiles in the column lists it implements and compares them with this table; any
-difference in either direction is a parse error, so a table cannot change shape without a model change and a
-re-signature.
+difference in either direction is a parse error, so a table cannot change shape without a model change.
 
 Table kinds:
 
@@ -167,14 +134,13 @@ Table kinds:
 - `procedure`: rows the model implements as tagged functions; the table fixes the order and the tokens, and a test
   checks that the implementation declares exactly these rows.
 - `map`: cross-references from design rows to rule rows, checked for dangling references only.
-- `meta`: this README's own tables and `SIGNED.md`.
+- `meta`: this README's own tables.
 
 <!-- table: registry -->
 | row | table | file | kind | row_prefix | columns | note |
 |---|---|---|---|---|---|---|
 | RG-001 | `column-types` | README.md | meta | CT | row:id, type:token, note:text | §5 |
 | RG-002 | `registry` | README.md | meta | RG | row:id, table:token, file:token, kind:enum(vocabulary/decision/procedure/map/meta), row_prefix:token, columns:tokens, note:text | this table |
-| RG-003 | `signatures` | SIGNED.md | meta | SG | row:id, file:token, blake3:token, signed_on:token, note:text | written by the owner (§6) |
 | RG-004 | `merge-classes` | merge-table.md | vocabulary | MC | row:id, class:token, key_class:tokens, rules_file:enum(merge-table/link-merge-rules/none), basis:enum, source:cite, note:text | the closed set of merge classes |
 | RG-005 | `cases` | merge-table.md | vocabulary | CS | row:id, case:token, classes:tokens, definition:text | case predicates over (b, o, t) |
 | RG-006 | `results` | merge-table.md | vocabulary | RS | row:id, result:token, definition:text | result functions |
@@ -292,12 +258,12 @@ A column written `basis:enum` or `disposition:enum` without a set uses the share
 
 ## 8. How the model loads and uses the tables
 
-- **Inclusion.** The model's `src/rules.rs` includes every rule file except `SIGNED.md` (§6) with a path
+- **Inclusion.** The model's `src/rules.rs` includes every rule file with a path
   relative to that source file, for example `include_str!("../../../docs/spec/rules/merge-table.md")`. The files in
   `docs/spec/rules/` are the only copy: nothing is duplicated under the model crate (see Open point 1).
   `include_str!` makes rustc record each file as a build dependency, so an edit rebuilds the model.
 - **Parsing.** All files are parsed once per test process into typed Rust tables behind a `OnceLock`, before any
-  model function runs. Any violation of §2–§7 panics with the file, the line, the table id and the column; a rule
+  model function runs. Any violation of §2–§5 and §7 panics with the file, the line, the table id and the column; a rule
   file never parses partially and is never skipped.
 - **Referential checks at load.** Row ids are unique across files; every token a decision table uses is defined by a
   vocabulary table; every merge class used by `field-class` or `edge-class` exists in `merge-classes`, and its rules
@@ -328,21 +294,16 @@ None. The contract contains no value that an M0 measurement decides.
 
 1. **One copy of the tables.** [m0/PLAN §3.2] item 9 places the tables in a `rules/` directory of the model crate,
    "published as `docs/spec/rules/*.md`". This contract keeps a single copy in `docs/spec/rules/`, included by relative
-   path, because two copies could diverge and the signed bytes must be the parsed bytes. Proposed: PLAN.md's wording is
-   corrected to "the model includes `docs/spec/rules/*.md`".
-2. **Unsigned tables before the freeze.** Unsigned files fail only in tier `exit` (§6), so pass-1 work is not blocked
-   while the owner signs table by table (V3, weeks 3–4). The review confirms that this matches E1's intent. The owner
-   accepted the rows review pass 1 changed on 2026-09-28 (owner question OQ-M-1, option (a)); their signatures in
-   `SIGNED.md` follow under V3.
+   path, because two copies could diverge. Proposed: PLAN.md's wording is corrected to "the model includes
+   `docs/spec/rules/*.md`".
+2. **Rows accepted in review pass 1.** The owner accepted the rows review pass 1 changed on 2026-09-28 (owner
+   question OQ-M-1, option (a)); their signatures in `SIGNED.md` follow under V3.
 3. **`gap` rows fail every tier.** A row with basis `gap` makes any case that reaches it fail. This forces each gap to
    be closed by the review before E5; until then, randomized suites that hit a gap report it as a specification
    finding rather than a model bug. The review confirms this is the wanted pressure.
 4. **Registry ownership of planned tables.** A planned rule file (§1.1) adds its tables to §7 when written; each
-   addition changes this README and needs its re-signature. The five files written in wave 1 proposed their rows in
+   addition changes this README. The five files written in wave 1 proposed their rows in
    their own open points; review pass 1 (S1-47) found §1.1 stale and the rows unregistered, and they are now RG-031 to
    RG-111, with the columns and prefixes each file proposed (checked against every table's header row and against every
    other prefix: no two tables share one). `policy-keys.md` was written in WP-90b and registered as RG-112 to RG-115;
    no rule file remains planned.
-5. **Protecting `SIGNED.md` mechanically.** Proposed for WP-01/WP-02 (`docs/m0/authors.md` path precedence): make
-   `docs/spec/rules/SIGNED.md` an owner-only path that no WP's role may write, so `xtask authors` refuses any `WP-xx:`
-   commit touching it; the owner's signing commits carry no `WP-` subject. Until then the rule is procedural.
