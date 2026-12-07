@@ -2862,7 +2862,7 @@ g18.r1.p:
       04                                    # key: ckey class 4 field
       {uvar 1}                              # key: node #1
       {uvar 9}                              # key: name `acceptance`
-      {uvar 3810}                           # prev: 3810 (lsn 9555 - 5745)
+      {uvar 2004}                           # prev: 2004 (lsn 9555 - 7551)
       00                                    # old: cs 0 plain
       06                                    # old: type 6 text
       {uvar 34}                             # old: text: length 34
