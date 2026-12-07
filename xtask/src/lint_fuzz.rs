@@ -125,6 +125,45 @@ pub fn check_target(path: &str, src: &str) -> Vec<Diag> {
     out
 }
 
+/// The fuzz workspace's manifest, which every declaration finding names.
+const MANIFEST: &str = "fuzz/Cargo.toml";
+
+const UNDECLARED: &str = "no [[bin]] entry of fuzz/Cargo.toml declares this file: cargo builds a bin only when an entry names it, and the nightly fuzz job enumerates the [[bin]] names (xtask/src/nightly/jobs.rs), so the file is never built and never fuzzed; add an entry of the shape of fuzz/Cargo.toml:11-16";
+
+/// The repository-relative paths the `[[bin]]` entries of [`MANIFEST`] declare: each entry's `path`, resolved the way
+/// cargo resolves it (relative to the manifest's directory), with `\` read as `/` and a leading `./` dropped. An
+/// entry without `path` declares nothing: cargo infers `src/main.rs` and `src/bin/<name>.rs`, never a file of
+/// [`TARGETS_DIR`].
+fn declared_paths(manifest: &str) -> Result<Vec<String>, String> {
+    let t = crate::toml::parse(manifest).map_err(|e| format!("cannot be parsed: {e}"))?;
+    Ok(t.get("bin")
+        .and_then(|v| v.as_array())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|e| e.get_path(&["path"]).and_then(|v| v.as_str()))
+        .map(|p| {
+            let p = p.replace('\\', "/");
+            format!("fuzz/{}", p.strip_prefix("./").unwrap_or(&p))
+        })
+        .collect())
+}
+
+/// The findings for the declarations of [`MANIFEST`] against the repository's files (`git::files`): a direct `.rs`
+/// child of [`TARGETS_DIR`] that no `[[bin]]` entry declares is linted by this step but never built by cargo and
+/// never enumerated by the nightly fuzz job, so it is never fuzzed. A manifest that cannot be parsed fails closed
+/// with one finding naming [`MANIFEST`].
+pub fn check_declarations(manifest: &str, files: &[String]) -> Vec<Diag> {
+    let declared = match declared_paths(manifest) {
+        Ok(d) => d,
+        Err(e) => return vec![Diag::path("fuzz", MANIFEST, e)],
+    };
+    files
+        .iter()
+        .filter(|p| is_target_file(p) && !declared.iter().any(|d| d == *p))
+        .map(|p| Diag::path("fuzz", p, UNDECLARED))
+        .collect()
+}
+
 /// The `channel` of `fuzz/rust-toolchain.toml`'s `[toolchain]` table.
 pub fn toolchain_channel(text: &str) -> Result<String, String> {
     let t = crate::toml::parse(text).map_err(|e| format!("fuzz/rust-toolchain.toml: {e}"))?;
@@ -207,5 +246,76 @@ mod tests {
         let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         let text = std::fs::read_to_string(repo.join("fuzz/rust-toolchain.toml")).unwrap();
         assert!(toolchain_channel(&text).unwrap().starts_with("nightly-"));
+    }
+
+    #[test]
+    fn undeclared_target_files_are_findings() {
+        let m = "[package]\nname = \"moirai-fuzz\"\n\n[[bin]]\nname = \"path_spec\"\npath = \"fuzz_targets/path_spec.rs\"\ntest = false\n";
+        let one = check_declarations(m, &["fuzz/fuzz_targets/orphan_probe.rs".to_string()]);
+        assert_eq!(one.len(), 1, "{one:?}");
+        assert_eq!(
+            one[0].path.as_deref(),
+            Some("fuzz/fuzz_targets/orphan_probe.rs")
+        );
+        assert!(one[0].to_string().contains("no [[bin]] entry"), "{one:?}");
+        assert_eq!(one[0].lint, "fuzz");
+        // A declared target is no finding.
+        assert!(check_declarations(m, &["fuzz/fuzz_targets/path_spec.rs".to_string()]).is_empty());
+        // Two undeclared files are two findings.
+        let two = check_declarations(
+            m,
+            &[
+                "fuzz/fuzz_targets/a.rs".to_string(),
+                "fuzz/fuzz_targets/b.rs".to_string(),
+            ],
+        );
+        assert_eq!(two.len(), 2, "{two:?}");
+    }
+
+    #[test]
+    fn declared_targets_read_the_manifest_shape() {
+        let files = vec!["fuzz/fuzz_targets/x.rs".to_string()];
+        // bin[].path is resolved against the manifest's directory; the `./` and `\` forms declare the same file. The
+        // backslash form is written the way TOML writes it, an escaped `\\` in a basic string, so the parsed path
+        // holds one backslash (a raw `\x` is an invalid escape, not a path).
+        for path in [
+            "fuzz_targets/x.rs",
+            "./fuzz_targets/x.rs",
+            "fuzz_targets\\\\x.rs",
+        ] {
+            let m = format!("[[bin]]\nname = \"x\"\npath = \"{path}\"\n");
+            let f = check_declarations(&m, &files);
+            assert!(f.is_empty(), "{path}: {f:?}");
+        }
+        // An entry without `path` declares nothing (cargo infers src/main.rs and src/bin/<name>.rs).
+        let f = check_declarations("[[bin]]\nname = \"x\"\ntest = false\n", &files);
+        assert_eq!(f.len(), 1, "{f:?}");
+        // A manifest with no `[[bin]]` table declares nothing.
+        let f = check_declarations(
+            "[package]\nname = \"moirai-fuzz\"\n\n[lib]\npath = \"src/lib.rs\"\n",
+            &files,
+        );
+        assert_eq!(f.len(), 1, "{f:?}");
+        // A manifest that cannot be parsed is one finding naming fuzz/Cargo.toml (fail closed).
+        let f = check_declarations("[package]\nname = \"a\"\nname = \"b\"\n", &files);
+        assert_eq!(f.len(), 1, "{f:?}");
+        assert_eq!(f[0].path.as_deref(), Some("fuzz/Cargo.toml"));
+    }
+
+    #[test]
+    fn only_direct_rs_children_are_checked() {
+        let m = "[package]\nname = \"moirai-fuzz\"\n";
+        let files: Vec<String> = [
+            "fuzz/fuzz_targets/common/mod.rs",
+            "fuzz/fuzz_targets/notes.md",
+            "fuzz/src/lib.rs",
+            "fuzz/fuzz_targets/deep/er/x.rs",
+            "xtask/src/lint_fuzz.rs",
+        ]
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+        let f = check_declarations(m, &files);
+        assert!(f.is_empty(), "{f:?}");
     }
 }
