@@ -264,3 +264,8 @@ fn shape_node() {
 fn shape_node_extras() {
     check_case("shape-node-extras");
 }
+
+#[test]
+fn echo_placement() {
+    check_case("echo-placement");
+}

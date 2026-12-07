@@ -219,4 +219,29 @@
       "diagnostics": []
     }
   }
+,
+  "echo-placement": {
+    "header": {
+      "branch": "lane/u06-echo",
+      "rev": { "kind": "seq", "seq": 1203 },
+      "rows": 1
+    },
+    "reads": [
+      "#212 GATES #218 | verdict #212 gates the completion of #218",
+      "#212 CHILD_OF #205 | #212 is a child of #205",
+      "#212 GATES #218 | verdict #212 gates the completion of #218"
+    ],
+    "body": {
+      "shape": "node",
+      "columns": [],
+      "rows": [
+        { "node": { "id": 212, "kind": "task", "status": "open", "priority": 1, "title": "Gate the completion", "keys": [], "extras": [], "flags": [], "depth": 0 } }
+      ]
+    },
+    "footer": {
+      "live_page": false,
+      "duplicate_rows": 0,
+      "diagnostics": []
+    }
+  }
 }

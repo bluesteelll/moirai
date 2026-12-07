@@ -26,6 +26,7 @@ from the golden and checks them against F19 §4.2.
 | `values-quoting` | C3 | a table holding every §5.2 type except `duration`, free-text quoting, the escapes and the 120-byte cut | `docs/spec/lq/envelope.md:195-212`, `:289-293` |
 | `shape-node` | C4 | node lines of several kinds, kind keys, flags, a tombstone row with a replacement | `docs/spec/lq/envelope.md:214-228` |
 | `shape-node-extras` | C4 | `name=value` before the flags, absent values omitted | `docs/spec/lq/envelope.md:237-238` |
+| `echo-placement` | C5 | several echo lines, one repeated, printed once each in first-appearance order | `docs/spec/lq/envelope.md:123-128` |
 
 ## The input of a case
 
