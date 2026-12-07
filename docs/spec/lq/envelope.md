@@ -206,7 +206,7 @@ value, not a node variable, and renders as `#N` inside a table.
 | revision | `rev <seq>` in the header, `<seq>` in cells |
 | commit | `<c8>`: `c` and the first 8 lower-case hex digits ([AR §5a.1], [50 §2.4]) |
 | timestamp | `YYYY-MM-DDTHH:MMZ` (UTC, minutes; [50 §2.9] Q14) |
-| duration | an integer and the largest exact unit among `w d h m s`, else milliseconds as `<n>ms` |
+| duration | the count in the largest unit among `w`, `d`, `h`, `m`, `s` that divides the absolute value of the millisecond count exactly with a positive quotient, with no space between the two (`w` = 604800000 ms, `d` = 86400000 ms, `h` = 3600000 ms, `m` = 60000 ms, `s` = 1000 ms: `5400000` ms = `90m`, `90000` ms = `90s`); a count whose absolute value no such unit divides prints as milliseconds `<n>ms` (`1500ms`); the count `0` prints `0ms`; a negative count prints `-` before the integer and takes the unit of its absolute value (`-5400000` ms = `-90m`, `-1500` ms = `-1500ms`). A duration in an error text keeps [F19 §2.4]'s `<n> ms` |
 | text, sym, path | bare when every byte is in `A-Z a-z 0-9 _ . / : @ # + * ? ~ ^ % ! -` and the value is 1–64 bytes; otherwise quoted as §5.16 says. Free-text fields (`title`, `abstract`, `body`, `text`, `message`, `summary`, `reason`, `failure_scenario`, `answer`, the `*_quote` fields) are always quoted |
 | list, set | `[e1,e2]` without spaces, elements rendered by this table; inside node-line keys without brackets (`blockers:#12,#17`) |
 | map | `{k1:v1,k2:v2}` in the map's declared key order |
