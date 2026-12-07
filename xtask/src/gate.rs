@@ -32,11 +32,13 @@
 //! detached at the branch's tip (never the authoring worktree), the range is `master..m0/<role>`, and diagnostics
 //! on paths the role may not read (`xtask/roles.toml`) are reduced to "crate X: n findings, file a review finding"
 //! (`cargo::LineFilter`).
+//! `--branch` also takes a per-unit branch `m0/<role>-<unit>`: the role is the one whose name is followed by `-`
+//! and a non-empty unit name, and exactly one candidate resolves - `resolve_branch_role` refuses the others.
 //! `--ci` is the pull-request gate: the range comes from `$GITHUB_EVENT_PATH` (or `--range`).
 
 use crate::authors;
 use crate::cargo::{self, Filter, NoFilter};
-use crate::config::{Config, Role};
+use crate::config::{Config, Role, Roles};
 use crate::coverage;
 use crate::diag::Diag;
 use crate::git;
@@ -466,6 +468,61 @@ pub fn ci_range(event_path: &Path) -> Result<String, String> {
     Err("the event is neither a pull_request nor a push".into())
 }
 
+/// The role of a `--branch` name whose `m0/` prefix has been stripped: the role of that exact name, or the role
+/// whose name is followed by `-` and a unit name (`m0/<role>-<unit>`), so two units of one role can both be gated.
+/// Exactly one candidate resolves; none or several are refused, and the refusal names the branch and the roles it
+/// tried: a gate binds one role's read filter and its `authors` check to a branch and never guesses.
+fn resolve_branch_role(roles: &Roles, name: &str) -> Result<Role, String> {
+    if let Some(r) = roles.role(name) {
+        return Ok(r.clone());
+    }
+    let branch = format!("m0/{name}");
+    let candidates: Vec<&Role> = roles
+        .roles
+        .iter()
+        .filter(|r| {
+            name.strip_prefix(r.name.as_str())
+                .is_some_and(|rest| rest.starts_with('-') && rest.len() > 1)
+        })
+        .collect();
+    match candidates.len() {
+        1 => Ok(candidates[0].clone()),
+        0 => {
+            let prefixes = roles
+                .roles
+                .iter()
+                .filter(|r| name.starts_with(r.name.as_str()))
+                .map(|r| r.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            let all = roles
+                .roles
+                .iter()
+                .map(|r| r.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            let tried = if prefixes.is_empty() {
+                String::new()
+            } else {
+                format!(" (the roles whose name starts it: {prefixes})")
+            };
+            Err(format!(
+                "--branch {branch}: '{name}' is not a role of xtask/roles.toml, and no role name in it is followed by '-' and a unit name{tried}; xtask/roles.toml lists: {all}"
+            ))
+        }
+        _ => {
+            let names = candidates
+                .iter()
+                .map(|r| r.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            Err(format!(
+                "--branch {branch}: '{name}' names a unit of more than one role ({names}): rename the branch or the role; the gate binds one role's read filter and its authors check to a branch and never guesses"
+            ))
+        }
+    }
+}
+
 pub fn run(repo: &Path, o: &Opts) -> Result<bool, String> {
     let started = Instant::now();
     let cfg = Config::load(repo)?;
@@ -492,11 +549,7 @@ pub fn run(repo: &Path, o: &Opts) -> Result<bool, String> {
         let name = b
             .strip_prefix("m0/")
             .ok_or_else(|| format!("--branch takes m0/<role>, not '{b}'"))?;
-        let r = cfg
-            .roles
-            .role(name)
-            .ok_or_else(|| format!("unknown role '{name}' (xtask/roles.toml)"))?
-            .clone();
+        let r = resolve_branch_role(&cfg.roles, name)?;
         let tip = git::run(repo, &["rev-parse", "--verify", &format!("{b}^{{commit}}")])?
             .trim()
             .to_string();
@@ -1785,5 +1838,93 @@ mod tests {
             coverage_note(&r, true),
             "7 rows; 2 blank fixture cells, 2 blank model cells; 2 UNMAPPED rows, 3 CONFLICTING rows (--strict-coverage: each is a finding)"
         );
+    }
+
+    fn a_role(name: &str, title: &str, lane: &str) -> Role {
+        Role {
+            name: name.into(),
+            title: title.into(),
+            lane: lane.into(),
+            deny_read: vec![format!("crates/{name}/**")],
+        }
+    }
+
+    fn some_roles(roles: Vec<Role>) -> Roles {
+        Roles {
+            lanes: vec![],
+            roles,
+        }
+    }
+
+    #[test]
+    fn a_unit_branch_resolves_the_role_of_its_prefix() {
+        let roles = some_roles(vec![
+            a_role("r-harn-i", "R-HARN-I", "A"),
+            a_role("r-spec-f", "R-SPEC-F", "B"),
+            a_role("r-fix", "R-FIX", "C"),
+        ]);
+        // The exact role name resolves as it does today, cloned whole.
+        let exact = resolve_branch_role(&roles, "r-harn-i").unwrap();
+        assert_eq!(exact.name, "r-harn-i");
+        assert_eq!(exact.title, "R-HARN-I");
+        assert_eq!(exact.lane, "A");
+        assert_eq!(exact.deny_read, vec!["crates/r-harn-i/**".to_string()]);
+        // A unit of a role resolves to that role, whole, and never to a role named after the branch.
+        for (name, role_name, title, lane) in [
+            ("r-spec-f-e411", "r-spec-f", "R-SPEC-F", "B"),
+            ("r-spec-f-covmark", "r-spec-f", "R-SPEC-F", "B"),
+            ("r-harn-i-u14", "r-harn-i", "R-HARN-I", "A"),
+            ("r-spec-f-e411-b", "r-spec-f", "R-SPEC-F", "B"),
+        ] {
+            let r = resolve_branch_role(&roles, name).unwrap();
+            assert_eq!(r.name, role_name, "{name}");
+            assert_eq!(r.title, title, "{name}");
+            assert_eq!(r.lane, lane, "{name}");
+            assert_eq!(
+                r.deny_read,
+                vec![format!("crates/{role_name}/**")],
+                "{name}"
+            );
+            assert_ne!(r.name, name, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_branch_that_names_no_role_is_refused() {
+        let roles = some_roles(vec![
+            a_role("r-harn-i", "R-HARN-I", "A"),
+            a_role("r-spec-f", "R-SPEC-F", "B"),
+            a_role("r-fix", "R-FIX", "C"),
+        ]);
+        let all = "xtask/roles.toml lists: r-harn-i, r-spec-f, r-fix";
+        for (name, tried) in [
+            ("r-harn-ix", " (the roles whose name starts it: r-harn-i)"),
+            ("r-spec-f-", " (the roles whose name starts it: r-spec-f)"),
+            ("nope", ""),
+            ("r-spec-foo", " (the roles whose name starts it: r-spec-f)"),
+        ] {
+            let expected = format!(
+                "--branch m0/{name}: '{name}' is not a role of xtask/roles.toml, and no role name in it is followed by '-' and a unit name{tried}; {all}"
+            );
+            assert_eq!(resolve_branch_role(&roles, name).unwrap_err(), expected);
+        }
+    }
+
+    #[test]
+    fn a_branch_of_two_roles_is_refused() {
+        let roles = some_roles(vec![
+            a_role("r-spec", "R-SPEC", "A"),
+            a_role("r-spec-f", "R-SPEC-F", "B"),
+        ]);
+        let e = resolve_branch_role(&roles, "r-spec-f-e411").unwrap_err();
+        assert_eq!(
+            e,
+            "--branch m0/r-spec-f-e411: 'r-spec-f-e411' names a unit of more than one role (r-spec, r-spec-f): rename the branch or the role; the gate binds one role's read filter and its authors check to a branch and never guesses"
+        );
+        // A plain role branch is never broken by a shorter role name.
+        let r = resolve_branch_role(&roles, "r-spec-f").unwrap();
+        assert_eq!(r.name, "r-spec-f");
+        assert_eq!(r.title, "R-SPEC-F");
+        assert_eq!(r.lane, "B");
     }
 }
