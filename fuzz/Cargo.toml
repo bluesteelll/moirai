@@ -96,3 +96,17 @@ path = "fuzz_targets/scan_chunks.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "ignore_pattern"
+path = "fuzz_targets/ignore_pattern.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ignore_never"
+path = "fuzz_targets/ignore_never.rs"
+test = false
+doc = false
+bench = false
