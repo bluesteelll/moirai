@@ -30,6 +30,8 @@ from the golden and checks them against F19 §4.2.
 | `footer-diagnostics` | C6 | W06 and N09 from the facts, a foreign warning that fires twice and carries a count and a foreign notice that fires twice and carries none, a `CFG` diagnostic, the footer order | `docs/spec/lq/envelope.md:321-322`; `docs/spec/lq/errors.md:203-210`, `:491`, `:504` |
 | `shape-tree` | C7 | node lines indented two spaces per depth | `docs/spec/lq/envelope.md:257` |
 | `shape-detail` | C8 | a node line, then `  <name>: <value>` field lines in the chapter's order: code 1, code 3, code 4, each group in ascending `decl` | `docs/spec/lq/envelope.md:248-252` |
+| `shape-detail-body` | C9 | the fenced body with its `<id>`, byte count, actor and rev, and the closing fence | `docs/spec/lq/envelope.md:300-303` |
+| `shape-detail-dropped` | C9 | `[body dropped: <reason>]` in place of the fence | `docs/spec/lq/envelope.md:304-305` |
 
 ## The input of a case
 
@@ -64,6 +66,14 @@ refused as unknown; `uid` is refused because the chapter prints it only with `--
 model, and `authority` and `owner_quote` because §5.16's last sentence fixes no form for them. The renderer
 prints the groups in the order code 1, code 3, code 4, each group in ascending `decl`, ties by field name in
 ascending byte order; the input's own order is not the printed order.
+
+A detail row's optional `body` carries `{"id":"<id>","actor":"<actor>","rev":<n>,"text":"<bytes>","dropped":null}`
+or `"text": null` with `"dropped": "secret"`, `"private"` or `"other"`: `id`, `actor` and `rev` in both
+states, and exactly one of `text` and `dropped`. A body carrying both or neither is refused, as is an unknown
+reason, a text that does not end with LF and a text over 65,536 bytes (`BODY_LIMIT`,
+`docs/spec/format/08-data-model.md:477`). The renderer prints the opening fence, the body bytes and the closing
+fence, growing the closing fence by one `-` on each side while a body line equals it, or the one line
+`[body dropped: <reason>]` in place of the fence.
 
 ## Authoring rules
 

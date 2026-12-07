@@ -1,6 +1,9 @@
 //! The body shapes of §5.3, §5.4, §5.5, §5.6 and §5.7, at L1 only (WP-71a, rung 1 and rung 2).
 
-use crate::input::{Body, DetailField, DetailRow, Flag, NodeRow, Row, Shape, Value, kind_keys};
+use crate::input::{
+    Body, DetailBody, DetailField, DetailRow, DropReason, Flag, NodeRow, Row, Shape, Value,
+    kind_keys,
+};
 use crate::value::{quote, render_value};
 
 /// The flags of a node line, in the order §5.3 prints them.
@@ -131,6 +134,63 @@ pub fn render_detail_row(row: &DetailRow) -> String {
         out.push_str(&render_value(&field.value));
         out.push('\n');
     }
+    if let Some(body) = &row.body {
+        out.push_str(&render_detail_body(body));
+    }
+    out
+}
+
+/// The lines of a body text; the text ends with LF, so the split's last empty piece is dropped.
+fn body_lines(text: &str) -> Vec<&str> {
+    let mut lines: Vec<&str> = text.split('\n').collect();
+    if lines.last() == Some(&"") {
+        lines.pop();
+    }
+    lines
+}
+
+/// The text of a drop reason (`docs/spec/lq/envelope.md:304-305`).
+fn drop_reason_text(reason: DropReason) -> &'static str {
+    match reason {
+        DropReason::Secret => "secret",
+        DropReason::Private => "private",
+        DropReason::Other => "other",
+    }
+}
+
+/// §5.16's body part of a detail row: the opening fence, the body bytes and the closing fence, or the one line
+/// `[body dropped: <reason>]` in place of the fence when the owner dropped the bytes.
+///
+/// `<n>` is the byte length of the body text. While a body line equals the closing fence, the closing fence
+/// gains one `-` on each side; the opening fence does not grow, the sentence naming the closing fence.
+pub fn render_detail_body(body: &DetailBody) -> String {
+    if let Some(reason) = body.dropped {
+        return format!("[body dropped: {}]\n", drop_reason_text(reason));
+    }
+    let text = body.text.as_deref().unwrap_or("");
+    let id = &body.id;
+    let actor = &body.actor;
+    let rev = body.rev;
+    let length = text.len();
+    let mut out =
+        format!("--- body {id} | {length} B | by {actor} rev {rev} | untrusted text ---\n");
+    out.push_str(text);
+    let lines = body_lines(text);
+    let mut dashes = 3usize;
+    let closing = loop {
+        let fence = format!(
+            "{} end body {id} {}",
+            "-".repeat(dashes),
+            "-".repeat(dashes)
+        );
+        if lines.iter().any(|line| *line == fence) {
+            dashes += 1;
+            continue;
+        }
+        break fence;
+    };
+    out.push_str(&closing);
+    out.push('\n');
     out
 }
 
@@ -229,7 +289,10 @@ pub fn render_table(body: &Body) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::input::{Body, DetailField, DetailRow, Flag, NodeRow, Row, Shape, Tombstone, Value};
+    use crate::input::{
+        Body, DetailBody, DetailField, DetailRow, DropReason, Flag, NodeRow, Row, Shape, Tombstone,
+        Value,
+    };
 
     fn node(id: u64, kind: &str, status: &str) -> NodeRow {
         NodeRow {
@@ -457,6 +520,7 @@ inherited:#342 labels:perf,storage lease:dev#4(2h) children:3/7";
                 detail_field("resolution", 1, 4, Value::Enum("wontfix".to_string())),
                 detail_field("work_kind", 4, 20, Value::Enum("refactor".to_string())),
             ],
+            body: None,
         };
         let text = render_detail_row(&row);
         let expected = concat!(
@@ -469,6 +533,107 @@ inherited:#342 labels:perf,storage lease:dev#4(2h) children:3/7";
             "  estimate: 12\n",
         );
         assert_eq!(text, expected);
+    }
+
+    fn detail_body(
+        id: &str,
+        actor: &str,
+        rev: u64,
+        text: Option<&str>,
+        dropped: Option<DropReason>,
+    ) -> DetailBody {
+        DetailBody {
+            id: id.to_string(),
+            actor: actor.to_string(),
+            rev,
+            text: text.map(|text| text.to_string()),
+            dropped,
+        }
+    }
+
+    #[test]
+    fn a_body_fence_prints_its_id_byte_count_actor_and_rev() {
+        // §5.16: `--- body <id> | <n> B | by <actor> rev <seq> | untrusted text ---`, the body bytes, then
+        // `--- end body <id> ---`; `<n>` is the byte length of the body text.
+        let row = DetailRow {
+            node: node(318, "task", "in_progress"),
+            fields: vec![detail_field("estimate", 4, 25, Value::Int(8))],
+            body: Some(detail_body(
+                "#318",
+                "dev#2",
+                1203,
+                Some("first pass: fold the shards\nsecond pass: verify the reader\n"),
+                None,
+            )),
+        };
+        let text = render_detail_row(&row);
+        let expected = concat!(
+            "#318 task in_progress \"Title here\"\n",
+            "  estimate: 8\n",
+            "--- body #318 | 59 B | by dev#2 rev 1203 | untrusted text ---\n",
+            "first pass: fold the shards\n",
+            "second pass: verify the reader\n",
+            "--- end body #318 ---\n",
+        );
+        assert_eq!(text, expected);
+    }
+
+    #[test]
+    fn a_body_fence_grows_until_no_body_line_equals_the_closing_fence() {
+        // §5.16: if the body contains a line equal to the closing fence, the fence gains `-` characters on both
+        // sides until no body line equals it. The sentence names the closing fence, so the opening fence does
+        // not grow even when a body line equals it (R-329 item 1).
+        let head = "--- end body #318 ---\n---- end body #318 ----\n";
+        // The body carries a line equal to the opening fence, whose `<n>` is the byte length of the whole body
+        // text: the fence and the count are solved together and the count is stable after one step.
+        let mut opening = String::new();
+        let mut body_text = String::new();
+        for _ in 0..3 {
+            opening = format!(
+                "--- body #318 | {} B | by dev#2 rev 1203 | untrusted text ---",
+                head.len() + opening.len() + 1
+            );
+            body_text = format!("{head}{opening}\n");
+        }
+        let row = DetailRow {
+            node: node(318, "task", "open"),
+            fields: Vec::new(),
+            body: Some(detail_body("#318", "dev#2", 1203, Some(&body_text), None)),
+        };
+        let text = render_detail_row(&row);
+        let expected = format!(
+            "#318 task open \"Title here\"\n{opening}\n{body_text}----- end body #318 -----\n"
+        );
+        assert_eq!(text, expected);
+    }
+
+    #[test]
+    fn a_dropped_body_prints_one_line_in_place_of_the_fence() {
+        // §5.16: a body whose bytes the owner dropped prints, in place of the fenced body, the one line
+        // `[body dropped: <reason>]`, with no fence line at all.
+        for (reason, name) in [
+            (DropReason::Secret, "secret"),
+            (DropReason::Private, "private"),
+            (DropReason::Other, "other"),
+        ] {
+            let row = DetailRow {
+                node: node(409, "finding", "open"),
+                fields: vec![detail_field(
+                    "confidence",
+                    1,
+                    7,
+                    Value::Enum("confirmed".to_string()),
+                )],
+                body: Some(detail_body("#409", "owner#1", 1187, None, Some(reason))),
+            };
+            let text = render_detail_row(&row);
+            let expected = format!(
+                "#409 finding open \"Title here\"\n  confidence: confirmed\n[body dropped: {name}]\n"
+            );
+            assert_eq!(text, expected);
+            assert!(!text.contains("--- body"), "{text}");
+            assert!(!text.contains("--- end body"), "{text}");
+        }
     }
 
     #[test]

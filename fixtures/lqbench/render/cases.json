@@ -321,5 +321,59 @@
       "duplicate_rows": 0,
       "diagnostics": []
     }
+  },
+  "shape-detail-body": {
+    "header": {
+      "branch": "lane/u18-detail-body",
+      "rev": { "kind": "seq", "seq": 1203 },
+      "rows": 1
+    },
+    "reads": [],
+    "body": {
+      "shape": "detail",
+      "columns": [],
+      "rows": [
+        { "detail": {
+            "node": { "id": 318, "kind": "task", "status": "in_progress", "priority": 1, "title": "Fold the shard map", "keys": [], "extras": [], "flags": [], "depth": 0 },
+            "fields": [
+              { "name": "estimate", "code": 4, "decl": 25, "value": { "type": "int", "int": 8 } },
+              { "name": "resolution", "code": 1, "decl": 4, "value": { "type": "enum", "enum": "none" } }
+            ],
+            "body": { "id": "#318", "actor": "dev#2", "rev": 1203, "text": "first pass: fold the shards\nsecond pass: verify the reader\n", "dropped": null }
+          } }
+      ]
+    },
+    "footer": {
+      "live_page": false,
+      "duplicate_rows": 0,
+      "diagnostics": []
+    }
+  },
+  "shape-detail-dropped": {
+    "header": {
+      "branch": "lane/u18-detail-dropped",
+      "rev": { "kind": "seq", "seq": 1203 },
+      "rows": 1
+    },
+    "reads": [],
+    "body": {
+      "shape": "detail",
+      "columns": [],
+      "rows": [
+        { "detail": {
+            "node": { "id": 409, "kind": "finding", "status": "open", "severity": "blocker", "f_kind": "correctness", "round": 2, "local_id": "K7", "title": "The fence prints a dropped body", "keys": [], "extras": [], "flags": [], "depth": 0 },
+            "fields": [
+              { "name": "reason", "code": 4, "decl": 17, "value": { "type": "text", "text": "the owner dropped the bytes", "free": true } },
+              { "name": "confidence", "code": 1, "decl": 7, "value": { "type": "enum", "enum": "confirmed" } }
+            ],
+            "body": { "id": "#409", "actor": "owner#1", "rev": 1187, "text": null, "dropped": "secret" }
+          } }
+      ]
+    },
+    "footer": {
+      "live_page": false,
+      "duplicate_rows": 0,
+      "diagnostics": []
+    }
   }
 }

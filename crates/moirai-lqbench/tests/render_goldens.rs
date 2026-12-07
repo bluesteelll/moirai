@@ -281,6 +281,16 @@ fn shape_detail() {
 }
 
 #[test]
+fn shape_detail_body() {
+    check_case("shape-detail-body");
+}
+
+#[test]
+fn shape_detail_dropped() {
+    check_case("shape-detail-dropped");
+}
+
+#[test]
 fn shape_tree() {
     check_case("shape-tree");
 }

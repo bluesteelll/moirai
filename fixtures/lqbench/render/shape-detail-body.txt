@@ -1,0 +1,8 @@
+branch: lane/u18-detail-body | rev 1203 | 1 row
+#318 task in_progress P1 "Fold the shard map"
+  resolution: none
+  estimate: 8
+--- body #318 | 59 B | by dev#2 rev 1203 | untrusted text ---
+first pass: fold the shards
+second pass: verify the reader
+--- end body #318 ---
