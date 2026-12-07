@@ -161,7 +161,7 @@ docs/
              os/ (OS-layer spec + mapping appendix per OS),
              lq/ (grammar-v1.ebnf, errors.md, envelope.md, std.md, canonical-ast.md, json-ir.md, card.md),
              store-api.md, store-api/examples/*.json, config.md, measurement-protocol.md,
-             rules/ (the model's rule tables as signable documents + SIGNED.md digests), reviews/
+             rules/ (the model's rule tables as documents), reviews/
   measurements/m0/  (per-measurement summaries: aggregates only, scrubbed by pre-commit)
 fixtures/    hex/ (+ INDEX.md), canonical/, carrier/, moi/, r4/, lq/ (+ std/*.lq), gt10/, lqbench/, ucd/17.0.0/
 .githooks/   pre-commit, commit-msg
@@ -359,7 +359,7 @@ Shared rules for the model:
 - **No JSON code.** `moirai-lqbench` converts the JSON IR into the model's AST, and M1's testkit converts model results into `--json v1` data.
 - **`fold_v1`.** The model derives it at test time from `fixtures/ucd/17.0.0/` by its own algorithm: direct UnicodeData decomposition and CaseFolding lookups, with no generated tables (sized in WP-92).
 - **One function per rule**, tagged with its spec section (`spec: [AR §5a.7]`).
-- **Rule tables are data** under `crates/moirai-model/rules/`, published as `docs/spec/rules/*.md` for V3. `SIGNED.md` records the owner-committed BLAKE3 digest of each table, so any later edit visibly breaks the signature.
+- **Rule tables are data** under `crates/moirai-model/rules/`, published as `docs/spec/rules/*.md`. The owner-committed signature mechanism was withdrawn on 2026-12-07 (R-334): `SIGNED.md` no longer exists and no table is signed.
 
 | WP | Role | Outputs | Acceptance | u | Deps |
 |---|---|---|---|---|---|
@@ -553,7 +553,7 @@ request and goes through a PR under V10's ruleset. Until WP-03 is installed, the
 | **V4** agent-free windows | WP-52–57 idle and loaded (1–2 windows of 4–8 h; profile L budgets 2–4); nightly GT1, GT18 and fuzz; 24 h fuzzing; GT16 (6–29 h) | A calendar in `/private/windows.toml` | Before the tag: R-23's night, the T1 checkpoint re-run with the read diagnostic (R-23, R-38, R-40), and R-50's measurement window, whose runs that can change bytes land before the tag (R-50). The loaded night before M1 builds segments, the overlay, checkpoints, `hist` and `blobs` (R-23, R-47). Every other window by its run's deadline in §5 "The staged freeze"; 24 h fuzzing and GT16 before M2 (R-23) |
 | **V8** owner-run operations | Measurement 18 and the VHDX half of measurement 22, if the owner keeps the VHDX; measurement 22's guard locations (ReFS, exFAT, `subst`, UNC, OneDrive) and its clock step, sleep, hibernation and reboot | Prepare the test locations; create and mount one small VHDX as admin if kept; perform the measurement 22 system actions in the session | The measurement 22 session, at M1's `Vfs` certification (R-23); measurement 18 goes with the rig (R-23) |
 | **V9** Claude Code and Codex | WP-56 (measurement 7, P1–P7, P10, P11, measurement 20), measurement 15's tool rows, WP-54, WP-58, WP-71/72 | Confirm the versions. Log in once in WP-58's runner `CLAUDE_CONFIG_DIR`. Run the printed plugin-install, `/hooks` trust and `writable_roots` steps. Grant quota windows for a ≤ 10-prompt smoke run and for GT13 on Opus 5.5 (≈ 53 M tokens of mostly cached input, under the shrink rule). | WP-56 before M8–M10, measurement 15's tool rows before M6, measurement 6's token half before M9, and GT13 before M2, each an M0·B gate (R-23, R-54) |
-| **V3** signatures and verification | E1: rule tables, including the link merge rules, pack classes and `policy-keys`; GT10 core fixtures; a sample of the LQ-Bench gold results; review of the replay-derived constants; re-signing after a WP-73 rule change | Commit `docs/spec/rules/SIGNED.md` with the table digests; verify the `fixtures/gt10` core set | Tables from week 3–4; the rule tables and the GT10 core final before WP-81a; the gold sample, the review of the replay-derived constants and any re-signing after a WP-73 rule change before M2, with GT13 and the replay chain (R-23) |
+| **V3** verification | E1: GT10 core fixtures; a sample of the LQ-Bench gold results; review of the replay-derived constants | Verify the `fixtures/gt10` core set | The GT10 core final before WP-81a; the gold sample and the review of the replay-derived constants before M2, with GT13 and the replay chain (R-23). The rule-table signature was withdrawn on 2026-12-07 (R-334) |
 | **V2** time | Review sign-off (8–16 h), signatures (15–25 h), GT10 and gold sample (10–20 h), profile L (3–7 h), velocity (2–4 h) ([60 §3.15]) | A weekly slot of ≈ 4–6 h from week 3 | Week 3 onward. The owner signed off pass 1, with the A1 re-review, on 2026-10-13 (R-46); session 1, 2–4 h, follows pass 2's close; session 2, 3–5 days later, takes the delta dispositions, the tag and the M1 plan (R-43). The query-surface sign-off follows GT13, before M2 (R-23, critique m-3) |
 | #39 signing | Measurement 11's signed arm | Either a self-signed test certificate (a certificate-store change the owner makes), or dropping the signed arm | The measurement 11 session |
 | Push | Publishing the M0 tree | "Push" after reviewing WP-01 to WP-04, as a PR (A3 already accepted the docs) | End of phase 0 |
@@ -575,8 +575,7 @@ request and goes through a PR under V10's ruleset. Until WP-03 is installed, the
   only in the gitignored `/private/sources.toml`. The extraction scripts process file contents mechanically: the
   cited text for row 2 and the Rust sources for row 8. No agent studies the project itself. Extractions stay under
   `/private/`, and only counts and rates are committed.
-- **V3 is delegated.** The rule tables and the GT10 core set are verified by independent agent reviews. `SIGNED.md`
-  records that the owner delegated the signature on this date.
+- **V3 is delegated.** The rule tables and the GT10 core set are verified by independent agent reviews. The signature mechanism was withdrawn on 2026-12-07 (R-334); `SIGNED.md` no longer exists.
 - **The private guard is on** (`moirai.private-guard`, with `/private/MANIFEST.b3` and `moirai.xtask` set).
 
 **Owner decisions of 2026-10-06.** The owner was asked every open question in chat, each with its options and a
@@ -846,7 +845,7 @@ below that R-23 moved past the tag is not an M0 exit criterion: it is a gate of 
 due by the deadline that it names and tracked as "M0·B" (§5 "The staged freeze"; R-54). Every other criterion, E5
 and E11 among them, is met at the tag, before M1 starts (R-54).
 
-- [ ] **E1.** The specification review closes with zero open blocker or major findings before the freeze. That covers WP-80a's A1 re-review, both passes and the delta review after the fill (R-23). `COVERAGE.md` has no unmapped row. The owner has signed the rule tables (merge table, status machines, delete-policy matrix, link merge rules, pack classes, `policy-keys`, the I26′ definition with its marker-cache rules) and verified the GT10 core fixtures (register incidents, node-40, the [AR §7.6] walk-through).
+- [ ] **E1.** The specification review closes with zero open blocker or major findings before the freeze. That covers WP-80a's A1 re-review, both passes and the delta review after the fill (R-23). `COVERAGE.md` has no unmapped row. The owner has verified the GT10 core fixtures (register incidents, node-40, the [AR §7.6] walk-through). The rule-table signature was withdrawn on 2026-12-07 (R-334): no table is signed and `docs/spec/rules/SIGNED.md` no longer exists.
 - [ ] **E2.** [80] rev 2 passes the review with zero open blocker or major findings. Measurement 22 has verified the Windows boot-identity source, or Windows runs in Unknown-boot mode. That clause is an M0·B gate at M1's `Vfs` certification, not due at the tag (R-23, R-54).
 - [ ] **E3.** After the fill (WP-20b, WP-95b), the oracle decodes every hand-written hex fixture and re-encodes it byte-identically, with compressed payloads opaque (R3). Every `moi/` and `carrier/` file passes the ABNF conformance check. The model's encoder reproduces every commit-id fixture.
 - [ ] **E4.** The toy-log enumeration finds every seeded bug, including both [61 B2] scenarios, the 13 of [80 §2.4.4] (G5 by a unit test of its detector, which the flush byte masks, [F16 §17.3] P-45) and decision (f)'s. A catalogue bug that another rule masks in every reachable toy state carries a written disposition in its [F16 §17.3] row (re-vehicled to a milestone gate, re-formed into a reachable bug, or covered by a unit test of its detector), accepted at WP-80; P-59 and P-79 stay at M1. The bug list equals `16-protocol.md`'s protocol-decision list at the tag (WP-40b).

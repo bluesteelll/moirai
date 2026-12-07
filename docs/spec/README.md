@@ -139,8 +139,7 @@ contract for every rule file.
 | [rules/pack-classes.md](rules/pack-classes.md) | [RULES/pack-classes] | The context-pack and brief classes, levels, budgets and the stale-pack notice | WP-90 (R-MODEL) | draft, pass 1 pending |
 | [rules/state-definition.md](rules/state-definition.md) | [RULES/state-definition] | The I26′ state definition with its marker-cache rules; `ready`, `unblocked`, markers, absorbed vectors, leases | WP-90 (R-MODEL) | draft, pass 1 pending |
 | [rules/role-write-policy.md](rules/role-write-policy.md) | [RULES/role-write-policy] | The role write policy: roles × verbs, kinds, fields and edges → allowed or refused | WP-90 (R-MODEL) | draft, pass 1 pending |
-| [rules/policy-keys.md](rules/policy-keys.md) | [RULES/policy-keys] | Every operational-policy key and policy-data row mapped to a model function | WP-90 (R-MODEL) | draft, pass 1 pending; needs the owner's signature ([RULES/README] §6) |
-| [rules/SIGNED.md](rules/SIGNED.md) | [RULES/SIGNED] | The BLAKE3-256 digest of each rule file's bytes as committed; the file's own words: "Written on 2026-12-07 by the orchestrator under RULINGS R-246, at the owner's instruction. The owner has not read the tables; that verification is still owed (V3) and is not claimed here." | owner (V3) | written under a ruling; the owner's reading is owed |
+| [rules/policy-keys.md](rules/policy-keys.md) | [RULES/policy-keys] | Every operational-policy key and policy-data row mapped to a model function | WP-90 (R-MODEL) | draft, pass 1 pending |
 
 ### Coverage, holes and reviews
 

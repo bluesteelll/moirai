@@ -155,7 +155,6 @@ to this file, reviewed like any other.
 | `docs/spec/**` | R-SPEC | the session per chapter is in §2 |
 | `docs/spec/measurement-protocol.md` | R-HARN | WP-50; §9 by WP-51; session -I |
 | `docs/spec/rules/**` | R-MODEL | |
-| `docs/spec/rules/SIGNED.md` | owner only | the owner-committed table digests (V3) |
 | `docs/spec/reviews/**` | R-REV-P, R-REV-S, R-REV-A | each lens writes only the files named with its lens: its letter as a `-`, `_` or `.`-separated token of the file name (`P-pass1.md`, `a1-p.md`) |
 | `docs/measurements/**` | R-HARN | aggregates only |
 | `docs/measurements/m0/lqbench/**` | R-BENCH | scores and aggregates of WP-71b and WP-72 (§6 item 6) |
