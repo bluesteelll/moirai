@@ -326,8 +326,8 @@ the quotes, so the quoted title is at most 42 B. The header gains `dropped <n>`,
 
 ## 6. Footers
 
-6.1. **Order** of the footer block, each part optional: (1) warnings, ascending code; (2) notices, ascending code
-([LQ/errors §4.2]); (3) the `dropped:` line; (4) the budget-use line; (5) the continuation line, always last ([90 §6.3]).
+6.1. **Order** of the footer block, each part optional: (1) warnings, ascending code; (2) notices, ascending code;
+(3) the `CFG` diagnostics, ascending code ([LQ/errors §4.2]); (4) the `dropped:` line; (5) the budget-use line; (6) the continuation line, always last ([90 §6.3]).
 
 6.2. **Dropped.** `dropped: node keys on <n> rows (use --json or --limit <m>)`; a projected body replaced by its length:
 `dropped: bodies (add --full)` ([50 §6.4]).
