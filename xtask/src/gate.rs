@@ -21,7 +21,7 @@
 //! | `private` | the `/private/` manifest, shingle and report checks over every commit of the range, merges through their combined diff |
 //! | `hooks` | `.githooks/test-hooks.sh` with this xtask as `MOIRAI_XTASK`: the first layer of the hooks (`commit-msg` in awk, `pre-commit` in sh) on the same cases as their Rust side, and `xtask worktree` end to end; always with `--ci`, elsewhere when the range or the working tree touches `.githooks/` or `xtask/` |
 //! | `ps1-bom` | every non-ASCII `.ps1` file starts with a UTF-8 BOM (PLAN §2.5) |
-//! | `coverage` | `xtask coverage`; with `--strict-coverage`, every blank cell is a finding (WP-80 pass 2, WP-81b) |
+//! | `coverage` | `xtask coverage`; with `--strict-coverage`, every blank cell and each UNMAPPED or CONFLICTING row is a finding (WP-80 pass 2, WP-81b) |
 //! | `hex` | `xtask hex --check`: every `fixtures/hex/**.hex` re-assembled and compared with the `.bin` it must have beside it and with its `!expect` lines (WP-20; docs/m0/authors.md §6 item 3) |
 //! | `fuzz` | the `fuzz/` workspace (docs/m0/tools.md §4): every target's `fuzz_target!` body starts with `moirai_fuzz::record(<input>)` ([`lint_fuzz`]); then, on the nightly of `fuzz/rust-toolchain.toml` and unpoisoned (libFuzzer's C++ and the section shim are C), `cargo clippy --all-targets -- -D warnings` and `cargo test --lib` in `fuzz/`: always with `--ci`, elsewhere when the range or the working tree touches `fuzz/` or a path crate of its graph (`moirai-files` and its path dependencies) |
 //!
@@ -109,7 +109,7 @@ pub const STEPS: &[(&str, &str)] = &[
     ("ps1-bom", "UTF-8 BOM on every non-ASCII .ps1"),
     (
         "coverage",
-        "docs/spec/COVERAGE.md fixtures and model spec tags; --strict-coverage: no blank cell",
+        "docs/spec/COVERAGE.md fixtures, model spec tags and the two E1 marks; --strict-coverage: no blank cell, no mark",
     ),
     (
         "hex",
@@ -929,20 +929,12 @@ fn step(ctx: &Ctx, name: &str) -> StepResult {
         },
         "coverage" => match coverage::run(&ctx.repo, ctx.strict_coverage) {
             Ok(r) => {
+                let note = match &r.notice {
+                    Some(n) => n.clone(),
+                    None => coverage_note(&r, ctx.strict_coverage),
+                };
                 let mut res = StepResult::from_diags(r.diags, f);
-                res.note = Some(r.notice.unwrap_or_else(|| {
-                    format!(
-                        "{} rows; {} blank fixture cells, {} blank model cells ({})",
-                        r.rows,
-                        r.blank_fixture,
-                        r.blank_model,
-                        if ctx.strict_coverage {
-                            "--strict-coverage: each is a finding"
-                        } else {
-                            "tolerated until WP-80 pass 2 runs with --strict-coverage"
-                        }
-                    )
-                }));
+                res.note = Some(note);
                 res
             }
             Err(e) => StepResult::err(e),
@@ -951,6 +943,23 @@ fn step(ctx: &Ctx, name: &str) -> StepResult {
         "fuzz" => fuzz_step(ctx),
         other => StepResult::err(format!("unknown step {other}")),
     }
+}
+
+/// The `coverage` step's note: the counts and, in both modes, the two mark counts.
+fn coverage_note(r: &coverage::Report, strict_coverage: bool) -> String {
+    format!(
+        "{} rows; {} blank fixture cells, {} blank model cells; {} UNMAPPED rows, {} CONFLICTING rows ({})",
+        r.rows,
+        r.blank_fixture,
+        r.blank_model,
+        r.unmapped,
+        r.conflicting,
+        if strict_coverage {
+            "--strict-coverage: each is a finding"
+        } else {
+            "tolerated until WP-80 pass 2 runs with --strict-coverage"
+        }
+    )
 }
 
 /// The `gt20-e` targets: the four of [90 §11.1] but the host's, which the `clippy` step type-checks with the same
@@ -1756,5 +1765,25 @@ mod tests {
             vec!["fuzz".to_string(), "crates/moirai-files".to_string()]
         );
         assert_eq!(fuzz_dirs(&names, None), vec!["fuzz".to_string()]);
+    }
+
+    #[test]
+    fn the_coverage_note_names_both_marks() {
+        let r = coverage::Report {
+            rows: 7,
+            blank_fixture: 2,
+            blank_model: 2,
+            unmapped: 2,
+            conflicting: 3,
+            ..coverage::Report::default()
+        };
+        assert_eq!(
+            coverage_note(&r, false),
+            "7 rows; 2 blank fixture cells, 2 blank model cells; 2 UNMAPPED rows, 3 CONFLICTING rows (tolerated until WP-80 pass 2 runs with --strict-coverage)"
+        );
+        assert_eq!(
+            coverage_note(&r, true),
+            "7 rows; 2 blank fixture cells, 2 blank model cells; 2 UNMAPPED rows, 3 CONFLICTING rows (--strict-coverage: each is a finding)"
+        );
     }
 }

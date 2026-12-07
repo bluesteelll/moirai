@@ -41,9 +41,10 @@
 | WP-12 | 1 | A | R-SPEC-F | `docs/spec/` (`format/06`, `07`, `12`) | |
 | WP-13 | 1 | A | R-SPEC-R | `docs/spec/` (`format/09`–`11`) | |
 | WP-14 | 1 | A | R-SPEC-F | `docs/spec/` (`format/08`, `18`) | |
-| WP-14b | 1 | A | R-SPEC-R | `docs/spec/` (`format/20`) | |
+| WP-14b | 1 | A | R-SPEC-R | `docs/spec/` (`format/20`, `format/21`) | |
 | WP-15 | 1 | A | R-SPEC-R | `docs/spec/` (`format/14`) | |
 | WP-16 | 1 | A | R-SPEC-P | `docs/spec/` (`format/13`, `15`–`17`) | |
+| WP-16b | 1 | A | R-SPEC-P | `docs/spec/` (`format/16`) | the protocol part of WP-16 |
 | WP-17 | 1 | A | R-SPEC-P | `docs/spec/os/` | |
 | WP-18 | 1 | A | R-SPEC-F | `docs/spec/` (`config.md`, `format/19`) | |
 | WP-19 | 1 | A | R-SPEC-F | `docs/spec/lq/` | |
@@ -90,6 +91,7 @@
 | WP-81a | 8 | A | R-SPEC | `docs/spec/`, `docs/ARCHITECTURE-RESEARCH.md`, `docs/research/design/` | owner review |
 | WP-81b | 8 | A | R-SPEC with the owner | none (the tag `format-v1`) | |
 | WP-90 | 9 | B | R-MODEL | `crates/moirai-model/`, `docs/spec/rules/` | S2 |
+| WP-90b | 9 | B | R-MODEL | `docs/spec/rules/` (`policy-keys.md`) | S2 |
 | WP-91 | 9 | B | R-MODEL | `crates/moirai-model/` | S2 |
 | WP-92 | 9 | B | R-MODEL | `crates/moirai-model/`, `docs/spec/rules/` | S2 |
 | WP-93a | 9 | B | R-MODEL | `crates/moirai-model/` | |
