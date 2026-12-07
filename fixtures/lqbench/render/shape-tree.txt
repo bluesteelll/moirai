@@ -1,0 +1,4 @@
+branch: lane/u06-tree | rev 1203 | 3 rows
+#301 task open P1 "Root of the lane"
+  #302 task open P2 "Child of the root"
+    #303 task done P3 "Grandchild of the root"
