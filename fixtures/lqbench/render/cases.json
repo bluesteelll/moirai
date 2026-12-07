@@ -130,4 +130,49 @@
       "diagnostics": []
     }
   }
+,
+  "values-quoting": {
+    "header": {
+      "branch": "lane/u06-values",
+      "rev": { "kind": "seq", "seq": 1203 },
+      "rows": 25
+    },
+    "reads": [],
+    "body": {
+      "shape": "table",
+      "columns": [ "field", "sample" ],
+      "rows": [
+        { "cells": [ {"type":"text","text":"node","free":false}, {"type":"node","node":51,"deleted":false} ] },
+        { "cells": [ {"type":"text","text":"tombstone","free":false}, {"type":"node","node":52,"deleted":true} ] },
+        { "cells": [ {"type":"text","text":"edge","free":false}, {"type":"edge","src":"#12","kind":"BLOCKS","dst":"#13","flagged":false} ] },
+        { "cells": [ {"type":"text","text":"flagged","free":false}, {"type":"edge","src":"#14","kind":"GATES","dst":"#15","flagged":true} ] },
+        { "cells": [ {"type":"text","text":"at_edge","free":false}, {"type":"at_edge","src":"#16","anchor_id":"a31","anchor_kind":"file"} ] },
+        { "cells": [ {"type":"text","text":"int","free":false}, {"type":"int","int":42} ] },
+        { "cells": [ {"type":"text","text":"counter","free":false}, {"type":"counter","int":-7} ] },
+        { "cells": [ {"type":"text","text":"f64","free":false}, {"type":"f64","f64":"17.5"} ] },
+        { "cells": [ {"type":"text","text":"f64-whole","free":false}, {"type":"f64","f64":"1200.0"} ] },
+        { "cells": [ {"type":"text","text":"f64-small","free":false}, {"type":"f64","f64":"0.00000012"} ] },
+        { "cells": [ {"type":"text","text":"bool","free":false}, {"type":"bool","bool":true} ] },
+        { "cells": [ {"type":"text","text":"absent","free":false}, {"type":"absent"} ] },
+        { "cells": [ {"type":"text","text":"enum","free":false}, {"type":"enum","enum":"triage"} ] },
+        { "cells": [ {"type":"text","text":"priority","free":false}, {"type":"priority","priority":2} ] },
+        { "cells": [ {"type":"text","text":"revision","free":false}, {"type":"revision","revision":1203} ] },
+        { "cells": [ {"type":"text","text":"commit","free":false}, {"type":"commit","commit":"c1a2b3c4"} ] },
+        { "cells": [ {"type":"text","text":"timestamp","free":false}, {"type":"timestamp","timestamp":"2026-03-04T05:06Z"} ] },
+        { "cells": [ {"type":"text","text":"text-bare","free":false}, {"type":"text","text":"crates/ecs/src","free":false} ] },
+        { "cells": [ {"type":"text","text":"text-quoted","free":false}, {"type":"text","text":"two words","free":false} ] },
+        { "cells": [ {"type":"text","text":"free-text","free":false}, {"type":"text","text":"Wire the lease","free":true} ] },
+        { "cells": [ {"type":"text","text":"escapes","free":false}, {"type":"text","text":"tab\there \"quoted\" back\\slash \u0001","free":false} ] },
+        { "cells": [ {"type":"text","text":"list","free":false}, {"type":"list","list":[{"type":"int","int":1},{"type":"int","int":2},{"type":"text","text":"x","free":false}]} ] },
+        { "cells": [ {"type":"text","text":"set","free":false}, {"type":"set","list":[{"type":"int","int":3}]} ] },
+        { "cells": [ {"type":"text","text":"map","free":false}, {"type":"map","map":[{"key":"k1","value":{"type":"int","int":1}},{"key":"k2","value":{"type":"text","text":"v2","free":false}}]} ] },
+        { "cells": [ {"type":"text","text":"long","free":false}, {"type":"text","text":"abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij","free":true} ] }
+      ]
+    },
+    "footer": {
+      "live_page": false,
+      "duplicate_rows": 0,
+      "diagnostics": []
+    }
+  }
 }

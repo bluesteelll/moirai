@@ -249,3 +249,8 @@ fn header_view_asof() {
 fn header_extras() {
     check_case("header-extras");
 }
+
+#[test]
+fn values_quoting() {
+    check_case("values-quoting");
+}

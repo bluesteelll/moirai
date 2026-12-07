@@ -23,6 +23,7 @@ from the golden and checks them against F19 §4.2.
 | `header-diff` | C2 | `diff <range> (LCA rev <seq> <c8>)` alone in its extras part | `docs/spec/lq/envelope.md:84`, `:96-99` |
 | `header-view-asof` | C2 | `as-of (USE <revspec>)` and the `recompute` extra alone in its part | `docs/spec/lq/envelope.md:82`, `:91`, `:96-99` |
 | `header-extras` | C2 | the `schema` and `behind` extras in one extras part | `docs/spec/lq/envelope.md:92-93`, `:96-99` |
+| `values-quoting` | C3 | a table holding every §5.2 type except `duration`, free-text quoting, the escapes and the 120-byte cut | `docs/spec/lq/envelope.md:195-212`, `:289-293` |
 
 ## The input of a case
 
