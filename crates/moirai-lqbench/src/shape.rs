@@ -137,7 +137,8 @@ pub fn render_body(body: &Body) -> String {
 
 /// §5.5's table: the line of column names, then one line per row; columns are separated by two spaces, every
 /// column but the last is padded to the width in Unicode scalar values of its widest cell on the page (the name
-/// line included), and no line has a trailing space.
+/// line included), and no line has a trailing space - a cell that renders empty at the end of a row leaves no
+/// trailing separator, so the line's trailing spaces are dropped.
 ///
 /// A table with no column name prints no name line, so a body with neither names nor rows prints nothing. A table
 /// body holds cell rows: a node row prints no line, and no rung-1 case carries one.
@@ -173,7 +174,7 @@ pub fn render_table(body: &Body) -> String {
                 }
             }
         }
-        out.push_str(&line);
+        out.push_str(line.trim_end_matches(' '));
         out.push('\n');
     }
     out
@@ -245,6 +246,17 @@ mod tests {
         assert_eq!(lines[1], "\"\u{e9}\"   1");
         assert_eq!(lines[2], "\"\u{e9}\u{e9}\"  2");
         for line in &lines {
+            assert!(!line.ends_with(' '), "no trailing space: {line:?}");
+        }
+        // A cell that renders empty at the end of a row leaves no trailing separator either: the two spaces
+        // before it are not the end of the line.
+        let ragged = table(
+            &["a", ""],
+            vec![Row::Cells(vec![cell("1"), Value::Enum(String::new())])],
+        );
+        let text = render_table(&ragged);
+        assert_eq!(text, "a\n1\n");
+        for line in text.lines() {
             assert!(!line.ends_with(' '), "no trailing space: {line:?}");
         }
     }
