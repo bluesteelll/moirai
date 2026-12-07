@@ -39,6 +39,7 @@ The header block of each file is authoritative for its status; this index record
 | pass 2 closed | the integrated review pass 2 left no open blocker or major finding |
 | frozen (format-v1) | part of the tag `format-v1` (WP-81b) |
 | review | a review file of WP-80a or WP-80; its own header names the pass |
+| written under a ruling; the owner's reading is owed | a file the orchestrator wrote under a ruling; the owner has not read it yet, and nothing is claimed for the owner |
 
 ## Index
 
@@ -112,7 +113,7 @@ The query surface is frozen only after GT13 (WP-72).
 | [store-api.md](store-api.md) | [API] | The logical `Store` API: typed commands and results, the caller context, the injected deterministic environment, idempotency, `state(ref)` and its digests, the model-engine comparison and its exclusions | WP-25 (R-SPEC-F) | draft, pass 1 pending |
 | [store-api/examples/](store-api/examples/) (20 files) | [API §19] | Example commands and results in the `--json v1` data shape, at least one pair per command family | WP-25 (R-SPEC-F) | draft, pass 1 pending |
 | [config.md](config.md) | [CFG] | Configuration syntax, precedence, the unknown-key rule, the registry format, `HEAD.config_gen`, the key registry | WP-18a (R-SPEC-F) | draft, pass 1 pending |
-| measurement-protocol.md | [MP] | The measurement protocol that freezes [60 §5.1] | WP-50 (R-HARN-I) | planned |
+| [measurement-protocol.md](measurement-protocol.md) | [MP] | The measurement protocol that freezes [60 §5.1] | WP-50 (R-HARN-I) | draft, pass 1 pending |
 
 ### Rules — `rules/`
 
@@ -130,7 +131,7 @@ contract for every rule file.
 | [rules/state-definition.md](rules/state-definition.md) | [RULES/state-definition] | The I26′ state definition with its marker-cache rules; `ready`, `unblocked`, markers, absorbed vectors, leases | WP-90 (R-MODEL) | draft, pass 1 pending |
 | [rules/role-write-policy.md](rules/role-write-policy.md) | [RULES/role-write-policy] | The role write policy: roles × verbs, kinds, fields and edges → allowed or refused | WP-90 (R-MODEL) | draft, pass 1 pending |
 | [rules/policy-keys.md](rules/policy-keys.md) | [RULES/policy-keys] | Every operational-policy key and policy-data row mapped to a model function | WP-90 (R-MODEL) | draft, pass 1 pending; needs the owner's signature ([RULES/README] §6) |
-| rules/SIGNED.md | [RULES/SIGNED] | The owner-committed BLAKE3 digest of each table | owner (V3) | planned |
+| [rules/SIGNED.md](rules/SIGNED.md) | [RULES/SIGNED] | The BLAKE3-256 digest of each rule file's bytes as committed; the file's own words: "Written on 2026-12-07 by the orchestrator under RULINGS R-246, at the owner's instruction. The owner has not read the tables; that verification is still owed (V3) and is not claimed here." | owner (V3) | written under a ruling; the owner's reading is owed |
 
 ### Coverage, holes and reviews
 
