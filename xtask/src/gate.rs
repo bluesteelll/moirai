@@ -23,7 +23,7 @@
 //! | `ps1-bom` | every non-ASCII `.ps1` file starts with a UTF-8 BOM (PLAN §2.5) |
 //! | `coverage` | `xtask coverage`; with `--strict-coverage`, every blank cell and each UNMAPPED or CONFLICTING row is a finding (WP-80 pass 2, WP-81b) |
 //! | `hex` | `xtask hex --check`: every `fixtures/hex/**.hex` re-assembled and compared with the `.bin` it must have beside it and with its `!expect` lines (WP-20; docs/m0/authors.md §6 item 3) |
-//! | `fuzz` | the `fuzz/` workspace (docs/m0/tools.md §4): every target's `fuzz_target!` body starts with `moirai_fuzz::record(<input>)` ([`lint_fuzz`]); then, on the nightly of `fuzz/rust-toolchain.toml` and unpoisoned (libFuzzer's C++ and the section shim are C), `cargo clippy --all-targets -- -D warnings` and `cargo test --lib` in `fuzz/`: always with `--ci`, elsewhere when the range or the working tree touches `fuzz/` or a path crate of its graph (`moirai-files` and its path dependencies) |
+//! | `fuzz` | the `fuzz/` workspace (docs/m0/tools.md §4): every target's `fuzz_target!` body starts with `moirai_fuzz::record(<input>)` ([`lint_fuzz`]), and every direct `.rs` child of `fuzz/fuzz_targets/` is declared by a `[[bin]]` entry of `fuzz/Cargo.toml` ([`lint_fuzz::check_declarations`]); then, on the nightly of `fuzz/rust-toolchain.toml` and unpoisoned (libFuzzer's C++ and the section shim are C), `cargo clippy --all-targets -- -D warnings` and `cargo test --lib` in `fuzz/`: always with `--ci`, elsewhere when the range or the working tree touches `fuzz/` or a path crate of its graph (`moirai-files` and its path dependencies) |
 //!
 //! Every cargo command runs under the poisoned C toolchain environment ([90 §11.1]) and `--locked`. The build steps
 //! run with `--keep-going` (`--no-fail-fast` for tests), so one crate's errors never hide another crate's findings.
@@ -119,7 +119,7 @@ pub const STEPS: &[(&str, &str)] = &[
     ),
     (
         "fuzz",
-        "fuzz targets record their input first; clippy -D warnings and the library tests on the pinned nightly (when fuzz/ or its path crates change; always with --ci)",
+        "fuzz targets record their input first and every target file is declared by a [[bin]] entry; clippy -D warnings and the library tests on the pinned nightly (when fuzz/ or its path crates change; always with --ci)",
     ),
 ];
 
@@ -1156,7 +1156,9 @@ fn fuzz_dirs(names: &cargo::Names<'_>, md: Option<&Metadata>) -> Vec<String> {
 }
 
 /// `fuzz` (docs/m0/tools.md §4.4-§4.6): the target lint ([`lint_fuzz`]) over the files of `fuzz/fuzz_targets/` and
-/// every binary target the fuzz manifest declares; then, when [`touched`] says the fuzz graph may have changed,
+/// every binary target the fuzz manifest declares, and the declaration lint
+/// ([`lint_fuzz::check_declarations`], always run) over the manifest's `bin[].path` against the same files; then,
+/// when [`touched`] says the fuzz graph may have changed,
 /// clippy and the library's tests in `fuzz/` on its pinned nightly, unpoisoned.
 fn fuzz_step(ctx: &Ctx) -> StepResult {
     if !ctx.repo.join("fuzz/Cargo.toml").is_file() {
@@ -1174,13 +1176,15 @@ fn fuzz_step(ctx: &Ctx) -> StepResult {
         ids: &ids_fn,
         repo: &ctx.repo_str,
     };
-    let mut paths: Vec<String> = match git::files(&ctx.repo) {
-        Ok(files) => files
-            .into_iter()
-            .filter(|p| lint_fuzz::is_target_file(p))
-            .collect(),
+    let files = match git::files(&ctx.repo) {
+        Ok(files) => files,
         Err(e) => return StepResult::err(e),
     };
+    let mut paths: Vec<String> = files
+        .iter()
+        .filter(|p| lint_fuzz::is_target_file(p))
+        .cloned()
+        .collect();
     for p in md.iter().flat_map(|m| m.members()) {
         for t in p
             .targets
@@ -1200,6 +1204,16 @@ fn fuzz_step(ctx: &Ctx) -> StepResult {
             Ok(text) => diags.extend(lint_fuzz::check_target(p, &text)),
             Err(e) => diags.push(Diag::path("fuzz", p, format!("cannot be read: {e}"))),
         }
+    }
+    // The declared set is the manifest's text, never cargo's metadata: `md` is `None` whenever the fuzz lockfile does
+    // not resolve, and the manifest is what the nightly enumeration reads. Always run, before `touched`.
+    match std::fs::read_to_string(ctx.repo.join("fuzz/Cargo.toml")) {
+        Ok(text) => diags.extend(lint_fuzz::check_declarations(&text, &files)),
+        Err(e) => diags.push(Diag::path(
+            "fuzz",
+            "fuzz/Cargo.toml",
+            format!("cannot be read: {e}"),
+        )),
     }
     let mut r = StepResult::from_diags(diags, ctx.filter.as_ref());
     let dirs = fuzz_dirs(&names, md);
