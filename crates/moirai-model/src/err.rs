@@ -449,6 +449,39 @@ mod tests {
         }
     }
 
+    /// Every row of a text table of [LQ/errors §5.4]-§5.7 has as many cells as its header: a stray `|` inside a
+    /// cell shifts the cells the pins read by position, and a dropped cell loses one (GFM renders both).
+    #[test]
+    fn the_rows_of_the_text_tables_have_the_headers_cells() {
+        let text = include_str!("../../../docs/spec/lq/errors.md");
+        let lines: Vec<&str> = text.lines().collect();
+        for prefix in ["5.4.", "5.5.", "5.6.", "5.7."] {
+            let found = select_section(&lines, prefix);
+            // The assertion states what it selected, per section: exactly one heading, exactly one table, at least
+            // one data row and no stray line inside the table's region, so the cell counts below are never vacuous.
+            assert!(
+                found.headings == 1
+                    && found.tables.len() == 1
+                    && found
+                        .tables
+                        .first()
+                        .is_some_and(|table| !table.rows.is_empty() && table.stray.is_none()),
+                "{}",
+                describe_section(prefix, &found)
+            );
+            for table in &found.tables {
+                let want = cells(table.header).len();
+                for row in &table.rows {
+                    let got = cells(row).len();
+                    assert_eq!(
+                        got, want,
+                        "[LQ/errors] section {prefix}: a row has {got} cells, its header has {want}: {row}"
+                    );
+                }
+            }
+        }
+    }
+
     /// A separator row of a table: every cell is dashes.
     fn is_separator(line: &str) -> bool {
         let t = line.trim();
@@ -488,6 +521,29 @@ mod tests {
             }
         }
         tokens
+    }
+
+    /// The cells of a row of a text table of [LQ/errors]: a leading `|` and a trailing `|` that is not escaped are
+    /// dropped, then the row is split on every `|` that is not preceded by `\`. Index 0 is the code cell. Trailing
+    /// whitespace is dropped first, so that a space after the closing `|` is not read as a cell.
+    fn cells(line: &str) -> Vec<&str> {
+        let t = line.trim_end();
+        let t = t.strip_prefix('|').unwrap_or(t);
+        let t = match t.strip_suffix('|') {
+            Some(rest) if !rest.ends_with('\\') => rest,
+            _ => t,
+        };
+        let bytes = t.as_bytes();
+        let mut out = Vec::new();
+        let mut start = 0;
+        for (i, b) in bytes.iter().enumerate() {
+            if *b == b'|' && (i == 0 || bytes[i - 1] != b'\\') {
+                out.push(&t[start..i]);
+                start = i + 1;
+            }
+        }
+        out.push(&t[start..]);
+        out
     }
 
     /// A table of a section of [LQ/errors]: its header line, its data rows, and the first line of its region that is
