@@ -143,4 +143,4 @@ contract for every rule file.
 | [reviews/a1-S.md](reviews/a1-S.md) | — | The same, lens S (semantics and correctness) | WP-80a (R-REV-S) | draft, pass 1 pending |
 | [reviews/a1-A.md](reviews/a1-A.md) | — | The same, lens A (agent fit, tokens and buildability) | WP-80a (R-REV-A) | review |
 | [reviews/a1-dispositions.md](reviews/a1-dispositions.md) | — | Dispositions of the A1 re-review and the outcome of [PLAN §6.2]'s resolutions R1–R19; the owner signs them in WP-80 (V2) | WP-80a (R-SPEC) | draft, pass 1 pending |
-| reviews/&lt;lens&gt;-&lt;pass&gt;.md | — | Review passes 1 and 2, findings with severity and disposition | WP-80 (R-REV-P, -S, -A) | planned |
+| [reviews/](reviews/) | — | Review passes 1 and 2, findings with severity and disposition; each file's own header block carries its pass and its status | WP-80 (R-REV-P, -S, -A) | — |
