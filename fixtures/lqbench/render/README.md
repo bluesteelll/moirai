@@ -33,6 +33,7 @@ from the golden and checks them against F19 §4.2.
 | `shape-detail-body` | C9 | the fenced body with its `<id>`, byte count, actor and rev, and the closing fence | `docs/spec/lq/envelope.md:300-303` |
 | `shape-detail-dropped` | C9 | `[body dropped: <reason>]` in place of the fence | `docs/spec/lq/envelope.md:304-305` |
 | `footer-dropped-bodies` | C10 | `dropped: bodies (add --full)` after the warnings and notices | `docs/spec/lq/envelope.md:321-322`, `:324-325` |
+| `detail-missing-ids` | C11 | the resolved rows and the N01, N06 and N12 notices of a detail result | `docs/spec/lq/envelope.md:254-255`; `docs/spec/lq/errors.md:496`, `:501`, `:507` |
 
 ## The input of a case
 

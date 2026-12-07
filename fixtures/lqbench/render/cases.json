@@ -404,5 +404,41 @@
         { "code": "N04", "class": "N", "message": "lane/u18-a@2026-03-04T05:06Z resolved to rev 1187 c1a2b3c4", "detail": [], "count": null }
       ]
     }
+  },
+  "detail-missing-ids": {
+    "header": {
+      "branch": "lane/u18-missing-ids",
+      "rev": { "kind": "seq", "seq": 1203 },
+      "rows": 2
+    },
+    "reads": [],
+    "body": {
+      "shape": "detail",
+      "columns": [],
+      "rows": [
+        { "detail": {
+            "node": { "id": 612, "kind": "task", "status": "open", "priority": 2, "title": "Wire the lease renewal", "keys": [], "extras": [], "flags": [], "depth": 0 },
+            "fields": [
+              { "name": "estimate", "code": 4, "decl": 25, "value": { "type": "int", "int": 5 } },
+              { "name": "work_kind", "code": 4, "decl": 20, "value": { "type": "enum", "enum": "refactor" } }
+            ]
+          } },
+        { "detail": {
+            "node": { "id": 613, "kind": "finding", "status": "open", "severity": "blocker", "f_kind": "correctness", "round": 1, "local_id": "K4", "title": "The id did not resolve", "keys": [], "extras": [], "flags": [], "depth": 0 },
+            "fields": [
+              { "name": "confidence", "code": 1, "decl": 7, "value": { "type": "enum", "enum": "plausible" } }
+            ]
+          } }
+      ]
+    },
+    "footer": {
+      "live_page": false,
+      "duplicate_rows": 0,
+      "diagnostics": [
+        { "code": "N01", "class": "N", "message": "#77 is deleted in this view (rev 1203 c1a2b3c4 by dev#2 \"superseded\" -> #88)", "detail": [], "count": null },
+        { "code": "N06", "class": "N", "message": "#655 is not in this view: created on lane/u18-b at rev 1187 (d5e6f708), not merged into main", "detail": [ "USE lane/u18-b, or CALL across(refs: [lane/u18-b, main], ids: [#655])" ], "count": null },
+        { "code": "N12", "class": "N", "message": "#4091 was never allocated in this store", "detail": [], "count": null }
+      ]
+    }
   }
 }

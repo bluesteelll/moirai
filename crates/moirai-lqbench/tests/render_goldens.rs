@@ -296,6 +296,11 @@ fn footer_dropped_bodies() {
 }
 
 #[test]
+fn detail_missing_ids() {
+    check_case("detail-missing-ids");
+}
+
+#[test]
 fn shape_tree() {
     check_case("shape-tree");
 }
