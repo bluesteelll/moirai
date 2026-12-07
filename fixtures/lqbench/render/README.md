@@ -18,17 +18,17 @@ from the golden and checks them against F19 §4.2.
 | Case id | Commit | What it exercises | Chapter lines |
 |---|---|---|---|
 | `header-base` | C1 | `branch: <ref> \| rev <seq> \| 1 row`; the singular `row` | `docs/spec/lq/envelope.md:58-63` |
-| `header-composite` | C2 | two parts joined by a set operator, one part with a `<revspec> = ` prefix, no `<c8>` | `docs/spec/lq/envelope.md:81` |
-| `header-across` | C2 | `across <ref> <c8>, <ref> <c8>` alone in its extras part | `docs/spec/lq/envelope.md:83`, `:96-99` |
-| `header-diff` | C2 | `diff <range> (LCA rev <seq> <c8>)` alone in its extras part | `docs/spec/lq/envelope.md:84`, `:96-99` |
-| `header-view-asof` | C2 | `as-of (USE <revspec>)` and the `recompute` extra alone in its part | `docs/spec/lq/envelope.md:82`, `:91`, `:96-99` |
-| `header-extras` | C2 | the `schema` and `behind` extras in one extras part | `docs/spec/lq/envelope.md:92-93`, `:96-99` |
-| `values-quoting` | C3 | a table holding every §5.2 type except `duration`, free-text quoting, the escapes and the 120-byte cut | `docs/spec/lq/envelope.md:195-212`, `:289-293` |
-| `shape-node` | C4 | node lines of several kinds, kind keys, flags, a tombstone row with a replacement | `docs/spec/lq/envelope.md:214-228` |
-| `shape-node-extras` | C4 | `name=value` before the flags, absent values omitted | `docs/spec/lq/envelope.md:237-238` |
+| `header-composite` | C2 | two parts joined by a set operator, one part with a `<revspec> = ` prefix, no `<c8>` | `docs/spec/lq/envelope.md:84` |
+| `header-across` | C2 | `across <ref> <c8>, <ref> <c8>` alone in its extras part | `docs/spec/lq/envelope.md:86`, `:99-104` |
+| `header-diff` | C2 | `diff <range> (LCA rev <seq> <c8>)` alone in its extras part | `docs/spec/lq/envelope.md:87`, `:99-104` |
+| `header-view-asof` | C2 | `as-of (USE <revspec>)` and the `recompute` extra alone in its part | `docs/spec/lq/envelope.md:85`, `:94`, `:99-104` |
+| `header-extras` | C2 | the `schema` and `behind` extras in one extras part | `docs/spec/lq/envelope.md:95-96`, `:99-104` |
+| `values-quoting` | C3 | a table holding every §5.2 type except `duration`, free-text quoting, the escapes and the 120-byte cut | `docs/spec/lq/envelope.md:198-215`, `:296-306` |
+| `shape-node` | C4 | node lines of several kinds, kind keys, flags, a tombstone row with a replacement | `docs/spec/lq/envelope.md:217-231` |
+| `shape-node-extras` | C4 | `name=value` before the flags, absent values omitted | `docs/spec/lq/envelope.md:240-241` |
 | `echo-placement` | C5 | several echo lines, one repeated, printed once each in first-appearance order | `docs/spec/lq/envelope.md:123-128` |
-| `footer-diagnostics` | C6 | W06 and N09 from the facts, a foreign warning that fires twice and carries a count and a foreign notice that fires twice and carries none, a `CFG` diagnostic, the footer order | `docs/spec/lq/envelope.md:311-312`; `docs/spec/lq/errors.md:203-210`, `:484`, `:497` |
-| `shape-tree` | C7 | node lines indented two spaces per depth | `docs/spec/lq/envelope.md:250` |
+| `footer-diagnostics` | C6 | W06 and N09 from the facts, a foreign warning that fires twice and carries a count and a foreign notice that fires twice and carries none, a `CFG` diagnostic, the footer order | `docs/spec/lq/envelope.md:321-322`; `docs/spec/lq/errors.md:203-210`, `:491`, `:504` |
+| `shape-tree` | C7 | node lines indented two spaces per depth | `docs/spec/lq/envelope.md:257` |
 
 ## The input of a case
 
@@ -66,5 +66,5 @@ optional `tombstone`, `priority`, `severity`, `f_kind`, `round`, `local_id`, `cr
   renders no body row in this case, and each case that exercises a shape has a golden of its own.
 - The `CFG` diagnostic of `footer-diagnostics` names `CFG01` and carries the text `docs/spec/config.md` freezes for
   that code (`config: <file> is malformed (<reason>); its <scope> keys use their defaults`) with fresh substitutions,
-  and no `detail` line: no chapter gives `CFG01` a continuation text. The seven-space continuation of a `CFG`
+  and no `detail` line, so the golden shows the single `CFG01: config: ...` line and no continuation line: no chapter gives `CFG01` a continuation text. The seven-space continuation of a `CFG`
   diagnostic is exercised by `footer::tests::a_configuration_diagnostic_prints_its_prefix_and_seven_space_continuations`.
