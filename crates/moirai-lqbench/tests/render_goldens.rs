@@ -276,6 +276,31 @@ fn footer_diagnostics() {
 }
 
 #[test]
+fn shape_detail() {
+    check_case("shape-detail");
+}
+
+#[test]
+fn shape_detail_body() {
+    check_case("shape-detail-body");
+}
+
+#[test]
+fn shape_detail_dropped() {
+    check_case("shape-detail-dropped");
+}
+
+#[test]
+fn footer_dropped_bodies() {
+    check_case("footer-dropped-bodies");
+}
+
+#[test]
+fn detail_missing_ids() {
+    check_case("detail-missing-ids");
+}
+
+#[test]
 fn shape_tree() {
     check_case("shape-tree");
 }
