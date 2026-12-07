@@ -734,10 +734,10 @@ The capture of a `symbol` or `heading` form ([F20 §6.1]) scans the file and end
 |---|---|---|
 | found | exactly one item matches (after §6.2's preference), and its name path is recordable and names one item of t | the anchor's item: its header line gives the quote ([F20 §6.1] step 3), its range the hint (step 7), its name path the scope (§2.4) |
 | not found | no item matches | refused, [F19 §10.2] `anchor_spec` "symbol or heading not found" |
-| several | two or more items match; or one matches but its name path names several items (a Markdown heading picked by its numbering whose name path, which ignores numbering, is shared) | refused, exit 2, the items listed by their scope texts ([F19] text: open point 8) |
-| not recordable | one item matches and its name path is not recordable (§2.3) | refused, exit 2 ([F19] text: open point 8); the `path:L-M` form of its lines records its nearest recordable ancestor (§2.4) |
-| failed scan | the scan failed (§2.7) | refused, exit 2 ([F19] text: open point 8) |
-| syntax | an empty segment, a malformed `X[Y]`, a segment over `SCOPE_MAX_BYTES` | refused, exit 2 ([F19] text: open point 8) |
+| several | two or more items match; or one matches but its name path names several items (a Markdown heading picked by its numbering whose name path, which ignores numbering, is shared) | refused, exit 2, the items listed by their scope texts [F19 §10.2] `anchor_spec` "several items match" |
+| not recordable | one item matches and its name path is not recordable (§2.3) | refused, exit 2 [F19 §10.2] `anchor_spec` "name path is not recordable"; the `path:L-M` form of its lines records its nearest recordable ancestor (§2.4) |
+| failed scan | the scan failed (§2.7) | refused, exit 2 [F19 §10.2] `anchor_spec` "the file's scan failed" |
+| syntax | an empty segment, a malformed `X[Y]`, a segment over `SCOPE_MAX_BYTES` | refused, exit 2 [F19 §10.2] `anchor_spec` "a malformed selector" |
 
 The conditions are tested in this order, the first that holds deciding: syntax; failed scan; not found; several (two or
 more items match); not recordable; several (the one item's name path names several items); otherwise found. While
@@ -1226,9 +1226,10 @@ file near them, and a change after the tag would be a new resolver version.
    bounds a scope by its 64 segments only; 4,096 bytes bounds a stored scope and lets implementations compare long names
    by a marker. Whether [F08 §10.3.1] adds it as a validity rule for decoders (an imported longer scope would then be
    invalid) is R-SPEC-F's call; this chapter binds only capture.
-8. **For R-SPEC-F: [F19 §10.2] `anchor_spec` texts** for the refusals of §6.5 that have none yet: several matches (with
-   the list), a name path that is not recordable (deeper than 64 segments or over 4,096 bytes), a failed scan, and a
-   malformed selector. The "not found" row's condition "(once the scanner appendix of [F20] exists)" becomes "[F21 §6.5]".
+8. **The refusal texts of §6.5 are [F19 §10.2]'s** (spec sync 2b). `anchor_spec` now carries a row for each of §6.5's
+   refusals that had none: several items match (with the list), a name path that is not recordable (deeper than 64
+   segments or over 4,096 bytes), a failed scan and a malformed selector; §6.5's rows cite them, and `anchor_spec`'s
+   "symbol or heading not found" row already takes its condition from [F21 §6.5].
 9. **Markdown containers** (§4.6, §4.9). The scanner recognises only the first lines of block quotes and list items and
    keeps no container stack; CommonMark's container rules need a stack of open blocks with lazy continuation.
    Consequences: a heading inside a list item after a blank line is read as a document heading, a fence opened inside a
