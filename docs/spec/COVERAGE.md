@@ -53,11 +53,20 @@
   `byte layout` (bytes the model does not produce, [60 §4.3]). `none: deferred to M5` is the model cell of a row whose
   check starts at M5 (§12). `xtask coverage` counts such a cell as filled; a cell that would cover only part of its
   row stays blank.
-- **UNMAPPED.** A row whose item no chapter specifies has **UNMAPPED** in its `chapter §` cell. [PLAN §7] E1 requires none
-  at the freeze.
-- **CONFLICTING** (pass 1, A1-61). A row whose cited sections contradict each other is not counted as mapped: its cell ends
-  with **CONFLICTING**, the findings that resolve it and the role that owes the fix. The row counts as mapped again when those
-  findings close. [PLAN §7] E1 requires none at the freeze, as for UNMAPPED.
+- **UNMAPPED.** A row whose item no chapter specifies is marked in its `chapter §` cell, and the mark is the whole cell:
+  the trimmed cell, with the mark's own punctuation (`*`, `_`, a backtick, `(`, `)`, `,`, `;`, `:` and `.`) trimmed from
+  its two ends, reads exactly `UNMAPPED`, which this file writes **UNMAPPED**. A cell that carries the word with any other
+  text in it is not a mark, and a mark in another column is not a mark. [PLAN §7] E1 requires none at the freeze.
+- **CONFLICTING** (pass 1, A1-61). A row whose cited sections contradict each other is not counted as mapped: its cell
+  carries **CONFLICTING**, then the findings that resolve it, then the role that owes the fix. The mark is positional: a
+  whitespace-separated token of the cell that reads `CONFLICTING` after that same punctuation trim, and after which the
+  cell holds either nothing or a role token (`R-` followed by an ASCII upper-case letter, `R-SPEC-F` for one), is the
+  mark; a cell that names the word with text after it and no role token after it, as the rows that say "no longer
+  CONFLICTING (round 1)" do, is not a mark. The row counts as mapped again when those findings close. [PLAN §7] E1
+  requires none at the freeze, as for UNMAPPED.
+- **The two marks and `xtask coverage`.** `xtask coverage` reads both marks from the `chapter §` cell and counts the rows
+  that carry one in every run; with `--strict` (`xtask gate --strict-coverage`) each such row is a finding, as a blank
+  cell is.
 - **Verification.** This record covers the citations as this file stood on 2026-09-28, when every citation of the file was
   opened: the section exists in the chapter as written and states the part named after it. Rule files are cited by their row
   ids; they specify semantics, never bytes ([RULES/README]). §2 records the pass-1 closure rounds 1-3 and the rows each
