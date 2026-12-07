@@ -390,6 +390,121 @@ mod tests {
         assert_eq!((lq_exit("E304"), lq_exit("E505")), (10, 10));
     }
 
+    /// The code column of the text tables of [LQ/errors §5.4]-§5.7 names only codes the chapter's own summary table
+    /// ([LQ/errors §5.1]) defines, and every row of those tables names at least one code.
+    #[test]
+    fn the_text_tables_name_only_codes_of_the_summary() {
+        const HEADERS: [&str; 3] = [
+            "| Code | Message (line 1) | Detail lines | Help |",
+            "| Code | Text (first line; continuation lines indented five spaces) |",
+            "| Code | Keys |",
+        ];
+        let text = include_str!("../../../docs/spec/lq/errors.md");
+        let lines: Vec<&str> = text.lines().collect();
+        // The defined set is the chapter's own summary table: every data row whose Name cell is not the em dash.
+        let mut defined: Vec<&str> = Vec::new();
+        let mut in_summary = false;
+        for line in &lines {
+            if line.starts_with("| Code | Name | Sev. | Exit |") {
+                in_summary = true;
+                continue;
+            }
+            if !in_summary {
+                continue;
+            }
+            if !line.starts_with('|') {
+                break;
+            }
+            let cells: Vec<&str> = line.split('|').map(str::trim).collect();
+            if cells[2] == "—" || is_separator(line) {
+                continue;
+            }
+            defined.push(cells[1]);
+        }
+        let mut selected = [0usize; 3];
+        for (i, line) in lines.iter().enumerate() {
+            let Some(header) = HEADERS.iter().position(|h| h == line) else {
+                continue;
+            };
+            // An occurrence of a header string is a table only when the next line is a separator row and the table
+            // holds at least one data row; a prose or fenced mention selects nothing.
+            if !lines.get(i + 1).copied().is_some_and(is_separator) {
+                continue;
+            }
+            let rows: Vec<&str> = lines[i + 2..]
+                .iter()
+                .copied()
+                .take_while(|row| row.starts_with('|'))
+                .filter(|row| !is_separator(row))
+                .collect();
+            if rows.is_empty() {
+                continue;
+            }
+            selected[header] += 1;
+            for row in rows {
+                let cell = row.split('|').nth(1).unwrap_or_default();
+                let tokens = code_tokens(cell);
+                assert!(
+                    !tokens.is_empty(),
+                    "a row of a text table names no code: {row}"
+                );
+                for token in tokens {
+                    assert!(
+                        defined.contains(&token),
+                        "{token} is named by a text table but not defined by [LQ/errors §5.1]: {row}"
+                    );
+                }
+            }
+        }
+        for (i, header) in HEADERS.iter().enumerate() {
+            assert!(
+                selected[i] > 0,
+                "no text table of [LQ/errors] has the header {header}"
+            );
+        }
+    }
+
+    /// A separator row of a table: every cell is dashes.
+    fn is_separator(line: &str) -> bool {
+        let t = line.trim();
+        if !t.starts_with('|') || !t.ends_with('|') || t.len() < 2 {
+            return false;
+        }
+        t[1..t.len() - 1]
+            .split('|')
+            .all(|cell| !cell.is_empty() && cell.bytes().all(|b| b == b'-'))
+    }
+
+    /// The code tokens of a Code cell: `E` and three ASCII digits, `W` or `N` and two, the byte before not
+    /// ASCII-alphanumeric and the byte after not an ASCII digit.
+    fn code_tokens(cell: &str) -> Vec<&str> {
+        let bytes = cell.as_bytes();
+        let mut tokens = Vec::new();
+        let mut i = 0;
+        while i < bytes.len() {
+            let digits: usize = match bytes[i] {
+                b'E' => 3,
+                b'W' | b'N' => 2,
+                _ => {
+                    i += 1;
+                    continue;
+                }
+            };
+            let end = i + 1 + digits;
+            if end <= bytes.len()
+                && bytes[i + 1..end].iter().all(|b| b.is_ascii_digit())
+                && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric())
+                && (end == bytes.len() || !bytes[end].is_ascii_digit())
+            {
+                tokens.push(&cell[i..end]);
+                i = end;
+            } else {
+                i += 1;
+            }
+        }
+        tokens
+    }
+
     #[test]
     fn finish_orders_the_keys() {
         let e = Refusal::lq("E404", "x").finish(Some(2));

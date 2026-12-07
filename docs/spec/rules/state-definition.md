@@ -467,8 +467,8 @@ None. The TTLs are configuration keys (`lease.ttl-default`, `lease.reclaim-older
    The review of WP-90b found that ME-011 must run on refs of every kind: `plan/*` can originate a `deleted` hold that
    a lane forked from it holds, and `undo` on the plan ref followed by a new commit there gave a wrong AB-001 answer on
    the plan ref and on any lane forked from it afterwards (S14). ME-008 now exempts only the holder-set rows. [F13 §4.2]
-   MC-1 says commits on other ref kinds "change nothing (ME-008)"; it should say that such a commit still flags
-   markers nonlinear (ME-011, `mkind` 5).
+   MC-1 already says it: commits on other ref kinds "can still flag markers nonlinear (ME-011, which applies to
+   every ref kind)", so the request is done (S2-14).
 5. **Every exit from S ends a hold** (ME-004, S10). [AR §4.5] step 4 clears only on `SetStatus{done|cancelled → open}`
    and `Undelete`; a revert of a completion (`done → in_progress`) would leave a stale marker.
 6. **`Undelete` of a closed node** (DC-013, S11). The design writes only `cleared` for an `Undelete`. When the restored
