@@ -729,6 +729,27 @@ carries a `prev` for that owner, or, for a bulk commit, a row of that node in it
 history is a chain within a ref; walkers hop to the parent ref at a fork and into `main`'s chain at a sync window
 ([AR §5a.6]).
 
+- **Staging refs** (C). A staging ref created as a fork of a destination ([F12 §9.2]) holds no record of its own before
+  its first commit, so although the owner has no earlier op on that ref, that first commit's `prev` is not 0: it is the
+  record's own lsn minus the lsn of the destination's newest earlier `Commit` record whose changeset touches the owner,
+  as this paragraph defines it, and whose lsn is at or before the fork point, the first parent of that first commit
+  ([F12 §9.2], [F12 §8.1]). Where the destination holds no such record, `prev` is 0, as this paragraph's first
+  sentence states, and the frame carries no locator, as §7.3.1 states for a frame whose `prev` is 0. This is the hop
+  to the parent ref at a fork ([AR §5a.6]) made in `prev` itself: per-node history stays a chain within a ref, and a
+  walker that follows `prev` makes that hop with no step of its own. For that one commit this bullet fixes the
+  owner's chain head at that moment as the destination record it names, so the inline-commit bullet below reads
+  unchanged: `prev` is taken from that entry, it is right whatever an
+  intervening commit touched, and a re-parent that re-validates by key needs nothing more. There, and only there,
+  [AR §4.3]'s "`prev` delta to the node's previous op lsn on this ref" is taken on the destination instead: the delta is
+  still to the node's previous op, and the ref it is taken on is the one a walker hops to at the fork. The frame carries
+  a locator exactly as §7.3.1 states it for every other frame: it follows `prev` in the first frame of the owner's prev
+  run whose `prev` is not 0, the frame whose `cont` is clear, and in no other frame; the writer takes it with `prev`
+  from the same chain-head entry (SL-1), the entry this bullet fixes for that commit, so a known locator names exactly
+  the owner's prev run in the record `prev` names (LC-1), and §7.3.1 gains no new locator form. The exception reaches
+  that first commit only: every later commit on the staging ref chains within that ref, and it names the destination's
+  records only, never the source's. An `import/*` ref holding a staged import ([F12 §1.3], §9.6) is not a fork of a
+  destination - its first commit is an imported commit of a foreign chain, with no destination and no fork point - so
+  this bullet names no record for it and says nothing about it; [F14] owns the import's own records.
 - All ops of one owner in one record carry the same `prev` (V).
 - **Inline commits.** The writer serialises the ops after it knows the record's lsn, under the writer byte, as it must
   anyway to fill in the `#N` placeholders of [AR §4.5] step 8, and takes each owner's `prev` from the owner's chain head at
@@ -778,7 +799,11 @@ locator follows `prev`.
 - **SL-2, lanes.** `prev` is per ref (§7.3). On a lane, `prev` and the locator name the lane's own newest record that
   touches the owner: never a record of `main` that a sync window applies by reference ([AR §5a.3]), and never another
   ref's record, even when that record is the owner's newest in the lane's view. When the owner has no earlier op on the
-  lane, `prev` is 0 and the frame carries no locator; the hop to the parent ref at the fork ([AR §5a.6]) has none.
+  lane, `prev` is 0 and the frame carries no locator; the hop to the parent ref at a fork ([AR §5a.6]) adds neither a
+  record of that ref to `prev` nor a locator to the frame, except in the first commit of a staging ref created as a
+  fork of a destination ([F12 §9.2]), which is not a lane, where §7.3's staging-ref bullet makes that hop in `prev`
+  whenever the destination holds an earlier record that touches the owner; there the frame carries a locator when it
+  is the first frame of its prev run and its `prev` is not 0, as §7.3.1 states.
 - **SL-3, bulk commits.** A bulk commit carries no op, so no locator; its rows keep their absolute `PREV`
   ([F09 §16.4]). A frame whose `prev` names a bulk commit carries the unknown locator: the owner's row there is read
   through that commit's `cs.<n>` layer (§9 BK-6, [F09 §4.7]).
@@ -810,9 +835,9 @@ breaks LC-1, a corruption finding of `doctor --verify` (§2.4). Over bytes damag
 ([F15] FM-3.2) even an exact locator can be refused, and then the damage is the finding, not the locator. LR-1 to LR-3
 refuse every wrong known locator that names whole frames of the named record. They cannot refuse one that names the
 owner's whole prev run in another record, between the named record and this one in the same extent, as a writer that
-took its chain-head entry from another ref would write against SL-2: the read then returns that record's values, and
-LC-1 under `doctor --verify` finds the locator. One that names other bytes, or damaged bytes, is refused unless those
-bytes happen to decode as the owner's whole prev run.
+took its locator from a chain-head entry other than the one `prev` names would write against SL-1 and LC-1: the read
+then returns that record's values, and LC-1 under `doctor --verify` finds the locator. One that names other bytes, or
+damaged bytes, is refused unless those bytes happen to decode as the owner's whole prev run.
 
 ### 7.4 Node ops
 
