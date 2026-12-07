@@ -218,11 +218,11 @@ W and N rows carry no exit code).
 
 ## 5. The code table
 
-5.1. **Summary.** "Raised by" names the component of [50 §5.1]'s pipeline. "M0" says whether the reference model's LQ-3
-(WP-93a/b) or the LQ-Bench reference renderer (WP-71a) must produce the code at M0 (`model`, `renderer`), or whether it
-exists only in the product (`product`: it depends on a planner, a memory account, a clock or a shell the model does not have),
-or whether it is reserved for a later milestone that names it (`reserved`: nothing raises it at M0, and no comparison
-covers it, [API §16.3]; spec sync 3). "Fix" says whether the text carries a mechanical replacement (§2.4).
+5.1. **Summary.** "Raised by" names the component of [50 §5.1]'s pipeline. "M0" names who must produce the code at M0: the
+reference model's LQ-3 (WP-93a/b) or the LQ-Bench reference renderer (WP-71a) (`model`, `renderer`); or it exists only in the
+product (`product`: it depends on a planner, a memory account, a clock or a shell the model does not have); or it is reserved
+for a later milestone that names it (`reserved`: nothing raises it at M0, and no comparison covers it, [API §16.3]; spec sync
+3). "Fix" says whether the text carries a mechanical replacement (§2.4).
 
 | Code | Name | Sev. | Exit | Raised by | M0 | Fix |
 |---|---|---|---|---|---|---|
@@ -308,6 +308,13 @@ W09 and N12 are added by this chapter (open points 5 and 6); W09's name is the o
 and N names are added by this chapter for the JSON form; [50 §5.2] gives only codes and descriptions (open point 7). The
 detection points of the lexer and parser codes are [LQ/lexical §1] and [LQ/grammar-v1.ebnf §P, §R]; this chapter owns their
 texts.
+
+W06 and N09 are produced at M0 by the renderer, from the page it prints and its cursor state alone, reading nothing beyond
+that page. W06 is decided from the page's cursor state. N09 is decided from the page's rows: two rows of a page are duplicates
+when their rendered lines are byte-identical once the runtime decorations are removed ([LQ/envelope §5.3]), `<n>` is the
+number of rows that repeat an earlier row's line, and N09 is raised when `<n>` > 0. E306 `cursor_mismatch` is an instance of
+the same rule whose decision needs [LQ/envelope §8]'s cursor validation, which u06's rung 3 implements; this chapter settles
+no predicate for E306.
 
 5.2. **Lexer and parser errors (E0xx, E113, E114, E308).** One row per detection case of [LQ/lexical §1], [LQ/lexical §5]–§7 and
 [LQ/grammar-v1.ebnf §P, §R]; the case names the rule it implements.
