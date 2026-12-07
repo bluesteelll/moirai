@@ -140,7 +140,7 @@ contract for every rule file.
 | [COVERAGE.md](COVERAGE.md) | — | One row per [60 §2.5] row (multi-part rows split), R-1…R-18, F1–F18, X-F1–X-F12 and [90 §10.1] item, and per invariant of the design of record ([F13 §3]): chapter sections, fixture, model function; 190 rows, none unmapped | WP-10 (R-SPEC-F) skeleton; rows from every chapter's WP, assembled by R-SPEC-F | draft, pass 1 pending |
 | [HOLES.md](HOLES.md) | — | Every named hole of every part: where it sits, what decides it, its candidates; aliases; decided rule-file holes; measured decisions that are not holes | R-SPEC-F; filled by WP-81a | draft, pass 1 pending |
 | [reviews/a1-P.md](reviews/a1-P.md) | — | Phase-0 re-review of [40] and [50] revision 2 and the [PLAN §6.2] confirmations, lens P (performance, RAM, Windows) | WP-80a (R-REV-P) | review |
-| [reviews/a1-S.md](reviews/a1-S.md) | — | The same, lens S (semantics and correctness) | WP-80a (R-REV-S) | review |
+| [reviews/a1-S.md](reviews/a1-S.md) | — | The same, lens S (semantics and correctness) | WP-80a (R-REV-S) | draft, pass 1 pending |
 | [reviews/a1-A.md](reviews/a1-A.md) | — | The same, lens A (agent fit, tokens and buildability) | WP-80a (R-REV-A) | review |
-| [reviews/a1-dispositions.md](reviews/a1-dispositions.md) | — | Dispositions of the A1 re-review and the outcome of [PLAN §6.2]'s resolutions R1–R19; the owner signs them in WP-80 (V2) | WP-80a (R-SPEC) | review |
+| [reviews/a1-dispositions.md](reviews/a1-dispositions.md) | — | Dispositions of the A1 re-review and the outcome of [PLAN §6.2]'s resolutions R1–R19; the owner signs them in WP-80 (V2) | WP-80a (R-SPEC) | draft, pass 1 pending |
 | reviews/&lt;lens&gt;-&lt;pass&gt;.md | — | Review passes 1 and 2, findings with severity and disposition | WP-80 (R-REV-P, -S, -A) | planned |
