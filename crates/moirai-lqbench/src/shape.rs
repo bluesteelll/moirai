@@ -286,6 +286,36 @@ mod tests {
         empty.keys = vec![("about".to_string(), String::new())];
         let expected = "#53 finding open \"Title here\"";
         assert_eq!(render_node_line(&empty, false), expected);
+        // §5.3 item 7 fixes each kind's key set and the order they print in: a task carries six keys, a finding,
+        // a rule and an artifact one each. The input gives the task's six keys in the reverse of that order.
+        let mut every_key = node(411, "task", "open");
+        every_key.priority = Some(2);
+        every_key.keys = vec![
+            ("children".to_string(), "3/7".to_string()),
+            ("lease".to_string(), "dev#4(2h)".to_string()),
+            ("labels".to_string(), "perf,storage".to_string()),
+            ("inherited".to_string(), "#342".to_string()),
+            ("blockers".to_string(), "#318,#327".to_string()),
+            ("parent".to_string(), "#305".to_string()),
+        ];
+        let expected = "#411 task open P2 \"Title here\" parent:#305 blockers:#318,#327 \
+inherited:#342 labels:perf,storage lease:dev#4(2h) children:3/7";
+        assert_eq!(render_node_line(&every_key, false), expected);
+        let mut about = node(412, "finding", "open");
+        about.keys = vec![("about".to_string(), "#907".to_string())];
+        let expected = "#412 finding open \"Title here\" about:#907";
+        assert_eq!(render_node_line(&about, false), expected);
+        let mut applies = node(413, "rule", "open");
+        applies.keys = vec![(
+            "applies_to".to_string(),
+            "crates/moirai-lqbench/**".to_string(),
+        )];
+        let expected = "#413 rule open \"Title here\" applies_to:crates/moirai-lqbench/**";
+        assert_eq!(render_node_line(&applies, false), expected);
+        let mut state = node(414, "artifact", "open");
+        state.keys = vec![("state".to_string(), "live".to_string())];
+        let expected = "#414 artifact open \"Title here\" state:live";
+        assert_eq!(render_node_line(&state, false), expected);
     }
 
     #[test]

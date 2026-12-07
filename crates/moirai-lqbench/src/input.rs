@@ -59,7 +59,7 @@ const NODE_KEYS: &[&str] = &[
 const TOMBSTONE_KEYS: &[&str] = &["seq", "c8", "actor", "reason", "replacement"];
 
 /// The kind keys of §5.3 item 7, in the order the chapter prints them; a kind the item does not name carries none
-/// (`docs/spec/lq/envelope.md:222-226`).
+/// (`docs/spec/lq/envelope.md:222-225`).
 pub fn kind_keys(kind: &str) -> &'static [&'static str] {
     match kind {
         "task" => &[
