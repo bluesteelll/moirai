@@ -11,7 +11,8 @@
 //!
 //! Blank cells (empty, `—`, `-`, `n/a`) are tolerated while the chapters are being written; the report counts them.
 //! With `--strict` (`xtask coverage --strict`, `xtask gate --strict-coverage`), for WP-80's pass 2 and WP-81b's
-//! freeze, every blank cell is a finding: E1's "COVERAGE.md has no unmapped row" (PLAN §7).
+//! freeze, every blank cell is a finding, and so is every row whose `chapter §` cell carries the `UNMAPPED` or the
+//! `CONFLICTING` mark: E1's "COVERAGE.md has no unmapped row" (PLAN §7).
 //! A missing `COVERAGE.md` is reported as a notice, not a failure, until WP-10 adds it.
 
 use crate::diag::Diag;
@@ -23,6 +24,8 @@ pub struct Report {
     pub rows: usize,
     pub blank_fixture: usize,
     pub blank_model: usize,
+    pub unmapped: usize,
+    pub conflicting: usize,
     pub notice: Option<String>,
 }
 
@@ -82,6 +85,28 @@ fn citations(cell: &str) -> Vec<String> {
     }
     out
 }
+/// Trims the mark punctuation from one whitespace-separated token.
+fn norm_token(t: &str) -> &str {
+    t.trim_matches(|c| matches!(c, '*' | '_' | '`' | '(' | ')' | ',' | ';' | ':' | '.'))
+}
+
+/// Whether the token names a role: `R-` followed by an ASCII upper-case letter.
+fn role_token(t: &str) -> bool {
+    let t = norm_token(t);
+    t.strip_prefix("R-")
+        .is_some_and(|r| r.chars().next().is_some_and(|c| c.is_ascii_uppercase()))
+}
+
+/// The two E1 marks of a `chapter §` cell: UNMAPPED (the trimmed cell reads the mark) and CONFLICTING
+/// (the mark as the chapter writes it, followed by the findings and the role that owes the fix).
+fn marks(cell: &str) -> (bool, bool) {
+    let toks: Vec<&str> = cell.split_whitespace().map(norm_token).collect();
+    let unmapped = norm_token(cell) == "UNMAPPED";
+    let conflicting = toks.iter().enumerate().any(|(i, t)| {
+        *t == "CONFLICTING" && (i + 1 == toks.len() || toks[i + 1..].iter().any(|x| role_token(x)))
+    });
+    (unmapped, conflicting)
+}
 
 /// A model source file: repository-relative path and text.
 pub struct ModelFile {
@@ -129,6 +154,31 @@ pub fn check(
         let get = |i: usize| c.get(i).map(String::as_str).unwrap_or("");
         let (item, chapter, fixture, modelc) = (get(ci), get(cc), get(cf), get(cm));
         r.rows += 1;
+        let (unmapped, conflicting) = marks(chapter);
+        if unmapped {
+            r.unmapped += 1;
+            if strict {
+                r.diags.push(Diag::path(
+                    "coverage",
+                    "docs/spec/COVERAGE.md",
+                    format!(
+                        "line {lineno}, item {item}: the chapter § cell reads UNMAPPED (--strict: E1, [PLAN §7], requires no unmapped row at the freeze)"
+                    ),
+                ));
+            }
+        }
+        if conflicting {
+            r.conflicting += 1;
+            if strict {
+                r.diags.push(Diag::path(
+                    "coverage",
+                    "docs/spec/COVERAGE.md",
+                    format!(
+                        "line {lineno}, item {item}: the chapter § cell carries the CONFLICTING mark (--strict: E1, [PLAN §7], requires no conflicting row at the freeze)"
+                    ),
+                ));
+            }
+        }
         if blank(fixture) {
             r.blank_fixture += 1;
             if strict {
@@ -202,6 +252,24 @@ pub fn check(
         }
     }
     r
+}
+
+/// The `xtask coverage` report line: the counts and, in both modes, the two mark counts.
+pub fn report_line(r: &Report, strict: bool) -> String {
+    format!(
+        "coverage: {} rows, {} findings; {} blank fixture cells and {} blank model cells {}; {} UNMAPPED rows and {} CONFLICTING rows",
+        r.rows,
+        r.diags.len(),
+        r.blank_fixture,
+        r.blank_model,
+        if strict {
+            "(--strict: findings)"
+        } else {
+            "tolerated"
+        },
+        r.unmapped,
+        r.conflicting
+    )
 }
 
 /// Finds `fn name` in the model files, preferring a file whose path contains the module segments. Returns the file,
@@ -405,5 +473,96 @@ mod tests {
         assert!(declares_fn("    pub(crate) async fn lookup<T>()", "lookup"));
         assert!(!declares_fn("fn lookups()", "lookup"));
         assert!(!declares_fn("// define fn lookup here", "lookups"));
+    }
+
+    /// A table with an UNMAPPED row, a CONFLICTING row in the chapter's form and a plain row.
+    const MARKS: &str = "# Coverage\n\n| item | chapter § | fixture | model function |\n|---|---|---|---|\n| A-1 | UNMAPPED | `hex/a.hex` | |\n| A-2 | **CONFLICTING** (A1-61; R-SPEC-F) | `hex/b.hex` | |\n| A-3 | [F05 §4.2] | `hex/c.hex` | |\n";
+
+    #[test]
+    fn unmapped_and_conflicting_rows_are_counted() {
+        let exists = |p: &str| p.starts_with("hex/");
+        let r = check(MARKS, &exists, &[], false);
+        assert_eq!(r.rows, 3);
+        assert_eq!(r.blank_fixture, 0);
+        assert_eq!(r.blank_model, 3);
+        assert_eq!(r.unmapped, 1);
+        assert_eq!(r.conflicting, 1);
+        assert!(r.diags.is_empty(), "{:?}", r.diags);
+    }
+
+    #[test]
+    fn the_marks_are_findings_under_strict() {
+        let exists = |p: &str| p.starts_with("hex/");
+        let r = check(MARKS, &exists, &[], true);
+        let msgs: Vec<String> = r.diags.iter().map(|d| d.to_string()).collect();
+        let marks: Vec<&String> = msgs.iter().filter(|m| m.contains("E1")).collect();
+        assert_eq!(marks.len(), 2, "{marks:#?}");
+        assert!(marks[0].contains("line 5, item A-1") && marks[0].contains("UNMAPPED"));
+        assert!(marks[1].contains("line 6, item A-2") && marks[1].contains("CONFLICTING"));
+        assert_eq!(
+            msgs.iter()
+                .filter(|m| m.contains("no model function"))
+                .count(),
+            3
+        );
+        assert_eq!(r.unmapped, 1);
+        assert_eq!(r.conflicting, 1);
+    }
+
+    #[test]
+    fn the_marks_are_read_from_the_chapter_cell_only() {
+        let exists = |p: &str| p.starts_with("hex/");
+        let t = "# Coverage\n\n| item | chapter § | fixture | model function |\n|---|---|---|---|\n\
+| A-1 | UNMAPPED | `hex/a.hex` | |\n\
+| A-2 | [F05 §4.2] | `hex/b.hex` UNMAPPED | |\n\
+| A-3 | Pass 1 (P1-1): no longer CONFLICTING (round 1) | `hex/c.hex` | |\n\
+| A-4 | **CONFLICTING** (A1-61; R-SPEC-F) | `hex/d.hex` | |\n\
+| A-5 | [F08 §9.6] edge keys **CONFLICTING** (A1-61; R-SPEC-F) | `hex/e.hex` | |\n\
+| A-6 | ends with **CONFLICTING** | `hex/f.hex` | |\n\
+| A-7 | `UNMAPPED` | `hex/g.hex` | |\n\
+| A-8 | Pass 1: CONFLICTING (R-7) | `hex/h.hex` | |\n\
+| A-9 | **UNMAPPED** | `hex/j.hex` | |\n\
+| A-10 | UNMAPPED (see HOLES.md) | `hex/k.hex` | |\n\
+| A-11 | UNMAPPED **CONFLICTING** | `hex/l.hex` | |\n\
+| CONFLICTING | [F05 §4.2] | `hex/i.hex` | |\n";
+        let r = check(t, &exists, &[], false);
+        assert_eq!(r.rows, 12);
+        assert_eq!(r.unmapped, 3, "A-1, A-7 and A-9");
+        assert_eq!(r.conflicting, 4, "A-4, A-5, A-6 and A-11");
+        assert_eq!(r.unmapped + r.conflicting, 7, "no cell carries both");
+        assert!(r.diags.is_empty(), "{:?}", r.diags);
+        let m = "# Coverage\n\n| item | chapter § | fixture | model function |\n|---|---|---|---|\n\
+| B-1 | [F05 §4.2] | `hex/a.hex` | UNMAPPED |\n";
+        let r2 = check(m, &exists, &[], false);
+        assert_eq!(r2.rows, 1);
+        assert_eq!(
+            r2.unmapped, 0,
+            "a mark in the model function cell is not a mark"
+        );
+        assert_eq!(r2.conflicting, 0);
+        assert!(r2.diags.is_empty(), "{:?}", r2.diags);
+        assert_eq!(marks("**UNMAPPED**"), (true, false));
+        assert_eq!(marks("UNMAPPED (see HOLES.md)"), (false, false));
+        assert_eq!(marks("UNMAPPED **CONFLICTING**"), (false, true));
+    }
+
+    #[test]
+    fn the_report_line_names_both_marks() {
+        let r = Report {
+            rows: 7,
+            blank_fixture: 2,
+            blank_model: 2,
+            unmapped: 2,
+            conflicting: 3,
+            ..Report::default()
+        };
+        assert_eq!(
+            report_line(&r, false),
+            "coverage: 7 rows, 0 findings; 2 blank fixture cells and 2 blank model cells tolerated; 2 UNMAPPED rows and 3 CONFLICTING rows"
+        );
+        assert_eq!(
+            report_line(&r, true),
+            "coverage: 7 rows, 0 findings; 2 blank fixture cells and 2 blank model cells (--strict: findings); 2 UNMAPPED rows and 3 CONFLICTING rows"
+        );
     }
 }
