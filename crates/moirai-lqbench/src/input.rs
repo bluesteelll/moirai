@@ -171,7 +171,7 @@ pub enum Shape {
 /// One row: a node line's fields, or a table row's cells.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Row {
-    Node(NodeRow),
+    Node(Box<NodeRow>),
     Cells(Vec<Value>),
 }
 
@@ -661,7 +661,7 @@ fn load_row(value: &Json, path: &str) -> LoadResult<Row> {
     if o.get("node").is_some() {
         check_keys(&o, &["node"], path)?;
         let node = req_object(&o, "node", path)?;
-        return Ok(Row::Node(load_node_row(node)?));
+        return Ok(Row::Node(Box::new(load_node_row(node)?)));
     }
     if o.get("cells").is_some() {
         check_keys(&o, &["cells"], path)?;
