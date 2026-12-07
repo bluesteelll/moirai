@@ -27,6 +27,7 @@ from the golden and checks them against F19 §4.2.
 | `shape-node` | C4 | node lines of several kinds, kind keys, flags, a tombstone row with a replacement | `docs/spec/lq/envelope.md:214-228` |
 | `shape-node-extras` | C4 | `name=value` before the flags, absent values omitted | `docs/spec/lq/envelope.md:237-238` |
 | `echo-placement` | C5 | several echo lines, one repeated, printed once each in first-appearance order | `docs/spec/lq/envelope.md:123-128` |
+| `footer-diagnostics` | C6 | W06 and N09 from the facts, a foreign warning that fires twice and carries a count and a foreign notice that fires twice and carries none, a `CFG` diagnostic, the footer order | `docs/spec/lq/envelope.md:311-312`; `docs/spec/lq/errors.md:203-210`, `:484`, `:497` |
 
 ## The input of a case
 

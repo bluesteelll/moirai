@@ -1,0 +1,8 @@
+branch: lane/u06-footer | rev 1203 | 0 rows
+W05: derived state recomputed for 3 nodes at lane/u06-base
+W06: live result: rows may have entered or left since page 1
+N02: lane/u06-a is a staging ref: read-only except RESOLVE
+     resolve: TX ON lane/u06-a { RESOLVE 'k1' TAKE OURS }, then moirai merge --continue lane/u06-a --into main
+N09: 2 duplicate rows on this page; RETURN DISTINCT removes them
+CFG01: output.ids-max-bytes is above the agent maximum
+       set output.ids-max-bytes to 24000 or lower

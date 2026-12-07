@@ -1,7 +1,7 @@
-//! §2.4's order: the header line, the reading echo, the body and the footer block, each line ended by LF. Rung 1
-//! assembles the header line, the echo and the body; the footer block joins it in a later commit.
+//! §2.4's order: the header line, the reading echo, the body and the footer block, each line ended by LF.
 
 use crate::echo::render_echo;
+use crate::footer::render_footer;
 use crate::header::render_header;
 use crate::input::Input;
 use crate::shape::render_body;
@@ -13,5 +13,58 @@ pub fn render(input: &Input) -> String {
     out.push('\n');
     out.push_str(&render_echo(&input.reads));
     out.push_str(&render_body(&input.body));
+    out.push_str(&render_footer(&input.footer));
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::input::{Body, DiagClass, Diagnostic, Footer, Header, Row, Shape, Value};
+
+    fn input(reads: Vec<String>, diagnostics: Vec<Diagnostic>) -> Input {
+        Input {
+            header: Header::base("lane/t", 7, None, 1),
+            reads,
+            body: Body {
+                shape: Shape::Table,
+                columns: vec!["c".to_string()],
+                rows: vec![Row::Cells(vec![Value::Int(1)])],
+            },
+            footer: Footer {
+                live_page: false,
+                duplicate_rows: 0,
+                diagnostics,
+            },
+        }
+    }
+
+    #[test]
+    fn the_parts_come_in_the_order_of_2_4() {
+        let diagnostic = Diagnostic {
+            code: "W02".to_string(),
+            class: DiagClass::Warning,
+            message: "m".to_string(),
+            detail: Vec::new(),
+            count: None,
+        };
+        let text = render(&input(vec!["a T b | r".to_string()], vec![diagnostic]));
+        let lines: Vec<&str> = text.lines().collect();
+        let expected = vec![
+            "branch: lane/t | rev 7 | 1 row",
+            "reads: a T b | r",
+            "c",
+            "1",
+            "W02: m",
+        ];
+        assert_eq!(lines, expected);
+    }
+
+    #[test]
+    fn a_result_with_no_footer_part_prints_no_footer_line() {
+        let text = render(&input(Vec::new(), Vec::new()));
+        let lines: Vec<&str> = text.lines().collect();
+        let expected = vec!["branch: lane/t | rev 7 | 1 row", "c", "1"];
+        assert_eq!(lines, expected);
+    }
 }

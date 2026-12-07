@@ -269,3 +269,8 @@ fn shape_node_extras() {
 fn echo_placement() {
     check_case("echo-placement");
 }
+
+#[test]
+fn footer_diagnostics() {
+    check_case("footer-diagnostics");
+}

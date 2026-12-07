@@ -244,4 +244,29 @@
       "diagnostics": []
     }
   }
+,
+  "footer-diagnostics": {
+    "header": {
+      "branch": "lane/u06-footer",
+      "rev": { "kind": "seq", "seq": 1203 },
+      "rows": 0
+    },
+    "reads": [],
+    "body": {
+      "shape": "table",
+      "columns": [],
+      "rows": []
+    },
+    "footer": {
+      "live_page": true,
+      "duplicate_rows": 2,
+      "diagnostics": [
+        { "code": "W05", "class": "W", "message": "derived state recomputed for <n> nodes at lane/u06-base", "detail": [], "count": 1 },
+        { "code": "N02", "class": "N", "message": "lane/u06-a is a staging ref: read-only except RESOLVE", "detail": [ "resolve: TX ON lane/u06-a { RESOLVE 'k1' TAKE OURS }, then moirai merge --continue lane/u06-a --into main" ], "count": null },
+        { "code": "W05", "class": "W", "message": "derived state recomputed for <n> nodes at lane/u06-base", "detail": [], "count": 2 },
+        { "code": "N02", "class": "N", "message": "lane/u06-b is a staging ref: read-only except RESOLVE", "detail": [ "resolve: TX ON lane/u06-b { RESOLVE 'k2' TAKE THEIRS }, then moirai merge --continue lane/u06-b --into main" ], "count": null },
+        { "code": "CFG01", "class": "CFG", "message": "output.ids-max-bytes is above the agent maximum", "detail": [ "set output.ids-max-bytes to 24000 or lower" ], "count": null }
+      ]
+    }
+  }
 }
