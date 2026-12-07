@@ -1,5 +1,14 @@
 # moirai specification
 
+| | |
+|---|---|
+| Title | The specification's index: for every file of `docs/spec/` its citation tag, what it specifies, the work package and the author role that wrote it, and the status its own header block states |
+| Chapter | `docs/spec/README.md` (an index; no citation tag) |
+| Status | draft, pass 1 pending |
+| Work package | WP-10 (R-SPEC-F) |
+| Sources | [F01 §2.2] (citation form); [F01 §2.3] (chapter structure and the status vocabulary); [F01 §2.4] rule 4 (the chapter map in `docs/spec/README.md` is authoritative for a structure's bytes); the header block of every file this index lists |
+| Depends on | the header block of every chapter and file this index lists; [F01] |
+
 This directory holds moirai's specification: the on-disk format v1, the OS layer, the query-language contract, the
 logical `Store` API, the configuration system and the measurement protocol. Milestone M0 writes it, reviews it, fills
 its named holes from the M0 measurements, and freezes it with the tag `format-v1` ([60 §3.1], [PLAN §3.2] item 1 and
@@ -13,8 +22,8 @@ finding ([F01 §2.4]). The execution plan is `docs/m0/PLAN.md`.
 
 [F01] holds the full rules. In short:
 - **Citations.** Format chapters are cited `[FNN §x.y]`. The other parts are cited `[OS/<file> §x]`, `[LQ/<file> §x]`,
-  `[API §x]`, `[CFG §x]` and `[RULES/<file>]`. Design documents are cited `[AR §x]`, `[40 §x]`, `[50 §x]`, `[60 §x]`,
-  `[80 §x]` and `[90 §x]` ([F01 §2.2]).
+  `[API §x]`, `[CFG §x]`, `[MP §x]` and `[RULES/<file>]`. Design documents are cited `[AR §x]`, `[40 §x]`, `[50 §x]`,
+  `[60 §x]`, `[80 §x]` and `[90 §x]` ([F01 §2.2]).
 - **Chapter structure.** Every chapter opens with a header block (title, chapter, status, work package, sources,
   dependencies) and ends with Coverage, Holes, and Open points for the review ([F01 §2.3]).
 - **Named holes.** A value an M0 measurement decides is written `HOLE(<id>)` and listed in its chapter's Holes table;
@@ -39,6 +48,7 @@ The header block of each file is authoritative for its status; this index record
 | pass 2 closed | the integrated review pass 2 left no open blocker or major finding |
 | frozen (format-v1) | part of the tag `format-v1` (WP-81b) |
 | review | a review file of WP-80a or WP-80; its own header names the pass |
+| written under a ruling; the owner's reading is owed | a file the orchestrator wrote under a ruling; the owner has not read it yet, and nothing is claimed for the owner |
 
 ## Index
 
@@ -112,7 +122,7 @@ The query surface is frozen only after GT13 (WP-72).
 | [store-api.md](store-api.md) | [API] | The logical `Store` API: typed commands and results, the caller context, the injected deterministic environment, idempotency, `state(ref)` and its digests, the model-engine comparison and its exclusions | WP-25 (R-SPEC-F) | draft, pass 1 pending |
 | [store-api/examples/](store-api/examples/) (20 files) | [API §19] | Example commands and results in the `--json v1` data shape, at least one pair per command family | WP-25 (R-SPEC-F) | draft, pass 1 pending |
 | [config.md](config.md) | [CFG] | Configuration syntax, precedence, the unknown-key rule, the registry format, `HEAD.config_gen`, the key registry | WP-18a (R-SPEC-F) | draft, pass 1 pending |
-| measurement-protocol.md | — | The measurement protocol that freezes [60 §5.1] | WP-50 (R-HARN-I) | planned |
+| [measurement-protocol.md](measurement-protocol.md) | [MP] | The measurement protocol that freezes [60 §5.1] | WP-50 (R-HARN-I) | draft, pass 1 pending |
 
 ### Rules — `rules/`
 
@@ -130,7 +140,7 @@ contract for every rule file.
 | [rules/state-definition.md](rules/state-definition.md) | [RULES/state-definition] | The I26′ state definition with its marker-cache rules; `ready`, `unblocked`, markers, absorbed vectors, leases | WP-90 (R-MODEL) | draft, pass 1 pending |
 | [rules/role-write-policy.md](rules/role-write-policy.md) | [RULES/role-write-policy] | The role write policy: roles × verbs, kinds, fields and edges → allowed or refused | WP-90 (R-MODEL) | draft, pass 1 pending |
 | [rules/policy-keys.md](rules/policy-keys.md) | [RULES/policy-keys] | Every operational-policy key and policy-data row mapped to a model function | WP-90 (R-MODEL) | draft, pass 1 pending; needs the owner's signature ([RULES/README] §6) |
-| rules/SIGNED.md | [RULES/SIGNED] | The owner-committed BLAKE3 digest of each table | owner (V3) | planned |
+| [rules/SIGNED.md](rules/SIGNED.md) | [RULES/SIGNED] | The BLAKE3-256 digest of each rule file's bytes as committed; the file's own words: "Written on 2026-12-07 by the orchestrator under RULINGS R-246, at the owner's instruction. The owner has not read the tables; that verification is still owed (V3) and is not claimed here." | owner (V3) | written under a ruling; the owner's reading is owed |
 
 ### Coverage, holes and reviews
 
@@ -139,7 +149,7 @@ contract for every rule file.
 | [COVERAGE.md](COVERAGE.md) | — | One row per [60 §2.5] row (multi-part rows split), R-1…R-18, F1–F18, X-F1–X-F12 and [90 §10.1] item, and per invariant of the design of record ([F13 §3]): chapter sections, fixture, model function; 190 rows, none unmapped | WP-10 (R-SPEC-F) skeleton; rows from every chapter's WP, assembled by R-SPEC-F | draft, pass 1 pending |
 | [HOLES.md](HOLES.md) | — | Every named hole of every part: where it sits, what decides it, its candidates; aliases; decided rule-file holes; measured decisions that are not holes | R-SPEC-F; filled by WP-81a | draft, pass 1 pending |
 | [reviews/a1-P.md](reviews/a1-P.md) | — | Phase-0 re-review of [40] and [50] revision 2 and the [PLAN §6.2] confirmations, lens P (performance, RAM, Windows) | WP-80a (R-REV-P) | review |
-| [reviews/a1-S.md](reviews/a1-S.md) | — | The same, lens S (semantics and correctness) | WP-80a (R-REV-S) | review |
+| [reviews/a1-S.md](reviews/a1-S.md) | — | The same, lens S (semantics and correctness) | WP-80a (R-REV-S) | draft, pass 1 pending |
 | [reviews/a1-A.md](reviews/a1-A.md) | — | The same, lens A (agent fit, tokens and buildability) | WP-80a (R-REV-A) | review |
-| [reviews/a1-dispositions.md](reviews/a1-dispositions.md) | — | Dispositions of the A1 re-review and the outcome of [PLAN §6.2]'s resolutions R1–R19; the owner signs them in WP-80 (V2) | WP-80a (R-SPEC) | review |
-| reviews/&lt;lens&gt;-&lt;pass&gt;.md | — | Review passes 1 and 2, findings with severity and disposition | WP-80 (R-REV-P, -S, -A) | planned |
+| [reviews/a1-dispositions.md](reviews/a1-dispositions.md) | — | Dispositions of the A1 re-review and the outcome of [PLAN §6.2]'s resolutions R1–R19; the owner signs them in WP-80 (V2) | WP-80a (R-SPEC) | draft, pass 1 pending |
+| [reviews/](reviews/) | — | Review passes 1 and 2, findings with severity and disposition; each file's own header block carries its pass and its status | WP-80 (R-REV-P, -S, -A) | — |
