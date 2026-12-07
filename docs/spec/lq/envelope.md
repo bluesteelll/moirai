@@ -242,10 +242,14 @@ padded with spaces to the width, in Unicode scalar values, of its widest cell on
 trailing spaces. A column's name is its `AS` alias, else the display printer's text of its expression ([LQ/gql-spelling §5]:
 `s.id`, `count(*)`, `link_state(a)`). Absent is `-`.
 
-5.6. **Detail** (`show`). The node line, then one line per present field: two spaces, the field name, `: `, the value; fields in
-the schema's declaration order ([F08]), header columns first (`uid` only with `--uid`); then, with `--full`, the body fenced as
-§5.16. Rows of ids that did not resolve are omitted, each reported by N01, N06 or N12, and the result exits 3 when any requested
-id is missing ([LQ/errors] open point 6).
+5.6. **Detail** (`show`). The node line, then one line per present field: two spaces, the field name, `: `, the value; this
+section is the source of the order of `show` and [F08]'s `decl` row records it: each group prints in ascending `decl` with
+ties by field name, and the groups print in this order - `uid`, a cold column, only with `--uid` and then before the header
+columns; the header columns, the fields whose [F08 §8.4.2] storage code is 1 (`header`); the remaining cold columns
+(code 3) as field lines; the field-block fields (code 4) as field lines; flags (code 2), the title (code 5) and the body
+(code 6) never print as a detail line, the flags and the title being on the node line (§5.3); then, with `--full`, the body
+fenced as §5.16. Rows of ids that did not resolve are omitted, each reported by N01, N06 or N12, and the result exits 3 when
+any requested id is missing ([LQ/errors] open point 6).
 
 5.7. **Tree.** Each row is a node line indented by two spaces per `depth` (the root at depth 0), in `position` order.
 
