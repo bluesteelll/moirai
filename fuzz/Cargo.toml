@@ -110,3 +110,31 @@ path = "fuzz_targets/ignore_never.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "sketch_fingerprint"
+path = "fuzz_targets/sketch_fingerprint.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sketch_winnow"
+path = "fuzz_targets/sketch_winnow.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sketch_score"
+path = "fuzz_targets/sketch_score.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sketch_classify"
+path = "fuzz_targets/sketch_classify.rs"
+test = false
+doc = false
+bench = false
