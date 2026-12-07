@@ -65,7 +65,10 @@ dropped     = "dropped " count
 more        = "more: cursor " cursor                ; cursor: section 8.3
 files       = "files @ " treelabel " (" gitbranch " " head7 [", dirty " count [" " age]] ")"
             / "files: no tree bound"                ; the reader note is line 2 (section 2.4)
-extra       = search / recompute / schema / behind / moved
+extra       = search-terms / search-scope / search-tier / recompute / schema / behind / moved
+search-terms = "search: " count " terms"
+search-scope = "titles+abstracts" / "titles+abstracts+bodies"
+search-tier  = "index" / "scan"
 seq, count  = 1*DIGIT                              ; no leading zeros, no grouping
 ```
 
@@ -87,7 +90,7 @@ The remaining names (`ref`, `revspec`, `composite`, `across`, `diff`, `treelabel
 | `more` | the continuation cursor, when the result was paginated ([90 §6.3]) |
 | `files` | for file-bearing results ([AR §7.1]): the tree label, the tree's git branch, the first 7 hex digits of its git `HEAD`, and its dirty row count with the row's age (`<n>s`, `<n>m`, `<n>h` or `<n>d` then ` ago`, the largest unit with a non-zero floor); `files: no tree bound` when no tree is bound |
 | `treelabel`, `gitbranch` | the tree's display label: its path relative to the parent directory of the main worktree, or, for a tree outside it, its last two path components, cut from the left with `...` to ≤ 20 B; the git branch's name cut from the left with `...` to ≤ 16 B ([AR §7.1] header rules, the A1 re-review's A-M3). The canonical path goes only to JSON `tree` and `file where` |
-| `search` | three fields: `search: <n> terms`, `titles+abstracts` or `titles+abstracts+bodies`, and `index` (tier 2) or `scan` (tier 1) ([50 §2.9] Q8) |
+| `search` | three fields printed together on the header line in this order, each preceded by the separator `SEP` of §3.1: `search: <n> terms`, then `titles+abstracts` or `titles+abstracts+bodies`, then `index` (tier 2) or `scan` (tier 1) ([50 §2.9] Q8); they are the `search-terms`, `search-scope` and `search-tier` extras of §3.1, and [F19 §4.2] counts each field with the separator that precedes it |
 | `recompute` | `derived recomputed for <n> nodes (<m> ops reverse-applied)` or `(<m> ops replayed)` ([50 §2.9] Q11) |
 | `schema` | `schema v<n>` on catalog results (`schema()`, `schema_edges()`, `queries()`) |
 | `behind` | `behind main <n>` when the view is the tip of a work branch other than `main` and `main` has `<n>` > 0 commits it has not absorbed ([AR §7.1]) |
@@ -206,7 +209,7 @@ value, not a node variable, and renders as `#N` inside a table.
 | revision | `rev <seq>` in the header, `<seq>` in cells |
 | commit | `<c8>`: `c` and the first 8 lower-case hex digits ([AR §5a.1], [50 §2.4]) |
 | timestamp | `YYYY-MM-DDTHH:MMZ` (UTC, minutes; [50 §2.9] Q14) |
-| duration | an integer and the largest exact unit among `w d h m s`, else milliseconds as `<n>ms` |
+| duration | the count in the largest unit among `w`, `d`, `h`, `m`, `s` that divides the absolute value of the millisecond count exactly with a positive quotient, with no space between the two (`w` = 604800000 ms, `d` = 86400000 ms, `h` = 3600000 ms, `m` = 60000 ms, `s` = 1000 ms: `5400000` ms = `90m`, `90000` ms = `90s`); a count whose absolute value no such unit divides prints as milliseconds `<n>ms` (`1500ms`); the count `0` prints `0ms`; a negative count prints `-` before the integer and takes the unit of its absolute value (`-5400000` ms = `-90m`, `-1500` ms = `-1500ms`). A duration in an error text keeps [F19 §2.4]'s `<n> ms` |
 | text, sym, path | bare when every byte is in `A-Z a-z 0-9 _ . / : @ # + * ? ~ ^ % ! -` and the value is 1–64 bytes; otherwise quoted as §5.16 says. Free-text fields (`title`, `abstract`, `body`, `text`, `message`, `summary`, `reason`, `failure_scenario`, `answer`, the `*_quote` fields) are always quoted |
 | list, set | `[e1,e2]` without spaces, elements rendered by this table; inside node-line keys without brackets (`blockers:#12,#17`) |
 | map | `{k1:v1,k2:v2}` in the map's declared key order |
@@ -242,10 +245,14 @@ padded with spaces to the width, in Unicode scalar values, of its widest cell on
 trailing spaces. A column's name is its `AS` alias, else the display printer's text of its expression ([LQ/gql-spelling §5]:
 `s.id`, `count(*)`, `link_state(a)`). Absent is `-`.
 
-5.6. **Detail** (`show`). The node line, then one line per present field: two spaces, the field name, `: `, the value; fields in
-the schema's declaration order ([F08]), header columns first (`uid` only with `--uid`); then, with `--full`, the body fenced as
-§5.16. Rows of ids that did not resolve are omitted, each reported by N01, N06 or N12, and the result exits 3 when any requested
-id is missing ([LQ/errors] open point 6).
+5.6. **Detail** (`show`). The node line, then one line per present field: two spaces, the field name, `: `, the value; this
+section is the source of the order of `show` and [F08]'s `decl` row records it: each group prints in ascending `decl` with
+ties by field name, and the groups print in this order - `uid`, a cold column, only with `--uid` and then before the header
+columns; the header columns, the fields whose [F08 §8.4.2] storage code is 1 (`header`); the remaining cold columns
+(code 3) as field lines; the field-block fields (code 4) as field lines; flags (code 2), the title (code 5) and the body
+(code 6) never print as a detail line, the flags and the title being on the node line (§5.3); then, with `--full`, the body
+fenced as §5.16. Rows of ids that did not resolve are omitted, each reported by N01, N06 or N12, and the result exits 3 when
+any requested id is missing ([LQ/errors] open point 6).
 
 5.7. **Tree.** Each row is a node line indented by two spaces per `depth` (the root at depth 0), in `position` order.
 
@@ -302,7 +309,10 @@ A body whose bytes the owner dropped ([F06 §8.1]; spec sync 3) prints, in place
 
 5.18. **Degradation under the byte budget.** A page is rendered at L1 (the full node line). If the rendered result exceeds the
 output byte budget (`query.budget.default.bytes`, 8,000 B, agent maximum 24,000; [50 §5.10]), every node line of the page is
-re-rendered at L0 (`#N kind status "<title cut at 40 B>"`, then the flags), the header gains `dropped <n>`, and the footer a
+re-rendered at L0 (`#N kind status "<title cut at 40 B>"`, then the flags), where the 40 B counts the title's escaped
+value as §5.16 escapes it and not its raw bytes: a title whose escaped value is 40 B or fewer prints whole; a longer one
+is cut at the last scalar-value boundary at or before byte 37 that does not split an escape and `...` is appended inside
+the quotes, so the quoted title is at most 42 B. The header gains `dropped <n>`, and the footer a
 `dropped:` line (§6.2). If it still exceeds the budget, the page is cut to its longest prefix that fits and a cursor is emitted
 ([50 §5.10]: "degrade the row format (L1 → L0), then paginate, exit 0").
 
@@ -315,7 +325,14 @@ re-rendered at L0 (`#N kind status "<title cut at 40 B>"`, then the flags), the 
 `dropped: bodies (add --full)` ([50 §6.4]).
 
 6.3. **Budget use** is printed only when a budget was more than 50 % used and not exhausted ([50 §6.4]):
-`budget: <k> <N>/<N>` for each such budget, joined by `, ` (`budget: work 1,203,441/2,000,000`).
+`budget: <k> <used>/<limit>` for each such budget, joined by `, `, each of `<used>` and `<limit>` grouped with `,` every three
+digits ([F19 §2.4]'s budget-quantity row): a byte budget's pair (`mem`, `wmem`, `bytes`) carries one ` B` after the pair, as
+[F19 §2.4]'s own example `15,200/16,000 B` shows for a byte quantity in a budget line; a duration budget's pair (`deadline-cli`,
+`deadline-mcp`) carries one ` ms` after the pair, the form of [F19 §2.4]'s duration row applied to a budget line and grouped
+as that table groups byte quantities in budget lines; every other budget type carries no suffix, as [F19 §2.4]'s budget-quantity
+row gives it (`budget: work 1,203,441/2,000,000`, `budget: bytes 7,900/8,000 B`, `budget: deadline-cli 1,500/2,000 ms`).
+The same suffixes and grouping hold for the budget quantities of §6.4 and for no other value there: a value inside a suggested
+command (`--budget fs=<N>`, `<rerun>`) is written as the command takes it, decimal with no grouping and no suffix ([F19 §2.4]).
 
 6.4. **Continuation.** A paginated result: `<n> more | cursor <cursor> | <rerun>` when the remaining row count is known (blocking
 plans and exact-count anchors), else `more | cursor <cursor> | <rerun>`. A budget cut of a resumable plan: `budget: <k> <N>
