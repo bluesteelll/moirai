@@ -454,7 +454,7 @@ are conflicted). On an existence key the provisional side follows the last bulle
 conflict value stays readable as the `Conflict` op's `old` (§6.4). No merge input therefore leaves the model in
 `SpecGap`: [RULES/merge-table] MR-005 states this rule with RS-015 (pass 1, round 1). **Decided 2026-09-28** (owner
 question OQ-M-1, option (a); `reviews/owner-questions.md`): the owner accepted the changed rows (MR-005 and RS-015
-among them); the re-signature in `rules/SIGNED.md` follows under V3.
+among them).
 
 ### 5.5 Termination, cycles and criss-cross
 
