@@ -34,6 +34,7 @@ mod tests {
             footer: Footer {
                 live_page: false,
                 duplicate_rows: 0,
+                bodies_dropped: false,
                 diagnostics,
             },
         }

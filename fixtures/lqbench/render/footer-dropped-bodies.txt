@@ -1,0 +1,6 @@
+branch: lane/u18-footer-bodies | rev 1203 | 1 row
+#512 task open P3 "Audit the projection"
+  work_kind: audit
+W04: filtering on body scans 2 bodies (charged to the work budget)
+N04: lane/u18-a@2026-03-04T05:06Z resolved to rev 1187 c1a2b3c4
+dropped: bodies (add --full)

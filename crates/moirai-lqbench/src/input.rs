@@ -4,8 +4,11 @@
 //! the chapter text. The loader is hand-written over `serde_json::Value` - the crate may declare `serde_json`
 //! only, so there is no `serde` derive - and it refuses an unknown key, a missing or mistyped required field, a
 //! non-finite `f64`, a `count` on a code whose text carries none, a foreign occurrence of W06 or N09, two
-//! occurrences of one code that disagree on `count`, a kind key the row's kind does not carry, and a diagnostic
-//! whose rendered text exceeds 600 bytes.
+//! occurrences of one code that disagree on `count`, a kind key the row's kind does not carry, a diagnostic
+//! whose rendered text exceeds 600 bytes, a detail field whose storage code never prints as a detail line, an
+//! unknown storage code, a `uid`, `authority` or `owner_quote` detail field, a body carrying both or neither
+//! of a text and a drop reason, an unknown drop reason, a body text that does not end with LF, a body over the
+//! 65,536-byte bound, a mistyped `bodies_dropped`, and a fenced body together with a positive `bodies_dropped`.
 
 use serde_json::{Map, Value as Json};
 
@@ -20,6 +23,10 @@ pub type Fields = Map<String, Json>;
 
 /// The byte bound of one printed diagnostic (`docs/spec/lq/errors.md:209-210`).
 pub const DIAGNOSTIC_LIMIT: usize = 600;
+
+/// The byte bound of one body (`docs/spec/format/08-data-model.md:477`, [F08 §7.2]: a body is at most 65,536
+/// bytes). Stated as an input-domain bound: the closing-fence growth of §5.16 rescans every body line per step.
+pub const BODY_LIMIT: usize = 65_536;
 
 /// The codes whose text carries a count (`docs/spec/lq/errors.md:213-214`).
 const COUNTED_CODES: [&str; 7] = ["W01", "W04", "W05", "W10", "N09", "N10", "N13"];
@@ -179,20 +186,59 @@ pub struct Body {
     pub rows: Vec<Row>,
 }
 
-/// The shapes rung 1 renders, at L1 only.
+/// The shapes this rung renders, at L1 only.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shape {
     Node,
     NodeWithExtras,
     Table,
     Tree,
+    Detail,
 }
 
-/// One row: a node line's fields, or a table row's cells.
+/// One row: a node line's fields, a table row's cells or a detail row.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Row {
     Node(Box<NodeRow>),
     Cells(Vec<Value>),
+    Detail(Box<DetailRow>),
+}
+
+/// One present field of a detail row: its name, its [F08 §8.4.2] storage code, its `decl` and its value. The
+/// input states the code and the `decl` because §5.6's order is the chapter's rule and not a fact of the input.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DetailField {
+    pub name: String,
+    pub code: u8,
+    pub decl: u64,
+    pub value: Value,
+}
+
+/// A detail row of §5.6: the node line's fields, the fields that print as detail lines and the body of §5.16.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DetailRow {
+    pub node: NodeRow,
+    pub fields: Vec<DetailField>,
+    pub body: Option<DetailBody>,
+}
+
+/// The body of a detail row: the fence's `<id>`, `<actor>` and `<seq>`, and either the body bytes or the
+/// reason the owner dropped them. Both states carry the three facts; only the bytes are withheld.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DetailBody {
+    pub id: String,
+    pub actor: String,
+    pub rev: u64,
+    pub text: Option<String>,
+    pub dropped: Option<DropReason>,
+}
+
+/// Why the owner dropped a body's bytes (`docs/spec/lq/envelope.md:304-305`, [F06 §8.1] DB-2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DropReason {
+    Secret,
+    Private,
+    Other,
 }
 
 /// The fields of a node line, in the order the line prints them.
@@ -276,6 +322,7 @@ pub enum Value {
 pub struct Footer {
     pub live_page: bool,
     pub duplicate_rows: u64,
+    pub bodies_dropped: bool,
     pub diagnostics: Vec<Diagnostic>,
 }
 
@@ -367,6 +414,7 @@ pub fn load_value(value: &Json) -> LoadResult<Input> {
     let reads = load_reads(req_array(&root, "reads", "input")?)?;
     let body = load_body(req_object(&root, "body", "input")?)?;
     let footer = load_footer(req_object(&root, "footer", "input")?)?;
+    check_bodies_dropped(&body, &footer)?;
     Ok(Input {
         header,
         reads,
@@ -660,6 +708,7 @@ fn load_body(o: Fields) -> LoadResult<Body> {
         "node-with-extras" => Shape::NodeWithExtras,
         "table" => Shape::Table,
         "tree" => Shape::Tree,
+        "detail" => Shape::Detail,
         other => return Err(format!("{path}: unknown shape `{other}`")),
     };
     let columns = req_string_array(&o, "columns", path)?;
@@ -693,8 +742,13 @@ fn load_row(value: &Json, path: &str) -> LoadResult<Row> {
         }
         return Ok(Row::Cells(cells));
     }
+    if o.get("detail").is_some() {
+        check_keys(&o, &["detail"], path)?;
+        let detail = req_object(&o, "detail", path)?;
+        return Ok(Row::Detail(Box::new(load_detail_row(detail)?)));
+    }
     Err(format!(
-        "{path}: required field `node` or `cells` is missing"
+        "{path}: required field `node`, `cells` or `detail` is missing"
     ))
 }
 
@@ -736,6 +790,120 @@ fn load_node_row(o: Fields) -> LoadResult<NodeRow> {
         tombstone,
         depth,
     })
+}
+
+/// A detail row: the node row and the fields of §5.6, and the body of §5.16 when the input carries one.
+fn load_detail_row(o: Fields) -> LoadResult<DetailRow> {
+    let path = "input.body.rows[].detail";
+    check_keys(&o, &["node", "fields", "body"], path)?;
+    let node = load_node_row(req_object(&o, "node", path)?)?;
+    let fields = load_detail_fields(&o, path)?;
+    let body = match o.get("body") {
+        None | Some(Json::Null) => None,
+        Some(value) => {
+            let bpath = format!("{path}.body");
+            Some(load_detail_body(object(value, &bpath)?, &bpath)?)
+        }
+    };
+    Ok(DetailRow { node, fields, body })
+}
+
+/// The body of a detail row: `id`, `actor` and `rev` in both states, and exactly one of `text` and `dropped`.
+///
+/// §5.16 prints a body in one of two forms, so a body carrying both or neither is refused; the reason is one of
+/// `secret`, `private` and `other`; the text ends with LF, because every line of a result ends with LF and the
+/// closing fence must start on its own line; and the text is bounded by `BODY_LIMIT`.
+fn load_detail_body(o: Fields, path: &str) -> LoadResult<DetailBody> {
+    check_keys(&o, &["id", "actor", "rev", "text", "dropped"], path)?;
+    let id = req_string(&o, "id", path)?;
+    let actor = req_string(&o, "actor", path)?;
+    let rev = req_u64(&o, "rev", path)?;
+    let text = opt_string(&o, "text", path)?;
+    let dropped = match opt_string(&o, "dropped", path)? {
+        None => None,
+        Some(reason) => Some(match reason.as_str() {
+            "secret" => DropReason::Secret,
+            "private" => DropReason::Private,
+            "other" => DropReason::Other,
+            other => return Err(format!("{path}: unknown drop reason `{other}`")),
+        }),
+    };
+    match (&text, &dropped) {
+        (Some(_), Some(_)) => {
+            let reason = "a body carries a text or a drop reason, not both";
+            return Err(format!("{path}: {reason}"));
+        }
+        (None, None) => {
+            let reason = "a body carries a text or a drop reason";
+            return Err(format!("{path}: {reason}"));
+        }
+        _ => {}
+    }
+    if let Some(text) = &text {
+        if !text.ends_with('\n') {
+            let reason = "a body text must end with LF";
+            return Err(format!("{path}: {reason}"));
+        }
+        let length = text.len();
+        if length > BODY_LIMIT {
+            let bound = BODY_LIMIT;
+            return Err(format!(
+                "{path}: body text {length} bytes over the {bound} bound"
+            ));
+        }
+    }
+    Ok(DetailBody {
+        id,
+        actor,
+        rev,
+        text,
+        dropped,
+    })
+}
+
+/// The fields of a detail row, each with its [F08 §8.4.2] storage code and its `decl`.
+///
+/// §5.6 forbids the fields whose storage code is 2 (flags), 5 (the title) or 6 (the body) as detail lines, so
+/// they are refused by code and not by name; a code outside the table is refused as unknown. `uid` is refused
+/// because the chapter prints it only with `--uid`, which this rung does not model, and `authority` and
+/// `owner_quote` because §5.16's last sentence fixes no form for them.
+fn load_detail_fields(o: &Fields, path: &str) -> LoadResult<Vec<DetailField>> {
+    let items = req_array(o, "fields", path)?;
+    let mut out: Vec<DetailField> = Vec::new();
+    for (index, item) in items.iter().enumerate() {
+        let item_path = format!("{path}.fields[{index}]");
+        let field = object(item, &item_path)?;
+        check_keys(&field, &["name", "code", "decl", "value"], &item_path)?;
+        let name = req_string(&field, "name", &item_path)?;
+        if name == "uid" {
+            let reason = "prints only with --uid, which this rung does not model";
+            return Err(format!("{item_path}: field `{name}` {reason}"));
+        }
+        if name == "authority" || name == "owner_quote" {
+            let reason = "has no fixed form in this rung";
+            return Err(format!("{item_path}: field `{name}` {reason}"));
+        }
+        let code = req_u64(&field, "code", &item_path)?;
+        if !(1..=6).contains(&code) {
+            return Err(format!("{item_path}: unknown storage code `{code}`"));
+        }
+        if code == 2 || code == 5 || code == 6 {
+            let reason = "never prints as a detail line";
+            return Err(format!("{item_path}: storage code {code} {reason}"));
+        }
+        let decl = req_u64(&field, "decl", &item_path)?;
+        let value = match field.get("value") {
+            Some(value) => load_value_cell(value, &item_path)?,
+            None => return Err(format!("{item_path}: required field `value` is missing")),
+        };
+        out.push(DetailField {
+            name,
+            code: code as u8,
+            decl,
+            value,
+        });
+    }
+    Ok(out)
 }
 
 /// §5.3 item 7 fixes each kind's key set, so a key name the row's kind does not carry is refused.
@@ -938,11 +1106,50 @@ fn load_value_cell(value: &Json, path: &str) -> LoadResult<Value> {
     }
 }
 
+/// §5.16 fences a body only with `--full`, and §6.2's `dropped: bodies (add --full)` line states that a
+/// projected body was replaced by its length, so a row that prints a fenced body and a positive
+/// `bodies_dropped` contradict each other and are refused (R-332 item 5). A body whose bytes the owner
+/// dropped, and a row without a body, are not fenced bodies.
+fn check_bodies_dropped(body: &Body, footer: &Footer) -> LoadResult<()> {
+    if !footer.bodies_dropped {
+        return Ok(());
+    }
+    for row in &body.rows {
+        let Row::Detail(detail) = row else {
+            continue;
+        };
+        let Some(detail_body) = &detail.body else {
+            continue;
+        };
+        if detail_body.text.is_some() {
+            let reason = "bodies_dropped is set while a row prints a fenced body";
+            return Err(format!("input.footer: {reason}"));
+        }
+    }
+    Ok(())
+}
+
 fn load_footer(o: Fields) -> LoadResult<Footer> {
     let path = "input.footer";
-    check_keys(&o, &["live_page", "duplicate_rows", "diagnostics"], path)?;
+    check_keys(
+        &o,
+        &[
+            "live_page",
+            "duplicate_rows",
+            "bodies_dropped",
+            "diagnostics",
+        ],
+        path,
+    )?;
     let live_page = req_bool(&o, "live_page", path)?;
     let duplicate_rows = req_u64(&o, "duplicate_rows", path)?;
+    // The key is optional so that every rung-1 case keeps loading; a mistyped value is `mistyped`, like every
+    // other optional key of the loader, and no `opt_bool` is added to the crate (R-332 item 6).
+    let bodies_dropped = match o.get("bodies_dropped") {
+        None | Some(Json::Null) => false,
+        Some(Json::Bool(flag)) => *flag,
+        _ => return Err(mistyped(path, "bodies_dropped", "a boolean")),
+    };
     let items = req_array(&o, "diagnostics", path)?;
     let mut diagnostics: Vec<Diagnostic> = Vec::new();
     for (index, item) in items.iter().enumerate() {
@@ -954,6 +1161,7 @@ fn load_footer(o: Fields) -> LoadResult<Footer> {
     Ok(Footer {
         live_page,
         duplicate_rows,
+        bodies_dropped,
         diagnostics,
     })
 }
@@ -1132,6 +1340,208 @@ mod tests {
             let error = load(&text).expect_err("a foreign W06 or N09 is refused");
             assert!(error.contains(code), "{error}");
         }
+    }
+
+    fn detail_input(fields: &str) -> String {
+        format!(
+            r##"{{
+  "header": {{ "branch": "lane/t", "rev": {{ "kind": "seq", "seq": 7 }}, "rows": 1 }},
+  "reads": [],
+  "body": {{
+    "shape": "detail",
+    "columns": [],
+    "rows": [ {{ "detail": {{ "node": {{ "id": 204, "kind": "task", "status": "open", "title": "T",
+      "keys": [], "extras": [], "flags": [], "depth": 0 }}, "fields": [ {fields} ] }} }} ]
+  }},
+  "footer": {{ "live_page": false, "duplicate_rows": 0, "diagnostics": [] }}
+}}"##
+        )
+    }
+
+    fn detail_field(name: &str, code: u64, decl: u64) -> String {
+        let value = r#"{ "type": "int", "int": 1 }"#;
+        format!(r#"{{ "name": "{name}", "code": {code}, "decl": {decl}, "value": {value} }}"#)
+    }
+
+    #[test]
+    fn a_field_that_never_prints_as_a_detail_line_is_refused() {
+        // §5.6: flags (code 2), the title (code 5) and the body (code 6) never print as a detail line, so the
+        // refusal is by [F08 §8.4.2] storage code and not by the field's name.
+        for (name, code, decl) in [("pinned", 2, 12), ("title", 5, 1), ("body", 6, 18)] {
+            let field = detail_field(name, code, decl);
+            let error = load(&detail_input(&field))
+                .expect_err("a field that never prints as a detail line is refused");
+            assert!(error.contains("storage code"), "{error}");
+            assert!(error.contains(&code.to_string()), "{error}");
+        }
+        // A header, a cold and a field-block field all load.
+        for (name, code, decl) in [("resolution", 1, 4), ("due", 3, 16), ("estimate", 4, 25)] {
+            let field = detail_field(name, code, decl);
+            assert!(
+                load(&detail_input(&field)).is_ok(),
+                "a field of storage code {code} loads"
+            );
+        }
+    }
+
+    #[test]
+    fn an_authority_or_owner_quote_field_is_refused() {
+        for name in ["authority", "owner_quote"] {
+            let field = detail_field(name, 1, 8);
+            let error = load(&detail_input(&field))
+                .expect_err("an authority or owner_quote field is refused");
+            assert!(error.contains(name), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_uid_field_is_refused() {
+        let field = detail_field("uid", 3, 0);
+        let error = load(&detail_input(&field)).expect_err("a uid field is refused");
+        assert!(error.contains("uid"), "{error}");
+    }
+
+    #[test]
+    fn an_unknown_storage_code_is_refused() {
+        for code in [0, 7] {
+            let field = detail_field("estimate", code, 25);
+            let error =
+                load(&detail_input(&field)).expect_err("an unknown storage code is refused");
+            assert!(error.contains("storage code"), "{error}");
+        }
+    }
+
+    fn detail_body_input(body: &str) -> String {
+        format!(
+            r##"{{
+  "header": {{ "branch": "lane/t", "rev": {{ "kind": "seq", "seq": 7 }}, "rows": 1 }},
+  "reads": [],
+  "body": {{
+    "shape": "detail",
+    "columns": [],
+    "rows": [ {{ "detail": {{ "node": {{ "id": 318, "kind": "task", "status": "open", "title": "T",
+      "keys": [], "extras": [], "flags": [], "depth": 0 }}, "fields": [],
+      "body": {body} }} }} ]
+  }},
+  "footer": {{ "live_page": false, "duplicate_rows": 0, "diagnostics": [] }}
+}}"##
+        )
+    }
+
+    #[test]
+    fn a_body_with_both_a_text_and_a_drop_reason_is_refused() {
+        let both = r##"{ "id": "#318", "actor": "dev#2", "rev": 1203, "text": "a\n", "dropped": "secret" }"##;
+        let error = load(&detail_body_input(both))
+            .expect_err("a body with both a text and a drop reason is refused");
+        assert!(error.contains("text"), "{error}");
+        let neither =
+            r##"{ "id": "#318", "actor": "dev#2", "rev": 1203, "text": null, "dropped": null }"##;
+        let error = load(&detail_body_input(neither))
+            .expect_err("a body with neither a text nor a drop reason is refused");
+        assert!(error.contains("text"), "{error}");
+        let text =
+            r##"{ "id": "#318", "actor": "dev#2", "rev": 1203, "text": "a\n", "dropped": null }"##;
+        assert!(
+            load(&detail_body_input(text)).is_ok(),
+            "a body with a text loads"
+        );
+        let dropped = r##"{ "id": "#318", "actor": "dev#2", "rev": 1203, "text": null, "dropped": "secret" }"##;
+        assert!(
+            load(&detail_body_input(dropped)).is_ok(),
+            "a body with a drop reason loads"
+        );
+    }
+
+    #[test]
+    fn an_unknown_drop_reason_is_refused() {
+        let body = r##"{ "id": "#318", "actor": "dev#2", "rev": 1203, "text": null, "dropped": "classified" }"##;
+        let error = load(&detail_body_input(body)).expect_err("an unknown drop reason is refused");
+        assert!(error.contains("classified"), "{error}");
+    }
+
+    #[test]
+    fn a_body_that_does_not_end_with_lf_is_refused() {
+        for text in ["", "no trailing lf"] {
+            let body = format!(
+                r##"{{ "id": "#318", "actor": "dev#2", "rev": 1203, "text": "{text}", "dropped": null }}"##
+            );
+            let error = load(&detail_body_input(&body))
+                .expect_err("a body text that does not end with LF is refused");
+            assert!(error.contains("LF"), "{error}");
+        }
+        let body =
+            r##"{ "id": "#318", "actor": "dev#2", "rev": 1203, "text": "a\n", "dropped": null }"##;
+        assert!(
+            load(&detail_body_input(body)).is_ok(),
+            "a body ending with LF loads"
+        );
+    }
+
+    #[test]
+    fn a_body_longer_than_the_stated_bound_is_refused() {
+        let long = "x".repeat(65_536);
+        let body = format!(
+            r##"{{ "id": "#318", "actor": "dev#2", "rev": 1203, "text": "{long}\n", "dropped": null }}"##
+        );
+        let error =
+            load(&detail_body_input(&body)).expect_err("a body over the stated bound is refused");
+        assert!(error.contains("65536"), "{error}");
+        let whole = "x".repeat(65_535);
+        let body = format!(
+            r##"{{ "id": "#318", "actor": "dev#2", "rev": 1203, "text": "{whole}\n", "dropped": null }}"##
+        );
+        assert!(
+            load(&detail_body_input(&body)).is_ok(),
+            "a body at the bound loads"
+        );
+    }
+
+    #[test]
+    fn a_mistyped_bodies_dropped_is_refused() {
+        // R-332 item 6: `bodies_dropped` is optional, and a mistyped value is `mistyped` like every other
+        // optional key of the loader; absent and null mean false.
+        let mistyped = BASE.replace(
+            r#""duplicate_rows": 0"#,
+            r#""duplicate_rows": 0, "bodies_dropped": "yes""#,
+        );
+        let error = load(&mistyped).expect_err("a mistyped bodies_dropped is refused");
+        assert!(error.contains("bodies_dropped"), "{error}");
+        assert!(load(BASE).is_ok(), "an absent bodies_dropped loads");
+        let null = BASE.replace(
+            r#""duplicate_rows": 0"#,
+            r#""duplicate_rows": 0, "bodies_dropped": null"#,
+        );
+        assert!(load(&null).is_ok(), "a null bodies_dropped loads");
+        let set = BASE.replace(
+            r#""duplicate_rows": 0"#,
+            r#""duplicate_rows": 0, "bodies_dropped": true"#,
+        );
+        assert!(load(&set).is_ok(), "a boolean bodies_dropped loads");
+    }
+
+    #[test]
+    fn a_fenced_body_with_a_positive_bodies_dropped_is_refused() {
+        // R-332 item 5: §5.16 fences a body only with `--full`, and §6.2's line states that a projected body
+        // was replaced by its length, so a fenced body and a positive `bodies_dropped` contradict each other.
+        let fenced =
+            r##"{ "id": "#318", "actor": "dev#2", "rev": 1203, "text": "a\n", "dropped": null }"##;
+        let fact = r#""duplicate_rows": 0, "bodies_dropped": true"#;
+        let text = detail_body_input(fenced).replace(r#""duplicate_rows": 0"#, fact);
+        let error =
+            load(&text).expect_err("a fenced body with a positive bodies_dropped is refused");
+        assert!(error.contains("bodies_dropped"), "{error}");
+        let dropped = r##"{ "id": "#318", "actor": "dev#2", "rev": 1203, "text": null, "dropped": "secret" }"##;
+        let text = detail_body_input(dropped).replace(r#""duplicate_rows": 0"#, fact);
+        assert!(
+            load(&text).is_ok(),
+            "a dropped body with a positive bodies_dropped loads"
+        );
+        let row =
+            detail_input(&detail_field("estimate", 4, 25)).replace(r#""duplicate_rows": 0"#, fact);
+        assert!(
+            load(&row).is_ok(),
+            "a row without a body with a positive bodies_dropped loads"
+        );
     }
 
     #[test]

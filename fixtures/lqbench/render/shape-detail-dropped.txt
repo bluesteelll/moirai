@@ -1,0 +1,5 @@
+branch: lane/u18-detail-dropped | rev 1203 | 1 row
+#409 finding open blocker correctness r2 K7 "The fence prints a dropped body"
+  confidence: confirmed
+  reason: "the owner dropped the bytes"
+[body dropped: secret]

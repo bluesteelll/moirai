@@ -291,5 +291,154 @@
       "duplicate_rows": 0,
       "diagnostics": []
     }
+  },
+  "shape-detail": {
+    "header": {
+      "branch": "lane/u18-detail",
+      "rev": { "kind": "seq", "seq": 1203 },
+      "rows": 1
+    },
+    "reads": [],
+    "body": {
+      "shape": "detail",
+      "columns": [],
+      "rows": [
+        { "detail": {
+            "node": { "id": 204, "kind": "task", "status": "in_progress", "priority": 2, "title": "Compact the index segments", "keys": [ { "name": "parent", "value": "#187" } ], "extras": [], "flags": [], "depth": 0 },
+            "fields": [
+              { "name": "acceptance", "code": 4, "decl": 23, "value": { "type": "text", "text": "the index compacts without a reader stall", "free": true } },
+              { "name": "due", "code": 3, "decl": 16, "value": { "type": "timestamp", "timestamp": "2026-04-09T17:30Z" } },
+              { "name": "confidence", "code": 1, "decl": 7, "value": { "type": "enum", "enum": "unset" } },
+              { "name": "estimate", "code": 4, "decl": 25, "value": { "type": "int", "int": 12 } },
+              { "name": "resolution", "code": 1, "decl": 4, "value": { "type": "enum", "enum": "wontfix" } },
+              { "name": "work_kind", "code": 4, "decl": 20, "value": { "type": "enum", "enum": "refactor" } }
+            ]
+          } }
+      ]
+    },
+    "footer": {
+      "live_page": false,
+      "duplicate_rows": 0,
+      "diagnostics": []
+    }
+  },
+  "shape-detail-body": {
+    "header": {
+      "branch": "lane/u18-detail-body",
+      "rev": { "kind": "seq", "seq": 1203 },
+      "rows": 1
+    },
+    "reads": [],
+    "body": {
+      "shape": "detail",
+      "columns": [],
+      "rows": [
+        { "detail": {
+            "node": { "id": 318, "kind": "task", "status": "in_progress", "priority": 1, "title": "Fold the shard map", "keys": [], "extras": [], "flags": [], "depth": 0 },
+            "fields": [
+              { "name": "estimate", "code": 4, "decl": 25, "value": { "type": "int", "int": 8 } },
+              { "name": "resolution", "code": 1, "decl": 4, "value": { "type": "enum", "enum": "none" } }
+            ],
+            "body": { "id": "#318", "actor": "dev#2", "rev": 1203, "text": "first pass: fold the shards\nsecond pass: verify the reader\n", "dropped": null }
+          } }
+      ]
+    },
+    "footer": {
+      "live_page": false,
+      "duplicate_rows": 0,
+      "diagnostics": []
+    }
+  },
+  "shape-detail-dropped": {
+    "header": {
+      "branch": "lane/u18-detail-dropped",
+      "rev": { "kind": "seq", "seq": 1203 },
+      "rows": 1
+    },
+    "reads": [],
+    "body": {
+      "shape": "detail",
+      "columns": [],
+      "rows": [
+        { "detail": {
+            "node": { "id": 409, "kind": "finding", "status": "open", "severity": "blocker", "f_kind": "correctness", "round": 2, "local_id": "K7", "title": "The fence prints a dropped body", "keys": [], "extras": [], "flags": [], "depth": 0 },
+            "fields": [
+              { "name": "reason", "code": 4, "decl": 17, "value": { "type": "text", "text": "the owner dropped the bytes", "free": true } },
+              { "name": "confidence", "code": 1, "decl": 7, "value": { "type": "enum", "enum": "confirmed" } }
+            ],
+            "body": { "id": "#409", "actor": "owner#1", "rev": 1187, "text": null, "dropped": "secret" }
+          } }
+      ]
+    },
+    "footer": {
+      "live_page": false,
+      "duplicate_rows": 0,
+      "diagnostics": []
+    }
+  },
+  "footer-dropped-bodies": {
+    "header": {
+      "branch": "lane/u18-footer-bodies",
+      "rev": { "kind": "seq", "seq": 1203 },
+      "rows": 1
+    },
+    "reads": [],
+    "body": {
+      "shape": "detail",
+      "columns": [],
+      "rows": [
+        { "detail": {
+            "node": { "id": 512, "kind": "task", "status": "open", "priority": 3, "title": "Audit the projection", "keys": [], "extras": [], "flags": [], "depth": 0 },
+            "fields": [
+              { "name": "work_kind", "code": 4, "decl": 20, "value": { "type": "enum", "enum": "audit" } }
+            ]
+          } }
+      ]
+    },
+    "footer": {
+      "live_page": false,
+      "duplicate_rows": 0,
+      "bodies_dropped": true,
+      "diagnostics": [
+        { "code": "W04", "class": "W", "message": "filtering on body scans <n> bodies (charged to the work budget)", "detail": [], "count": 2 },
+        { "code": "N04", "class": "N", "message": "lane/u18-a@2026-03-04T05:06Z resolved to rev 1187 c1a2b3c4", "detail": [], "count": null }
+      ]
+    }
+  },
+  "detail-missing-ids": {
+    "header": {
+      "branch": "lane/u18-missing-ids",
+      "rev": { "kind": "seq", "seq": 1203 },
+      "rows": 2
+    },
+    "reads": [],
+    "body": {
+      "shape": "detail",
+      "columns": [],
+      "rows": [
+        { "detail": {
+            "node": { "id": 612, "kind": "task", "status": "open", "priority": 2, "title": "Wire the lease renewal", "keys": [], "extras": [], "flags": [], "depth": 0 },
+            "fields": [
+              { "name": "estimate", "code": 4, "decl": 25, "value": { "type": "int", "int": 5 } },
+              { "name": "work_kind", "code": 4, "decl": 20, "value": { "type": "enum", "enum": "refactor" } }
+            ]
+          } },
+        { "detail": {
+            "node": { "id": 613, "kind": "finding", "status": "open", "severity": "blocker", "f_kind": "correctness", "round": 1, "local_id": "K4", "title": "The id did not resolve", "keys": [], "extras": [], "flags": [], "depth": 0 },
+            "fields": [
+              { "name": "confidence", "code": 1, "decl": 7, "value": { "type": "enum", "enum": "plausible" } }
+            ]
+          } }
+      ]
+    },
+    "footer": {
+      "live_page": false,
+      "duplicate_rows": 0,
+      "diagnostics": [
+        { "code": "N01", "class": "N", "message": "#77 is deleted in this view (rev 1203 c1a2b3c4 by dev#2 \"superseded\" -> #88)", "detail": [], "count": null },
+        { "code": "N06", "class": "N", "message": "#655 is not in this view: created on lane/u18-b at rev 1187 (d5e6f708), not merged into main", "detail": [ "USE lane/u18-b, or CALL across(refs: [lane/u18-b, main], ids: [#655])" ], "count": null },
+        { "code": "N12", "class": "N", "message": "#4091 was never allocated in this store", "detail": [], "count": null }
+      ]
+    }
   }
 }

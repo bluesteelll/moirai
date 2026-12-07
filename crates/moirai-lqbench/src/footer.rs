@@ -1,6 +1,7 @@
 //! §6.1's footer block with the `CFG` placement of [LQ/errors §4.2], the `Wnn: `/`Nnn: `/`CFGnn: ` prefixes,
 //! the five- and seven-space continuation indents, the once-per-code rule and the two renderer diagnostics
-//! (WP-71a, rung 1). §6.2's two `dropped:` lines and §6.3's budget line left the rung.
+//! (WP-71a, rung 1 and rung 2). §6.2's first `dropped:` form (node keys) and §6.3's budget line left the rung;
+//! §6.2's second form, `dropped: bodies (add --full)`, prints after the whole diagnostics block.
 
 use crate::input::{DiagClass, Diagnostic, Footer, diagnostic_text, printed_diagnostics};
 
@@ -21,7 +22,9 @@ fn class_rank(class: DiagClass) -> u8 {
 
 /// The footer block: the renderer's own W06 and N09 from the input's facts, then the foreign diagnostics, each
 /// code printed once with its counts summed or its first occurrence's values, warnings in ascending code order,
-/// then notices, then the `CFG` diagnostics. Every line ends with LF; a result with no diagnostic prints nothing.
+/// then notices, then the `CFG` diagnostics, and §6.2's second `dropped:` form after the whole diagnostics
+/// block when the input states that bodies were dropped. Every line ends with LF; a result with no diagnostic
+/// and no dropped body prints nothing.
 ///
 /// The loader refuses a foreign occurrence of W06 or N09 and two occurrences of one code that disagree on
 /// `count`, so `printed_diagnostics` cannot refuse a loaded input; an input built by hand that does prints every
@@ -58,6 +61,9 @@ pub fn render_footer(footer: &Footer) -> String {
     for diagnostic in &printed {
         out.push_str(&diagnostic_text(diagnostic));
     }
+    if footer.bodies_dropped {
+        out.push_str("dropped: bodies (add --full)\n");
+    }
     out
 }
 
@@ -86,6 +92,7 @@ mod tests {
         Footer {
             live_page: false,
             duplicate_rows: 0,
+            bodies_dropped: false,
             diagnostics,
         }
     }
@@ -107,10 +114,49 @@ mod tests {
         let text = render_footer(&Footer {
             live_page: true,
             duplicate_rows: 3,
+            bodies_dropped: false,
             diagnostics: Vec::new(),
         });
         let expected = "W06: live result: rows may have entered or left since page 1\nN09: 3 duplicate rows on this page; RETURN DISTINCT removes them\n";
         assert_eq!(text, expected);
+    }
+
+    #[test]
+    fn the_dropped_bodies_line_comes_after_the_diagnostics() {
+        // §6.1: (1) warnings, (2) notices, (3) the `dropped:` line; §6.2's second form is
+        // `dropped: bodies (add --full)`.
+        let mut with = footer(vec![
+            diagnostic(
+                "W04",
+                DiagClass::Warning,
+                "filtering on body scans <n> bodies (charged to the work budget)",
+                &[],
+                Some(2),
+            ),
+            diagnostic(
+                "N04",
+                DiagClass::Notice,
+                "lane/u18-a@2026-03-04T05:06Z resolved to rev 1187 c1a2b3c4",
+                &[],
+                None,
+            ),
+        ]);
+        with.bodies_dropped = true;
+        let expected = concat!(
+            "W04: filtering on body scans 2 bodies (charged to the work budget)\n",
+            "N04: lane/u18-a@2026-03-04T05:06Z resolved to rev 1187 c1a2b3c4\n",
+            "dropped: bodies (add --full)\n",
+        );
+        assert_eq!(render_footer(&with), expected);
+        // A footer that does not carry the fact prints no `dropped:` line.
+        let without = footer(vec![diagnostic(
+            "W04",
+            DiagClass::Warning,
+            "w4",
+            &[],
+            Some(1),
+        )]);
+        assert!(!render_footer(&without).contains("dropped:"), "{without:?}");
     }
 
     #[test]

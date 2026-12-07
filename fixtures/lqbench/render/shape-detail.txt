@@ -1,0 +1,8 @@
+branch: lane/u18-detail | rev 1203 | 1 row
+#204 task in_progress P2 "Compact the index segments" parent:#187
+  resolution: wontfix
+  confidence: unset
+  due: 2026-04-09T17:30Z
+  work_kind: refactor
+  acceptance: "the index compacts without a reader stall"
+  estimate: 12

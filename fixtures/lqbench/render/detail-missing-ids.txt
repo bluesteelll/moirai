@@ -1,0 +1,10 @@
+branch: lane/u18-missing-ids | rev 1203 | 2 rows
+#612 task open P2 "Wire the lease renewal"
+  work_kind: refactor
+  estimate: 5
+#613 finding open blocker correctness r1 K4 "The id did not resolve"
+  confidence: plausible
+N01: #77 is deleted in this view (rev 1203 c1a2b3c4 by dev#2 "superseded" -> #88)
+N06: #655 is not in this view: created on lane/u18-b at rev 1187 (d5e6f708), not merged into main
+     USE lane/u18-b, or CALL across(refs: [lane/u18-b, main], ids: [#655])
+N12: #4091 was never allocated in this store
