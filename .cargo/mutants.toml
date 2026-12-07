@@ -1,0 +1,25 @@
+# GT16's cargo-mutants configuration (docs/m0/PLAN.md WP-65; docs/m0/tools.md; docs/m0/nightly.md).
+#
+# The pinned version is cargo-mutants 27.1.0. `cargo mutants` reads this file from the source tree root, and the
+# nightly `gt16` job runs the tool from there (xtask/src/nightly/jobs.rs).
+#
+# What this file does not carry, and why:
+# - `jobserver` and `in_place`: 27.1.0 does not read them from the configuration. They stay on the command line,
+#   where the nightly job passes `--gitignore true --jobserver false` and never `--in-place`. A stray key is not
+#   refused by the tool either (the configuration struct carries a flattened `common`), so adding `jobserver =
+#   false` here would not turn the jobserver off; it would be ignored.
+# - `timeout`, `timeout_multiplier`, `minimum_test_timeout`, `test_workspace`, `cap_lints`, `profile` and
+#   `test_tool`: only the owner's GT16 run in a V4 window can measure a baseline, and every one of these is at its
+#   default.
+#
+# The three `exclude_globs` entries are inert under 27.1.0: the tool walks each package from its top sources and
+# queues a file only through the `mod` declarations it visits, and a `mod` item carrying `#[cfg(test)]` is not
+# visited at all, so a `#[cfg(test)] mod tests;` file is never walked and yields no mutant (checked against the
+# 27.1.0 source at its tag). They are kept as a second line of defence.
+
+gitignore = true
+exclude_globs = [
+    "crates/moirai-diff/src/myers/tests.rs",
+    "crates/moirai-diff/src/select/tests.rs",
+    "crates/moirai-diff/src/histogram/tests.rs",
+]
