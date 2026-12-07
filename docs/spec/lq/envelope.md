@@ -245,14 +245,17 @@ padded with spaces to the width, in Unicode scalar values, of its widest cell on
 trailing spaces. A column's name is its `AS` alias, else the display printer's text of its expression ([LQ/gql-spelling §5]:
 `s.id`, `count(*)`, `link_state(a)`). Absent is `-`.
 
-5.6. **Detail** (`show`). The node line, then one line per present field: two spaces, the field name, `: `, the value; this
-section is the source of the order of `show` and [F08]'s `decl` row records it: each group prints in ascending `decl` with
-ties by field name, and the groups print in this order - `uid`, a cold column, only with `--uid` and then before the header
-columns; the header columns, the fields whose [F08 §8.4.2] storage code is 1 (`header`); the remaining cold columns
-(code 3) as field lines; the field-block fields (code 4) as field lines; flags (code 2), the title (code 5) and the body
-(code 6) never print as a detail line, the flags and the title being on the node line (§5.3); then, with `--full`, the body
-fenced as §5.16. Rows of ids that did not resolve are omitted, each reported by N01, N06 or N12, and the result exits 3 when
-any requested id is missing ([LQ/errors] open point 6).
+5.6. **Detail** (`show`). The node line, then one line per present field: two spaces, the field name, `: `, the value in the
+cell spelling of §5.2 - the spelling §5.2 gives a table cell, not the one it gives a node line or a node-line key (`priority`
+as its integer, a list or set in brackets, a revision as `<seq>`); a present field is one the row carries, and a present field
+whose value is absent prints its line with §5.2's `-`; this section is the source of the order of `show` and [F08]'s `decl`
+row records it: each group prints in ascending `decl`, ties by field name in ascending byte order, and the groups print in
+this order - `uid`, a cold column, only with `--uid` and then before the header columns; the header columns, the fields whose
+[F08 §8.4.2] storage code is 1 (`header`), as field lines like the two groups after them; the remaining cold columns (code 3)
+as field lines; the field-block fields (code 4) as field lines; flags (code 2), the title (code 5) and the body (code 6) never
+print as a detail line, the flags and the title being on the node line (§5.3), and `authority` never prints as one either:
+§5.3 item 5 prints it on the node line; then, with `--full`, the body fenced as §5.16. Rows of ids that did not resolve are
+omitted, each reported by N01, N06 or N12, and the result exits 3 when any requested id is missing ([LQ/errors] open point 6).
 
 5.7. **Tree.** Each row is a node line indented by two spaces per `depth` (the root at depth 0), in `position` order.
 
@@ -299,11 +302,16 @@ zeros (`\u{1}`, `\u{1b}`, `\u{7f}`), the one spelling of [F19 §2.5] rule 1 and 
 A1-48). When the escaped value exceeds 120 bytes it is cut at the last
 scalar boundary at or before byte 117 that does not split an escape, and `...` is appended inside the quotes. Bodies appear only
 when projected or with `--full`, fenced:
-`--- body <id> | <n> B | by <actor> rev <seq> | untrusted text ---`, the body bytes, then `--- end body <id> ---`. If the body
-contains a line equal to the closing fence, the fence gains `-` characters on both sides until no body line equals it.
+`--- body <id> | <n> B | by <actor> rev <seq> | untrusted text ---`, the body bytes, then `--- end body <id> ---`, where `<n>` is the
+byte length of the body bytes as printed, the trailing LF included, in plain decimal with no grouping ([F19 §2.4] groups byte
+quantities in headers, footers and budget lines and in an error, warning or notice text, and leaves a value inside a suggested
+command ungrouped; a body fence line is none of the three). If the body contains a line equal to the closing fence, only the
+closing fence gains `-` characters on both sides, until no body line equals it; the opening fence never changes.
 A body whose bytes the owner dropped ([F06 §8.1]; spec sync 3) prints, in place of the fenced body, the one line
 `[body dropped: <reason>]`, `<reason>` being `secret`, `private` or `other` ([F06 §8.1] DB-2).
-`authority` and `owner_quote` render so an owner ruling is distinguishable from an agent note.
+`authority` prints on the node line when it is not `agent` (§5.3 item 5), which is what makes an owner ruling
+distinguishable from an agent note, and `owner_quote` prints as a detail field line, always quoted (§5.2's `*_quote`
+rule), in the field-block group at its `decl` ([F08 §8.4.2] code 4; [F08 §9.3] `rule` decl 25, `decision` decl 26).
 
 5.17. **Row order.** The rows print in the result's total order ([50 §3.5]).
 
@@ -318,8 +326,8 @@ the quotes, so the quoted title is at most 42 B. The header gains `dropped <n>`,
 
 ## 6. Footers
 
-6.1. **Order** of the footer block, each part optional: (1) warnings, ascending code; (2) notices, ascending code
-([LQ/errors §4.2]); (3) the `dropped:` line; (4) the budget-use line; (5) the continuation line, always last ([90 §6.3]).
+6.1. **Order** of the footer block, each part optional: (1) warnings, ascending code; (2) notices, ascending code;
+(3) the `CFG` diagnostics, ascending code ([LQ/errors §4.2]); (4) the `dropped:` line; (5) the budget-use line; (6) the continuation line, always last ([90 §6.3]).
 
 6.2. **Dropped.** `dropped: node keys on <n> rows (use --json or --limit <m>)`; a projected body replaced by its length:
 `dropped: bodies (add --full)` ([50 §6.4]).
