@@ -302,11 +302,16 @@ zeros (`\u{1}`, `\u{1b}`, `\u{7f}`), the one spelling of [F19 §2.5] rule 1 and 
 A1-48). When the escaped value exceeds 120 bytes it is cut at the last
 scalar boundary at or before byte 117 that does not split an escape, and `...` is appended inside the quotes. Bodies appear only
 when projected or with `--full`, fenced:
-`--- body <id> | <n> B | by <actor> rev <seq> | untrusted text ---`, the body bytes, then `--- end body <id> ---`. If the body
-contains a line equal to the closing fence, the fence gains `-` characters on both sides until no body line equals it.
+`--- body <id> | <n> B | by <actor> rev <seq> | untrusted text ---`, the body bytes, then `--- end body <id> ---`, where `<n>` is the
+byte length of the body bytes as printed, the trailing LF included, in plain decimal with no grouping ([F19 §2.4] groups byte
+quantities in headers, footers and budget lines and in an error, warning or notice text, and leaves a value inside a suggested
+command ungrouped; a body fence line is none of the three). If the body contains a line equal to the closing fence, only the
+closing fence gains `-` characters on both sides, until no body line equals it; the opening fence never changes.
 A body whose bytes the owner dropped ([F06 §8.1]; spec sync 3) prints, in place of the fenced body, the one line
 `[body dropped: <reason>]`, `<reason>` being `secret`, `private` or `other` ([F06 §8.1] DB-2).
-`authority` and `owner_quote` render so an owner ruling is distinguishable from an agent note.
+`authority` prints on the node line when it is not `agent` (§5.3 item 5), which is what makes an owner ruling
+distinguishable from an agent note, and `owner_quote` prints as a detail field line, always quoted (§5.2's `*_quote`
+rule), in the field-block group at its `decl` ([F08 §8.4.2] code 4; [F08 §9.3] `rule` decl 25, `decision` decl 26).
 
 5.17. **Row order.** The rows print in the result's total order ([50 §3.5]).
 
