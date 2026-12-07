@@ -269,4 +269,27 @@
       ]
     }
   }
+,
+  "shape-tree": {
+    "header": {
+      "branch": "lane/u06-tree",
+      "rev": { "kind": "seq", "seq": 1203 },
+      "rows": 3
+    },
+    "reads": [],
+    "body": {
+      "shape": "tree",
+      "columns": [],
+      "rows": [
+        { "node": { "id": 301, "kind": "task", "status": "open", "priority": 1, "title": "Root of the lane", "keys": [], "extras": [], "flags": [], "depth": 0 } },
+        { "node": { "id": 302, "kind": "task", "status": "open", "priority": 2, "title": "Child of the root", "keys": [], "extras": [], "flags": [], "depth": 1 } },
+        { "node": { "id": 303, "kind": "task", "status": "done", "priority": 3, "title": "Grandchild of the root", "keys": [], "extras": [], "flags": [], "depth": 2 } }
+      ]
+    },
+    "footer": {
+      "live_page": false,
+      "duplicate_rows": 0,
+      "diagnostics": []
+    }
+  }
 }

@@ -114,8 +114,20 @@ pub fn render_body(body: &Body) -> String {
             }
             out
         }
-        // The tree joins in a later commit.
-        Shape::Tree => String::new(),
+        // §5.7's tree: each row is a node line indented by two spaces per depth, the root at depth 0.
+        Shape::Tree => {
+            let mut out = String::new();
+            for row in &body.rows {
+                if let Row::Node(node) = row {
+                    for _ in 0..node.depth {
+                        out.push_str("  ");
+                    }
+                    out.push_str(&render_node_line(node, false));
+                    out.push('\n');
+                }
+            }
+            out
+        }
     }
 }
 
@@ -299,5 +311,29 @@ mod tests {
         assert_eq!(render_node_line(&row, true), expected);
         let without = "#90 task open P2 \"Title here\" SUSPECT";
         assert_eq!(render_node_line(&row, false), without);
+    }
+
+    #[test]
+    fn a_tree_row_indents_two_spaces_per_depth() {
+        let mut root = node(301, "task", "open");
+        root.depth = 0;
+        let mut child = node(302, "task", "open");
+        child.depth = 1;
+        let mut grandchild = node(303, "task", "done");
+        grandchild.depth = 2;
+        let body = Body {
+            shape: Shape::Tree,
+            columns: Vec::new(),
+            rows: vec![
+                Row::Node(Box::new(root)),
+                Row::Node(Box::new(child)),
+                Row::Node(Box::new(grandchild)),
+            ],
+        };
+        let text = render_body(&body);
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines[0], "#301 task open \"Title here\"");
+        assert_eq!(lines[1], "  #302 task open \"Title here\"");
+        assert_eq!(lines[2], "    #303 task done \"Title here\"");
     }
 }

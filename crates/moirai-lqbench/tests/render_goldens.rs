@@ -274,3 +274,8 @@ fn echo_placement() {
 fn footer_diagnostics() {
     check_case("footer-diagnostics");
 }
+
+#[test]
+fn shape_tree() {
+    check_case("shape-tree");
+}
