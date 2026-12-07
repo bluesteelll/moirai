@@ -780,4 +780,24 @@ mod tests {
         assert!(named_with_lens("docs/spec/reviews/A-pass1.md", "A"));
         assert!(!named_with_lens("docs/spec/reviews/a1-s.md", "A"));
     }
+
+    #[test]
+    fn the_ledger_names_wp90b_and_wp16b() {
+        let l = ledger();
+        assert!(l.wps.contains_key("WP-90b") && l.wps.contains_key("WP-16b"));
+        assert_eq!(l.wps["WP-90b"], vec!["R-MODEL".to_string()]);
+        assert_eq!(l.wps["WP-16b"], vec!["R-SPEC-P".to_string()]);
+        let wp = |n: &str, r: &str| WpRef {
+            named: n.into(),
+            row: r.into(),
+        };
+        assert_eq!(
+            l.subject("WP-90b: policy keys"),
+            Subject::Wps(vec![wp("WP-90b", "WP-90b")])
+        );
+        assert_eq!(
+            l.subject("WP-16b: the protocol"),
+            Subject::Wps(vec![wp("WP-16b", "WP-16b")])
+        );
+    }
 }

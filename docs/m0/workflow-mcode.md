@@ -37,8 +37,11 @@ The MCode layer adds:
 | Main checkout (the orchestrator session) | `C:/projects/moirai` |
 | `<ORCH>` | `C:/orch/moirai` (`RESUME.md`, `RULINGS.md`, `inventory.md`, `baseline.tsv`, `kit/`, `<unit>/`) |
 | Role worktree | `C:/moirai-wt/<role>`, branch `m0/<role>` |
-| Gate worktrees | `C:/moirai-wt/gate-a` (lane A), `C:/moirai-wt/gate-b` (lane B) |
-| Lane target directories | `C:/moirai-target/laneA`, `C:/moirai-target/laneB` |
+| Gate worktrees | `C:/moirai-wt/gate-a` (lane A), `C:/moirai-wt/gate-b` (lane B), `C:/moirai-wt/gate-c` (lane C), `C:/moirai-wt/gate-d` (lane D) |
+| Lane target directories | `C:/moirai-target/laneA`, `C:/moirai-target/laneB`, `C:/moirai-target/laneC`, `C:/moirai-target/laneD` |
+
+R-246 item 6 opened lane C (`C:/moirai-wt/gate-c`, `C:/moirai-target/laneC`) and R-248 item 2 opened lane D
+(`C:/moirai-wt/gate-d`, `C:/moirai-target/laneD`).
 
 `git config` of this clone: `moirai.worktree-root` = `C:/moirai-wt`, `moirai.target-root` = `C:/moirai-target`,
 `moirai.build-jobs` = 8, `core.hooksPath` = `C:/projects/moirai/.githooks`, `moirai.private-guard` = `true`,
@@ -87,10 +90,20 @@ Workflow.md §5 and §6 apply as written, with these differences:
   run directories. The journal of `run_<k>.txt` and `result_<k>.json`, and the relaunch rules of §6.4 that depend on
   it, have no counterpart; the resume note of §6.4 becomes the brief's first lines.
 - **Parallel lanes** (R-204). The orchestrator runs as many units at once as the capacity allows: one unit per
-  lane, lane A and lane B, each with its own gate worktree and target directory. A unit's stages are subagents of
-  this session; two lanes mean two units in flight, and their parallel arms (the reviewer, the gate and the tester)
-  make up to four at once. Two units of one lane take turns on that lane's kit lock, and two code units that may
-  change a manifest do not run at once (workflow.md §4).
+  lane, lanes A to D (R-204 opened A and B, R-246 item 6 opened C, R-248 item 2 opened D), each with its own
+  gate worktree and target directory. A unit's stages are subagents of this session; four lanes mean four units
+  in flight, and their parallel arms (the reviewer, the gate and the tester) make up to eight at once. R-246
+  item 6 also amends the one-open-unit-per-role rule: two R-SPEC-F units may be open at once, on different
+  lanes and different branches. Two units of one lane take turns on that lane's kit lock, and two code units
+  that may change a manifest do not run at once (workflow.md §4).
+- **The gate command line.** The documented line is `cargo run --package xtask -- gate --branch m0/<role>`: it
+  reaches the gate's own `lock` step on a branch whose root manifest changed, which `cargo xtask gate` cannot
+  do, because the alias carries `--locked` (R-248 item 5 (b), R-252 item 2). `cargo xtask` keeps `--locked` for
+  every other subcommand, and `Cargo.lock` still changes only in the gate worktree and only inside a gate run
+  (`docs/m0/authors.md:115`). The Claude Code layer's `gateCmd` (`docs/m0/workflow.md:636`) is unchanged; the
+  orchestrator passes this line to the kit after the merge (`answers.md` Q4). The kit refuses a `-CmdLine`
+  holding `& | < > ^ % "` (`kit/start-gate.ps1:77`), so the orchestrator substitutes the branch for the
+  `m0/<role>` placeholder before the line reaches the kit.
 - **Settings.** `.claude/settings.json` and `kit/local-settings.ps1` are Claude Code's and are not used here. The
   session's permission mode, the hooks of §5 and the never-list in AGENTS.md take their place. There is no one-hour
   prompt-cache setting.

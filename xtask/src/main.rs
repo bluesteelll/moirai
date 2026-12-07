@@ -7,7 +7,7 @@
 //! | `host-only --list` | WP-02 | the crates of `xtask/host-only.toml`, one per line |
 //! | `authors [--range a..b]` | WP-02 | commit paths against the WP's role ([`authors`]) |
 //! | `markers [--range a..b]` | WP-02 | the AI-marker scan of a range ([`markers`]) |
-//! | `coverage [--strict]` | WP-02 | `docs/spec/COVERAGE.md` ([`coverage`]); `--strict`: no blank cell (WP-80 pass 2, WP-81b) |
+//! | `coverage [--strict]` | WP-02 | `docs/spec/COVERAGE.md` ([`coverage`]); `--strict`: no blank cell and no UNMAPPED or CONFLICTING row (WP-80 pass 2, WP-81b) |
 //! | `hook pre-commit --guard <bool> [--private-dir <dir>]` | WP-03 | the delegated pre-commit checks ([`hook`]) |
 //! | `hook pr-body (--event <path> \| --file <path>)` | WP-03 | the pull-request title and body |
 //! | `private index [--private-dir <dir>] [--public-ref <rev> \| --no-public]` | WP-03 | rebuild `/private/MANIFEST.b3` ([`private`]) |
@@ -235,18 +235,7 @@ fn run(argv: Vec<String>) -> Result<ExitCode, String> {
             print_diags(&r.diags);
             match &r.notice {
                 Some(n) => println!("coverage: {n}"),
-                None => println!(
-                    "coverage: {} rows, {} findings; {} blank fixture cells and {} blank model cells {}",
-                    r.rows,
-                    r.diags.len(),
-                    r.blank_fixture,
-                    r.blank_model,
-                    if strict {
-                        "(--strict: findings)"
-                    } else {
-                        "tolerated"
-                    }
-                ),
+                None => println!("{}", coverage::report_line(&r, strict)),
             }
             Ok(if r.diags.is_empty() {
                 ExitCode::SUCCESS
