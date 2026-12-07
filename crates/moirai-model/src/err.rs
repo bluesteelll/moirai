@@ -449,6 +449,39 @@ mod tests {
         }
     }
 
+    /// Every row of a text table of [LQ/errors §5.4]-§5.7 has as many cells as its header: a stray `|` inside a
+    /// cell shifts the cells the pins read by position, and a dropped cell loses one (GFM renders both).
+    #[test]
+    fn the_rows_of_the_text_tables_have_the_headers_cells() {
+        let text = include_str!("../../../docs/spec/lq/errors.md");
+        let lines: Vec<&str> = text.lines().collect();
+        for prefix in ["5.4.", "5.5.", "5.6.", "5.7."] {
+            let found = select_section(&lines, prefix);
+            // The assertion states what it selected, per section: exactly one heading, exactly one table, at least
+            // one data row and no stray line inside the table's region, so the cell counts below are never vacuous.
+            assert!(
+                found.headings == 1
+                    && found.tables.len() == 1
+                    && found
+                        .tables
+                        .first()
+                        .is_some_and(|table| !table.rows.is_empty() && table.stray.is_none()),
+                "{}",
+                describe_section(prefix, &found)
+            );
+            for table in &found.tables {
+                let want = cells(table.header).len();
+                for row in &table.rows {
+                    let got = cells(row).len();
+                    assert_eq!(
+                        got, want,
+                        "[LQ/errors] section {prefix}: a row has {got} cells, its header has {want}: {row}"
+                    );
+                }
+            }
+        }
+    }
+
     /// A separator row of a table: every cell is dashes.
     fn is_separator(line: &str) -> bool {
         let t = line.trim();
@@ -490,12 +523,38 @@ mod tests {
         tokens
     }
 
+    /// The cells of a row of a text table of [LQ/errors]: a leading `|` and a trailing `|` that is not escaped are
+    /// dropped, then the row is split on every `|` that is not preceded by `\`. Index 0 is the code cell. Trailing
+    /// whitespace is dropped first, so that a space after the closing `|` is not read as a cell.
+    fn cells(line: &str) -> Vec<&str> {
+        let t = line.trim_end();
+        let t = t.strip_prefix('|').unwrap_or(t);
+        let t = match t.strip_suffix('|') {
+            Some(rest) if !rest.ends_with('\\') => rest,
+            _ => t,
+        };
+        let bytes = t.as_bytes();
+        let mut out = Vec::new();
+        let mut start = 0;
+        for (i, b) in bytes.iter().enumerate() {
+            if *b == b'|' && (i == 0 || bytes[i - 1] != b'\\') {
+                out.push(&t[start..i]);
+                start = i + 1;
+            }
+        }
+        out.push(&t[start..]);
+        out
+    }
+
     /// A table of a section of [LQ/errors]: its header line, its data rows, and the first line of its region that is
     /// neither a row nor a five-space continuation.
     struct Table<'a> {
         header: &'a str,
         rows: Vec<&'a str>,
         stray: Option<&'a str>,
+        /// The first line below the blank line that ended the region, when it is a row of this table: the table is
+        /// broken in two and the rows below it were neither read nor asserted.
+        cut: Option<&'a str>,
     }
 
     /// What the selection found in one section of [LQ/errors]: the lines that start with its prefix, and every table
@@ -579,10 +638,24 @@ mod tests {
                 }
                 j += 1;
             }
+            // The region ended at a blank line inside the span: when the first line below the blank lines is a row
+            // of this table, the table is broken in two and the rows below it were neither read nor asserted.
+            let mut cut = None;
+            let mut k = j;
+            while k < end && lines[k].trim().is_empty() {
+                k += 1;
+            }
+            if k < end && lines[k].starts_with('|') && !is_separator(lines[k]) {
+                let is_header = k + 1 < end && is_separator(lines[k + 1]);
+                if !is_header {
+                    cut = Some(lines[k]);
+                }
+            }
             tables.push(Table {
                 header,
                 rows,
                 stray,
+                cut,
             });
             i = j;
         }
@@ -636,6 +709,77 @@ mod tests {
             got, want,
             "the code column of [LQ/errors §5.6] is not the chapter's 23 warning and notice codes, row for row"
         );
+    }
+
+    /// The rows of [LQ/errors §5.5]'s table name every E4xx code of [`LQ_CODES`] and no other code: the set of the
+    /// code tokens of their code cells equals the set of the `LQ_CODES` entries whose code starts with `E4`
+    /// (E401-E411). Derived, not transcribed: `the_exit_codes_are_the_tables` pins `LQ_CODES` against the chapter's
+    /// own summary table row for row. A future E4xx code added to `LQ_CODES` and to §5.1 whose row is not in §5.5
+    /// turns this red and needs an edit here (the narrower coupling SS10 item 1 declares for a transcription).
+    #[test]
+    fn the_rows_of_5_5_name_every_e4xx_code_of_lq_codes() {
+        let text = include_str!("../../../docs/spec/lq/errors.md");
+        let lines: Vec<&str> = text.lines().collect();
+        let found = select_section(&lines, "5.5.");
+        // The assertion states what it selected, as the cell-count pin does, so the set below is never vacuous.
+        assert!(
+            found.headings == 1
+                && found.tables.len() == 1
+                && found
+                    .tables
+                    .first()
+                    .is_some_and(|table| !table.rows.is_empty() && table.stray.is_none()),
+            "{}",
+            describe_section("5.5.", &found)
+        );
+        let mut got: Vec<&str> = Vec::new();
+        for table in &found.tables {
+            for row in &table.rows {
+                let code_cell = cells(row).first().copied().unwrap_or_default();
+                got.extend(code_tokens(code_cell));
+            }
+        }
+        got.sort_unstable();
+        got.dedup();
+        let mut want: Vec<&str> = LQ_CODES
+            .iter()
+            .map(|(code, _, _)| *code)
+            .filter(|code| code.starts_with("E4"))
+            .collect();
+        want.sort_unstable();
+        want.dedup();
+        let missing: Vec<&str> = want
+            .iter()
+            .copied()
+            .filter(|code| !got.contains(code))
+            .collect();
+        let extra: Vec<&str> = got
+            .iter()
+            .copied()
+            .filter(|code| !want.contains(code))
+            .collect();
+        assert!(
+            missing.is_empty() && extra.is_empty(),
+            "the rows of [LQ/errors §5.5] do not name exactly the E4xx codes of LQ_CODES: named by no row {missing:?}; named by a row but not an E4xx code of LQ_CODES {extra:?}"
+        );
+    }
+
+    /// No text table of [LQ/errors §5.4]-§5.7 is broken by a blank line: the region of a table ends at the first
+    /// blank line, so a blank line inside it leaves the rows below it neither read nor asserted.
+    #[test]
+    fn the_text_tables_are_not_broken_by_a_blank_line() {
+        let text = include_str!("../../../docs/spec/lq/errors.md");
+        let lines: Vec<&str> = text.lines().collect();
+        for prefix in ["5.4.", "5.5.", "5.6.", "5.7."] {
+            let found = select_section(&lines, prefix);
+            for table in &found.tables {
+                assert!(
+                    table.cut.is_none(),
+                    "[LQ/errors] section {prefix}: a blank line breaks its table, so the rows below it are neither read nor asserted; the first of them: {}",
+                    table.cut.unwrap_or_default()
+                );
+            }
+        }
     }
 
     #[test]
