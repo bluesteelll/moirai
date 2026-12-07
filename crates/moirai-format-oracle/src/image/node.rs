@@ -138,6 +138,12 @@ pub struct AnchorLine {
     pub props: AProps,
 }
 
+/// [F08 §11.5], [F14 §9.3]: `a`'s stored uid is `uid_anchor(src, captured, pred)`; a mismatch is foreign, not
+/// `ImageParse`.
+pub fn anchor_uid_is_derived(src: &[u8; 16], a: &AnchorLine) -> bool {
+    a.uid == crate::value::uid_anchor(src, &a.props.captured, a.props.pred.as_ref())
+}
+
 /// The reason a body was dropped ([F14 §6.1] `drop-reason`, [F06 §8.1] DB-2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DropReason {
@@ -294,6 +300,9 @@ pub struct NodeFile {
     pub t_reason: Option<String>,
     /// A tombstone's `field replaced_by:`.
     pub t_replaced: Option<[u8; 16]>,
+    /// The uids of the anchors whose stored uid is not their derivation ([F08 §11.5], [F14 §9.3]), in the file's
+    /// anchor order; empty when every anchor verifies. A foreign anchor is accepted and flagged, never refused.
+    pub foreign_anchor_uids: Vec<[u8; 16]>,
 }
 
 const OBS: [&str; 6] = [
@@ -2827,6 +2836,13 @@ pub fn parse(bytes: &[u8], cx: &Ctx<'_>) -> Result<NodeFile> {
         (a.kind.as_bytes(), a.dst, edge_rest(a)).cmp(&(b.kind.as_bytes(), b.dst, edge_rest(b)))
     });
     nf.anchors.sort_by_key(|a| (a.dst, a.uid));
+    let foreign: Vec<[u8; 16]> = nf
+        .anchors
+        .iter()
+        .filter(|a| !anchor_uid_is_derived(&nf.uid, a))
+        .map(|a| a.uid)
+        .collect();
+    nf.foreign_anchor_uids = foreign;
     Ok(nf)
 }
 
@@ -3085,6 +3101,52 @@ updated: cc4e084fb20d5ba50ba22ca5874d846c8ccda0ca92161fac5ae87e00eb07440df\n";
         assert_eq!(
             hex(&crate::value::uid_root("project")),
             "721354ad0f367138746bf0429056d772"
+        );
+    }
+
+    /// [F08 §11.5] I-F2, [F14 §9.3]: every published anchor literal's stored uid is `uid_anchor(src, captured,
+    /// pred)`, so the parse records no foreign uid. One `check_canonical` call per rung, each over its own file:
+    /// `hash_only` and `full` share the uid `354b32da...`, which `parse` refuses to read twice ([F14 §9.2]).
+    #[test]
+    fn anchor_uids_follow_their_derivation() {
+        let head = "klotho-node 1\nuid: 018f3c2e7a117b3c9d5e4c2f1a0b9e51\nkind: task\ntitle: t\nstatus: open\ncreated: cc4e084fb20d5ba50ba22ca5874d846c8ccda0ca92161fac5ae87e00eb07440df\nupdated: cc4e084fb20d5ba50ba22ca5874d846c8ccda0ca92161fac5ae87e00eb07440df\n";
+        let new_anchor = "anchor 8b1508f9999cfd2ee78c9422e3098934 -> 19143eabafc5ec1c2f8ddb102a731ae3 kind=file mode=live watch=header blob=sha1:de177738b58e970465382658e69b18745029e248 captured=c81b5793ae8794402388225c48c0048f pred=de8edb59215a406d849289841739d59b v=1\n";
+        let file_a = "anchor de8edb59215a406d849289841739d59b -> 19143eabafc5ec1c2f8ddb102a731ae3 kind=file mode=live watch=header blob=sha1:de177738b58e970465382658e69b18745029e248 captured=c81b5793ae8794402388225c48c0048f v=1\n";
+        let hash_only = "anchor 354b32da44b6ad41102fb8c2be3cf3fe -> 19143eabafc5ec1c2f8ddb102a731ae3 kind=symbol mode=live watch=header scope=\"rust:impl LockFile/fn acquire\" quote_h=3e747c4056197b57203a29bb675bdccf prefix_h=2622bf4975bc646f601cc36a812296a0 suffix_h=1144314642f739afb24bcd5aeaec0b44 hint=88-131 window=AwACAB86Apx9DrRRyNI span=xxh3:9c1f0a2b3c4d5e6f blob=sha1:de177738b58e970465382658e69b18745029e248 git=sha1:75bea42e34a5942eb6593b2867480e8fbc95eed1 captured=0a24ee17b7462f1f14b296d2eee39137 v=1\n";
+        let full = "anchor 354b32da44b6ad41102fb8c2be3cf3fe -> 19143eabafc5ec1c2f8ddb102a731ae3 kind=symbol mode=live watch=header scope=\"rust:impl LockFile/fn acquire\" quote_h=3e747c4056197b57203a29bb675bdccf prefix_h=2622bf4975bc646f601cc36a812296a0 suffix_h=1144314642f739afb24bcd5aeaec0b44 quote=\"pub fn acquire(&self, timeout: Duration) -> Result<Guard>\" prefix=\" Blocks until the byte is ours.\\n\" suffix=\" {\\nlet mut spins = 0u32;\\nloop {\\n\" hint=88-131 window=AwACAB86Apx9DrRRyNI span=xxh3:9c1f0a2b3c4d5e6f blob=sha1:de177738b58e970465382658e69b18745029e248 git=sha1:75bea42e34a5942eb6593b2867480e8fbc95eed1 captured=0a24ee17b7462f1f14b296d2eee39137 v=1\n";
+        let lines = "anchor 6a49c1797315fca432f54040700ab381 -> 19143eabafc5ec1c2f8ddb102a731ae3 kind=lines mode=live watch=header hint=88-131 window=AQAAAHeq span=xxh3:9c1f0a2b3c4d5e6f blob=sha1:de177738b58e970465382658e69b18745029e248 captured=8856fc02927f89608d0a57eb57ed2337 v=1\n";
+        for (rung, src) in [
+            ("ladder_and_file_a", format!("{head}{new_anchor}{file_a}")),
+            ("hash_only", format!("{head}{hash_only}")),
+            ("full", format!("{head}{full}")),
+            ("lines", format!("{head}{lines}")),
+        ] {
+            let nf = check_canonical(&src);
+            assert!(nf.foreign_anchor_uids.is_empty(), "{rung}");
+            for a in &nf.anchors {
+                assert_eq!(
+                    crate::value::uid_anchor(&nf.uid, &a.props.captured, a.props.pred.as_ref()),
+                    a.uid,
+                    "{rung}"
+                );
+            }
+        }
+    }
+
+    /// [F14 §9.3]: an anchor whose uid is not its derivation is accepted as foreign and flagged, never refused.
+    #[test]
+    fn a_foreign_anchor_uid_is_flagged_not_refused() {
+        let head = "klotho-node 1\nuid: 018f3c2e7a117b3c9d5e4c2f1a0b9e51\nkind: task\ntitle: t\nstatus: open\ncreated: cc4e084fb20d5ba50ba22ca5874d846c8ccda0ca92161fac5ae87e00eb07440df\nupdated: cc4e084fb20d5ba50ba22ca5874d846c8ccda0ca92161fac5ae87e00eb07440df\n";
+        let foreign_a = "anchor aa11bb22cc33dd44ee55ff6677889901 -> 19143eabafc5ec1c2f8ddb102a731ae3 kind=file mode=live watch=header blob=sha1:de177738b58e970465382658e69b18745029e248 captured=c81b5793ae8794402388225c48c0048f v=1\n";
+        let foreign_b = "anchor aa11bb22cc33dd44ee55ff6677889902 -> 19143eabafc5ec1c2f8ddb102a731ae3 kind=file mode=live watch=header blob=sha1:de177738b58e970465382658e69b18745029e248 captured=0a24ee17b7462f1f14b296d2eee39137 v=1\n";
+        let nf = check_canonical(&format!("{head}{foreign_a}{foreign_b}"));
+        let flagged: Vec<String> = nf.foreign_anchor_uids.iter().map(|u| hex(u)).collect();
+        assert_eq!(
+            flagged,
+            vec![
+                "aa11bb22cc33dd44ee55ff6677889901".to_owned(),
+                "aa11bb22cc33dd44ee55ff6677889902".to_owned(),
+            ]
         );
     }
 
