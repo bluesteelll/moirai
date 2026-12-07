@@ -694,6 +694,59 @@ mod tests {
         );
     }
 
+    /// The rows of [LQ/errors §5.5]'s table name every E4xx code of [`LQ_CODES`] and no other code: the set of the
+    /// code tokens of their code cells equals the set of the `LQ_CODES` entries whose code starts with `E4`
+    /// (E401-E411). Derived, not transcribed: `the_exit_codes_are_the_tables` pins `LQ_CODES` against the chapter's
+    /// own summary table row for row. A future E4xx code added to `LQ_CODES` and to §5.1 whose row is not in §5.5
+    /// turns this red and needs an edit here (the narrower coupling SS10 item 1 declares for a transcription).
+    #[test]
+    fn the_rows_of_5_5_name_every_e4xx_code_of_lq_codes() {
+        let text = include_str!("../../../docs/spec/lq/errors.md");
+        let lines: Vec<&str> = text.lines().collect();
+        let found = select_section(&lines, "5.5.");
+        // The assertion states what it selected, as the cell-count pin does, so the set below is never vacuous.
+        assert!(
+            found.headings == 1
+                && found.tables.len() == 1
+                && found
+                    .tables
+                    .first()
+                    .is_some_and(|table| !table.rows.is_empty() && table.stray.is_none()),
+            "{}",
+            describe_section("5.5.", &found)
+        );
+        let mut got: Vec<&str> = Vec::new();
+        for table in &found.tables {
+            for row in &table.rows {
+                let code_cell = cells(row).first().copied().unwrap_or_default();
+                got.extend(code_tokens(code_cell));
+            }
+        }
+        got.sort_unstable();
+        got.dedup();
+        let mut want: Vec<&str> = LQ_CODES
+            .iter()
+            .map(|(code, _, _)| *code)
+            .filter(|code| code.starts_with("E4"))
+            .collect();
+        want.sort_unstable();
+        want.dedup();
+        let missing: Vec<&str> = want
+            .iter()
+            .copied()
+            .filter(|code| !got.contains(code))
+            .collect();
+        let extra: Vec<&str> = got
+            .iter()
+            .copied()
+            .filter(|code| !want.contains(code))
+            .collect();
+        assert!(
+            missing.is_empty() && extra.is_empty(),
+            "the rows of [LQ/errors §5.5] do not name exactly the E4xx codes of LQ_CODES: named by no row {missing:?}; named by a row but not an E4xx code of LQ_CODES {extra:?}"
+        );
+    }
+
     #[test]
     fn finish_orders_the_keys() {
         let e = Refusal::lq("E404", "x").finish(Some(2));
