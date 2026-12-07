@@ -4,7 +4,8 @@
 //! the chapter text. The loader is hand-written over `serde_json::Value` - the crate may declare `serde_json`
 //! only, so there is no `serde` derive - and it refuses an unknown key, a missing or mistyped required field, a
 //! non-finite `f64`, a `count` on a code whose text carries none, a foreign occurrence of W06 or N09, two
-//! occurrences of one code that disagree on `count`, and a diagnostic whose rendered text exceeds 600 bytes.
+//! occurrences of one code that disagree on `count`, a kind key the row's kind does not carry, and a diagnostic
+//! whose rendered text exceeds 600 bytes.
 
 use serde_json::{Map, Value as Json};
 
@@ -56,6 +57,25 @@ const NODE_KEYS: &[&str] = &[
 ];
 
 const TOMBSTONE_KEYS: &[&str] = &["seq", "c8", "actor", "reason", "replacement"];
+
+/// The kind keys of §5.3 item 7, in the order the chapter prints them; a kind the item does not name carries none
+/// (`docs/spec/lq/envelope.md:222-226`).
+pub fn kind_keys(kind: &str) -> &'static [&'static str] {
+    match kind {
+        "task" => &[
+            "parent",
+            "blockers",
+            "inherited",
+            "labels",
+            "lease",
+            "children",
+        ],
+        "finding" => &["about"],
+        "rule" => &["applies_to"],
+        "artifact" => &["state"],
+        _ => &[],
+    }
+}
 
 /// The whole input of one render: the four parts of the layout of a text result.
 #[derive(Clone, Debug, PartialEq)]
@@ -693,6 +713,7 @@ fn load_node_row(o: Fields) -> LoadResult<NodeRow> {
     let authority = opt_string(&o, "authority", path)?;
     let title = req_string(&o, "title", path)?;
     let keys = load_pairs(&o, "keys", path)?;
+    check_kind_keys(&kind, &keys, path)?;
     let extras = load_named_values(&o, "extras", path)?;
     let flags = load_flags(&o, path)?;
     let tombstone = load_tombstone(&o, path)?;
@@ -715,6 +736,18 @@ fn load_node_row(o: Fields) -> LoadResult<NodeRow> {
         tombstone,
         depth,
     })
+}
+
+/// §5.3 item 7 fixes each kind's key set, so a key name the row's kind does not carry is refused.
+fn check_kind_keys(kind: &str, keys: &[(String, String)], path: &str) -> LoadResult<()> {
+    let allowed = kind_keys(kind);
+    for (name, _) in keys {
+        if !allowed.contains(&name.as_str()) {
+            let reason = "does not carry the key";
+            return Err(format!("{path}.keys: kind `{kind}` {reason} `{name}`"));
+        }
+    }
+    Ok(())
 }
 
 fn load_pairs(o: &Fields, key: &str, path: &str) -> LoadResult<Vec<(String, String)>> {
@@ -1018,6 +1051,35 @@ mod tests {
         let error = load(&text).expect_err("an unknown key is refused");
         assert!(error.contains("unknown key"), "{error}");
         assert!(error.contains("bogus"), "{error}");
+        let node_input = |kind: &str, key: &str| {
+            format!(
+                r##"{{
+  "header": {{ "branch": "lane/t", "rev": {{ "kind": "seq", "seq": 7 }}, "rows": 1 }},
+  "reads": [],
+  "body": {{
+    "shape": "node",
+    "columns": [],
+    "rows": [ {{ "node": {{ "id": 5, "kind": "{kind}", "status": "open", "title": "T",
+      "keys": [ {{ "name": "{key}", "value": "#9" }} ], "extras": [], "flags": [], "depth": 0 }} }} ]
+  }},
+  "footer": {{ "live_page": false, "duplicate_rows": 0, "diagnostics": [] }}
+}}"##
+            )
+        };
+        let error = load(&node_input("finding", "parent"))
+            .expect_err("a kind key the row's kind does not carry is refused");
+        assert!(error.contains("parent"), "{error}");
+        let error = load(&node_input("note", "about"))
+            .expect_err("a kind that carries no kind key refuses every key");
+        assert!(error.contains("about"), "{error}");
+        assert!(
+            load(&node_input("finding", "about")).is_ok(),
+            "a kind key the kind carries loads"
+        );
+        assert!(
+            load(&node_input("task", "children")).is_ok(),
+            "a kind key the kind carries loads"
+        );
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! The body shapes of §5.3, §5.4, §5.5 and §5.7, at L1 only (WP-71a, rung 1).
 
-use crate::input::{Body, Flag, NodeRow, Row, Shape, Value};
+use crate::input::{Body, Flag, NodeRow, Row, Shape, Value, kind_keys};
 use crate::value::{quote, render_value};
 
 /// The flags of a node line, in the order §5.3 prints them.
@@ -24,8 +24,9 @@ fn flag_text(flag: Flag) -> &'static str {
 }
 
 /// §5.3's node line: the ten fields in order, separated by one space. `with_extras` selects §5.4's `name=value`
-/// columns, which are inserted before the flags; an absent value is omitted. A kind key is omitted when its name
-/// or its value is empty.
+/// columns, which are inserted before the flags; an absent value is omitted. The kind keys of §5.3 item 7 print in
+/// the chapter's order whatever order the input gives them; a key the row's kind does not carry is not printed,
+/// and a key whose value is empty is omitted.
 pub fn render_node_line(row: &NodeRow, with_extras: bool) -> String {
     let mut parts: Vec<String> = Vec::new();
     let id = row.id;
@@ -62,9 +63,12 @@ pub fn render_node_line(row: &NodeRow, with_extras: bool) -> String {
         parts.push(authority.to_string());
     }
     parts.push(quote(&row.title));
-    for (name, value) in &row.keys {
-        if !name.is_empty() && !value.is_empty() {
-            parts.push(format!("{name}:{value}"));
+    for name in kind_keys(&row.kind) {
+        for (key, value) in &row.keys {
+            if key == name && !value.is_empty() {
+                parts.push(format!("{name}:{value}"));
+                break;
+            }
         }
     }
     if with_extras {
@@ -255,6 +259,21 @@ mod tests {
         row.flags = vec![Flag::Blocked];
         let expected = "#51 task open P1 critical owner \"Title here\" parent:#9 BLOCKED";
         assert_eq!(render_node_line(&row, false), expected);
+        // §5.3 item 7: the kind keys print in the chapter's order whatever order the input gives them, a key the
+        // row's kind does not carry is not printed, and an empty value is omitted.
+        let mut unordered = node(52, "task", "open");
+        unordered.priority = Some(2);
+        unordered.keys = vec![
+            ("children".to_string(), "2/5".to_string()),
+            ("about".to_string(), "#133".to_string()),
+            ("parent".to_string(), "#9".to_string()),
+        ];
+        let expected = "#52 task open P2 \"Title here\" parent:#9 children:2/5";
+        assert_eq!(render_node_line(&unordered, false), expected);
+        let mut empty = node(53, "finding", "open");
+        empty.keys = vec![("about".to_string(), String::new())];
+        let expected = "#53 finding open \"Title here\"";
+        assert_eq!(render_node_line(&empty, false), expected);
     }
 
     #[test]
