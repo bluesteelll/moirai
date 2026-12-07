@@ -234,7 +234,7 @@ pub struct DetailBody {
     pub dropped: Option<DropReason>,
 }
 
-/// Why the owner dropped a body's bytes (`docs/spec/lq/envelope.md:304-305`, [F06 §8.1] DB-2).
+/// Why the owner dropped a body's bytes (`docs/spec/lq/envelope.md:310-311`, [F06 §8.1] DB-2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DropReason {
     Secret,

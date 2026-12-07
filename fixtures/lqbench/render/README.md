@@ -23,17 +23,17 @@ from the golden and checks them against F19 §4.2.
 | `header-diff` | C2 | `diff <range> (LCA rev <seq> <c8>)` alone in its extras part | `docs/spec/lq/envelope.md:87`, `:99-104` |
 | `header-view-asof` | C2 | `as-of (USE <revspec>)` and the `recompute` extra alone in its part | `docs/spec/lq/envelope.md:85`, `:94`, `:99-104` |
 | `header-extras` | C2 | the `schema` and `behind` extras in one extras part | `docs/spec/lq/envelope.md:95-96`, `:99-104` |
-| `values-quoting` | C3 | a table holding every §5.2 type except `duration`, free-text quoting, the escapes and the 120-byte cut | `docs/spec/lq/envelope.md:198-215`, `:296-300` |
+| `values-quoting` | C3 | a table holding every §5.2 type except `duration`, free-text quoting, the escapes and the 120-byte cut | `docs/spec/lq/envelope.md:198-215`, `:299-303` |
 | `shape-node` | C4 | node lines of several kinds, kind keys, flags, a tombstone row with a replacement | `docs/spec/lq/envelope.md:217-231` |
 | `shape-node-extras` | C4 | `name=value` before the flags, absent values omitted | `docs/spec/lq/envelope.md:240-241` |
 | `echo-placement` | C5 | several echo lines, one repeated, printed once each in first-appearance order | `docs/spec/lq/envelope.md:123-128` |
-| `footer-diagnostics` | C6 | W06 and N09 from the facts, a foreign warning that fires twice and carries a count and a foreign notice that fires twice and carries none, a `CFG` diagnostic, the footer order | `docs/spec/lq/envelope.md:321-322`; `docs/spec/lq/errors.md:203-210`, `:491`, `:504` |
-| `shape-tree` | C7 | node lines indented two spaces per depth | `docs/spec/lq/envelope.md:257` |
-| `shape-detail` | C8 | a node line, then `  <name>: <value>` field lines in the chapter's order: code 1, code 3, code 4, each group in ascending `decl` | `docs/spec/lq/envelope.md:248-252` |
-| `shape-detail-body` | C9 | the fenced body with its `<id>`, byte count, actor and rev, and the closing fence | `docs/spec/lq/envelope.md:300-303` |
-| `shape-detail-dropped` | C9 | `[body dropped: <reason>]` in place of the fence | `docs/spec/lq/envelope.md:304-305` |
-| `footer-dropped-bodies` | C10 | `dropped: bodies (add --full)` after the warnings and notices | `docs/spec/lq/envelope.md:321-322`, `:324-325` |
-| `detail-missing-ids` | C11 | the resolved rows and the N01, N06 and N12 notices of a detail result | `docs/spec/lq/envelope.md:254-255`; `docs/spec/lq/errors.md:496`, `:501`, `:507` |
+| `footer-diagnostics` | C6 | W06 and N09 from the facts, a foreign warning that fires twice and carries a count and a foreign notice that fires twice and carries none, a `CFG` diagnostic, the footer order | `docs/spec/lq/envelope.md:329-330`; `docs/spec/lq/errors.md:203-210`, `:491`, `:504` |
+| `shape-tree` | C7 | node lines indented two spaces per depth | `docs/spec/lq/envelope.md:260` |
+| `shape-detail` | C8 | a node line, then `  <name>: <value>` field lines in the chapter's order: code 1, code 3, code 4, each group in ascending `decl` | `docs/spec/lq/envelope.md:248-255` |
+| `shape-detail-body` | C9 | the fenced body with its `<id>`, byte count, actor and rev, and the closing fence | `docs/spec/lq/envelope.md:303-309` |
+| `shape-detail-dropped` | C9 | `[body dropped: <reason>]` in place of the fence | `docs/spec/lq/envelope.md:310-311` |
+| `footer-dropped-bodies` | C10 | `dropped: bodies (add --full)` after the warnings and notices | `docs/spec/lq/envelope.md:329-330`, `:332-333` |
+| `detail-missing-ids` | C11 | the resolved rows and the N01, N06 and N12 notices of a detail result | `docs/spec/lq/envelope.md:257-258`; `docs/spec/lq/errors.md:496`, `:501`, `:507` |
 
 ## The input of a case
 

@@ -149,7 +149,7 @@ fn body_lines(text: &str) -> Vec<&str> {
     lines
 }
 
-/// The text of a drop reason (`docs/spec/lq/envelope.md:304-305`).
+/// The text of a drop reason (`docs/spec/lq/envelope.md:310-311`).
 fn drop_reason_text(reason: DropReason) -> &'static str {
     match reason {
         DropReason::Secret => "secret",
