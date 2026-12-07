@@ -4,8 +4,9 @@
 //! the chapter text. The loader is hand-written over `serde_json::Value` - the crate may declare `serde_json`
 //! only, so there is no `serde` derive - and it refuses an unknown key, a missing or mistyped required field, a
 //! non-finite `f64`, a `count` on a code whose text carries none, a foreign occurrence of W06 or N09, two
-//! occurrences of one code that disagree on `count`, a kind key the row's kind does not carry, and a diagnostic
-//! whose rendered text exceeds 600 bytes.
+//! occurrences of one code that disagree on `count`, a kind key the row's kind does not carry, a diagnostic
+//! whose rendered text exceeds 600 bytes, a detail field whose storage code never prints as a detail line, an
+//! unknown storage code, and a `uid`, `authority` or `owner_quote` detail field.
 
 use serde_json::{Map, Value as Json};
 
@@ -179,20 +180,39 @@ pub struct Body {
     pub rows: Vec<Row>,
 }
 
-/// The shapes rung 1 renders, at L1 only.
+/// The shapes this rung renders, at L1 only.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shape {
     Node,
     NodeWithExtras,
     Table,
     Tree,
+    Detail,
 }
 
-/// One row: a node line's fields, or a table row's cells.
+/// One row: a node line's fields, a table row's cells or a detail row.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Row {
     Node(Box<NodeRow>),
     Cells(Vec<Value>),
+    Detail(Box<DetailRow>),
+}
+
+/// One present field of a detail row: its name, its [F08 §8.4.2] storage code, its `decl` and its value. The
+/// input states the code and the `decl` because §5.6's order is the chapter's rule and not a fact of the input.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DetailField {
+    pub name: String,
+    pub code: u8,
+    pub decl: u64,
+    pub value: Value,
+}
+
+/// A detail row of §5.6: the node line's fields and the fields that print as detail lines.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DetailRow {
+    pub node: NodeRow,
+    pub fields: Vec<DetailField>,
 }
 
 /// The fields of a node line, in the order the line prints them.
@@ -660,6 +680,7 @@ fn load_body(o: Fields) -> LoadResult<Body> {
         "node-with-extras" => Shape::NodeWithExtras,
         "table" => Shape::Table,
         "tree" => Shape::Tree,
+        "detail" => Shape::Detail,
         other => return Err(format!("{path}: unknown shape `{other}`")),
     };
     let columns = req_string_array(&o, "columns", path)?;
@@ -693,8 +714,13 @@ fn load_row(value: &Json, path: &str) -> LoadResult<Row> {
         }
         return Ok(Row::Cells(cells));
     }
+    if o.get("detail").is_some() {
+        check_keys(&o, &["detail"], path)?;
+        let detail = req_object(&o, "detail", path)?;
+        return Ok(Row::Detail(Box::new(load_detail_row(detail)?)));
+    }
     Err(format!(
-        "{path}: required field `node` or `cells` is missing"
+        "{path}: required field `node`, `cells` or `detail` is missing"
     ))
 }
 
@@ -736,6 +762,60 @@ fn load_node_row(o: Fields) -> LoadResult<NodeRow> {
         tombstone,
         depth,
     })
+}
+
+/// A detail row: the node row and the fields of §5.6. The body arrives with the fence.
+fn load_detail_row(o: Fields) -> LoadResult<DetailRow> {
+    let path = "input.body.rows[].detail";
+    check_keys(&o, &["node", "fields"], path)?;
+    let node = load_node_row(req_object(&o, "node", path)?)?;
+    let fields = load_detail_fields(&o, path)?;
+    Ok(DetailRow { node, fields })
+}
+
+/// The fields of a detail row, each with its [F08 §8.4.2] storage code and its `decl`.
+///
+/// §5.6 forbids the fields whose storage code is 2 (flags), 5 (the title) or 6 (the body) as detail lines, so
+/// they are refused by code and not by name; a code outside the table is refused as unknown. `uid` is refused
+/// because the chapter prints it only with `--uid`, which this rung does not model, and `authority` and
+/// `owner_quote` because §5.16's last sentence fixes no form for them.
+fn load_detail_fields(o: &Fields, path: &str) -> LoadResult<Vec<DetailField>> {
+    let items = req_array(o, "fields", path)?;
+    let mut out: Vec<DetailField> = Vec::new();
+    for (index, item) in items.iter().enumerate() {
+        let item_path = format!("{path}.fields[{index}]");
+        let field = object(item, &item_path)?;
+        check_keys(&field, &["name", "code", "decl", "value"], &item_path)?;
+        let name = req_string(&field, "name", &item_path)?;
+        if name == "uid" {
+            let reason = "prints only with --uid, which this rung does not model";
+            return Err(format!("{item_path}: field `{name}` {reason}"));
+        }
+        if name == "authority" || name == "owner_quote" {
+            let reason = "has no fixed form in this rung";
+            return Err(format!("{item_path}: field `{name}` {reason}"));
+        }
+        let code = req_u64(&field, "code", &item_path)?;
+        if !(1..=6).contains(&code) {
+            return Err(format!("{item_path}: unknown storage code `{code}`"));
+        }
+        if code == 2 || code == 5 || code == 6 {
+            let reason = "never prints as a detail line";
+            return Err(format!("{item_path}: storage code {code} {reason}"));
+        }
+        let decl = req_u64(&field, "decl", &item_path)?;
+        let value = match field.get("value") {
+            Some(value) => load_value_cell(value, &item_path)?,
+            None => return Err(format!("{item_path}: required field `value` is missing")),
+        };
+        out.push(DetailField {
+            name,
+            code: code as u8,
+            decl,
+            value,
+        });
+    }
+    Ok(out)
 }
 
 /// §5.3 item 7 fixes each kind's key set, so a key name the row's kind does not carry is refused.
@@ -1131,6 +1211,75 @@ mod tests {
             let text = with_diagnostic(&diagnostic);
             let error = load(&text).expect_err("a foreign W06 or N09 is refused");
             assert!(error.contains(code), "{error}");
+        }
+    }
+
+    fn detail_input(fields: &str) -> String {
+        format!(
+            r##"{{
+  "header": {{ "branch": "lane/t", "rev": {{ "kind": "seq", "seq": 7 }}, "rows": 1 }},
+  "reads": [],
+  "body": {{
+    "shape": "detail",
+    "columns": [],
+    "rows": [ {{ "detail": {{ "node": {{ "id": 204, "kind": "task", "status": "open", "title": "T",
+      "keys": [], "extras": [], "flags": [], "depth": 0 }}, "fields": [ {fields} ] }} }} ]
+  }},
+  "footer": {{ "live_page": false, "duplicate_rows": 0, "diagnostics": [] }}
+}}"##
+        )
+    }
+
+    fn detail_field(name: &str, code: u64, decl: u64) -> String {
+        let value = r#"{ "type": "int", "int": 1 }"#;
+        format!(r#"{{ "name": "{name}", "code": {code}, "decl": {decl}, "value": {value} }}"#)
+    }
+
+    #[test]
+    fn a_field_that_never_prints_as_a_detail_line_is_refused() {
+        // §5.6: flags (code 2), the title (code 5) and the body (code 6) never print as a detail line, so the
+        // refusal is by [F08 §8.4.2] storage code and not by the field's name.
+        for (name, code, decl) in [("pinned", 2, 12), ("title", 5, 1), ("body", 6, 18)] {
+            let field = detail_field(name, code, decl);
+            let error = load(&detail_input(&field))
+                .expect_err("a field that never prints as a detail line is refused");
+            assert!(error.contains("storage code"), "{error}");
+            assert!(error.contains(&code.to_string()), "{error}");
+        }
+        // A header, a cold and a field-block field all load.
+        for (name, code, decl) in [("resolution", 1, 4), ("due", 3, 16), ("estimate", 4, 25)] {
+            let field = detail_field(name, code, decl);
+            assert!(
+                load(&detail_input(&field)).is_ok(),
+                "a field of storage code {code} loads"
+            );
+        }
+    }
+
+    #[test]
+    fn an_authority_or_owner_quote_field_is_refused() {
+        for name in ["authority", "owner_quote"] {
+            let field = detail_field(name, 1, 8);
+            let error = load(&detail_input(&field))
+                .expect_err("an authority or owner_quote field is refused");
+            assert!(error.contains(name), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_uid_field_is_refused() {
+        let field = detail_field("uid", 3, 0);
+        let error = load(&detail_input(&field)).expect_err("a uid field is refused");
+        assert!(error.contains("uid"), "{error}");
+    }
+
+    #[test]
+    fn an_unknown_storage_code_is_refused() {
+        for code in [0, 7] {
+            let field = detail_field("estimate", code, 25);
+            let error =
+                load(&detail_input(&field)).expect_err("an unknown storage code is refused");
+            assert!(error.contains("storage code"), "{error}");
         }
     }
 

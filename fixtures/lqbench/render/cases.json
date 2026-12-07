@@ -291,5 +291,35 @@
       "duplicate_rows": 0,
       "diagnostics": []
     }
+  },
+  "shape-detail": {
+    "header": {
+      "branch": "lane/u18-detail",
+      "rev": { "kind": "seq", "seq": 1203 },
+      "rows": 1
+    },
+    "reads": [],
+    "body": {
+      "shape": "detail",
+      "columns": [],
+      "rows": [
+        { "detail": {
+            "node": { "id": 204, "kind": "task", "status": "in_progress", "priority": 2, "title": "Compact the index segments", "keys": [ { "name": "parent", "value": "#187" } ], "extras": [], "flags": [], "depth": 0 },
+            "fields": [
+              { "name": "acceptance", "code": 4, "decl": 23, "value": { "type": "text", "text": "the index compacts without a reader stall", "free": true } },
+              { "name": "due", "code": 3, "decl": 16, "value": { "type": "timestamp", "timestamp": "2026-04-09T17:30Z" } },
+              { "name": "confidence", "code": 1, "decl": 7, "value": { "type": "enum", "enum": "unset" } },
+              { "name": "estimate", "code": 4, "decl": 25, "value": { "type": "int", "int": 12 } },
+              { "name": "resolution", "code": 1, "decl": 4, "value": { "type": "enum", "enum": "wontfix" } },
+              { "name": "work_kind", "code": 4, "decl": 20, "value": { "type": "enum", "enum": "refactor" } }
+            ]
+          } }
+      ]
+    },
+    "footer": {
+      "live_page": false,
+      "duplicate_rows": 0,
+      "diagnostics": []
+    }
   }
 }

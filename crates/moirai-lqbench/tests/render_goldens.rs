@@ -276,6 +276,11 @@ fn footer_diagnostics() {
 }
 
 #[test]
+fn shape_detail() {
+    check_case("shape-detail");
+}
+
+#[test]
 fn shape_tree() {
     check_case("shape-tree");
 }

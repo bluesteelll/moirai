@@ -1,4 +1,4 @@
-# fixtures/lqbench/render - the WP-71a rung-1 goldens
+# fixtures/lqbench/render - the WP-71a goldens of rung 1 and rung 2
 
 One golden per case: the bytes `render()` returns for the case's input, LF-ended and nothing else. The harness
 `crates/moirai-lqbench/tests/render_goldens.rs` loads `cases.json`, renders each case and compares the bytes; its
@@ -23,12 +23,13 @@ from the golden and checks them against F19 §4.2.
 | `header-diff` | C2 | `diff <range> (LCA rev <seq> <c8>)` alone in its extras part | `docs/spec/lq/envelope.md:87`, `:99-104` |
 | `header-view-asof` | C2 | `as-of (USE <revspec>)` and the `recompute` extra alone in its part | `docs/spec/lq/envelope.md:85`, `:94`, `:99-104` |
 | `header-extras` | C2 | the `schema` and `behind` extras in one extras part | `docs/spec/lq/envelope.md:95-96`, `:99-104` |
-| `values-quoting` | C3 | a table holding every §5.2 type except `duration`, free-text quoting, the escapes and the 120-byte cut | `docs/spec/lq/envelope.md:198-215`, `:296-306` |
+| `values-quoting` | C3 | a table holding every §5.2 type except `duration`, free-text quoting, the escapes and the 120-byte cut | `docs/spec/lq/envelope.md:198-215`, `:296-300` |
 | `shape-node` | C4 | node lines of several kinds, kind keys, flags, a tombstone row with a replacement | `docs/spec/lq/envelope.md:217-231` |
 | `shape-node-extras` | C4 | `name=value` before the flags, absent values omitted | `docs/spec/lq/envelope.md:240-241` |
 | `echo-placement` | C5 | several echo lines, one repeated, printed once each in first-appearance order | `docs/spec/lq/envelope.md:123-128` |
 | `footer-diagnostics` | C6 | W06 and N09 from the facts, a foreign warning that fires twice and carries a count and a foreign notice that fires twice and carries none, a `CFG` diagnostic, the footer order | `docs/spec/lq/envelope.md:321-322`; `docs/spec/lq/errors.md:203-210`, `:491`, `:504` |
 | `shape-tree` | C7 | node lines indented two spaces per depth | `docs/spec/lq/envelope.md:257` |
+| `shape-detail` | C8 | a node line, then `  <name>: <value>` field lines in the chapter's order: code 1, code 3, code 4, each group in ascending `decl` | `docs/spec/lq/envelope.md:248-252` |
 
 ## The input of a case
 
@@ -39,7 +40,7 @@ required field, so every key below is required unless it says otherwise.
 |---|---|
 | `header` | `branch` (string), `rev` (`{"kind":"seq","seq":<n>}` or `{"kind":"composite","parts":[...],"ops":[...]}`), `rows` (<n>), and the optional `view` (`{"kind":"as-of","revspec":"<revspec>"}`, `{"kind":"staged"}` or `{"kind":"live"}`), `descriptor` (`{"kind":"across","pairs":[{"ref":"<ref>","c8":"<c8>"}]}` or `{"kind":"diff","range":"<range>","lca":{"seq":<n>,"c8":"<c8>"}}`), `recompute` (`{"kind":"reverse-applied"\|"replayed","nodes":<n>,"ops":<n>}`), `schema` (<n>) and `behind` (<n>) |
 | `reads` | the echo lines as strings without the `reads: ` prefix, in query order |
-| `body` | `shape` (`node`, `node-with-extras`, `table` or `tree`), `columns` (the `AS` names) and `rows` (each `{"node":{...}}` or `{"cells":[<value>]}`) |
+| `body` | `shape` (`node`, `node-with-extras`, `table`, `tree` or `detail`), `columns` (the `AS` names) and `rows` (each `{"node":{...}}`, `{"cells":[<value>]}` or `{"detail":{"node":{...},"fields":[<field>]}}`) |
 | `footer` | `live_page` (bool), `duplicate_rows` (<n>) and `diagnostics` (each `code`, `class` (`W`, `N` or `CFG`), `message`, `detail` and the optional `count`) |
 
 A value is a tagged object: `{"type":"node","node":<n>,"deleted":<bool>}`,
@@ -55,6 +56,15 @@ with `str::parse::<f64>()`; a non-finite one is refused. A node row carries `id`
 optional `tombstone`, `priority`, `severity`, `f_kind`, `round`, `local_id`, `criticality` and
 `authority`.
 
+A detail row (`"shape": "detail"`) carries `node` (a node row, as above) and `fields`, each field
+`{"name":"<name>","code":<n>,"decl":<n>,"value":<value>}`: `code` is the field's [F08 §8.4.2] storage code and
+`decl` its declaration order, the two facts §5.6's order is computed from. A field whose code is 2 (flags), 5 (the
+title) or 6 (the body) is refused, because §5.6 says they never print as a detail line; a code outside 1-6 is
+refused as unknown; `uid` is refused because the chapter prints it only with `--uid`, which this rung does not
+model, and `authority` and `owner_quote` because §5.16's last sentence fixes no form for them. The renderer
+prints the groups in the order code 1, code 3, code 4, each group in ascending `decl`, ties by field name in
+ascending byte order; the input's own order is not the printed order.
+
 ## Authoring rules
 
 - A golden is authored from the chapter text, never copied from an example of [50 §2.9] or from the chapters' own
@@ -68,3 +78,20 @@ optional `tombstone`, `priority`, `severity`, `f_kind`, `round`, `local_id`, `cr
   that code (`config: <file> is malformed (<reason>); its <scope> keys use their defaults`) with fresh substitutions,
   and no `detail` line, so the golden shows the single `CFG01: config: ...` line and no continuation line: no chapter gives `CFG01` a continuation text. The seven-space continuation of a `CFG`
   diagnostic is exercised by `footer::tests::a_configuration_diagnostic_prints_its_prefix_and_seven_space_continuations`.
+
+Rung 2 adds:
+
+- The renderer authors the text of no code but W06 and N09 (R-232 item 8); N01, N06 and N12 are foreign
+  diagnostics whose text the input supplies.
+- Every case states each detail field's [F08 §8.4.2] storage code and its `decl`, and no case or test carries two
+  fields of one group with equal `decl` (R-332 items 2 and 3).
+- No case's `fields` holds a field whose storage code is 2, 5 or 6, and none holds `uid`, `authority` or
+  `owner_quote`.
+- No case and no test carries a `priority`, list, set or map field line: §5.2 names its node-line spellings for
+  node lines and node-line keys, and a detail field line is neither. The field lines of `shape-detail` use an
+  enum, a timestamp, an int and a free-text value.
+- Every body of a case and of a test is under 1000 bytes, so no golden or test pins whether the fence's `<n>` is
+  grouped; and no case's body holds a line equal to the closing fence, so the growth is exercised by a unit test
+  alone.
+- No case combines the `dropped:` line with a `CFG` diagnostic.
+- A case's body `id` is its row's `#N`.

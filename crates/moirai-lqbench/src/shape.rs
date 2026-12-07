@@ -1,6 +1,6 @@
-//! The body shapes of §5.3, §5.4, §5.5 and §5.7, at L1 only (WP-71a, rung 1).
+//! The body shapes of §5.3, §5.4, §5.5, §5.6 and §5.7, at L1 only (WP-71a, rung 1 and rung 2).
 
-use crate::input::{Body, Flag, NodeRow, Row, Shape, Value, kind_keys};
+use crate::input::{Body, DetailField, DetailRow, Flag, NodeRow, Row, Shape, Value, kind_keys};
 use crate::value::{quote, render_value};
 
 /// The flags of a node line, in the order §5.3 prints them.
@@ -98,6 +98,42 @@ pub fn render_node_line(row: &NodeRow, with_extras: bool) -> String {
     parts.join(" ")
 }
 
+/// The rank of a storage-code group in §5.6's order: the header columns (code 1), then the remaining cold
+/// columns (code 3), then the field-block fields (code 4). The loader refuses every other code.
+fn detail_group_rank(code: u8) -> u8 {
+    match code {
+        1 => 0,
+        3 => 1,
+        _ => 2,
+    }
+}
+
+/// §5.6's detail row: the node line, then one line per present field - two spaces, the field name, `: `, the
+/// value.
+///
+/// The order is the chapter's and not the input's: the groups print in the order code 1, code 3, code 4, each
+/// group in ascending `decl`, ties by field name in ascending byte order. The input states each field's storage
+/// code and `decl`; the renderer owns the order and the line form.
+pub fn render_detail_row(row: &DetailRow) -> String {
+    let mut out = render_node_line(&row.node, false);
+    out.push('\n');
+    let mut fields: Vec<&DetailField> = row.fields.iter().collect();
+    fields.sort_by(|left, right| {
+        detail_group_rank(left.code)
+            .cmp(&detail_group_rank(right.code))
+            .then_with(|| left.decl.cmp(&right.decl))
+            .then_with(|| left.name.as_bytes().cmp(right.name.as_bytes()))
+    });
+    for field in fields {
+        out.push_str("  ");
+        out.push_str(&field.name);
+        out.push_str(": ");
+        out.push_str(&render_value(&field.value));
+        out.push('\n');
+    }
+    out
+}
+
 /// The width of a cell in Unicode scalar values.
 fn scalars(text: &str) -> usize {
     text.chars().count()
@@ -114,6 +150,16 @@ pub fn render_body(body: &Body) -> String {
                 if let Row::Node(node) = row {
                     out.push_str(&render_node_line(node, with_extras));
                     out.push('\n');
+                }
+            }
+            out
+        }
+        // §5.6's detail: the node line, then one line per present field in the chapter's order.
+        Shape::Detail => {
+            let mut out = String::new();
+            for row in &body.rows {
+                if let Row::Detail(detail) = row {
+                    out.push_str(&render_detail_row(detail));
                 }
             }
             out
@@ -183,7 +229,7 @@ pub fn render_table(body: &Body) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::input::{Body, Flag, NodeRow, Row, Shape, Tombstone, Value};
+    use crate::input::{Body, DetailField, DetailRow, Flag, NodeRow, Row, Shape, Tombstone, Value};
 
     fn node(id: u64, kind: &str, status: &str) -> NodeRow {
         NodeRow {
@@ -372,6 +418,57 @@ inherited:#342 labels:perf,storage lease:dev#4(2h) children:3/7";
         assert_eq!(render_node_line(&row, true), expected);
         let without = "#90 task open P2 \"Title here\" SUSPECT";
         assert_eq!(render_node_line(&row, false), without);
+    }
+
+    fn detail_field(name: &str, code: u8, decl: u64, value: Value) -> DetailField {
+        DetailField {
+            name: name.to_string(),
+            code,
+            decl,
+            value,
+        }
+    }
+
+    #[test]
+    fn a_detail_row_prints_its_node_line_then_two_space_field_lines() {
+        // §5.6: the node line, then one line per present field: two spaces, the field name, `: `, the value.
+        // The order is the chapter's: the groups print in the order code 1, code 3, code 4, and each group in
+        // ascending `decl`; the input gives the fields in another order.
+        let row = DetailRow {
+            node: node(204, "task", "in_progress"),
+            fields: vec![
+                detail_field(
+                    "acceptance",
+                    4,
+                    23,
+                    Value::Text {
+                        text: "the index compacts without a reader stall".to_string(),
+                        free: true,
+                    },
+                ),
+                detail_field(
+                    "due",
+                    3,
+                    16,
+                    Value::Timestamp("2026-04-09T17:30Z".to_string()),
+                ),
+                detail_field("confidence", 1, 7, Value::Enum("unset".to_string())),
+                detail_field("estimate", 4, 25, Value::Int(12)),
+                detail_field("resolution", 1, 4, Value::Enum("wontfix".to_string())),
+                detail_field("work_kind", 4, 20, Value::Enum("refactor".to_string())),
+            ],
+        };
+        let text = render_detail_row(&row);
+        let expected = concat!(
+            "#204 task in_progress \"Title here\"\n",
+            "  resolution: wontfix\n",
+            "  confidence: unset\n",
+            "  due: 2026-04-09T17:30Z\n",
+            "  work_kind: refactor\n",
+            "  acceptance: \"the index compacts without a reader stall\"\n",
+            "  estimate: 12\n",
+        );
+        assert_eq!(text, expected);
     }
 
     #[test]
