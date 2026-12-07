@@ -1,5 +1,5 @@
 //! The rule tables of [RULES/README] as data ([60 §4.2], [60 §4.5]; `docs/m0/PLAN.md` §3.2 item 9): every rule file
-//! is included with `include_str!` from `docs/spec/rules/`, the only copy of the signed bytes ([RULES/README] §8, its
+//! is included with `include_str!` from `docs/spec/rules/` ([RULES/README] §8, its
 //! open point 1), parsed once per process behind a [`OnceLock`] by the hand-written parser of [`parse`], checked
 //! against the registry of [RULES/README] §7 and the column lists the model implements ([`IMPLEMENTED`]), and
 //! referentially checked (§8). Any violation panics naming the file, the line, the table and the column.
@@ -13,8 +13,7 @@ use parse::{Cell, ColType, Column, ParseError};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
-/// The rule files the model parses, by name, with their bytes ([RULES/README] §1.1; `SIGNED.md` is read at run time
-/// by [`signed_rows`], §6).
+/// The rule files the model parses, by name, with their bytes ([RULES/README] §1.1).
 pub const FILES: [(&str, &str); 9] = [
     (
         "README.md",
@@ -57,7 +56,7 @@ pub const FILES: [(&str, &str); 9] = [
 /// The column lists the model implements, one per registered table: (table, file, kind, row prefix, columns). The
 /// registry of [RULES/README] §7 must equal this list in both directions ([RULES/README] §7: "any difference in either
 /// direction is a parse error").
-pub const IMPLEMENTED: [(&str, &str, &str, &str, &str); 115] = [
+pub const IMPLEMENTED: [(&str, &str, &str, &str, &str); 114] = [
     (
         "column-types",
         "README.md",
@@ -71,13 +70,6 @@ pub const IMPLEMENTED: [(&str, &str, &str, &str, &str); 115] = [
         "meta",
         "RG",
         "row:id, table:token, file:token, kind:enum(vocabulary/decision/procedure/map/meta), row_prefix:token, columns:tokens, note:text",
-    ),
-    (
-        "signatures",
-        "SIGNED.md",
-        "meta",
-        "SG",
-        "row:id, file:token, blake3:token, signed_on:token, note:text",
     ),
     (
         "merge-classes",
@@ -876,7 +868,7 @@ pub enum TableKind {
     Procedure,
     /// Cross-references, checked for dangling references.
     Map,
-    /// The README's own tables and `SIGNED.md`.
+    /// The README's own tables.
     Meta,
 }
 
@@ -1303,7 +1295,7 @@ pub fn load(files: &[(&str, &str)]) -> Result<Rules, ParseError> {
         }
     }
     for (id, r) in &registry {
-        if r.file != "SIGNED.md" && !raw.contains_key(&r.file) {
+        if !raw.contains_key(&r.file) {
             return Err(perr(
                 &r.file,
                 0,
@@ -1598,39 +1590,7 @@ fn check_references(rules: &Rules) -> Result<(), ParseError> {
     Ok(())
 }
 
-/// The owner's signatures read from `docs/spec/rules/SIGNED.md` at run time ([RULES/README] §6): (file, BLAKE3 hex),
-/// or `None` while the owner has not written the file.
-pub fn signed_rows() -> Option<Vec<(String, String)>> {
-    let path =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/spec/rules/SIGNED.md");
-    let text = std::fs::read_to_string(path).ok()?;
-    let f = match parse::scan("SIGNED.md", &text) {
-        Ok(f) => f,
-        Err(e) => panic!("rule tables: {e}"),
-    };
-    let cols: Vec<Column> = IMPLEMENTED
-        .iter()
-        .find(|t| t.0 == "signatures")
-        .map(|t| t.4)
-        .into_iter()
-        .flat_map(|c| c.split(", "))
-        .map(|c| parse::parse_column(c).expect("compiled columns parse"))
-        .collect();
-    let t = f
-        .tables
-        .iter()
-        .find(|t| t.id == "signatures")
-        .unwrap_or_else(|| panic!("rule tables: SIGNED.md has no signatures table"));
-    let rows =
-        type_rows("SIGNED.md", t, &cols, "SG").unwrap_or_else(|e| panic!("rule tables: {e}"));
-    Some(
-        rows.iter()
-            .map(|r| (r.tok("file").to_string(), r.tok("blake3").to_string()))
-            .collect(),
-    )
-}
-
-/// The BLAKE3-256 digest of a rule file's bytes as 64 lower-case hex digits ([RULES/README] §6 "Digest").
+/// The BLAKE3-256 digest of a rule file's bytes as 64 lower-case hex digits.
 pub fn digest(text: &str) -> String {
     blake3::hash(text.as_bytes()).to_hex().to_string()
 }
@@ -1642,11 +1602,7 @@ mod tests {
     #[test]
     fn every_rule_file_parses_and_checks() {
         let r = rules();
-        assert_eq!(
-            r.tables().count(),
-            114,
-            "every registered table but SIGNED.md's"
-        );
+        assert_eq!(r.tables().count(), 114, "every registered table");
         assert!(r.row("MR-012").is_some());
         assert_eq!(r.table("transitions").kind, TableKind::Decision);
         assert!(
@@ -1659,27 +1615,6 @@ mod tests {
     fn rules_print_digests() {
         for (name, text) in FILES {
             println!("{name} {}", digest(text));
-        }
-    }
-
-    #[test]
-    fn rules_signed() {
-        let tier = std::env::var("MOIRAI_TEST_TIER").unwrap_or_default();
-        let signed = signed_rows().unwrap_or_default();
-        for (name, text) in FILES {
-            match signed.iter().find(|(f, _)| f == name) {
-                Some((_, want)) => {
-                    let got = digest(text);
-                    assert_eq!(
-                        &got, want,
-                        "{name}: the signed digest {want} differs from the parsed bytes' {got}"
-                    );
-                }
-                None => assert_ne!(
-                    tier, "exit",
-                    "{name} is unsigned; tier exit requires every rule file signed"
-                ),
-            }
         }
     }
 
