@@ -126,12 +126,11 @@ The query surface is frozen only after GT13 (WP-72).
 
 ### Rules — `rules/`
 
-The reference model's rule tables, published as documents for the owner's signature (V3). `[RULES/README]` is the
-contract for every rule file.
+The reference model's rule tables, published as documents. `[RULES/README]` is the contract for every rule file.
 
 | File | Cite | Content | WP (role) | Status |
 |---|---|---|---|---|
-| [rules/README.md](rules/README.md) | [RULES/README] | The rule-file format, the parser contract, signing, the table registry | WP-90 (R-MODEL) | draft, pass 1 pending |
+| [rules/README.md](rules/README.md) | [RULES/README] | The rule-file format, the parser contract, the table registry | WP-90 (R-MODEL) | draft, pass 1 pending |
 | [rules/merge-table.md](rules/merge-table.md) | [RULES/merge-table] | The typed merge table: key class → merge rule → conflict class | WP-90, WP-91 (R-MODEL) | draft, pass 1 pending |
 | [rules/link-merge-rules.md](rules/link-merge-rules.md) | [RULES/link-merge-rules] | R4's link merge rules | WP-92 (R-MODEL) | draft, pass 1 pending |
 | [rules/status-machines.md](rules/status-machines.md) | [RULES/status-machines] | The status machines: states, transitions, guards, doors, derived effects | WP-90 (R-MODEL) | draft, pass 1 pending |
