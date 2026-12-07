@@ -104,6 +104,15 @@ Workflow.md §5 and §6 apply as written, with these differences:
   orchestrator passes this line to the kit after the merge (`answers.md` Q4). The kit refuses a `-CmdLine`
   holding `& | < > ^ % "` (`kit/start-gate.ps1:77`), so the orchestrator substitutes the branch for the
   `m0/<role>` placeholder before the line reaches the kit.
+- **The per-unit branch form.** `--branch` also takes `m0/<role>-<unit>`: the gate settles the role from the
+  role name followed by `-` and a non-empty unit name, exactly one candidate resolves, and none or several are
+  refused with a text that names the branch and the roles it tried (`xtask/src/gate.rs`). The orchestrator
+  substitutes the per-unit branch for the `m0/<role>` placeholder both in `-Detach` and in the command line, so
+  two units of one role can be gated at once without giving up the gate's own `lock` step or the `branch_role`
+  binding. A per-unit worktree is made with `cargo xtask worktree <role>-<unit> --as <role>`; that command bases
+  the new branch on the `HEAD` of the invoking checkout unless `--base <rev>` is given, and it refuses a name
+  outside lower-case letters, digits and `-`, which is narrower than the gate's any non-empty remainder. Form S3
+  (`--role <role> --range <range>`, no `--branch`) stays available and unchanged.
 - **Settings.** `.claude/settings.json` and `kit/local-settings.ps1` are Claude Code's and are not used here. The
   session's permission mode, the hooks of §5 and the never-list in AGENTS.md take their place. There is no one-hour
   prompt-cache setting.
