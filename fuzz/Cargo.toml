@@ -85,3 +85,73 @@ cc = "=1.5.1"
 # PLAN §2.1: no crate but moirai-os contains unsafe code. libfuzzer-sys's `fuzz_target!` compiles under it
 # (WP-06 spike, tools.md §4.1).
 unsafe_code = "forbid"
+
+[[bin]]
+name = "scan_rust"
+path = "fuzz_targets/scan_rust.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "scan_markdown"
+path = "fuzz_targets/scan_markdown.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "scan_toml"
+path = "fuzz_targets/scan_toml.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "scan_chunks"
+path = "fuzz_targets/scan_chunks.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ignore_pattern"
+path = "fuzz_targets/ignore_pattern.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ignore_never"
+path = "fuzz_targets/ignore_never.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sketch_fingerprint"
+path = "fuzz_targets/sketch_fingerprint.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sketch_winnow"
+path = "fuzz_targets/sketch_winnow.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sketch_score"
+path = "fuzz_targets/sketch_score.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sketch_classify"
+path = "fuzz_targets/sketch_classify.rs"
+test = false
+doc = false
+bench = false
