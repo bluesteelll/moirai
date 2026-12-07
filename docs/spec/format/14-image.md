@@ -405,7 +405,7 @@ pct         = "%" 2LHEX
   hexadecimal digits of the byte; every other byte is written as itself. The mapping between the text and [F08]'s bytes is a
   bijection, so the importer rebuilds the exact bytes that enter `captured`.
 - In a property list the scope is a token (§5.5); since every segment holds SP, it is always a JSON string:
-  `scope="rust:struct LockFile/impl LockFile/fn acquire"`.
+  `scope="rust:impl LockFile/fn acquire"`.
 - While [F20 §6.1]'s interim scanner rule holds, no capture records a scope, so a store writes this text only for an
   imported anchor that carries one ([F08 §10.3.1]); the grammar and the bijection are unchanged by the rule.
 
@@ -1741,7 +1741,7 @@ field root: project
 ```
 
 Task `018f3c2e7a117b3c9d5e4c2f1a0b9e51` cites the file twice: a `file` anchor and a `symbol` anchor with scope
-`rust:struct LockFile/impl LockFile/fn acquire`, quote `pub fn acquire(&self, timeout: Duration) -> Result<Guard>`, the
+`rust:impl LockFile/fn acquire`, quote `pub fn acquire(&self, timeout: Duration) -> Result<Guard>`, the
 32-byte prefix `" Blocks until the byte is ours.\n"` and the 32-byte suffix `" {\nlet mut spins = 0u32;\nloop {\n"`, and a
 window of three hashes before and two after. The digests, `captured` and both anchor uids are computed ([F08 §11.4]; the
 symbol anchor's `captured` over the file uid above, the kind name, the scope bytes of [F08 §10.3.1], the three texts and
@@ -1750,14 +1750,14 @@ anchor only by import (a capture refuses the `path::A/B` form); its bytes and li
 of the referrer's file, sorted by (dst uid, anchor uid), in `full` mode:
 
 ```
-anchor 6a49c1797315fca432f54040700ab381 -> 19143eabafc5ec1c2f8ddb102a731ae3 kind=symbol mode=live watch=header scope="rust:struct LockFile/impl LockFile/fn acquire" quote_h=3e747c4056197b57203a29bb675bdccf prefix_h=2622bf4975bc646f601cc36a812296a0 suffix_h=1144314642f739afb24bcd5aeaec0b44 quote="pub fn acquire(&self, timeout: Duration) -> Result<Guard>" prefix=" Blocks until the byte is ours.\n" suffix=" {\nlet mut spins = 0u32;\nloop {\n" hint=88-131 window=AwACAB86Apx9DrRRyNI span=xxh3:9c1f0a2b3c4d5e6f blob=sha1:de177738b58e970465382658e69b18745029e248 git=sha1:75bea42e34a5942eb6593b2867480e8fbc95eed1 captured=8856fc02927f89608d0a57eb57ed2337 v=1
+anchor 354b32da44b6ad41102fb8c2be3cf3fe -> 19143eabafc5ec1c2f8ddb102a731ae3 kind=symbol mode=live watch=header scope="rust:impl LockFile/fn acquire" quote_h=3e747c4056197b57203a29bb675bdccf prefix_h=2622bf4975bc646f601cc36a812296a0 suffix_h=1144314642f739afb24bcd5aeaec0b44 quote="pub fn acquire(&self, timeout: Duration) -> Result<Guard>" prefix=" Blocks until the byte is ours.\n" suffix=" {\nlet mut spins = 0u32;\nloop {\n" hint=88-131 window=AwACAB86Apx9DrRRyNI span=xxh3:9c1f0a2b3c4d5e6f blob=sha1:de177738b58e970465382658e69b18745029e248 git=sha1:75bea42e34a5942eb6593b2867480e8fbc95eed1 captured=0a24ee17b7462f1f14b296d2eee39137 v=1
 anchor de8edb59215a406d849289841739d59b -> 19143eabafc5ec1c2f8ddb102a731ae3 kind=file mode=live watch=header blob=sha1:de177738b58e970465382658e69b18745029e248 captured=c81b5793ae8794402388225c48c0048f v=1
 ```
 
 The same symbol anchor in `hash-only` mode, which yields the same selector block and the same commit id ([F07 §8.3]):
 
 ```
-anchor 6a49c1797315fca432f54040700ab381 -> 19143eabafc5ec1c2f8ddb102a731ae3 kind=symbol mode=live watch=header scope="rust:struct LockFile/impl LockFile/fn acquire" quote_h=3e747c4056197b57203a29bb675bdccf prefix_h=2622bf4975bc646f601cc36a812296a0 suffix_h=1144314642f739afb24bcd5aeaec0b44 hint=88-131 window=AwACAB86Apx9DrRRyNI span=xxh3:9c1f0a2b3c4d5e6f blob=sha1:de177738b58e970465382658e69b18745029e248 git=sha1:75bea42e34a5942eb6593b2867480e8fbc95eed1 captured=8856fc02927f89608d0a57eb57ed2337 v=1
+anchor 354b32da44b6ad41102fb8c2be3cf3fe -> 19143eabafc5ec1c2f8ddb102a731ae3 kind=symbol mode=live watch=header scope="rust:impl LockFile/fn acquire" quote_h=3e747c4056197b57203a29bb675bdccf prefix_h=2622bf4975bc646f601cc36a812296a0 suffix_h=1144314642f739afb24bcd5aeaec0b44 hint=88-131 window=AwACAB86Apx9DrRRyNI span=xxh3:9c1f0a2b3c4d5e6f blob=sha1:de177738b58e970465382658e69b18745029e248 git=sha1:75bea42e34a5942eb6593b2867480e8fbc95eed1 captured=0a24ee17b7462f1f14b296d2eee39137 v=1
 ```
 
 The window value is `03 00 02 00 1F 3A 02 9C 7D 0E B4 51 C8 D2` ([F20 §2.7.3]: `n_before` 3, `n_after` 2, then the five
