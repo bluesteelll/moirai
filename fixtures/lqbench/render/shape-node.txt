@@ -1,5 +1,5 @@
 branch: lane/u06-node | rev 1203 | 4 rows
-#51 task open P1 "Rebuild the index shards" parent:#9 blockers:#12,#17 BLOCKED
-#162 finding confirmed important perf r2 C2 "Shard map rebuilt on every read" about:#133
-#412 rule active critical owner "Never write a fixture from a live store" applies_to:crates/ecs/**
+#204 task in_progress P2 "Compact the index segments" parent:#187 children:2/5 CONFLICTED
+#2087 finding open blocker correctness r3 K3 "Segment compaction races the reader" about:#912
+#655 rule proposed high orchestrator "Keep a fixture's values synthetic" applies_to:fixtures/lqbench/**
 #77 task deleted P3 "Retired lane task" (rev 1203 c1a2b3c4 by dev#2 "superseded" -> #88)

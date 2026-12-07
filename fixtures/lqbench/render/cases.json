@@ -187,9 +187,9 @@
       "shape": "node",
       "columns": [],
       "rows": [
-        { "node": { "id": 51, "kind": "task", "status": "open", "priority": 1, "title": "Rebuild the index shards", "keys": [ { "name": "parent", "value": "#9" }, { "name": "blockers", "value": "#12,#17" } ], "extras": [], "flags": [ "BLOCKED" ], "depth": 0 } },
-        { "node": { "id": 162, "kind": "finding", "status": "confirmed", "severity": "important", "f_kind": "perf", "round": 2, "local_id": "C2", "title": "Shard map rebuilt on every read", "keys": [ { "name": "about", "value": "#133" } ], "extras": [], "flags": [], "depth": 0 } },
-        { "node": { "id": 412, "kind": "rule", "status": "active", "criticality": "critical", "authority": "owner", "title": "Never write a fixture from a live store", "keys": [ { "name": "applies_to", "value": "crates/ecs/**" } ], "extras": [], "flags": [], "depth": 0 } },
+        { "node": { "id": 204, "kind": "task", "status": "in_progress", "priority": 2, "title": "Compact the index segments", "keys": [ { "name": "children", "value": "2/5" }, { "name": "parent", "value": "#187" } ], "extras": [], "flags": [ "CONFLICTED" ], "depth": 0 } },
+        { "node": { "id": 2087, "kind": "finding", "status": "open", "severity": "blocker", "f_kind": "correctness", "round": 3, "local_id": "K3", "title": "Segment compaction races the reader", "keys": [ { "name": "about", "value": "#912" } ], "extras": [], "flags": [], "depth": 0 } },
+        { "node": { "id": 655, "kind": "rule", "status": "proposed", "criticality": "high", "authority": "orchestrator", "title": "Keep a fixture's values synthetic", "keys": [ { "name": "applies_to", "value": "fixtures/lqbench/**" } ], "extras": [], "flags": [], "depth": 0 } },
         { "node": { "id": 77, "kind": "task", "status": "open", "priority": 3, "title": "Retired lane task", "keys": [], "extras": [], "flags": [], "tombstone": { "seq": 1203, "c8": "c1a2b3c4", "actor": "dev#2", "reason": "superseded", "replacement": "#88" }, "depth": 0 } }
       ]
     },
