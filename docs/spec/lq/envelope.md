@@ -309,7 +309,10 @@ A body whose bytes the owner dropped ([F06 §8.1]; spec sync 3) prints, in place
 
 5.18. **Degradation under the byte budget.** A page is rendered at L1 (the full node line). If the rendered result exceeds the
 output byte budget (`query.budget.default.bytes`, 8,000 B, agent maximum 24,000; [50 §5.10]), every node line of the page is
-re-rendered at L0 (`#N kind status "<title cut at 40 B>"`, then the flags), the header gains `dropped <n>`, and the footer a
+re-rendered at L0 (`#N kind status "<title cut at 40 B>"`, then the flags), where the 40 B counts the title's escaped
+value as §5.16 escapes it and not its raw bytes: a title whose escaped value is 40 B or fewer prints whole; a longer one
+is cut at the last scalar-value boundary at or before byte 37 that does not split an escape and `...` is appended inside
+the quotes, so the quoted title is at most 42 B. The header gains `dropped <n>`, and the footer a
 `dropped:` line (§6.2). If it still exceeds the budget, the page is cut to its longest prefix that fits and a cursor is emitted
 ([50 §5.10]: "degrade the row format (L1 → L0), then paginate, exit 0").
 
