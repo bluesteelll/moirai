@@ -46,6 +46,13 @@ test = false
 doc = false
 bench = false
 
+[[bin]]
+name = "spec_parse"
+path = "fuzz_targets/spec_parse.rs"
+test = false
+doc = false
+bench = false
+
 [dependencies]
 # Licence "(MIT OR Apache-2.0) AND NCSA": NCSA is allowed in fuzz/Cargo.lock only (PLAN §2.4).
 # Exact pin (tools.md §4.1).
