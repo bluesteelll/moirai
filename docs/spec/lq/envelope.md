@@ -322,7 +322,14 @@ re-rendered at L0 (`#N kind status "<title cut at 40 B>"`, then the flags), the 
 `dropped: bodies (add --full)` ([50 §6.4]).
 
 6.3. **Budget use** is printed only when a budget was more than 50 % used and not exhausted ([50 §6.4]):
-`budget: <k> <N>/<N>` for each such budget, joined by `, ` (`budget: work 1,203,441/2,000,000`).
+`budget: <k> <used>/<limit>` for each such budget, joined by `, `, each `<N>` grouped with `,` every three digits ([F19 §2.4]): a
+byte budget's pair (`mem`, `wmem`, `bytes`) carries one ` B` after the pair, as [F19 §2.4]'s own example `15,200/16,000 B` shows
+for a byte quantity in a budget line; a duration budget's values (`deadline-cli`, `deadline-mcp`) print as `<n> ms`, the form of
+[F19 §2.4]'s duration row applied to a budget line and grouped as that table groups byte quantities in budget lines; every other
+budget type carries no suffix, as [F19 §2.4]'s budget-quantity row gives it (`budget: work 1,203,441/2,000,000`, `budget: bytes
+7,900/8,000 B`, `budget: deadline-cli 1,500/2,000 ms`). The same suffixes and grouping hold for the budget quantities of §6.4 and
+for no other value there: a value inside a suggested command (`--budget fs=<N>`, `<rerun>`) is written as the command takes it,
+decimal with no grouping and no suffix ([F19 §2.4]).
 
 6.4. **Continuation.** A paginated result: `<n> more | cursor <cursor> | <rerun>` when the remaining row count is known (blocking
 plans and exact-count anchors), else `more | cursor <cursor> | <rerun>`. A budget cut of a resumable plan: `budget: <k> <N>
