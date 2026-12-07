@@ -552,6 +552,9 @@ mod tests {
         header: &'a str,
         rows: Vec<&'a str>,
         stray: Option<&'a str>,
+        /// The first line below the blank line that ended the region, when it is a row of this table: the table is
+        /// broken in two and the rows below it were neither read nor asserted.
+        cut: Option<&'a str>,
     }
 
     /// What the selection found in one section of [LQ/errors]: the lines that start with its prefix, and every table
@@ -635,10 +638,24 @@ mod tests {
                 }
                 j += 1;
             }
+            // The region ended at a blank line inside the span: when the first line below the blank lines is a row
+            // of this table, the table is broken in two and the rows below it were neither read nor asserted.
+            let mut cut = None;
+            let mut k = j;
+            while k < end && lines[k].trim().is_empty() {
+                k += 1;
+            }
+            if k < end && lines[k].starts_with('|') && !is_separator(lines[k]) {
+                let is_header = k + 1 < end && is_separator(lines[k + 1]);
+                if !is_header {
+                    cut = Some(lines[k]);
+                }
+            }
             tables.push(Table {
                 header,
                 rows,
                 stray,
+                cut,
             });
             i = j;
         }
@@ -745,6 +762,24 @@ mod tests {
             missing.is_empty() && extra.is_empty(),
             "the rows of [LQ/errors §5.5] do not name exactly the E4xx codes of LQ_CODES: named by no row {missing:?}; named by a row but not an E4xx code of LQ_CODES {extra:?}"
         );
+    }
+
+    /// No text table of [LQ/errors §5.4]-§5.7 is broken by a blank line: the region of a table ends at the first
+    /// blank line, so a blank line inside it leaves the rows below it neither read nor asserted.
+    #[test]
+    fn the_text_tables_are_not_broken_by_a_blank_line() {
+        let text = include_str!("../../../docs/spec/lq/errors.md");
+        let lines: Vec<&str> = text.lines().collect();
+        for prefix in ["5.4.", "5.5.", "5.6.", "5.7."] {
+            let found = select_section(&lines, prefix);
+            for table in &found.tables {
+                assert!(
+                    table.cut.is_none(),
+                    "[LQ/errors] section {prefix}: a blank line breaks its table, so the rows below it are neither read nor asserted; the first of them: {}",
+                    table.cut.unwrap_or_default()
+                );
+            }
+        }
     }
 
     #[test]
