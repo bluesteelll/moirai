@@ -1,0 +1,5 @@
+branch: lane/u06-node | rev 1203 | 4 rows
+#51 task open P1 "Rebuild the index shards" parent:#9 blockers:#12,#17 BLOCKED
+#162 finding confirmed important perf r2 C2 "Shard map rebuilt on every read" about:#133
+#412 rule active critical owner "Never write a fixture from a live store" applies_to:crates/ecs/**
+#77 task deleted P3 "Retired lane task" (rev 1203 c1a2b3c4 by dev#2 "superseded" -> #88)

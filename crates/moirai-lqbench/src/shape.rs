@@ -1,7 +1,98 @@
 //! The body shapes of §5.3, §5.4, §5.5 and §5.7, at L1 only (WP-71a, rung 1).
 
-use crate::input::{Body, Row, Shape};
-use crate::value::render_value;
+use crate::input::{Body, Flag, NodeRow, Row, Shape, Value};
+use crate::value::{quote, render_value};
+
+/// The flags of a node line, in the order §5.3 prints them.
+const FLAG_ORDER: [Flag; 5] = [
+    Flag::Blocked,
+    Flag::Suspect,
+    Flag::Conflicted,
+    Flag::DeletedElsewhere,
+    Flag::SettledElsewhere,
+];
+
+/// The upper-case text of a flag.
+fn flag_text(flag: Flag) -> &'static str {
+    match flag {
+        Flag::Blocked => "BLOCKED",
+        Flag::Suspect => "SUSPECT",
+        Flag::Conflicted => "CONFLICTED",
+        Flag::DeletedElsewhere => "DELETED-ELSEWHERE",
+        Flag::SettledElsewhere => "SETTLED-ELSEWHERE",
+    }
+}
+
+/// §5.3's node line: the ten fields in order, separated by one space. `with_extras` selects §5.4's `name=value`
+/// columns, which are inserted before the flags; an absent value is omitted. A kind key is omitted when its name
+/// or its value is empty.
+pub fn render_node_line(row: &NodeRow, with_extras: bool) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    let id = row.id;
+    parts.push(format!("#{id}"));
+    parts.push(row.kind.clone());
+    match &row.tombstone {
+        Some(_) => parts.push("deleted".to_string()),
+        None => parts.push(row.status.clone()),
+    }
+    if row.kind == "task" {
+        if let Some(priority) = row.priority {
+            parts.push(format!("P{priority}"));
+        }
+    } else if row.kind == "finding" {
+        if let Some(severity) = &row.severity {
+            parts.push(severity.clone());
+        }
+        if let Some(f_kind) = &row.f_kind {
+            parts.push(f_kind.clone());
+        }
+        if let Some(round) = row.round {
+            parts.push(format!("r{round}"));
+        }
+        if let Some(local_id) = &row.local_id {
+            parts.push(local_id.clone());
+        }
+    }
+    let criticality = row.criticality.as_deref().unwrap_or("normal");
+    if criticality != "normal" {
+        parts.push(criticality.to_string());
+    }
+    let authority = row.authority.as_deref().unwrap_or("agent");
+    if authority != "agent" {
+        parts.push(authority.to_string());
+    }
+    parts.push(quote(&row.title));
+    for (name, value) in &row.keys {
+        if !name.is_empty() && !value.is_empty() {
+            parts.push(format!("{name}:{value}"));
+        }
+    }
+    if with_extras {
+        for (name, value) in &row.extras {
+            if !matches!(value, Value::Absent) {
+                parts.push(format!("{name}={}", render_value(value)));
+            }
+        }
+    }
+    for flag in FLAG_ORDER {
+        if row.flags.contains(&flag) {
+            parts.push(flag_text(flag).to_string());
+        }
+    }
+    if let Some(tombstone) = &row.tombstone {
+        let seq = tombstone.seq;
+        let c8 = &tombstone.c8;
+        let actor = &tombstone.actor;
+        let reason = quote(&tombstone.reason);
+        let mut clause = format!("(rev {seq} {c8} by {actor} {reason}");
+        if let Some(replacement) = &tombstone.replacement {
+            clause.push_str(&format!(" -> {replacement}"));
+        }
+        clause.push(')');
+        parts.push(clause);
+    }
+    parts.join(" ")
+}
 
 /// The width of a cell in Unicode scalar values.
 fn scalars(text: &str) -> usize {
@@ -12,8 +103,19 @@ fn scalars(text: &str) -> usize {
 pub fn render_body(body: &Body) -> String {
     match body.shape {
         Shape::Table => render_table(body),
-        // The node line, the node with extras and the tree join in later commits.
-        Shape::Node | Shape::NodeWithExtras | Shape::Tree => String::new(),
+        Shape::Node | Shape::NodeWithExtras => {
+            let with_extras = matches!(body.shape, Shape::NodeWithExtras);
+            let mut out = String::new();
+            for row in &body.rows {
+                if let Row::Node(node) = row {
+                    out.push_str(&render_node_line(node, with_extras));
+                    out.push('\n');
+                }
+            }
+            out
+        }
+        // The tree joins in a later commit.
+        Shape::Tree => String::new(),
     }
 }
 
@@ -64,7 +166,28 @@ pub fn render_table(body: &Body) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::input::{Body, Row, Shape, Value};
+    use crate::input::{Body, Flag, NodeRow, Row, Shape, Tombstone, Value};
+
+    fn node(id: u64, kind: &str, status: &str) -> NodeRow {
+        NodeRow {
+            id,
+            kind: kind.to_string(),
+            status: status.to_string(),
+            priority: None,
+            severity: None,
+            f_kind: None,
+            round: None,
+            local_id: None,
+            criticality: None,
+            authority: None,
+            title: "Title here".to_string(),
+            keys: Vec::new(),
+            extras: Vec::new(),
+            flags: Vec::new(),
+            tombstone: None,
+            depth: 0,
+        }
+    }
 
     fn cell(text: &str) -> Value {
         Value::Text {
@@ -108,5 +231,73 @@ mod tests {
         for line in &lines {
             assert!(!line.ends_with(' '), "no trailing space: {line:?}");
         }
+    }
+
+    #[test]
+    fn a_node_line_prints_its_fields_in_the_order_of_5_3() {
+        let mut row = node(51, "task", "open");
+        row.priority = Some(1);
+        row.criticality = Some("critical".to_string());
+        row.authority = Some("owner".to_string());
+        row.keys = vec![("parent".to_string(), "#9".to_string())];
+        row.flags = vec![Flag::Blocked];
+        let expected = "#51 task open P1 critical owner \"Title here\" parent:#9 BLOCKED";
+        assert_eq!(render_node_line(&row, false), expected);
+    }
+
+    #[test]
+    fn a_tombstone_row_prints_its_rev_clause() {
+        let mut row = node(77, "task", "open");
+        row.priority = Some(3);
+        row.tombstone = Some(Tombstone {
+            seq: 1203,
+            c8: "c1a2b3c4".to_string(),
+            actor: "dev#2".to_string(),
+            reason: "superseded".to_string(),
+            replacement: Some("#88".to_string()),
+        });
+        let expected =
+            "#77 task deleted P3 \"Title here\" (rev 1203 c1a2b3c4 by dev#2 \"superseded\" -> #88)";
+        assert_eq!(render_node_line(&row, false), expected);
+        let mut plain = row.clone();
+        if let Some(tombstone) = plain.tombstone.as_mut() {
+            tombstone.replacement = None;
+        }
+        let expected =
+            "#77 task deleted P3 \"Title here\" (rev 1203 c1a2b3c4 by dev#2 \"superseded\")";
+        assert_eq!(render_node_line(&plain, false), expected);
+    }
+
+    #[test]
+    fn priority_prints_as_p0_to_p4_in_a_node_line_and_as_an_integer_in_a_table() {
+        for priority in 0..=4 {
+            let mut row = node(51, "task", "open");
+            row.priority = Some(priority);
+            let line = render_node_line(&row, false);
+            assert!(line.contains(&format!("P{priority}")), "{line}");
+        }
+        assert_eq!(render_value(&Value::Priority(2)), "2");
+    }
+
+    #[test]
+    fn a_node_with_extras_prints_name_value_before_the_flags() {
+        let mut row = node(90, "task", "open");
+        row.priority = Some(2);
+        row.extras = vec![
+            ("weight".to_string(), Value::Int(3)),
+            (
+                "target".to_string(),
+                Value::Node {
+                    id: 90,
+                    deleted: false,
+                },
+            ),
+            ("note".to_string(), Value::Absent),
+        ];
+        row.flags = vec![Flag::Suspect];
+        let expected = "#90 task open P2 \"Title here\" weight=3 target=#90 SUSPECT";
+        assert_eq!(render_node_line(&row, true), expected);
+        let without = "#90 task open P2 \"Title here\" SUSPECT";
+        assert_eq!(render_node_line(&row, false), without);
     }
 }

@@ -254,3 +254,13 @@ fn header_extras() {
 fn values_quoting() {
     check_case("values-quoting");
 }
+
+#[test]
+fn shape_node() {
+    check_case("shape-node");
+}
+
+#[test]
+fn shape_node_extras() {
+    check_case("shape-node-extras");
+}

@@ -175,4 +175,48 @@
       "diagnostics": []
     }
   }
+,
+  "shape-node": {
+    "header": {
+      "branch": "lane/u06-node",
+      "rev": { "kind": "seq", "seq": 1203 },
+      "rows": 4
+    },
+    "reads": [],
+    "body": {
+      "shape": "node",
+      "columns": [],
+      "rows": [
+        { "node": { "id": 51, "kind": "task", "status": "open", "priority": 1, "title": "Rebuild the index shards", "keys": [ { "name": "parent", "value": "#9" }, { "name": "blockers", "value": "#12,#17" } ], "extras": [], "flags": [ "BLOCKED" ], "depth": 0 } },
+        { "node": { "id": 162, "kind": "finding", "status": "confirmed", "severity": "important", "f_kind": "perf", "round": 2, "local_id": "C2", "title": "Shard map rebuilt on every read", "keys": [ { "name": "about", "value": "#133" } ], "extras": [], "flags": [], "depth": 0 } },
+        { "node": { "id": 412, "kind": "rule", "status": "active", "criticality": "critical", "authority": "owner", "title": "Never write a fixture from a live store", "keys": [ { "name": "applies_to", "value": "crates/ecs/**" } ], "extras": [], "flags": [], "depth": 0 } },
+        { "node": { "id": 77, "kind": "task", "status": "open", "priority": 3, "title": "Retired lane task", "keys": [], "extras": [], "flags": [], "tombstone": { "seq": 1203, "c8": "c1a2b3c4", "actor": "dev#2", "reason": "superseded", "replacement": "#88" }, "depth": 0 } }
+      ]
+    },
+    "footer": {
+      "live_page": false,
+      "duplicate_rows": 0,
+      "diagnostics": []
+    }
+  },
+  "shape-node-extras": {
+    "header": {
+      "branch": "lane/u06-extras-node",
+      "rev": { "kind": "seq", "seq": 1203 },
+      "rows": 1
+    },
+    "reads": [],
+    "body": {
+      "shape": "node-with-extras",
+      "columns": [ "weight", "target", "note" ],
+      "rows": [
+        { "node": { "id": 90, "kind": "task", "status": "open", "priority": 2, "title": "Fold the shard map", "keys": [], "extras": [ { "name": "weight", "value": { "type": "int", "int": 3 } }, { "name": "target", "value": { "type": "node", "node": 90, "deleted": false } }, { "name": "note", "value": { "type": "absent" } } ], "flags": [ "SUSPECT" ], "depth": 0 } }
+      ]
+    },
+    "footer": {
+      "live_page": false,
+      "duplicate_rows": 0,
+      "diagnostics": []
+    }
+  }
 }
