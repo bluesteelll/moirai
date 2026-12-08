@@ -331,6 +331,13 @@ the quotes, so the quoted title is at most 42 B. The header gains `dropped <n>`,
 
 6.2. **Dropped.** `dropped: node keys on <n> rows (use --json or --limit <m>)`; a projected body replaced by its length:
 `dropped: bodies (add --full)` ([50 §6.4]).
+In that state a row whose body the projection withheld carries no `body` object for that body, and that row prints its
+node line and its field lines and no body line at all - no fence and no byte length; on the row nothing replaces the
+projected body, and the result states the withheld bodies in the footer line above, while the length the clause above
+names is not a printed quantity (the result prints no byte length of a withheld body anywhere: §7.1's `dropped` object
+carries a count, a `what` list and `more`, and §7.3 states a dropped body as `{"dropped":<reason>}`); a row that
+carries a body whose bytes the owner dropped keeps §5.16's `[body dropped: <reason>]` line, which is that other state
+and not the projection's.
 
 6.3. **Budget use** is printed only when a budget was more than 50 % used and not exhausted ([50 §6.4]):
 `budget: <k> <used>/<limit>` for each such budget, joined by `, `, each of `<used>` and `<limit>` grouped with `,` every three
