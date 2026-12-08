@@ -154,6 +154,8 @@ pub enum NodeUid {
     Random,
     /// A file node whose uid is `uid_file(root, origin_path, origin_pred)`.
     FileKey,
+    /// A root node whose uid is `uid_root(root)`.
+    RootKey,
     /// A file node or root node whose stored uid is not its derivation: accepted as foreign, flagged, and treated
     /// as random from then on ([F14 §9.3]). Never refused.
     Foreign,
@@ -206,8 +208,17 @@ pub fn node_uid(nf: &NodeFile, schema: &Schema) -> NodeUid {
             },
         },
     };
-    match (&root, &path) {
-        (Some(r), Some(p)) => {
+    match (&root, &path, nf.kind.as_str()) {
+        // [F08 §11.3]: an `area` is a root node exactly when its `root` field is present, and the area rule is
+        // the explicit one, so an `area` that also stores `origin_path` is still a root node.
+        (Some(r), _, "area") => {
+            if crate::value::uid_root(r) == nf.uid {
+                NodeUid::RootKey
+            } else {
+                NodeUid::Foreign
+            }
+        }
+        (Some(r), Some(p), _) => {
             if crate::value::uid_file(r, p, pred.as_ref()) == nf.uid {
                 NodeUid::FileKey
             } else {
@@ -3306,6 +3317,49 @@ field origin_path: crates/engine/src/lock.rs\n";
         );
         assert_eq!(nf.uid_derivation, NodeUid::FileKey);
         assert_eq!(node_uid(&nf, &s), NodeUid::FileKey);
+    }
+
+    /// [F08 §11.3], [F08 §11.5] I-F2: a root node's stored uid is `uid_root(root)`.
+    #[test]
+    fn a_root_node_uid_follows_its_derivation() {
+        let nf = check_canonical(
+            "klotho-node 1\n\
+uid: 721354ad0f367138746bf0429056d772\n\
+kind: area\n\
+title: root:project\n\
+status: active\n\
+field root: project\n",
+        );
+        assert_eq!(nf.uid_derivation, NodeUid::RootKey);
+    }
+
+    /// [F14 §9.3]: a root node whose stored uid is not `uid_root(root)` is accepted as foreign and flagged, never
+    /// refused, and the image carries no mark for it.
+    #[test]
+    fn a_foreign_root_node_uid_is_flagged_not_refused() {
+        let nf = check_canonical(
+            "klotho-node 1\n\
+uid: aa11bb22cc33dd44ee55ff6677889901\n\
+kind: area\n\
+title: root:project\n\
+status: active\n\
+field root: project\n",
+        );
+        assert_eq!(nf.uid_derivation, NodeUid::Foreign);
+    }
+
+    /// [F08 §11.3]: an `area` is a root node exactly when its `root` field is present, so an area that
+    /// stores none has no derivation input and is left alone.
+    #[test]
+    fn an_area_without_a_root_field_is_not_a_root_node() {
+        let nf = check_canonical(
+            "klotho-node 1\n\
+uid: 0a000000000000000000000000000001\n\
+kind: area\n\
+title: Storage engine\n\
+status: archived\n",
+        );
+        assert_eq!(nf.uid_derivation, NodeUid::Random);
     }
 
     /// [F14 §17.3] the tombstone; [F14 §17.4] conflict lines.
