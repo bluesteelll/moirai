@@ -136,6 +136,7 @@ to this file, reviewed like any other.
 | `fuzz/fuzz_targets/{scan,ignore,sketch}_*.rs` | R-FL1B | scanners, ignore patterns, part-2 inputs (WP-67) |
 | `fixtures/**` | R-FIX | |
 | `fixtures/lqbench/**` | R-BENCH | |
+| `fixtures/lqbench/render/footer-dropped-bodies.txt` | R-SPEC, R-BENCH | only in WP-19 and WP-71a |
 | `fixtures/ucd/**` | R-FL1A | |
 | `crates/moirai-vfs/**`, `crates/moirai-vfs-sim/**` | R-HARN | sessions -S |
 | `crates/moirai-os/**` | R-HARN | session -O |
@@ -147,12 +148,14 @@ to this file, reviewed like any other.
 | `crates/moirai-model/**` | R-MODEL | including the rule tables under `rules/` |
 | `crates/moirai-format-oracle/**` | R-ORA | |
 | `crates/moirai-lqbench/**` | R-BENCH | |
+| `crates/moirai-lqbench/src/shape.rs` | R-SPEC, R-BENCH | only in WP-19 and WP-71a |
 | `crates/moirai-replay/**`, `crates/moirai-tsoracle/**` | R-REPLAY | |
 | `crates/moirai-diff/**` | R-FL1B | |
 | `crates/moirai-files/**` | R-FL1A, R-FL1B | shared: `Cargo.toml`, `src/lib.rs` (each role declares its own modules), `tests/`, `benches/` |
 | `crates/moirai-files/src/{path,fold,text,oid,uid,r14,anchor}` | R-FL1A | path rules and P1–P12; `fold_v1` and its generated tables; the two-pass reader, `is_text`, EOL and normalised lines; `oid`; uid derivations and predecessor order; chapter 20's R-14 constants; anchor capture and resolve |
 | `crates/moirai-files/src/{scan,ignore,sketch}` | R-FL1B | the scope scanners; the gitignore and never-candidate matchers; sketch, winnowing, similarity, containment and their predicates |
 | `docs/spec/**` | R-SPEC | the session per chapter is in §2 |
+| `docs/spec/lq/envelope.md` | R-SPEC, R-BENCH | only in WP-19 and WP-71a |
 | `docs/spec/measurement-protocol.md` | R-HARN | WP-50; §9 by WP-51; session -I |
 | `docs/spec/rules/**` | R-MODEL | |
 | `docs/spec/reviews/**` | R-REV-P, R-REV-S, R-REV-A | each lens writes only the files named with its lens: its letter as a `-`, `_` or `.`-separated token of the file name (`P-pass1.md`, `a1-p.md`) |
