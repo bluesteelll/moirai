@@ -229,6 +229,18 @@ pub fn node_uid(nf: &NodeFile, schema: &Schema) -> NodeUid {
     }
 }
 
+/// [F14 §9.3]: whether `nf`'s own uid is treated as random from then on - one that stores no derivation input
+/// this decoder can read, or one that is not its derivation.
+pub fn node_uid_is_random(nf: &NodeFile, schema: &Schema) -> bool {
+    matches!(node_uid(nf, schema), NodeUid::Random | NodeUid::Foreign)
+}
+
+/// [F14 §9.3]: whether an anchor uid of `nf` is treated as random from then on - one whose stored uid is not its
+/// derivation (`foreign_anchor_uids`).
+pub fn anchor_uid_is_random(nf: &NodeFile, a: &AnchorLine) -> bool {
+    nf.foreign_anchor_uids.contains(&a.uid)
+}
+
 /// The reason a body was dropped ([F14 §6.1] `drop-reason`, [F06 §8.1] DB-2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DropReason {
@@ -3360,6 +3372,56 @@ title: Storage engine\n\
 status: archived\n",
         );
         assert_eq!(nf.uid_derivation, NodeUid::Random);
+    }
+
+    /// [F14 §9.3]: a node that stores no derivation input has a random uid, and a random uid is treated as
+    /// random from then on.
+    #[test]
+    fn a_node_uid_without_derivation_inputs_is_random() {
+        let nf = check_canonical(
+            "klotho-node 1\n\
+uid: 018f3c2e7a117b3c9d5e4c2f1a0b9e51\n\
+kind: task\n\
+title: t\n\
+status: open\n\
+created: cc4e084fb20d5ba50ba22ca5874d846c8ccda0ca92161fac5ae87e00eb07440df\n\
+updated: cc4e084fb20d5ba50ba22ca5874d846c8ccda0ca92161fac5ae87e00eb07440df\n",
+        );
+        assert_eq!(nf.uid_derivation, NodeUid::Random);
+        assert!(node_uid_is_random(&nf, &Schema::core()));
+    }
+
+    /// [F14 §9.3]: "treated as random from then on" for both halves - a node uid that is not its derivation and
+    /// an anchor uid that is not its derivation - and "the image carries no mark for it": both files re-encode
+    /// byte-identically.
+    #[test]
+    fn a_foreign_uid_is_treated_as_random_and_leaves_no_mark() {
+        let nf = check_canonical(
+            "klotho-node 1\n\
+uid: aa11bb22cc33dd44ee55ff6677889901\n\
+kind: artifact\n\
+status: present\n\
+field origin_path: crates/engine/src/lock.rs\n\
+field root: project\n",
+        );
+        assert_eq!(nf.uid_derivation, NodeUid::Foreign);
+        assert!(node_uid_is_random(&nf, &Schema::core()));
+
+        let head = "klotho-node 1\nuid: 018f3c2e7a117b3c9d5e4c2f1a0b9e51\nkind: task\ntitle: t\nstatus: open\n\
+created: cc4e084fb20d5ba50ba22ca5874d846c8ccda0ca92161fac5ae87e00eb07440df\n\
+updated: cc4e084fb20d5ba50ba22ca5874d846c8ccda0ca92161fac5ae87e00eb07440df\n";
+        let foreign_a = "anchor aa11bb22cc33dd44ee55ff6677889901 -> 19143eabafc5ec1c2f8ddb102a731ae3 kind=file mode=live watch=header blob=sha1:de177738b58e970465382658e69b18745029e248 captured=c81b5793ae8794402388225c48c0048f v=1\n";
+        let foreign_b = "anchor aa11bb22cc33dd44ee55ff6677889902 -> 19143eabafc5ec1c2f8ddb102a731ae3 kind=file mode=live watch=header blob=sha1:de177738b58e970465382658e69b18745029e248 captured=0a24ee17b7462f1f14b296d2eee39137 v=1\n";
+        let file_a = "anchor de8edb59215a406d849289841739d59b -> 19143eabafc5ec1c2f8ddb102a731ae3 kind=file mode=live watch=header blob=sha1:de177738b58e970465382658e69b18745029e248 captured=c81b5793ae8794402388225c48c0048f v=1\n";
+        let nf2 = check_canonical(&format!("{head}{foreign_a}{foreign_b}{file_a}"));
+        assert_eq!(nf2.anchors.len(), 3);
+        let flagged: Vec<bool> = nf2
+            .anchors
+            .iter()
+            .map(|a| anchor_uid_is_random(&nf2, a))
+            .collect();
+        assert_eq!(flagged, vec![true, true, false]);
+        assert_eq!(hex(&nf2.anchors[2].uid), "de8edb59215a406d849289841739d59b");
     }
 
     /// [F14 §17.3] the tombstone; [F14 §17.4] conflict lines.
