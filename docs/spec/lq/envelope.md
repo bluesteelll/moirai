@@ -327,7 +327,7 @@ the quotes, so the quoted title is at most 42 B. The header gains `dropped <n>`,
 ## 6. Footers
 
 6.1. **Order** of the footer block, each part optional: (1) warnings, ascending code; (2) notices, ascending code;
-(3) the `CFG` diagnostics, ascending code ([LQ/errors §4.2]); (4) the `dropped:` line; (5) the budget-use line; (6) the continuation line, always last ([90 §6.3]).
+(3) the `CFG` diagnostics, ascending code ([LQ/errors §4.2]); (4) hints ([F19 §9.3]); (5) the `dropped:` line; (6) the budget-use line; (7) the continuation line, always last ([90 §6.3]).
 
 6.2. **Dropped.** `dropped: node keys on <n> rows (use --json or --limit <m>)`; a projected body replaced by its length:
 `dropped: bodies (add --full)` ([50 §6.4]).
@@ -380,11 +380,12 @@ keeps one of them ([90 §6.3]).
 | `dropped` | object or null | always | `{"count":<int>,"what":[<string>...],"more":<string or null>}`; `what` holds `"node keys"` or `"bodies"` |
 | `notices`, `warnings` | array | always | [LQ/errors §4.3] |
 | `budget` | object | always | §7.5 |
+| `hints` | array | when non-empty | [F19 §9.3] objects |
 
 A result that ends with an error adds `"errors":[…]` and `"exit":<int>` after `budget` ([LQ/errors §4.1]); a failed call with no
 rows prints [LQ/errors §4.1]'s error envelope instead.
 
-7.2. **Additivity.** New keys are appended after the keys above; `v` stays 1 ([07 §6.2], [AR §7.1]).
+7.2. **Additivity.** New keys are appended after the last key of their family and before `hints`, `errors` and `exit` ([F19 §8.4]); `v` stays 1 ([07 §6.2], [AR §7.1]).
 
 7.3. **Values in JSON.** Nodes are strings `"#N"`; commits `c` followed by 64 lower-case hex digits (the A1 dispositions of A-m7
 and S-24: as Q1, Q6 and the `.moi` files carry them, and a revspec takes them back);
@@ -408,7 +409,7 @@ bytes charged to `mem`); then, only when the query used them, `"visited"`, `"vis
 headroom and would break byte identity ([50 §5.10]); E502's text carries it.
 
 7.6. **`--jsonl`.** Line 1 is the envelope's keys `v` to `cols`; then one row object per line; the last line is
-`{"next":…,"dropped":…,"notices":[…],"warnings":[…],"budget":{…}}` ([50 §6.4]: "one row per line after a header object").
+`{"next":…,"dropped":…,"notices":[…],"warnings":[…],"budget":{…}}`, with `"hints":[…]` after `budget` when present ([50 §6.4]: "one row per line after a header object").
 
 7.7. **`TX` results** (§9) use the envelope with `data` = the `diff` rows of the commit (or of the `DRY` candidate) and these keys
 after `commit`: `"rev_new":<int or null>`, `"key":<string or null>`, `"lease":<string or null>`, `"replayed":<bool>`,
