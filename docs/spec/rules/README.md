@@ -297,7 +297,7 @@ None. The contract contains no value that an M0 measurement decides.
    path, because two copies could diverge. Proposed: PLAN.md's wording is corrected to "the model includes
    `docs/spec/rules/*.md`".
 2. **Rows accepted in review pass 1.** The owner accepted the rows review pass 1 changed on 2026-09-28 (owner
-   question OQ-M-1, option (a)); their signatures in `SIGNED.md` follow under V3.
+   question OQ-M-1, option (a)).
 3. **`gap` rows fail every tier.** A row with basis `gap` makes any case that reaches it fail. This forces each gap to
    be closed by the review before E5; until then, randomized suites that hit a gap report it as a specification
    finding rather than a model bug. The review confirms this is the wanted pressure.
