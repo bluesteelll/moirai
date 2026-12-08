@@ -144,6 +144,80 @@ pub fn anchor_uid_is_derived(src: &[u8; 16], a: &AnchorLine) -> bool {
     a.uid == crate::value::uid_anchor(src, &a.props.captured, a.props.pred.as_ref())
 }
 
+/// [F08 §11.5] I-F2, [F14 §9.3]: what a node file's stored uid is over the inputs the effective schema makes
+/// effective ([F08 §11.2], §11.3). This is a per-node verdict recomputed from the file; it is not the kind row's
+/// `derivation=` token (`src/image/files.rs:148`), which `Schema` does not model, and the two axes may disagree.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum NodeUid {
+    /// The node stores no derivation input this decoder can read: its uid is a random uid.
+    #[default]
+    Random,
+    /// A file node whose uid is `uid_file(root, origin_path, origin_pred)`.
+    FileKey,
+    /// A file node or root node whose stored uid is not its derivation: accepted as foreign, flagged, and treated
+    /// as random from then on ([F14 §9.3]). Never refused.
+    Foreign,
+}
+
+/// The schema default of `nf`'s field `name`, when the effective schema declares one ([F14 §7.1] `default=`):
+/// the default's canonical single-line text, the very text `is_default` compares a written value against.
+fn node_default<'a>(schema: &'a Schema, nf: &NodeFile, name: &str) -> Option<&'a str> {
+    schema
+        .field(&nf.kind, name)
+        .and_then(|f| f.default.as_deref())
+}
+
+/// Whether `nf`'s `origin_path` carries the node's root implied, as `field_ctx` decides it ([F14 §5.2]).
+fn node_path_implied(schema: &Schema, nf: &NodeFile, root_node: bool) -> bool {
+    schema
+        .field(&nf.kind, "origin_path")
+        .is_some_and(|f| f.implied_root && (nf.kind == "artifact" || root_node))
+}
+
+/// [F08 §11.5] I-F2, [F14 §9.3]: what `nf`'s stored uid is over the inputs the schema makes effective - the
+/// written fields plus the schema default for `root`, `origin_path` and `origin_pred`. A node whose input is
+/// supplied only by a default is verified like any other; an input this decoder cannot read gives no verdict
+/// (`NodeUid::Random`), never a flag.
+pub fn node_uid(nf: &NodeFile, schema: &Schema) -> NodeUid {
+    let root: Option<String> = match nf.fields.get("root") {
+        Some(IVal::Text(r)) => Some(r.clone()),
+        Some(_) => return NodeUid::Random,
+        None => node_default(schema, nf, "root").map(str::to_owned),
+    };
+    let path: Option<String> = match nf.fields.get("origin_path") {
+        Some(IVal::Path(p)) => Some(p.text.clone()),
+        Some(_) => return NodeUid::Random,
+        None => match node_default(schema, nf, "origin_path") {
+            None => None,
+            Some(d) => match parse_path(d, node_path_implied(schema, nf, root.is_some()), 0) {
+                Ok(p) => Some(p.text),
+                Err(_) => return NodeUid::Random,
+            },
+        },
+    };
+    let pred: Option<[u8; 16]> = match nf.fields.get("origin_pred") {
+        Some(IVal::Ref(u)) => Some(*u),
+        Some(_) => return NodeUid::Random,
+        None => match node_default(schema, nf, "origin_pred") {
+            None => None,
+            Some(d) => match parse_uid(d, 0) {
+                Ok(u) => Some(u),
+                Err(_) => return NodeUid::Random,
+            },
+        },
+    };
+    match (&root, &path) {
+        (Some(r), Some(p)) => {
+            if crate::value::uid_file(r, p, pred.as_ref()) == nf.uid {
+                NodeUid::FileKey
+            } else {
+                NodeUid::Foreign
+            }
+        }
+        _ => NodeUid::Random,
+    }
+}
+
 /// The reason a body was dropped ([F14 §6.1] `drop-reason`, [F06 §8.1] DB-2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DropReason {
@@ -303,6 +377,11 @@ pub struct NodeFile {
     /// The uids of the anchors whose stored uid is not their derivation ([F08 §11.5], [F14 §9.3]), in the file's
     /// anchor order; empty when every anchor verifies. A foreign anchor is accepted and flagged, never refused.
     pub foreign_anchor_uids: Vec<[u8; 16]>,
+    /// What the node's own uid is over the inputs the effective schema makes effective ([F08 §11.5] I-F2,
+    /// [F14 §9.3]); `NodeUid::Foreign` is the flagged foreign node, accepted and never refused. Recomputed by
+    /// every parse: the image carries no mark for it. Not the value layer's `Edge.uid_derivation`
+    /// (`src/value.rs:753`), which is a `u8` of another layer.
+    pub uid_derivation: NodeUid,
 }
 
 const OBS: [&str; 6] = [
@@ -2843,6 +2922,8 @@ pub fn parse(bytes: &[u8], cx: &Ctx<'_>) -> Result<NodeFile> {
         .map(|a| a.uid)
         .collect();
     nf.foreign_anchor_uids = foreign;
+    let verdict = node_uid(&nf, schema);
+    nf.uid_derivation = verdict;
     Ok(nf)
 }
 
@@ -3148,6 +3229,83 @@ updated: cc4e084fb20d5ba50ba22ca5874d846c8ccda0ca92161fac5ae87e00eb07440df\n";
                 "aa11bb22cc33dd44ee55ff6677889902".to_owned(),
             ]
         );
+    }
+
+    /// [F08 §11.5] I-F2, [F14 §9.3]: a file node's stored uid is `uid_file(root, origin_path, origin_pred)`, so
+    /// the parse stores `NodeUid::FileKey`.
+    #[test]
+    fn a_file_node_uid_follows_its_derivation() {
+        let nf = check_canonical(
+            "klotho-node 1\n\
+uid: 19143eabafc5ec1c2f8ddb102a731ae3\n\
+kind: artifact\n\
+status: present\n\
+field origin_path: crates/engine/src/lock.rs\n\
+field root: project\n",
+        );
+        assert_eq!(nf.uid_derivation, NodeUid::FileKey);
+        assert_eq!(node_uid(&nf, &Schema::core()), NodeUid::FileKey);
+    }
+
+    /// [F08 §11.2] step 4: the same `(root, path)` registered again over its predecessor derives another uid, so
+    /// the stored pair that carries `origin_pred` is its derivation too.
+    #[test]
+    fn a_file_node_uid_with_a_predecessor_follows_its_derivation() {
+        let nf = check_canonical(
+            "klotho-node 1\n\
+uid: be880822463f1631ca060327e6761258\n\
+kind: artifact\n\
+status: present\n\
+field origin_path: docs/storage/lock.md\n\
+field origin_pred: 58bf5caf4b563388042b46cd27dba3da\n\
+field root: project\n",
+        );
+        assert_eq!(nf.uid_derivation, NodeUid::FileKey);
+    }
+
+    /// [F14 §9.3]: a file node whose stored uid is not its derivation is accepted as foreign and flagged, never
+    /// refused, and the image carries no mark for it (the file re-encodes byte-identically).
+    #[test]
+    fn a_foreign_file_node_uid_is_flagged_not_refused() {
+        let nf = check_canonical(
+            "klotho-node 1\n\
+uid: aa11bb22cc33dd44ee55ff6677889901\n\
+kind: artifact\n\
+status: present\n\
+field origin_path: crates/engine/src/lock.rs\n\
+field root: project\n",
+        );
+        assert_eq!(nf.uid_derivation, NodeUid::Foreign);
+    }
+
+    /// R-399 item 2: an input the effective schema supplies by default is an input, so a node whose `root` comes
+    /// from the default is never reported random while its uid is its derivation.
+    #[test]
+    fn a_defaulted_input_is_effective_for_the_node_uid() {
+        let mut s = Schema::core();
+        let f = s
+            .kinds
+            .get_mut("artifact")
+            .and_then(|k| k.fields.get_mut("root"))
+            .expect("the artifact kind declares root");
+        f.default = Some("project".to_owned());
+        let src = "klotho-node 1\n\
+uid: 19143eabafc5ec1c2f8ddb102a731ae3\n\
+kind: artifact\n\
+status: present\n\
+field origin_path: crates/engine/src/lock.rs\n";
+        let cx = Ctx {
+            schema: &s,
+            path_uid: None,
+        };
+        let nf = parse(src.as_bytes(), &cx).unwrap_or_else(|e| panic!("{e}\n{src}"));
+        assert_eq!(
+            String::from_utf8(encode(&nf, &s)).unwrap(),
+            src,
+            "canonical re-encode"
+        );
+        assert_eq!(nf.uid_derivation, NodeUid::FileKey);
+        assert_eq!(node_uid(&nf, &s), NodeUid::FileKey);
     }
 
     /// [F14 §17.3] the tombstone; [F14 §17.4] conflict lines.
