@@ -1229,8 +1229,7 @@ and [AR §13], not here. The display spelling inside LQ replacement texts is `HO
     R-MODEL updates [RULES/merge-table] §9's sentence and fills VA-005, VA-007, VA-008 and VA-013 with §12.2's classes; the
     owner re-signs that table (V3). **Done** (pass 1, round 1, P1-21): §9's sentence gives §12.1's one code space, and
     VA-005, VA-007, VA-008 and VA-013 carry codes 67, 68 and 72. **Decided 2026-09-28** (owner question OQ-M-1, option
-    (a)): the owner accepted the changed rows, the VA-005, VA-007, VA-008 and VA-013 codes among them; the re-signature in
-    `rules/SIGNED.md` follows under V3.
+    (a)): the owner accepted the changed rows, the VA-005, VA-007, VA-008 and VA-013 codes among them.
 15. **Three new structural classes** (§12.2, closing [F13] OP-13-06 as proposed there): `DepthExceeded` (67),
     `Cardinality` (68, `duplicate_of`, `runs_in`, `answers`) and `PlanMask` (72). [AR §5a.8] names none; classes are frozen
     format, so pass 1 confirms them.
