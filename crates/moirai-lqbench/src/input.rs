@@ -6,10 +6,10 @@
 //! non-finite `f64`, a `count` on a code whose text carries none, a foreign occurrence of W06 or N09, two
 //! occurrences of one code that disagree on `count`, a kind key the row's kind does not carry, a diagnostic
 //! whose rendered text exceeds 600 bytes, a detail field whose storage code never prints as a detail line, an
-//! unknown storage code, a `uid` or `authority` detail field, an `owner_quote` detail field that is not a free
-//! text of storage code 4, a body carrying both or neither of a text and a drop reason, an unknown drop reason, a
-//! body text that does not end with LF, a body over the 65,536-byte bound, a mistyped `bodies_dropped`, and a
-//! fenced body together with a positive `bodies_dropped`.
+//! unknown storage code, a `uid`, `status`, `priority`, `criticality`, `authority` or `parent` detail field, an
+//! `owner_quote` detail field that is not a free text of storage code 4, a body carrying both or neither of a text
+//! and a drop reason, an unknown drop reason, a body text that does not end with LF, a body over the 65,536-byte
+//! bound, a mistyped `bodies_dropped`, and a fenced body together with a positive `bodies_dropped`.
 
 use serde_json::{Map, Value as Json};
 
@@ -866,10 +866,11 @@ fn load_detail_body(o: Fields, path: &str) -> LoadResult<DetailBody> {
 ///
 /// §5.6 forbids the fields whose storage code is 2 (flags), 5 (the title) or 6 (the body) as detail lines, so
 /// they are refused by code and not by name; a code outside the table is refused as unknown. `uid` is refused
-/// because the chapter prints it only with `--uid`, which this rung does not model, and `authority` because §5.6
-/// says it never prints as a detail line (§5.3 item 5 prints it on the node line). `owner_quote` is accepted in the
-/// one form §5.16's last sentence fixes: a free text of storage code 4, which the field-block group prints at its
-/// `decl`, always quoted; `decl` is a fact of the input and is not validated.
+/// because the chapter prints it only with `--uid`, which this rung does not model, and `status`, `priority`,
+/// `criticality`, `authority` and `parent` because §5.6 says they never print as a detail line (§5.3 items 3, 4, 5
+/// and 7 print them on the node line). `owner_quote` is accepted in the one form §5.16's last sentence fixes: a
+/// free text of storage code 4, which the field-block group prints at its `decl`, always quoted; `decl` is a fact
+/// of the input and is not validated.
 fn load_detail_fields(o: &Fields, path: &str) -> LoadResult<Vec<DetailField>> {
     let items = req_array(o, "fields", path)?;
     let mut out: Vec<DetailField> = Vec::new();
@@ -884,6 +885,22 @@ fn load_detail_fields(o: &Fields, path: &str) -> LoadResult<Vec<DetailField>> {
         }
         if name == "authority" {
             let reason = "never prints as a detail line: §5.3 item 5 prints it on the node line";
+            return Err(format!("{item_path}: field `{name}` {reason}"));
+        }
+        if name == "status" {
+            let reason = "never prints as a detail line: §5.3 item 3 prints it on the node line";
+            return Err(format!("{item_path}: field `{name}` {reason}"));
+        }
+        if name == "priority" {
+            let reason = "never prints as a detail line: §5.3 item 4 prints it on the node line";
+            return Err(format!("{item_path}: field `{name}` {reason}"));
+        }
+        if name == "criticality" {
+            let reason = "never prints as a detail line: §5.3 item 5 prints it on the node line";
+            return Err(format!("{item_path}: field `{name}` {reason}"));
+        }
+        if name == "parent" {
+            let reason = "never prints as a detail line: §5.3 item 7 prints it on the node line";
             return Err(format!("{item_path}: field `{name}` {reason}"));
         }
         let code = req_u64(&field, "code", &item_path)?;
@@ -1466,6 +1483,46 @@ mod tests {
         let field = detail_field("uid", 3, 0);
         let error = load(&detail_input(&field)).expect_err("a uid field is refused");
         assert!(error.contains("uid"), "{error}");
+    }
+
+    #[test]
+    fn a_status_field_is_refused() {
+        // §5.6: `status` never prints as a detail line, because §5.3 item 3 prints it on the node line.
+        let field = detail_field("status", 1, 8);
+        let error = load(&detail_input(&field)).expect_err("a status field is refused");
+        assert!(error.contains("status"), "{error}");
+        assert!(error.contains("§5.3 item 3"), "{error}");
+        assert!(error.contains("node line"), "{error}");
+    }
+
+    #[test]
+    fn a_priority_field_is_refused() {
+        // §5.6: `priority` never prints as a detail line, because §5.3 item 4 prints it on the node line.
+        let field = detail_field("priority", 3, 16);
+        let error = load(&detail_input(&field)).expect_err("a priority field is refused");
+        assert!(error.contains("priority"), "{error}");
+        assert!(error.contains("§5.3 item 4"), "{error}");
+        assert!(error.contains("node line"), "{error}");
+    }
+
+    #[test]
+    fn a_criticality_field_is_refused() {
+        // §5.6: `criticality` never prints as a detail line, because §5.3 item 5 prints it on the node line.
+        let field = detail_field("criticality", 1, 8);
+        let error = load(&detail_input(&field)).expect_err("a criticality field is refused");
+        assert!(error.contains("criticality"), "{error}");
+        assert!(error.contains("§5.3 item 5"), "{error}");
+        assert!(error.contains("node line"), "{error}");
+    }
+
+    #[test]
+    fn a_parent_field_is_refused() {
+        // §5.6: `parent` never prints as a detail line, because §5.3 item 7 prints it on the node line.
+        let field = detail_field("parent", 3, 16);
+        let error = load(&detail_input(&field)).expect_err("a parent field is refused");
+        assert!(error.contains("parent"), "{error}");
+        assert!(error.contains("§5.3 item 7"), "{error}");
+        assert!(error.contains("node line"), "{error}");
     }
 
     #[test]
