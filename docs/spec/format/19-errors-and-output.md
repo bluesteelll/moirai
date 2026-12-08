@@ -1185,7 +1185,7 @@ and [AR §13], not here. The display spelling inside LQ replacement texts is `HO
    characters, so ≤ 30 B could never hold them; [90 §6.3]'s `cursor k7f3q2` is illustrative. A cursor whose sort key holds a
    long text value grows with it; WP-19 may bound the sort-key text a cursor carries.
    **WP-19: declined.** [LQ/envelope §8.2] tag 5 keeps a sort-key text as a `u32` length and its UTF-8 bytes and
-   [LQ/envelope §8.1] carries the last emitted row's full sort key, so a bound would need a refusal that §8.4's E306 list
+   [LQ/envelope §8.1] carries the last emitted row's full sort key, so a bound would need a refusal that [LQ/envelope §8.4]'s E306 list
    does not name or a cut that breaks the keyset; nothing measures a maximum, so WP-19 adds none.
 4. **Tree display label** (§4.3). [AR §7.1]'s rule (relative to the main worktree's parent, else the last two segments) is
    adopted. [LQ/envelope §3.2]'s "or its registered short name" comes from the review's proposal, which [AR] did not adopt;
@@ -1193,7 +1193,7 @@ and [AR §13], not here. The display spelling inside LQ replacement texts is `HO
    **WP-19: no change.** [LQ/envelope §3.2] carries [AR §7.1]'s rule only and the phrase does not occur in the chapter.
 5. **The reader note is on line 2** ([AR §7.1], A-M3), not inside the header's `files` field, where [LQ/envelope §3.1]'s
    grammar puts `readingonly`. WP-19 moves it. Line 2 precedes the reading echo (§4.4).
-   **WP-19: no change.** [LQ/envelope §2.4] prints the note as line 2 and §3.1's grammar carries only the comment.
+   **WP-19: no change.** [LQ/envelope §2.4] prints the note as line 2 and [LQ/envelope §3.1]'s grammar carries only the comment.
 6. **`--ids` and the non-zero-exit cap (conflict inside [AR §7.1]).** [AR §7.1] pages `--ids` at 24,000 B with exit 10, and
    also caps the stdout of every non-zero exit at 8,000 B because a harness shows little of a failed call ([90 §6.1]: Claude
    Code ≈ 10,000 characters). A 24,000-B page with exit 10 would be cut by Claude Code, which is what the page exists to
@@ -1228,8 +1228,8 @@ and [AR §13], not here. The display spelling inside LQ replacement texts is `HO
 13. **Hints in text and JSON** (§9.3, §8.2 row 9). [AR §5a.8] lands hints "as a log line" without a form. The `hint[...]`
     line and the `hints` key are new; WP-19 adds `hints` to [LQ/envelope §7.1] (after `budget`) and to the footer order of
     [LQ/envelope §6.1] (as the part after the `CFG` diagnostics and before the `dropped:` line, §9.3 rule 2's place).
-    **WP-19: adopted.** [LQ/envelope §7.1] carries the `hints` row after `budget` and before the error keys, §6.1 makes
-    hints part (4) between the `CFG` diagnostics and the `dropped:` line, and §7.6's last line gains `"hints":[…]` when present.
+    **WP-19: adopted.** [LQ/envelope §7.1] carries the `hints` row after `budget` and before the error keys, [LQ/envelope §6.1] makes
+    hints part (4) between the `CFG` diagnostics and the `dropped:` line, and [LQ/envelope §7.6]'s last line gains `"hints":[…]` when present.
 14. **Ownership of class codes (conflict between spec files).** [RULES/merge-table] §9 and [F13] OP-13-06 put the numeric
     class codes in [F12]; [PLAN §3.2] WP-18 and this work package put F18's classes and the violation-class enum here.
     Resolution: one `u8` space (§12.1), [F12] owning codes 1–63 (value conflicts) and this chapter 64–191. [F12] cites §12.1;
