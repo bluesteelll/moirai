@@ -253,8 +253,8 @@ row records it: each group prints in ascending `decl`, ties by field name in asc
 this order - `uid`, a cold column, only with `--uid` and then before the header columns; the header columns, the fields whose
 [F08 §8.4.2] storage code is 1 (`header`), as field lines like the two groups after them; the remaining cold columns (code 3)
 as field lines; the field-block fields (code 4) as field lines; flags (code 2), the title (code 5) and the body (code 6) never
-print as a detail line, the flags and the title being on the node line (§5.3), and `authority` never prints as one either:
-§5.3 item 5 prints it on the node line; then, with `--full`, the body fenced as §5.16. Rows of ids that did not resolve are
+print as a detail line, the flags and the title being on the node line (§5.3), and neither do `status`, `priority`, `criticality`,
+`authority` and `parent` (§5.3 items 3, 4, 5 and 7 print them there); then, with `--full`, the body fenced as §5.16. Rows of ids that did not resolve are
 omitted, each reported by N01, N06 or N12, and the result exits 3 when any requested id is missing ([LQ/errors] open point 6).
 
 5.7. **Tree.** Each row is a node line indented by two spaces per `depth` (the root at depth 0), in `position` order.
@@ -327,7 +327,7 @@ the quotes, so the quoted title is at most 42 B. The header gains `dropped <n>`,
 ## 6. Footers
 
 6.1. **Order** of the footer block, each part optional: (1) warnings, ascending code; (2) notices, ascending code;
-(3) the `CFG` diagnostics, ascending code ([LQ/errors §4.2]); (4) the `dropped:` line; (5) the budget-use line; (6) the continuation line, always last ([90 §6.3]).
+(3) the `CFG` diagnostics, ascending code ([LQ/errors §4.2]); (4) hints ([F19 §9.3]); (5) the `dropped:` line; (6) the budget-use line; (7) the continuation line, always last ([90 §6.3]).
 
 6.2. **Dropped.** `dropped: node keys on <n> rows (use --json or --limit <m>)`; a projected body replaced by its length:
 `dropped: bodies (add --full)` ([50 §6.4]).
@@ -380,11 +380,12 @@ keeps one of them ([90 §6.3]).
 | `dropped` | object or null | always | `{"count":<int>,"what":[<string>...],"more":<string or null>}`; `what` holds `"node keys"` or `"bodies"` |
 | `notices`, `warnings` | array | always | [LQ/errors §4.3] |
 | `budget` | object | always | §7.5 |
+| `hints` | array | when non-empty | [F19 §9.3] objects |
 
 A result that ends with an error adds `"errors":[…]` and `"exit":<int>` after `budget` ([LQ/errors §4.1]); a failed call with no
 rows prints [LQ/errors §4.1]'s error envelope instead.
 
-7.2. **Additivity.** New keys are appended after the keys above; `v` stays 1 ([07 §6.2], [AR §7.1]).
+7.2. **Additivity.** New keys are appended after the last key of their family and before `hints`, `errors` and `exit` ([F19 §8.4]); `v` stays 1 ([07 §6.2], [AR §7.1]).
 
 7.3. **Values in JSON.** Nodes are strings `"#N"`; commits `c` followed by 64 lower-case hex digits (the A1 dispositions of A-m7
 and S-24: as Q1, Q6 and the `.moi` files carry them, and a revspec takes them back);
@@ -408,7 +409,7 @@ bytes charged to `mem`); then, only when the query used them, `"visited"`, `"vis
 headroom and would break byte identity ([50 §5.10]); E502's text carries it.
 
 7.6. **`--jsonl`.** Line 1 is the envelope's keys `v` to `cols`; then one row object per line; the last line is
-`{"next":…,"dropped":…,"notices":[…],"warnings":[…],"budget":{…}}` ([50 §6.4]: "one row per line after a header object").
+`{"next":…,"dropped":…,"notices":[…],"warnings":[…],"budget":{…}}`, with `"hints":[…]` after `budget` when present ([50 §6.4]: "one row per line after a header object").
 
 7.7. **`TX` results** (§9) use the envelope with `data` = the `diff` rows of the commit (or of the `DRY` candidate) and these keys
 after `commit`: `"rev_new":<int or null>`, `"key":<string or null>`, `"lease":<string or null>`, `"replayed":<bool>`,
