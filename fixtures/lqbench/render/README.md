@@ -23,17 +23,17 @@ from the golden and checks them against F19 §4.2.
 | `header-diff` | C2 | `diff <range> (LCA rev <seq> <c8>)` alone in its extras part | `docs/spec/lq/envelope.md:87`, `:99-104` |
 | `header-view-asof` | C2 | `as-of (USE <revspec>)` and the `recompute` extra alone in its part | `docs/spec/lq/envelope.md:85`, `:94`, `:99-104` |
 | `header-extras` | C2 | the `schema` and `behind` extras in one extras part | `docs/spec/lq/envelope.md:95-96`, `:99-104` |
-| `values-quoting` | C3 | a table holding every §5.2 type except `duration`, free-text quoting, the escapes and the 120-byte cut | `docs/spec/lq/envelope.md:198-215`, `:296-300` |
+| `values-quoting` | C3 | a table holding every §5.2 type except `duration`, free-text quoting, the escapes and the 120-byte cut | `docs/spec/lq/envelope.md:198-215`, `:299-303` |
 | `shape-node` | C4 | node lines of several kinds, kind keys, flags, a tombstone row with a replacement | `docs/spec/lq/envelope.md:217-231` |
 | `shape-node-extras` | C4 | `name=value` before the flags, absent values omitted | `docs/spec/lq/envelope.md:240-241` |
 | `echo-placement` | C5 | several echo lines, one repeated, printed once each in first-appearance order | `docs/spec/lq/envelope.md:123-128` |
-| `footer-diagnostics` | C6 | W06 and N09 from the facts, a foreign warning that fires twice and carries a count and a foreign notice that fires twice and carries none, a `CFG` diagnostic, the footer order | `docs/spec/lq/envelope.md:321-322`; `docs/spec/lq/errors.md:203-210`, `:491`, `:504` |
-| `shape-tree` | C7 | node lines indented two spaces per depth | `docs/spec/lq/envelope.md:257` |
-| `shape-detail` | C8 | a node line, then `  <name>: <value>` field lines in the chapter's order: code 1, code 3, code 4, each group in ascending `decl` | `docs/spec/lq/envelope.md:248-252` |
-| `shape-detail-body` | C9 | the fenced body with its `<id>`, byte count, actor and rev, and the closing fence | `docs/spec/lq/envelope.md:300-303` |
-| `shape-detail-dropped` | C9 | `[body dropped: <reason>]` in place of the fence | `docs/spec/lq/envelope.md:304-305` |
-| `footer-dropped-bodies` | C10 | `dropped: bodies (add --full)` after the warnings and notices | `docs/spec/lq/envelope.md:321-322`, `:324-325` |
-| `detail-missing-ids` | C11 | the resolved rows and the N01, N06 and N12 notices of a detail result | `docs/spec/lq/envelope.md:254-255`; `docs/spec/lq/errors.md:496`, `:501`, `:507` |
+| `footer-diagnostics` | C6 | W06 and N09 from the facts, a foreign warning that fires twice and carries a count and a foreign notice that fires twice and carries none, a `CFG` diagnostic, the footer order | `docs/spec/lq/envelope.md:329-330`; `docs/spec/lq/errors.md:203-210`, `:491`, `:504` |
+| `shape-tree` | C7 | node lines indented two spaces per depth | `docs/spec/lq/envelope.md:260` |
+| `shape-detail` | C8 | a node line, then `  <name>: <value>` field lines in the chapter's order: code 1, code 3, code 4, each group in ascending `decl` | `docs/spec/lq/envelope.md:248-255` |
+| `shape-detail-body` | C9 | the fenced body with its `<id>`, byte count, actor and rev, and the closing fence | `docs/spec/lq/envelope.md:303-309` |
+| `shape-detail-dropped` | C9 | `[body dropped: <reason>]` in place of the fence | `docs/spec/lq/envelope.md:310-311` |
+| `footer-dropped-bodies` | C10 | `dropped: bodies (add --full)` after the warnings and notices | `docs/spec/lq/envelope.md:329-330`, `:332-333` |
+| `detail-missing-ids` | C11 | the resolved rows and the N01, N06 and N12 notices of a detail result | `docs/spec/lq/envelope.md:257-258`; `docs/spec/lq/errors.md:496`, `:501`, `:507` |
 
 ## The input of a case
 
@@ -65,9 +65,12 @@ A detail row (`"shape": "detail"`) carries `node` (a node row, as above) and `fi
 `decl` its declaration order, the two facts §5.6's order is computed from. A field whose code is 2 (flags), 5 (the
 title) or 6 (the body) is refused, because §5.6 says they never print as a detail line; a code outside 1-6 is
 refused as unknown; `uid` is refused because the chapter prints it only with `--uid`, which this rung does not
-model, and `authority` and `owner_quote` because §5.16's last sentence fixes no form for them. The renderer
-prints the groups in the order code 1, code 3, code 4, each group in ascending `decl`, ties by field name in
-ascending byte order; the input's own order is not the printed order.
+model, and `authority` because §5.6 says it never prints as a detail line (§5.3 item 5 prints it on the node line).
+`owner_quote` is accepted in the one form §5.16's last sentence fixes: a free text of storage code 4, which prints
+as a detail field line, always quoted, in the field-block group at its `decl`; any other storage code and any value
+that is not a free text - an absent value included - is refused. The renderer prints the groups in the order code 1,
+code 3, code 4, each group in ascending `decl`, ties by field name in ascending byte order; the input's own order is
+not the printed order.
 
 A detail row's optional `body` carries `{"id":"<id>","actor":"<actor>","rev":<n>,"text":"<bytes>","dropped":null}`
 or `"text": null` with `"dropped": "secret"`, `"private"` or `"other"`: `id`, `actor` and `rev` in both

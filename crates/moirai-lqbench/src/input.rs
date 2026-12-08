@@ -6,9 +6,10 @@
 //! non-finite `f64`, a `count` on a code whose text carries none, a foreign occurrence of W06 or N09, two
 //! occurrences of one code that disagree on `count`, a kind key the row's kind does not carry, a diagnostic
 //! whose rendered text exceeds 600 bytes, a detail field whose storage code never prints as a detail line, an
-//! unknown storage code, a `uid`, `authority` or `owner_quote` detail field, a body carrying both or neither
-//! of a text and a drop reason, an unknown drop reason, a body text that does not end with LF, a body over the
-//! 65,536-byte bound, a mistyped `bodies_dropped`, and a fenced body together with a positive `bodies_dropped`.
+//! unknown storage code, a `uid` or `authority` detail field, an `owner_quote` detail field that is not a free
+//! text of storage code 4, a body carrying both or neither of a text and a drop reason, an unknown drop reason, a
+//! body text that does not end with LF, a body over the 65,536-byte bound, a mistyped `bodies_dropped`, and a
+//! fenced body together with a positive `bodies_dropped`.
 
 use serde_json::{Map, Value as Json};
 
@@ -233,7 +234,7 @@ pub struct DetailBody {
     pub dropped: Option<DropReason>,
 }
 
-/// Why the owner dropped a body's bytes (`docs/spec/lq/envelope.md:304-305`, [F06 §8.1] DB-2).
+/// Why the owner dropped a body's bytes (`docs/spec/lq/envelope.md:310-311`, [F06 §8.1] DB-2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DropReason {
     Secret,
@@ -865,8 +866,10 @@ fn load_detail_body(o: Fields, path: &str) -> LoadResult<DetailBody> {
 ///
 /// §5.6 forbids the fields whose storage code is 2 (flags), 5 (the title) or 6 (the body) as detail lines, so
 /// they are refused by code and not by name; a code outside the table is refused as unknown. `uid` is refused
-/// because the chapter prints it only with `--uid`, which this rung does not model, and `authority` and
-/// `owner_quote` because §5.16's last sentence fixes no form for them.
+/// because the chapter prints it only with `--uid`, which this rung does not model, and `authority` because §5.6
+/// says it never prints as a detail line (§5.3 item 5 prints it on the node line). `owner_quote` is accepted in the
+/// one form §5.16's last sentence fixes: a free text of storage code 4, which the field-block group prints at its
+/// `decl`, always quoted; `decl` is a fact of the input and is not validated.
 fn load_detail_fields(o: &Fields, path: &str) -> LoadResult<Vec<DetailField>> {
     let items = req_array(o, "fields", path)?;
     let mut out: Vec<DetailField> = Vec::new();
@@ -879,8 +882,8 @@ fn load_detail_fields(o: &Fields, path: &str) -> LoadResult<Vec<DetailField>> {
             let reason = "prints only with --uid, which this rung does not model";
             return Err(format!("{item_path}: field `{name}` {reason}"));
         }
-        if name == "authority" || name == "owner_quote" {
-            let reason = "has no fixed form in this rung";
+        if name == "authority" {
+            let reason = "never prints as a detail line: §5.3 item 5 prints it on the node line";
             return Err(format!("{item_path}: field `{name}` {reason}"));
         }
         let code = req_u64(&field, "code", &item_path)?;
@@ -896,6 +899,16 @@ fn load_detail_fields(o: &Fields, path: &str) -> LoadResult<Vec<DetailField>> {
             Some(value) => load_value_cell(value, &item_path)?,
             None => return Err(format!("{item_path}: required field `value` is missing")),
         };
+        if name == "owner_quote" {
+            if code != 4 {
+                let reason = "prints in the field-block group, storage code 4";
+                return Err(format!("{item_path}: field `{name}` {reason}"));
+            }
+            if !matches!(&value, Value::Text { free: true, .. }) {
+                let reason = "is always quoted, so its value must be a free text";
+                return Err(format!("{item_path}: field `{name}` {reason}"));
+            }
+        }
         out.push(DetailField {
             name,
             code: code as u8,
@@ -1384,13 +1397,67 @@ mod tests {
         }
     }
 
+    fn detail_field_of(name: &str, code: u64, decl: u64, value: &str) -> String {
+        format!(r#"{{ "name": "{name}", "code": {code}, "decl": {decl}, "value": {value} }}"#)
+    }
+
     #[test]
-    fn an_authority_or_owner_quote_field_is_refused() {
-        for name in ["authority", "owner_quote"] {
-            let field = detail_field(name, 1, 8);
+    fn an_authority_field_is_refused() {
+        // §5.6: `authority` never prints as a detail line, because §5.3 item 5 prints it on the node line.
+        let field = detail_field("authority", 1, 8);
+        let error = load(&detail_input(&field)).expect_err("an authority field is refused");
+        assert!(error.contains("authority"), "{error}");
+        assert!(error.contains("node line"), "{error}");
+    }
+
+    #[test]
+    fn an_owner_quote_field_loads_only_as_a_free_text_of_storage_code_4() {
+        // §5.16's last sentence: `owner_quote` prints as a detail field line, always quoted, in the field-block
+        // group ([F08 §8.4.2] code 4) at its `decl`. The three spellings of §5.2 load to one variant, so the check
+        // is on the variant and the `free` flag; `decl` is a fact of the input and is not validated. An absent
+        // value is refused as well: §5.6's `-` is not a quoted line.
+        for spelling in ["text", "sym", "path"] {
+            let value = format!(
+                r#"{{ "type": "{spelling}", "text": "owner-ruling-settled", "free": true }}"#
+            );
+            let field = detail_field_of("owner_quote", 4, 25, &value);
+            let loaded = load(&detail_input(&field)).expect("a free text of storage code 4 loads");
+            let row = match &loaded.body.rows[0] {
+                Row::Detail(row) => row,
+                other => panic!("a detail row is loaded, not {other:?}"),
+            };
+            assert_eq!(
+                row.fields[0],
+                DetailField {
+                    name: "owner_quote".to_string(),
+                    code: 4,
+                    decl: 25,
+                    value: Value::Text {
+                        text: "owner-ruling-settled".to_string(),
+                        free: true,
+                    },
+                }
+            );
+        }
+        for (code, decl) in [(1, 8), (3, 16)] {
+            let value = r#"{ "type": "text", "text": "owner-ruling-settled", "free": true }"#;
+            let field = detail_field_of("owner_quote", code, decl, value);
             let error = load(&detail_input(&field))
-                .expect_err("an authority or owner_quote field is refused");
-            assert!(error.contains(name), "{error}");
+                .expect_err("an owner_quote of another storage code is refused");
+            assert!(error.contains("owner_quote"), "{error}");
+            assert!(error.contains("storage code 4"), "{error}");
+        }
+        for value in [
+            r#"{ "type": "int", "int": 1 }"#,
+            r#"{ "type": "enum", "enum": "settled" }"#,
+            r#"{ "type": "text", "text": "owner-ruling-settled", "free": false }"#,
+            r#"{ "type": "absent" }"#,
+        ] {
+            let field = detail_field_of("owner_quote", 4, 25, value);
+            let error = load(&detail_input(&field))
+                .expect_err("an owner_quote that is not a free text is refused");
+            assert!(error.contains("owner_quote"), "{error}");
+            assert!(error.contains("free text"), "{error}");
         }
     }
 
