@@ -169,6 +169,15 @@ fn node_default<'a>(schema: &'a Schema, nf: &NodeFile, name: &str) -> Option<&'a
         .and_then(|f| f.default.as_deref())
 }
 
+/// Whether the schema default `d` of `nf`'s `root` field could be stored as a written `root` value: the
+/// field's `Sub::RootName` constraint (`is_rootname`), the very check a written value passes.
+fn node_root_default_ok(schema: &Schema, nf: &NodeFile, d: &str) -> bool {
+    match schema.field(&nf.kind, "root") {
+        Some(f) if f.sub == Sub::RootName => is_rootname(d),
+        _ => true,
+    }
+}
+
 /// Whether `nf`'s `origin_path` carries the node's root implied, as `field_ctx` decides it ([F14 §5.2]).
 fn node_path_implied(schema: &Schema, nf: &NodeFile, root_node: bool) -> bool {
     schema
@@ -179,13 +188,30 @@ fn node_path_implied(schema: &Schema, nf: &NodeFile, root_node: bool) -> bool {
 /// [F08 §11.5] I-F2, [F14 §9.3]: what `nf`'s stored uid is over the inputs the schema makes effective - the
 /// written fields plus the schema default for `root`, `origin_path` and `origin_pred`. A node whose input is
 /// supplied only by a default is verified like any other; an input this decoder cannot read gives no verdict
-/// (`NodeUid::Random`), never a flag.
+/// (`NodeUid::Random`), never a flag - except that an `area` whose effective `root` is present is judged from
+/// `root` alone ([F08 §11.3]).
 pub fn node_uid(nf: &NodeFile, schema: &Schema) -> NodeUid {
     let root: Option<String> = match nf.fields.get("root") {
         Some(IVal::Text(r)) => Some(r.clone()),
         Some(_) => return NodeUid::Random,
-        None => node_default(schema, nf, "root").map(str::to_owned),
+        // A schema default is validated the way a written `root` is (`Sub::RootName => is_rootname(t)`): a
+        // default this decoder could not store gives no verdict, never a flag.
+        None => match node_default(schema, nf, "root") {
+            None => None,
+            Some(d) if node_root_default_ok(schema, nf, d) => Some(d.to_owned()),
+            Some(_) => return NodeUid::Random,
+        },
     };
+    // [F08 §11.3]: an `area` is a root node exactly when its effective `root` is present, and the area rule is
+    // the explicit one, so its verdict is read from `root` alone - whatever `origin_path` or `origin_pred` the
+    // schema makes effective, a default this decoder cannot read never makes a root node random.
+    if let (Some(r), "area") = (&root, nf.kind.as_str()) {
+        return if crate::value::uid_root(r) == nf.uid {
+            NodeUid::RootKey
+        } else {
+            NodeUid::Foreign
+        };
+    }
     let path: Option<String> = match nf.fields.get("origin_path") {
         Some(IVal::Path(p)) => Some(p.text.clone()),
         Some(_) => return NodeUid::Random,
@@ -208,17 +234,8 @@ pub fn node_uid(nf: &NodeFile, schema: &Schema) -> NodeUid {
             },
         },
     };
-    match (&root, &path, nf.kind.as_str()) {
-        // [F08 §11.3]: an `area` is a root node exactly when its `root` field is present, and the area rule is
-        // the explicit one, so an `area` that also stores `origin_path` is still a root node.
-        (Some(r), _, "area") => {
-            if crate::value::uid_root(r) == nf.uid {
-                NodeUid::RootKey
-            } else {
-                NodeUid::Foreign
-            }
-        }
-        (Some(r), Some(p), _) => {
+    match (&root, &path) {
+        (Some(r), Some(p)) => {
             if crate::value::uid_file(r, p, pred.as_ref()) == nf.uid {
                 NodeUid::FileKey
             } else {
@@ -3329,6 +3346,74 @@ field origin_path: crates/engine/src/lock.rs\n";
         );
         assert_eq!(nf.uid_derivation, NodeUid::FileKey);
         assert_eq!(node_uid(&nf, &s), NodeUid::FileKey);
+    }
+
+    /// R-406 item 7 (R1-1, R1-2): the `root` schema default is validated the way a written `root` is, and an
+    /// `area`'s verdict is read from its effective `root` alone - a default this decoder cannot read on
+    /// `origin_path` never makes a root node random, and a `root` default that is not a root name gives no
+    /// verdict at all, never a flag.
+    #[test]
+    fn an_area_verdict_reads_its_effective_root_alone() {
+        // R1-2: the area's `root` is the schema default, and the schema gives `area` an `origin_path` default
+        // `parse_path` cannot read (the field is not implied, so the text needs its `<root>:`).
+        let mut s = Schema::core();
+        let mut origin_path = s
+            .kinds
+            .get("artifact")
+            .and_then(|k| k.fields.get("origin_path"))
+            .expect("the artifact kind declares origin_path")
+            .clone();
+        origin_path.implied_root = false;
+        origin_path.default = Some("project".to_owned());
+        let area = s.kinds.get_mut("area").expect("the area kind exists");
+        area.fields.insert("origin_path".to_owned(), origin_path);
+        area.fields
+            .get_mut("root")
+            .expect("the area kind declares root")
+            .default = Some("project".to_owned());
+        let src = "klotho-node 1\n\
+uid: 721354ad0f367138746bf0429056d772\n\
+kind: area\n\
+title: root:project\n\
+status: active\n";
+        let cx = Ctx {
+            schema: &s,
+            path_uid: None,
+        };
+        let nf = parse(src.as_bytes(), &cx).unwrap_or_else(|e| panic!("{e}\n{src}"));
+        assert_eq!(
+            String::from_utf8(encode(&nf, &s)).unwrap(),
+            src,
+            "canonical re-encode"
+        );
+        assert_eq!(nf.uid_derivation, NodeUid::RootKey);
+        assert_eq!(node_uid(&nf, &s), NodeUid::RootKey);
+
+        // R1-1: a `root` default that is not a root name gives no verdict (`Random`), never a flag.
+        let mut s = Schema::core();
+        s.kinds
+            .get_mut("artifact")
+            .and_then(|k| k.fields.get_mut("root"))
+            .expect("the artifact kind declares root")
+            .default = Some("Project".to_owned());
+        let src = "klotho-node 1\n\
+uid: 19143eabafc5ec1c2f8ddb102a731ae3\n\
+kind: artifact\n\
+status: present\n\
+field origin_path: crates/engine/src/lock.rs\n";
+        let cx = Ctx {
+            schema: &s,
+            path_uid: None,
+        };
+        let nf = parse(src.as_bytes(), &cx).unwrap_or_else(|e| panic!("{e}\n{src}"));
+        assert_eq!(
+            String::from_utf8(encode(&nf, &s)).unwrap(),
+            src,
+            "canonical re-encode"
+        );
+        assert_eq!(nf.uid_derivation, NodeUid::Random);
+        assert_eq!(node_uid(&nf, &s), NodeUid::Random);
+        assert!(node_uid_is_random(&nf, &s));
     }
 
     /// [F08 §11.3], [F08 §11.5] I-F2: a root node's stored uid is `uid_root(root)`.
