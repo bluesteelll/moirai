@@ -3049,6 +3049,7 @@ impl Store {
             drop_reasons: &self.drop_reasons,
         };
         let mut cand = Cand::new(cx, base.clone(), self.leases.clone());
+        cand.artifact_readback = Some(crate::links::ArtifactReadback::new(self, &caller, ctx));
         cand.door = exp.and_then(|(_, e, _)| e.door);
         let kernel_of: Vec<usize> = eq.stmts.iter().map(|(d, _)| *d).collect();
         cand.set_lq_map(&kernel_of);

@@ -16,7 +16,7 @@
 //! WP-91's; a commit is identified here by its store sequence number.
 
 use crate::err::{Refusal, Res};
-use crate::state::{Alloc, Aspect, Changeset, EdgeKey, KState, Key, State};
+use crate::state::{Alloc, Aspect, Changeset, EdgeKey, KState, KVal, Key, State};
 use crate::status::History;
 use crate::value::Nid;
 use std::cell::RefCell;
@@ -768,6 +768,31 @@ impl Dag {
 pub struct ViewHistory<'a> {
     dag: &'a Dag,
     tip: Option<u64>,
+}
+
+impl ViewHistory<'_> {
+    /// The local opening event and its original seconds declaration, if visible in this view.
+    pub(crate) fn run_open(&self, n: Nid, creation: u64) -> Option<(u64, Option<i64>)> {
+        let c = self.dag.commits.get(&creation)?;
+        if c.stmt_origin != "verb" || c.stmt_sym.as_deref() != Some("run open") {
+            return None;
+        }
+        let (before, after) = c.changeset.get(&Key::Node(n, Aspect::Existence))?;
+        if *before != KState::ABSENT
+            || !matches!(after, KState::Plain(Some(KVal::Live(kind))) if kind == "run")
+            || !self.dag.ancestors(self.tip).contains(&creation)
+        {
+            return None;
+        }
+        let original = match c
+            .changeset
+            .get(&Key::Node(n, Aspect::Field("started".into())))
+        {
+            Some((_, KState::Plain(Some(KVal::Value(crate::value::Value::Int(s)))))) => Some(*s),
+            _ => None,
+        };
+        Some((c.hlc, original))
+    }
 }
 
 impl History for ViewHistory<'_> {

@@ -6,15 +6,16 @@
 //!
 //! A simulated tree is constant within a command, so the quiescence re-check of [F20 §5.17] always passes ([API §12.6]).
 
+use crate::links::{artifact_location, relative_to};
 use crate::r4::anchor::{AState, Anchor, Consts, Content, resolve};
 use crate::r4::cascade::{
     FileNode, FileObs, FileResult, PClass, Params, PendingRow, PendingSource, PrefixKey, Prep,
-    Runtime, View, read_content,
+    Readback, Runtime, View, read_content,
 };
 use crate::r4::git::{Chain, Class, Git, Head, Hist};
 use crate::r4::strings::{Here, State, There, evidence_token, reader_note, score_text};
 use crate::r4::text::{Fingerprint, fingerprint, oid};
-use crate::r4::tree::{Fs, StatOut, Tree};
+use crate::r4::tree::{Fs, Stat, StatOut, Tree};
 use crate::r4::uid::FileStatus;
 use crate::value::{Algo, Oid, Uid};
 use std::collections::{BTreeMap, BTreeSet};
@@ -263,6 +264,8 @@ pub struct SettleOut {
     pub pending: Vec<PendingRow>,
     /// `FILEOBS` rows written: (`#F`, tree) → row.
     pub fileobs: Vec<((u32, String), FileObs)>,
+    /// Rows from early binds and conflict resolutions, subject to acceptance of the corresponding write.
+    pub(crate) conditional_fileobs: BTreeSet<u32>,
     /// `PREFIXEV` rows written: (tree, root, from/, to/) → the nodes re-bound so far.
     pub prefixev: Vec<(PrefixKey, BTreeSet<u32>)>,
     /// `FPRINT` rows: the fingerprint of every text content the settle read at a node's path, by `oid` ([40 §2.5],
@@ -471,6 +474,96 @@ pub fn uncommitted_rebinds(nodes: &[FileNode]) -> Vec<u32> {
         .collect()
 }
 
+struct ContentObservation<'a> {
+    tree: &'a Tree,
+    stat: Box<Stat>,
+    bytes: Option<&'a [u8]>,
+    oid: Option<Oid>,
+}
+
+impl ContentObservation<'_> {
+    fn apply(&self, row: &mut FileObs, root: &str, path: &str, p: &Params, hlc: u64) {
+        let s = &self.stat;
+        row.file_id = Some(s.id.clone());
+        row.parent_dir = Some(s.parent);
+        row.size = s.size;
+        row.mtime_ns = s.mtime_ns;
+        row.creation_ns = self.tree.recorded_creation(s.btime_ns);
+        row.last_oid.clone_from(&self.oid);
+        row.readback = self.oid.as_ref().map(|_| Readback {
+            disk_path: s.disk_path.clone(),
+            hlc,
+        });
+
+        let spelling = match root {
+            "project" => Some(s.disk_path.clone()),
+            "abs" => Some(format!(
+                "{}/{}",
+                self.tree.root.trim_end_matches('/'),
+                s.disk_path
+            )),
+            _ => p.named_roots.get(root).and_then(|dir| {
+                let relative = relative_to(&self.tree.root, dir)?;
+                if relative.is_empty() {
+                    Some(s.disk_path.clone())
+                } else {
+                    let disk_dir = self.tree.disk_spelling(relative)?;
+                    relative_to(&disk_dir, &s.disk_path).map(str::to_string)
+                }
+            }),
+        };
+        row.path_seen = spelling.filter(|spelling| spelling != path);
+    }
+}
+
+fn observe_content<'a>(
+    fs: &'a Fs,
+    tree: &str,
+    root: &str,
+    path: &str,
+    p: &Params,
+) -> Option<ContentObservation<'a>> {
+    let named_dir = p.named_roots.get(root).map(String::as_str);
+    let (tree, relative) = artifact_location(fs, tree, root, path, named_dir)?;
+    let StatOut::Present(stat) = tree.stat(&relative) else {
+        return None;
+    };
+    let algo = if root == "project" {
+        p.algo
+    } else {
+        Algo::Sha1
+    };
+    let bytes = read_content(tree, &stat.disk_path, p.max_read_bytes).ok();
+    let oid = bytes.map(|b| oid(algo, b));
+    Some(ContentObservation {
+        tree,
+        stat,
+        bytes,
+        oid,
+    })
+}
+
+/// An accepted early write can carry the actual content read that established its new observation.
+fn early_fileobs(
+    out: &mut SettleOut,
+    f: &FileNode,
+    path: &str,
+    content: Option<&ContentObservation<'_>>,
+    tree: &str,
+    p: &Params,
+    hlc: u64,
+) {
+    if let Some(content) = content.filter(|c| c.tree.root == tree && c.oid.is_some()) {
+        let mut row = FileObs {
+            verified_at: hlc,
+            ..FileObs::default()
+        };
+        content.apply(&mut row, &f.root, path, p, hlc);
+        out.fileobs.push(((f.n, tree.to_string()), row));
+        out.conditional_fileobs.insert(f.n);
+    }
+}
+
 /// The `FILEOBS` row of a node after a settle saw it ([40 §2.6]; [F11 §12.5]). The row follows the file to the path the
 /// result names only when `follow` holds: a `moved-auto` that rests on a `PENDING` row alone, which [40 §5.3]'s
 /// promotion rule does not let this tree write, keeps the previous identity and stat tuple, so the next settle's own
@@ -494,7 +587,6 @@ fn row_after(
         .get(&(f.n, tree.to_string()))
         .cloned()
         .unwrap_or_default();
-    let t = &fs.trees[tree];
     let at = match r.state {
         State::Ok | State::MovedAuto | State::Replaced | State::Ambiguous if follow => r.at.clone(),
         // A guess policy B applies: the row follows the file to the new path, as for `moved-auto`.
@@ -502,19 +594,12 @@ fn row_after(
         _ => None,
     };
     let present_at_own = r.state == State::Ok;
-    let mut row = old.clone();
+    let mut row = old;
     if let Some(q) = &at
-        && let StatOut::Present(s) = t.stat(q)
+        && let Some(content) = observe_content(fs, tree, &f.root, q, p)
+        && content.tree.root == tree
     {
-        row.file_id = Some(s.id.clone());
-        row.parent_dir = Some(s.parent);
-        row.size = s.size;
-        row.mtime_ns = s.mtime_ns;
-        row.creation_ns = t.recorded_creation(s.btime_ns);
-        row.last_oid = read_content(t, &s.disk_path, p.max_read_bytes)
-            .ok()
-            .map(|b| oid(p.algo, b));
-        row.path_seen = (s.disk_path != f.path).then(|| s.disk_path.clone());
+        content.apply(&mut row, &f.root, &f.path, p, hlc);
     }
     if present_at_own {
         row.verified_at = hlc;
@@ -636,6 +721,7 @@ pub fn settle(
     let (hist, head) = prep.git();
     let t = &fs.trees[tree];
     let mut seen_paths: Vec<String> = Vec::new();
+    let mut rooted_paths: BTreeSet<(&str, String)> = BTreeSet::new();
     // The nodes this settle re-binds on exact evidence, for `PREFIXEV` ([F20 §5.16]: "re-bound exactly").
     let mut exact_rebinds: BTreeSet<u32> = BTreeSet::new();
     for f in &nodes {
@@ -649,14 +735,23 @@ pub fn settle(
             _ => prep.resolve(f, &p2),
         };
         if let Some(q) = &r.at {
-            seen_paths.push(q.clone());
+            if f.root == "project" {
+                seen_paths.push(q.clone());
+            } else {
+                rooted_paths.insert((&f.root, q.clone()));
+            }
         }
         // Composite conflicts: resolution by observation, under I-F6 like every automatic re-bind (on `main` only with
         // the chosen path committed in τ(H), [F18 §2.6] item 5).
         if f.conflict.is_some() {
             if let Some((q, relink)) = observation_in(f, &prep, p) {
+                let content = observe_content(fs, tree, &f.root, &q, p);
                 out.resolved
-                    .push(rebind_of(f, &q, relink, t, hist, head, p));
+                    .push(rebind_of(f, &q, relink, content.as_ref(), hist, head));
+                early_fileobs(&mut out, f, &q, content.as_ref(), tree, p, hlc);
+                if f.root != "project" {
+                    rooted_paths.insert((&f.root, q));
+                }
             }
             out.results.insert(f.n, r);
             continue;
@@ -666,9 +761,11 @@ pub fn settle(
                 && p.writer
                 && let Some(q) = &r.at
             {
-                let rb = rebind_of(f, q, String::new(), t, hist, head, p);
+                let content = observe_content(fs, tree, &f.root, q, p);
+                let rb = rebind_of(f, q, String::new(), content.as_ref(), hist, head);
                 // On `main` the binding, too, waits for the commit (a spec finding of WP-92 for [F18 §2.6]).
                 if !p.main || rb.observed_blob.is_some() {
+                    early_fileobs(&mut out, f, q, content.as_ref(), tree, p, hlc);
                     out.binds.push(Binds {
                         n: f.n,
                         path: rb.to,
@@ -708,7 +805,9 @@ pub fn settle(
             && promotion_ok
             && let (Some(q), Some(relink)) = (&r.at, relink_of(&r))
         {
-            out.rebinds.push(rebind_of(f, q, relink, t, hist, head, p));
+            let content = observe_content(fs, tree, &f.root, q, p);
+            out.rebinds
+                .push(rebind_of(f, q, relink, content.as_ref(), hist, head));
             if r.evidence.is_some() && r.guess.is_none() {
                 exact_rebinds.insert(f.n);
             }
@@ -843,7 +942,21 @@ pub fn settle(
         }
         out.moves.sort();
     }
-    out.fprint = fingerprints_seen(fs, tree, &seen_paths, p.algo, p.max_read_bytes);
+    let mut fprints: BTreeMap<_, _> =
+        fingerprints_seen(fs, tree, &seen_paths, p.algo, p.max_read_bytes)
+            .into_iter()
+            .collect();
+    for (root, path) in rooted_paths {
+        if let Some(content) = observe_content(fs, tree, root, &path, p)
+            && content.tree.root == tree
+            && let (Some(oid), Some(bytes)) = (content.oid, content.bytes)
+            && let std::collections::btree_map::Entry::Vacant(entry) = fprints.entry(oid)
+            && let Some(fprint) = fingerprint(bytes)
+        {
+            entry.insert(fprint);
+        }
+    }
+    out.fprint = fprints.into_iter().collect();
     out.dirmap = dirmap_rows(t, rt, p);
     out
 }
@@ -854,23 +967,17 @@ fn rebind_of(
     f: &FileNode,
     q: &str,
     relink: String,
-    t: &Tree,
+    content: Option<&ContentObservation<'_>>,
     hist: Option<&Hist<'_>>,
     head: Option<&str>,
-    p: &Params,
 ) -> Rebind {
     Rebind {
         n: f.n,
         from: f.path.clone(),
         to: q.to_string(),
         relink,
-        oid: read_content(t, q, p.max_read_bytes)
-            .ok()
-            .map(|b| oid(p.algo, b)),
-        bytes: match t.stat(q) {
-            StatOut::Present(s) => s.size,
-            _ => 0,
-        },
+        oid: content.and_then(|c| c.oid.clone()),
+        bytes: content.map_or(0, |c| c.stat.size),
         observed_git: head.map(str::to_string),
         observed_blob: match (hist, head) {
             (Some(hist), Some(h)) => hist.repo.tau(h).get(q).cloned(),

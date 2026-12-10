@@ -31,6 +31,7 @@ use crate::r4::uid::FileStatus;
 use crate::registry::{Conf, Proc};
 use crate::state::{Aspect, Changeset, Creator, KState, KVal, Key, Node, State, diff};
 use crate::value::{Algo, MoveClass, Nid, Oid, PathMove, PathVal, Uid, Value, hex};
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
@@ -160,14 +161,7 @@ pub struct Files {
 impl Files {
     /// The simulated tree a canonical absolute path lies in: the tree whose root is its longest prefix ([API §6.5]).
     pub fn tree_of(&self, path: &str) -> Option<String> {
-        self.fs
-            .trees
-            .keys()
-            .filter(|r| {
-                path == r.as_str() || path.starts_with(&format!("{}/", r.trim_end_matches('/')))
-            })
-            .max_by_key(|r| r.len())
-            .cloned()
+        tree_at(&self.fs, path).map(str::to_string)
     }
 
     /// The intents as E1 reads them ([F11 §12.7]; [F20 §5.6]): the items of every open intent and of every intent that
@@ -236,6 +230,41 @@ pub fn os_of(root: &str) -> Os {
     } else {
         Os::Linux
     }
+}
+
+/// A path under `root` in the same canonical coordinate system.
+pub(crate) fn relative_to<'a>(root: &str, path: &'a str) -> Option<&'a str> {
+    if path == root {
+        Some("")
+    } else {
+        path.strip_prefix(root.trim_end_matches('/'))?
+            .strip_prefix('/')
+    }
+}
+
+fn tree_at<'a>(fs: &'a Fs, absolute: &str) -> Option<&'a str> {
+    fs.trees
+        .keys()
+        .filter(|root| relative_to(root, absolute).is_some())
+        .max_by_key(|root| root.len())
+        .map(String::as_str)
+}
+
+/// Resolve an artifact-root spelling to its owning tree and its tree-relative path.
+pub(crate) fn artifact_location<'a>(
+    fs: &'a Fs,
+    selected: &str,
+    root: &str,
+    path: &str,
+    named_dir: Option<&str>,
+) -> Option<(&'a crate::r4::tree::Tree, String)> {
+    let absolute = match root {
+        "abs" => path.to_string(),
+        "project" => format!("{}/{path}", selected.trim_end_matches('/')),
+        _ => format!("{}/{path}", named_dir?.trim_end_matches('/')),
+    };
+    let tree = tree_at(fs, &absolute)?;
+    Some((&fs.trees[tree], relative_to(tree, &absolute)?.to_string()))
 }
 
 /// A git id argument (`sha1:<hex>` or `sha256:<hex>`, [API §5.2]) as the abstract history keeps it: its hex digits.
@@ -556,6 +585,69 @@ pub struct TreeCtx {
     pub writer_tree: Option<String>,
     /// The canonical current directory inside the tree, for relative path arguments ([OS/path §7]).
     pub cwd: String,
+}
+
+/// Runtime I14 facts for a transaction, with tree selection deferred until a guard needs it.
+pub(crate) struct ArtifactReadback<'a> {
+    store: &'a Store,
+    caller: &'a Caller,
+    ctx: &'a Ctx,
+    tree: OnceCell<Option<TreeCtx>>,
+}
+
+impl<'a> ArtifactReadback<'a> {
+    pub(crate) fn new(store: &'a Store, caller: &'a Caller, ctx: &'a Ctx) -> Self {
+        Self {
+            store,
+            caller,
+            ctx,
+            tree: OnceCell::new(),
+        }
+    }
+
+    pub(crate) fn creation(&self, n: Nid) -> Option<u64> {
+        self.store.alloc.rows.get(&n).map(|row| row.3)
+    }
+
+    pub(crate) fn readback_hlc(&self, n: Nid, path: &PathVal, oid: &Oid) -> Option<u64> {
+        let tc = self
+            .tree
+            .get_or_init(|| {
+                self.store
+                    .tree_ctx(self.caller, self.ctx)
+                    .filter(|tc| tc.eligible)
+            })
+            .as_ref()?;
+        let files = &self.store.files;
+        let row = files.rt.fileobs.get(&(n.0, tc.root.clone()))?;
+        let read = row.readback.as_ref()?;
+        if row.last_oid.as_ref() != Some(oid) {
+            return None;
+        }
+        let named_dir = root_dir(&self.store.conf, &path.root);
+        let (tree, candidate) = artifact_location(
+            &files.fs,
+            &tc.root,
+            &path.root,
+            &path.text,
+            named_dir.as_deref(),
+        )?;
+        if tree.root != tc.root
+            || (candidate != read.disk_path
+                && tree.disk_spelling(&candidate).as_deref() != Some(&read.disk_path))
+        {
+            return None;
+        }
+        if tree.caps.id_kind != 0 {
+            let crate::r4::tree::StatOut::Present(stat) = tree.stat(&candidate) else {
+                return None;
+            };
+            if !row.file_id.as_ref().is_some_and(|id| id.same(&stat.id)) {
+                return None;
+            }
+        }
+        Some(read.hlc)
+    }
 }
 
 impl Store {
@@ -1340,7 +1432,6 @@ impl Store {
             return;
         }
         let hlc = self.hlc.peek(self.env.wall_ms);
-        let algo = self.root_algo("project", root);
         let Some(t) = self.files.fs.trees.get(root) else {
             return;
         };
@@ -1350,10 +1441,21 @@ impl Store {
             let stat = disk.as_deref().map(|d| t.stat(d));
             match stat {
                 Some(crate::r4::tree::StatOut::Present(s)) => {
-                    let last_oid = t
-                        .read(&s.disk_path)
-                        .ok()
-                        .map(|b| crate::r4::text::oid(algo, b));
+                    let observed = self.alloc.rows.get(n).and_then(|row| {
+                        let c = self.dag.commits.get(&row.3)?;
+                        let (_, KState::Plain(Some(KVal::Value(Value::Text(name))))) = c
+                            .changeset
+                            .get(&Key::Node(*n, Aspect::Field("root".into())))?
+                        else {
+                            return None;
+                        };
+                        let bytes = t.read(&s.disk_path).ok()?;
+                        Some(crate::r4::text::oid(self.root_algo(name, root), bytes))
+                    });
+                    let readback = observed.as_ref().map(|_| crate::r4::cascade::Readback {
+                        disk_path: s.disk_path.clone(),
+                        hlc,
+                    });
                     rows.push((
                         key,
                         Some(crate::r4::cascade::FileObs {
@@ -1362,7 +1464,8 @@ impl Store {
                             size: s.size,
                             mtime_ns: s.mtime_ns,
                             creation_ns: t.recorded_creation(s.btime_ns),
-                            last_oid,
+                            last_oid: observed,
+                            readback,
                             verified_at: hlc,
                             missing_since: 0,
                             recorded: None,
