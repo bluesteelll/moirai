@@ -309,27 +309,27 @@ Decisions (a)-(c) as restated there govern ([F16 §4]); (g), (h) and (i) are add
 | item | frozen content | chapter § | fixture | model function |
 |---|---|---|---|---|
 | F13-I1 | A `#N` is unique across branches and never reused, a `uid` is unique, and a known derived uid reuses its `#N` | [F13 §3.1] I1: the statement, its enforcement points, model function and gates | | `inv::i1_ids_unique` |
-| F13-I35′ | A `#N` is bound to at most one `uid` over the store's life, across imports and GC | [F13 §3.1] I35′: the statement, its enforcement points, model function and gates | | |
+| F13-I35′ | A `#N` is bound to at most one `uid` over the store's life, across imports and GC | [F13 §3.1] I35′: the statement, its enforcement points, model function and gates | | `inv::i35p_id_binds_one_uid` |
 | F13-I2 | Structural edges have live endpoints in the same visible version, flagged `blocks` and `gates` edges excepted | [F13 §3.2] I2: the statement, its enforcement points, model function and gates | `gt10/node40.cases` (c3), `gt10/node40-branches.cases` (c8b), `gt10/policies.cases` (eg-014, eg-014-claim, eg-014-complete) | `inv::i2_structural_edges_live` |
 | F13-I3 | Historical edges may reference dead ids and resolve through the tombstone view | [F13 §3.2] I3: the statement, its enforcement points, model function and gates | `gt10/node40.cases` (c2, c2-i3-live, c2-i3-tombstone) | |
 | F13-I4 | `parent` is a forest of depth ≤ 12 | [F13 §3.2] I4: the statement, its enforcement points, model function and gates | | `inv::i4_parent_forest` |
 | F13-I5′ | The combined precedence graph is acyclic | [F13 §3.2] I5′: the statement, its enforcement points, model function and gates | | `inv::i5p_precedence_acyclic`, `derived::i5p_cycle_witness` |
 | F13-I6 | `supersedes(new, old)` sets `old.status = superseded` in the same commit, with at most one active superseder | [F13 §3.2] I6: the statement, its enforcement points, model function and gates | | `inv::i6_supersedes` |
-| F13-I7 | The target of `duplicate_of` is canonical | [F13 §3.2] I7: the statement, its enforcement points, model function and gates | | |
+| F13-I7 | The target of `duplicate_of` is canonical | [F13 §3.2] I7: the statement, its enforcement points, model function and gates | | `inv::i7_duplicate_canonical` |
 | F13-I-P3 | Reverse adjacency is the inverse of forward adjacency in every visible version | [F13 §3.2] I-P3: the statement, its enforcement points, model function and gates | | |
 | F13-I8 | Status transitions follow the kind's machine; derived and runtime statuses are never stored | [F13 §3.3] I8: the statement, its enforcement points, model function and gates | | |
 | F13-I9 | Derived counters, bitsets, `topo` and the reverse CSR equal a full recomputation | [F13 §3.3] I9: the statement, its enforcement points, model function and gates | | |
 | F13-I10 | Every mutation belongs to exactly one commit, which carries its provenance | [F13 §3.3] I10: the statement, its enforcement points, model function and gates | | |
 | F13-I11 | Fields conform to their commit's schema version; symbols and enum integers are never reused | [F13 §3.3] I11: the statement, its enforcement points, model function and gates | | |
 | F13-I12 | Every branch head satisfies I1–I11; a violating merge, import, revert or cherry-pick stages | [F13 §3.3] I12: the statement, its enforcement points, model function and gates | | |
-| F13-I13 | A `perf` or `complexity` finding reaches `fixed` only with an `addresses` edge and a review verdict of different actors | [F13 §3.3] I13: the statement, its enforcement points, model function and gates | | |
+| F13-I13 | A `perf` or `complexity` finding reaches `fixed` only with an `addresses` edge and a review verdict of different actors | [F13 §3.3] I13: the statement, its enforcement points, model function and gates | | `status::gd005_i13_review` |
 | F13-I14 | A `run` closes `green` only when every expected artifact was produced and read back | [F13 §3.3] I14: the statement, its enforcement points, model function and gates | | |
 | F13-I14′ | An idempotency key is bound to its payload hash and its branch | [F13 §3.4] I14′: the statement, its enforcement points, model function and gates | | `idem::lookup` |
 | F13-I17′ | A lease mutation presents the current fencing token, and expiry never bumps it | [F13 §3.4] I17′: the statement, its enforcement points, model function and gates | | |
 | F13-I26′ | Exclusion from `ready` and `claim` is defined on states, and the markers are its cache | [F13 §3.4] I26′: the statement, its enforcement points, model function and gates; [F13 §4.1] the definition on states | | `coord::i26p_excluded` |
 | F13-I27′ | A commit reachable after recovery is reachable from a ref, the reflog or a pin, or is an orphan | [F13 §3.4] I27′: the statement, its enforcement points, model function and gates | | |
 | F13-I32′ | `rm` refuses while a live lease covers the `#N`, unless `--release` | [F13 §3.4] I32′: the statement, its enforcement points, model function and gates | `gt10/node40-branches.cases` (c9p, c9, c9r) | `lease::i32p_rm_refused_under_lease` |
-| F13-I33′ | On `plan/*`, `status`, `resolution`, `assignee` and claims are read-only | [F13 §3.4] I33′: the statement, its enforcement points, model function and gates | | |
+| F13-I33′ | On `plan/*`, `status`, `resolution`, `assignee` and claims are read-only | [F13 §3.4] I33′: the statement, its enforcement points, model function and gates | | `policy::i33p_plan_mask` |
 | F13-I36′ | Claims, markers and lease state are never versioned or exported | [F13 §3.4] I36′: the statement, its enforcement points, model function and gates | | |
 | F13-I25′ | A key untouched on one side since the LCA never conflicts | [F13 §3.5] I25′: the statement, its enforcement points, model function and gates | | |
 | F13-I31′ | One base rule for several LCAs: the recursive virtual base | [F13 §3.5] I31′: the statement, its enforcement points, model function and gates | | `vcs::Bases::base` |
@@ -337,7 +337,7 @@ Decisions (a)-(c) as restated there govern ([F16 §4]); (g), (h) and (i) are add
 | F13-I37′ | At merge, `parent` moves and implied I5′ edges come before any precedence check, in the validator order | [F13 §3.5] I37′: the statement, its enforcement points, model function and gates; [F13 §5] the validator order V01–V13 | | |
 | F13-I41′ | Staging refs exist per `(dst, src)` pair, and a staged pair never blocks another | [F13 §3.5] I41′: the statement, its enforcement points, model function and gates | | |
 | F13-I18′ | As-of output carries no derived fields unless recomputed; runtime state at a past view is E302 | [F13 §3.6] I18′: the statement, its enforcement points, model function and gates | | |
-| F13-I42′ | A commit's `affected` list is complete, or `affected_complete` = 0 beyond the `suspect` budget | [F13 §3.6] I42′: the statement, its enforcement points, model function and gates | | |
+| F13-I42′ | A commit's `affected` list is complete, or `affected_complete` = 0 beyond the `suspect` budget | [F13 §3.6] I42′: the statement, its enforcement points, model function and gates | | `derived::affected_with_budget` |
 | F13-I43′ | A commit's `append_hlc` is non-decreasing in `seq` order | [F13 §3.6] I43′: the statement, its enforcement points, model function and gates | | |
 | F13-I28′ | Git object ids follow from moirai data, the object format, the anchor-text mode and the dropped set | [F13 §3.7] I28′: the statement, its enforcement points, model function and gates | `carrier/root/`, `carrier/b-root/`, `carrier/anchor-full/`, `carrier/anchor-full-hash-only/`, `carrier/anchors-plus/`, `carrier/anchors-plus-hash-only/`, `carrier/ordinary/`, `carrier/dropped-line/` (`carrier/INDEX.md` §4 and §6.1; gate-0 object ids and native-id reconstruction; GT8 gate 3 at M5) | |
 | F13-I29′ | Importing an image of the same format version reproduces every native commit id | [F13 §3.7] I29′: the statement, its enforcement points, model function and gates | | none: deferred to M5 |
