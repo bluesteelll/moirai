@@ -151,7 +151,7 @@ Table kinds:
 | RG-011 | `field-class` | merge-table.md | decision | FC | row:id, kind:token, field:token, type:token, class:token, basis:enum, source:cite, note:text | merge class of every core field |
 | RG-012 | `edge-class` | merge-table.md | decision | EC | row:id, edge:token, edge_class:enum(structural/historical), class:token, props:token, constraint:tokens, basis:enum, source:cite, note:text | merge class of every core edge kind |
 | RG-013 | `class-map` | merge-table.md | map | CM | row:id, conflict:token, kind:enum(value/structural/hint), lands:enum(yes/no/log), emitted_by:tokens, basis:enum, source:cite, note:text | the [AR §5a.8] taxonomy |
-| RG-014 | `validators` | merge-table.md | procedure | VA | row:id, order:int, check:token, emits:token, disposition:enum, basis:enum, source:cite, note:text | I37′ order |
+| RG-014 | `validators` | merge-table.md | procedure | VA | row:id, order:int, check:token, emits:tokens, disposition:enum, basis:enum, source:cite, note:text | I37′ order |
 | RG-015 | `land-or-stage` | merge-table.md | decision | LS | row:id, violations:token, conflicts:token, strict:enum(yes/no/any), outcome:token, basis:enum, source:cite, note:text | step 8 |
 | RG-016 | `procedure` | merge-table.md | procedure | PR | row:id, step:token, action:token, basis:enum, source:cite, note:text | the merge algorithm |
 | RG-017 | `virtual-base` | merge-table.md | procedure | VB | row:id, condition:token, outcome:token, basis:enum, source:cite, note:text | the recursive virtual base |
