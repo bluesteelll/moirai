@@ -55,6 +55,38 @@ fn blank(cell: &str) -> bool {
     c.is_empty() || matches!(c, "—" | "-" | "–" | "n/a" | "N/A" | "none")
 }
 
+/// Checks a `none:` declaration independently of the cell's backticked references.
+fn none_finding(cell: &str, model_column: bool, lineno: u32, item: &str) -> Option<Diag> {
+    let body = cell.strip_prefix("none:")?.trim();
+    if model_column && cell == "none: deferred to M5" {
+        return None;
+    }
+    let (category, reason) = match body.split_once(';') {
+        Some((category, reason)) => (category.trim(), Some(reason.trim())),
+        None => (body, None),
+    };
+    let allowed = match category {
+        "simulator" | "summary" | "meta" | "config text" | "protocol/simulator" => true,
+        "byte layout" => model_column,
+        _ => false,
+    };
+    let column = if model_column {
+        "model function"
+    } else {
+        "fixture"
+    };
+    let message = match (allowed, reason) {
+        (true, Some(reason)) if reason.is_empty() || reason.contains('`') => format!(
+            "line {lineno}, item {item}: malformed none: reason for category {category:?} in {column} column"
+        ),
+        (true, Some(_)) => return None,
+        _ => format!(
+            "line {lineno}, item {item}: invalid none: category {category:?} in {column} column"
+        ),
+    };
+    Some(Diag::path("coverage", "docs/spec/COVERAGE.md", message))
+}
+
 fn backticked(cell: &str) -> Vec<String> {
     cell.split('`')
         .skip(1)
@@ -191,6 +223,7 @@ pub fn check(
                 ));
             }
         } else {
+            r.diags.extend(none_finding(fixture, false, lineno, item));
             for f in backticked(fixture) {
                 let alt = format!("fixtures/{}", f.trim_start_matches("./"));
                 if !exists(&f) && !exists(&alt) {
@@ -213,6 +246,7 @@ pub fn check(
             }
             continue;
         }
+        r.diags.extend(none_finding(modelc, true, lineno, item));
         let cites = citations(chapter);
         for f in backticked(modelc) {
             let path = f.split('(').next().unwrap_or(&f).trim();
@@ -452,6 +486,73 @@ mod tests {
                 .any(|m| m.contains("item F14: no model function"))
         );
         assert!(blank.iter().any(|m| m.contains("item G1: no fixture")));
+    }
+
+    #[test]
+    fn accepts_documented_none_categories() {
+        let table = r"# Coverage
+
+| item | chapter § | fixture | model function |
+|---|---|---|---|
+| U56-1 | [F05 §2] | none: simulator; simulated | none: simulator; simulated |
+| U56-2 | [F05 §2] | none: summary; covered by parts; see below | none: summary; covered by parts |
+| U56-3 | [F05 §2] | none: meta; umbrella row | none: meta; umbrella row |
+| U56-4 | [F05 §2] | none: config text; config checked | none: config text; config checked |
+| U56-5 | [F05 §2] | none: protocol/simulator; simulated | none: protocol/simulator; simulated |
+| U56-6 | [F05 §2] | none: summary; covered by parts | none: byte layout; no model bytes |
+| U56-7 | [F05 §2] | none: summary; covered by parts | none: deferred to M5 |
+";
+        for strict in [false, true] {
+            let r = check(table, &|_| false, &[], strict);
+            assert_eq!(r.rows, 7);
+            assert_eq!((r.blank_fixture, r.blank_model), (0, 0));
+            assert_eq!((r.unmapped, r.conflicting), (0, 0));
+            assert!(r.diags.is_empty(), "strict={strict}: {:?}", r.diags);
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_none_categories() {
+        let table = r"# Coverage
+
+| item | chapter § | fixture | model function |
+|---|---|---|---|
+| U56-1 | [F05 §2] | none: u56 fixture class; checked | none: u56 model class; checked |
+| U56-2 | [F05 §2] | none: byte layout; no fixture bytes | none: byte layout; no model bytes |
+| U56-3 | [F05 §2] | none: deferred to M5 | none: deferred to M5 |
+| U56-4 | [F05 §2] | none: summary; covered by parts | none: deferred to M5; future check |
+| U56-5 | [F05 §2] | none: summary extra; covered by parts | none: Summary; covered by parts |
+| U56-6 | [F05 §2] | none: ; checked | none: simulator |
+| U56-7 | [F05 §2] | none: summary;  | none: byte layout; |
+| U56-8 | [F05 §2] | none: summary; see `absent.hex` | none: byte layout; see `absent::check` |
+";
+        let expected = [
+            r#"line 5, item U56-1: invalid none: category "u56 fixture class" in fixture column"#,
+            r#"line 5, item U56-1: invalid none: category "u56 model class" in model function column"#,
+            r#"line 6, item U56-2: invalid none: category "byte layout" in fixture column"#,
+            r#"line 7, item U56-3: invalid none: category "deferred to M5" in fixture column"#,
+            r#"line 8, item U56-4: invalid none: category "deferred to M5" in model function column"#,
+            r#"line 9, item U56-5: invalid none: category "summary extra" in fixture column"#,
+            r#"line 9, item U56-5: invalid none: category "Summary" in model function column"#,
+            r#"line 10, item U56-6: invalid none: category "" in fixture column"#,
+            r#"line 10, item U56-6: invalid none: category "simulator" in model function column"#,
+            r#"line 11, item U56-7: malformed none: reason for category "summary" in fixture column"#,
+            r#"line 11, item U56-7: malformed none: reason for category "byte layout" in model function column"#,
+            r#"line 12, item U56-8: malformed none: reason for category "summary" in fixture column"#,
+            "line 12, item U56-8: fixture `absent.hex` does not exist",
+            r#"line 12, item U56-8: malformed none: reason for category "byte layout" in model function column"#,
+            "line 12, item U56-8: model function `absent::check` not found in crates/moirai-model/src/",
+        ]
+        .map(|message| format!("[coverage] docs/spec/COVERAGE.md: {message}"));
+
+        for strict in [false, true] {
+            let r = check(table, &|_| false, &[], strict);
+            assert_eq!(r.rows, 8);
+            assert_eq!((r.blank_fixture, r.blank_model), (0, 0));
+            assert_eq!((r.unmapped, r.conflicting), (0, 0));
+            let actual: Vec<_> = r.diags.iter().map(ToString::to_string).collect();
+            assert_eq!(actual, expected, "strict={strict}");
+        }
     }
 
     #[test]
