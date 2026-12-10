@@ -1046,6 +1046,169 @@ fn hex_store_table_folds() {
     }
 }
 
+/// [F09 §§13.5, 15.2], [F11 §§11, 12.4, 12.13]: typed Store A segment rows and all three settle epoch kinds.
+#[test]
+fn store_a_r4_segment_rows() {
+    use moirai_format_oracle::prim::Oid;
+    use moirai_format_oracle::runtime::{Epoch, Row, Slice};
+
+    const GLOBIDX: u16 = 0x0084;
+    const TREES: u16 = 0x0210;
+    const ANCHORRES: u16 = 0x021a;
+
+    fn section(seg: &segment::Segment, tag: u16) -> (&segment::SecEnt, &runtime::Section) {
+        let (entry, segment::Sec::Runtime(table)) = seg
+            .sections
+            .iter()
+            .find(|(entry, _)| entry.tag == tag)
+            .unwrap()
+        else {
+            panic!("expected runtime section 0x{tag:04x}");
+        };
+        (entry, table)
+    }
+
+    let dir = family("hex").join("store-a");
+    let delta_bytes = read(&dir.join("seg.d8.bin"));
+    let delta = segment::decode_segment(&delta_bytes).expect("Store A seg.d8");
+    let base =
+        segment::decode_segment(&read(&dir.join("seg.base.10.bin"))).expect("Store A seg.base.10");
+
+    let (_, delta_globs) = section(&delta, GLOBIDX);
+    assert_eq!(delta_globs.hdr.form, 2);
+    assert!(delta_globs.rows.is_empty());
+    let (_, base_globs) = section(&base, GLOBIDX);
+    assert_eq!(base_globs.hdr.form, 1);
+    let [glob] = base_globs.rows.as_slice() else {
+        panic!("expected one base GLOBIDX row");
+    };
+    assert_eq!(glob.u("n"), 11, "base GLOBIDX node");
+    assert_eq!(glob.u("field"), 37);
+    assert_eq!(glob.u("prefix_len"), 13);
+    assert!(matches!(glob.slice("glob"), Slice::Text(text) if text == "crates/store/**"));
+
+    let edited_uid = 0x0967_1df7_6134_862a_7644_c1c0_51e1_85dcu128.to_be_bytes();
+    let fresh_uid = 0x2018_1b65_78a1_1c10_3486_13b2_6319_bb8bu128.to_be_bytes();
+    let live_oid = Oid::Sha1([
+        0xa9, 0x36, 0xe3, 0x7c, 0x01, 0xd6, 0x43, 0xcb, 0x4e, 0x9d, 0xf7, 0x7e, 0x93, 0xec, 0x3d,
+        0x4f, 0x89, 0xfd, 0x77, 0xae,
+    ]);
+    let dead_oid = Oid::Sha1([
+        0xd9, 0x4d, 0xb1, 0xaf, 0xfb, 0x1b, 0xdd, 0xd9, 0x49, 0x1c, 0xd7, 0x66, 0x62, 0x32, 0xdf,
+        0xce, 0x91, 0x5c, 0x31, 0x10,
+    ]);
+    let check_anchor = |row: &Row, uid, oid, values| {
+        assert_eq!(row.bytes("anchor"), &uid);
+        assert_eq!(row.get("oid"), &FV::Oid(oid));
+        assert_eq!(row.u("resolver_version"), 1);
+        let fields = [
+            "state",
+            "detail",
+            "flags",
+            "first_line",
+            "last_line",
+            "score_num",
+            "score_den",
+        ];
+        for (field, expected) in fields.into_iter().zip(values) {
+            assert_eq!(row.u(field), expected, "ANCHORRES {field}");
+        }
+    };
+    let (entry, anchors) = section(&delta, ANCHORRES);
+    assert_eq!(entry.flags, 1);
+    assert_eq!(anchors.hdr.form, 2);
+    let [edited, dead, fresh] = anchors.rows.as_slice() else {
+        panic!("expected three delta ANCHORRES rows");
+    };
+    check_anchor(edited, edited_uid, live_oid, [3, 62, 0, 6, 9, 17, 20]);
+    check_anchor(dead, edited_uid, dead_oid, [0, 0, 0x80, 0, 0, 0, 0]);
+    check_anchor(fresh, fresh_uid, live_oid, [1, 0, 0, 4, 4, 0, 1]);
+    let (entry, anchors) = section(&base, ANCHORRES);
+    assert_eq!(entry.flags, 1);
+    assert_eq!(anchors.hdr.form, 1);
+    let [edited, fresh] = anchors.rows.as_slice() else {
+        panic!("expected two base ANCHORRES rows");
+    };
+    check_anchor(edited, edited_uid, live_oid, [3, 62, 0, 6, 9, 17, 20]);
+    check_anchor(fresh, fresh_uid, live_oid, [1, 0, 0, 4, 4, 0, 1]);
+
+    let tree_key = 0x1772_a51f_398d_0528_e157_f2f3_1bbf_f4acu128.to_be_bytes();
+    let dirty_head = FV::Oid(Oid::Sha1([
+        0x83, 0xbc, 0xc6, 0xa1, 0x14, 0xfc, 0x80, 0x22, 0x5d, 0x02, 0xce, 0x95, 0xee, 0xc8, 0x0e,
+        0x37, 0x69, 0xb5, 0xf0, 0x74,
+    ]));
+    let full_tree = Epoch {
+        scope_kind: 0,
+        scope_ref: 0,
+        digest: [0; 16],
+        hlc: 0x01a0_c454_1d50_0000,
+    };
+    let lane_owned = Epoch {
+        scope_kind: 1,
+        scope_ref: 1,
+        digest: 0xb0b8_a334_a9d1_824e_7c9b_a563_c3de_3c9au128.to_be_bytes(),
+        hlc: 0x01a0_c454_1d50_0001,
+    };
+    for seg in [&delta, &base] {
+        let (_, trees) = section(seg, TREES);
+        assert_eq!(trees.hdr.form, 1);
+        assert_eq!(trees.hdr.row_size, 201);
+        let [tree] = trees.rows.as_slice() else {
+            panic!("expected one TREES row");
+        };
+        assert_eq!(tree.bytes("key"), tree_key);
+        assert_eq!(tree.u("flags"), 0x0d);
+        assert_eq!(tree.u("last_settle_hlc"), 0x01a0_c454_1d50_0001);
+        assert_eq!(tree.u("dirty_count"), 2);
+        assert_eq!(tree.get("dirty_head"), &dirty_head);
+        assert_eq!(tree.u("dirty_hlc"), 0x01a0_c454_1d50_0002);
+        assert!(
+            matches!(tree.slice("epochs"), Slice::Epochs(epochs) if epochs == &[full_tree, lane_owned])
+        );
+    }
+
+    // Extend only the TREES body. F11 §2.1 gives the 24-byte RtHdr and §12.4 gives the row and epoch offsets.
+    let container = segment::decode_container(&delta_bytes).expect("Store A seg.d8 container");
+    let index = container
+        .entries
+        .iter()
+        .position(|entry| entry.tag == TREES)
+        .unwrap();
+    let (body, at) = container.sections[index];
+    let mut body = body.to_vec();
+    const ROW: usize = 24;
+    const EPOCH_REF: usize = ROW + 193;
+    const PARTIAL_HLC: u64 = 0x1112_1314_1516_1718;
+    assert_eq!(&body[16..24], &90u64.to_le_bytes());
+    assert_eq!(&body[EPOCH_REF..EPOCH_REF + 4], &26u32.to_le_bytes());
+    assert_eq!(&body[EPOCH_REF + 4..EPOCH_REF + 8], &64u32.to_le_bytes());
+    body[16..24].copy_from_slice(&122u64.to_le_bytes());
+    body[ROW + 124..ROW + 132].copy_from_slice(&PARTIAL_HLC.to_le_bytes());
+    body[EPOCH_REF + 4..EPOCH_REF + 8].copy_from_slice(&96u32.to_le_bytes());
+    let mut epoch = [0; 32];
+    epoch[0] = 2;
+    epoch[24..].copy_from_slice(&PARTIAL_HLC.to_le_bytes());
+    body.extend_from_slice(&epoch);
+
+    let trees = runtime::decode_section(Table::Trees, &body, at, SegKind::Delta)
+        .expect("partial epoch TREES body");
+    let [tree] = trees.rows.as_slice() else {
+        panic!("expected one TREES row with the partial epoch");
+    };
+    let partial = Epoch {
+        scope_kind: 2,
+        scope_ref: 0,
+        digest: [0; 16],
+        hlc: PARTIAL_HLC,
+    };
+    assert_eq!(tree.u("last_settle_hlc"), PARTIAL_HLC);
+    assert_eq!(
+        tree.slice("epochs"),
+        &Slice::Epochs(vec![full_tree, lane_owned, partial])
+    );
+    assert_eq!(runtime::encode_section(&trees), body);
+}
+
 /// [F04 §6], [F05 §10.2]: every valid slot of store A's `HEAD` fixtures (`init`, the two-slot states, the flag
 /// publishes, `absent-zero`) is the fold of store A's log up to that slot's `committed_lsn` (INDEX.md §3.3: `init.hex`
 /// holds the fold of g1–g2; the other states are store A at the end of `log.1`).
