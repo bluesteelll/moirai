@@ -585,6 +585,335 @@ fn tx_blocks_guard_and_dry_run() {
     assert_eq!(ok.outcome, Outcome::Ok, "{:?}", ok.error);
 }
 
+/// [API §9.1], [LQ/canonical-ast §5.9]: an inline or command target guard denotes the same block.
+#[test]
+fn tx_target_argument_matches_block_guard() {
+    use crate::api::StampCtx;
+    use crate::err::Kv;
+    use crate::lq::parser::{ParseOptions, parse_write};
+    use crate::lqh;
+    use crate::value::hex;
+
+    const SOURCE: &str =
+        "/* préface */ tx{ MATCH (t:task {id: #52}) EXPECT 1 SET t.title = $title }";
+    const MESSAGE: &str = r"the caller's \ message";
+    const STALE: &str = "00000000000000000000000000000000";
+    let c = Ctx {
+        model: Some("synthetic-unknown".into()),
+        stamp: Some(StampCtx {
+            session_id: Some("s1".into()),
+            ..Default::default()
+        }),
+        ..ctx()
+    };
+    let profile = |value: &str| {
+        let mut st = store();
+        let r = st.run(
+            &Cmd::ConfigSet {
+                key: "query.safelist.model.unknown".into(),
+                value: value.into(),
+                scope: crate::confcmd::FileScope::Store,
+            },
+            &Ctx::default(),
+        );
+        assert_eq!(r.outcome, Outcome::Ok, "{value}: {:?}", r.error);
+        st
+    };
+    let scoped = profile("dry-targets");
+    let off = profile("off");
+    let caller = scoped.resolve(&c, false).unwrap();
+    assert_eq!(caller.session.as_deref(), Some("claude:s1"));
+    assert_eq!(caller.role, "orchestrator");
+    assert_eq!(caller.profile, crate::lq::ctx::Profile::Unknown);
+    let params = || Params::new().with("title", P::Text("command target guard".into()));
+    let command = |ir: bool, source: &str, target: Option<&str>| {
+        let if_targets = target.map(str::to_string);
+        if ir {
+            Cmd::TxIr {
+                tree: Box::new(parse_write(source, ParseOptions::default()).unwrap().tree),
+                params: params(),
+                message: MESSAGE.into(),
+                if_targets,
+            }
+        } else {
+            Cmd::TxLq {
+                lq: source.into(),
+                params: params(),
+                message: MESSAGE.into(),
+                if_targets,
+            }
+        }
+    };
+    let guarded = |source: &str, digest: &str| {
+        source.replacen("tx{", &format!("tx IF TARGETS '{digest}'{{"), 1)
+    };
+    let tip = |st: &Store| st.dag.live("main").unwrap().tip;
+    let persisted = |st: &Store| st.dag.state_at(tip(st), &st.alloc);
+    let assert_unchanged = |base: &Store, st: &Store| {
+        assert_eq!(tip(st), tip(base));
+        assert_eq!(st.commit_seq, base.commit_seq);
+        assert_eq!(st.dag.commits.len(), base.dag.commits.len());
+        assert_eq!(persisted(st), persisted(base));
+    };
+
+    let mut digest_input = 20u32.to_le_bytes().to_vec();
+    digest_input.extend_from_slice(b"klotho-lq-targets-v1");
+    digest_input.extend_from_slice(&1u16.to_le_bytes());
+    digest_input.extend_from_slice(&1u32.to_le_bytes()); // statement index
+    digest_input.extend_from_slice(&1u32.to_le_bytes()); // binding count
+    digest_input.extend_from_slice(&scoped.alloc.uids[&Nid(52)].0);
+    let expected: [u8; 16] = blake3::hash(&digest_input).as_bytes()[..16]
+        .try_into()
+        .unwrap();
+    let dry_ctx = Ctx {
+        dry: true,
+        ..c.clone()
+    };
+    let text_dry = format!("{SOURCE} DRY");
+    let preview = |ir, source, ctx: &Ctx| {
+        let mut st = scoped.clone();
+        let r = st.run(&command(ir, source, None), ctx);
+        assert_eq!(r.outcome, Outcome::Dry, "{ir} {source}: {:?}", r.error);
+        assert_eq!(r.targets, Some(expected));
+        assert_eq!(r.statements[0].targets, [Nid(52)]);
+        assert_eq!(r.rev, tip(&scoped));
+        assert_eq!(r.rev_new, None);
+        assert_unchanged(&scoped, &st);
+        r
+    };
+    let dry = preview(false, SOURCE, &dry_ctx);
+    assert_eq!(preview(true, SOURCE, &dry_ctx).diff, dry.diff);
+    assert_eq!(preview(false, &text_dry, &c).diff, dry.diff);
+    eprintln!("CLI dry-targets LQ/IR previews: Dry");
+    let digest = hex(&dry.targets.unwrap());
+    let inline = guarded(SOURCE, &digest);
+    let mut mismatches = Vec::new();
+    let apply = |base: &Store, cmd: &Cmd| {
+        let mut st = base.clone();
+        let r = st.run(cmd, &c);
+        (st, r)
+    };
+    let committed = |st: &Store, r: &Reply| {
+        assert_eq!(r.outcome, Outcome::Ok, "{:?}", r.error);
+        assert_eq!(r.targets, Some(expected));
+        let seq = r.rev_new.expect("a committed update");
+        assert_eq!(tip(st), Some(seq));
+        let commit = &st.dag.commits[&seq];
+        assert_eq!(commit.changeset, dry.diff);
+        assert_eq!(commit.message, MESSAGE);
+        let hash = commit.stmt_hash.expect("persisted statement hash");
+        let (key, payload) = commit.idem.expect("persisted default key and payload");
+        assert_eq!(payload, hash);
+        (hash, key, payload, commit.id)
+    };
+    for (policy, base) in [("dry-targets", &scoped), ("off", &off)] {
+        let (control, reply) = apply(base, &command(false, &inline, None));
+        let want = committed(&control, &reply);
+        eprintln!("CLI {policy} LQ inline: Ok");
+        for (door, form, cmd) in [
+            ("IR", "inline", command(true, &inline, None)),
+            (
+                "LQ",
+                "equal duplicate",
+                command(false, &inline, Some(&digest)),
+            ),
+            (
+                "IR",
+                "equal duplicate",
+                command(true, &inline, Some(&digest)),
+            ),
+            ("LQ", "external", command(false, SOURCE, Some(&digest))),
+            ("IR", "external", command(true, SOURCE, Some(&digest))),
+        ] {
+            let label = format!("CLI {policy} {door} {form}");
+            let (mut st, r) = apply(base, &cmd);
+            if form == "external" && policy == "dry-targets" && r.outcome != Outcome::Ok {
+                assert_unchanged(base, &st);
+                mismatches.push(format!(
+                    "{label}: expected Ok, got {:?} {:?}",
+                    r.outcome,
+                    code_of(&r)
+                ));
+                continue;
+            }
+            let got = committed(&st, &r);
+            assert_eq!(persisted(&st), persisted(&control), "{label}");
+            eprintln!("{label}: Ok");
+            if got != want {
+                mismatches.push(format!(
+                    "{label}: H equal: {}, default key equal: {}, payload equal: {}, commit id equal: {}",
+                    got.0 == want.0, got.1 == want.1, got.2 == want.2, got.3 == want.3,
+                ));
+                continue;
+            }
+            let other = if form == "external" {
+                command(door == "LQ", &inline, None)
+            } else {
+                command(door == "LQ", SOURCE, Some(&digest))
+            };
+            let after_apply = st.clone();
+            let replay = st.run(&other, &c);
+            if replay.outcome != Outcome::Replayed
+                || replay.commit != r.commit
+                || replay.rev_new != r.rev_new
+            {
+                mismatches.push(format!(
+                    "{label}: cross-form replay got {:?} {:?} at {:?}",
+                    replay.outcome,
+                    code_of(&replay),
+                    replay.commit
+                ));
+            }
+            assert_unchanged(&after_apply, &st);
+        }
+    }
+
+    let refuse = |base: &Store, cmd: Cmd, ctx: &Ctx| {
+        let mut st = base.clone();
+        let r = st.run(&cmd, ctx);
+        assert_eq!(r.outcome, Outcome::Refused, "{cmd:?}: {:?}", r.error);
+        assert_eq!(r.rev_new, None);
+        assert_unchanged(base, &st);
+        r.error.unwrap()
+    };
+    let compare_targets = |e: &crate::err::Refusal, supplied| {
+        assert_eq!(e.code, "E402", "{e:?}");
+        assert_eq!(
+            e.detail,
+            format!("IF TARGETS {supplied}: the targets now digest to {digest}")
+        );
+        assert_eq!(e.get("targets"), Some(&Kv::Str(digest.clone())));
+        assert_eq!(e.get("tip"), tip(&scoped).map(Kv::Commit).as_ref());
+        assert_eq!(e.get("statement"), Some(&Kv::Null));
+        assert_eq!(e.get("expected_tip"), Some(&Kv::Null));
+        assert_eq!(e.get("written"), Some(&Kv::Bool(false)));
+    };
+    for ir in [false, true] {
+        let door = if ir { "IR" } else { "LQ" };
+        let stale_inline = guarded(SOURCE, STALE);
+        compare_targets(
+            &refuse(&scoped, command(ir, &stale_inline, None), &c),
+            STALE,
+        );
+        let external = refuse(&scoped, command(ir, SOURCE, Some(STALE)), &c);
+        if external.code == "E402" {
+            compare_targets(&external, STALE);
+        } else {
+            mismatches.push(format!(
+                "CLI dry-targets {door} stale external: expected E402, got {}",
+                external.code
+            ));
+        }
+        assert_eq!(
+            refuse(&scoped, command(ir, &inline, Some(STALE)), &c),
+            crate::err::Refusal::usage("IF TARGETS differs between the block and the command")
+        );
+    }
+    let duplicate = inline.replacen("{ MATCH", " IF TARGETS 'again'{ MATCH", 1);
+    assert_eq!(
+        refuse(&scoped, command(false, &duplicate, None), &c).code,
+        "E001"
+    );
+    assert_eq!(
+        refuse(&scoped, command(false, SOURCE, None), &c).code,
+        "E411"
+    );
+    let unleased = Ctx {
+        lease: None,
+        ..c.clone()
+    };
+    for target in [None, Some(STALE)] {
+        let delete = "tx{ ASSERT true ELSE 'unreachable'; DELETE #52 }";
+        let e = refuse(&scoped, command(false, delete, target), &unleased);
+        assert_eq!(e.code, "E406", "{e:?}");
+        assert_eq!(e.get("statement"), Some(&Kv::Int(2)));
+        assert_eq!(e.get("written"), Some(&Kv::Bool(false)));
+    }
+    let malformed = "/* préface */ tx{ SET #52.title = }";
+    let syntax = refuse(&scoped, command(false, malformed, None), &c);
+    assert_eq!(syntax.code, "E001");
+    assert_eq!(
+        refuse(&scoped, command(false, malformed, Some(&digest)), &c),
+        syntax
+    );
+
+    let unknown =
+        "/* préface */ tx{ ASSERT true ELSE 'unreachable'; SET #52.tx_guard_unknown = 'x' }";
+    let unknown_inline = guarded(unknown, &digest);
+    let field_error = refuse(&off, command(false, &unknown_inline, None), &c);
+    assert_eq!(field_error.code, "E101");
+    let state = persisted(&off);
+    let schema = lqh::lq_schema(&state.schema);
+    let mut ids = crate::lq::ctx::MapIds::new();
+    ids.node(52, off.alloc.uids[&Nid(52)].0, Some("task"));
+    let binder = crate::lq::ctx::Caller {
+        role: caller.role,
+        ..Default::default()
+    };
+    for (source, target) in [
+        (unknown_inline.as_str(), None),
+        (unknown, Some(digest.as_str())),
+    ] {
+        assert_eq!(
+            refuse(&off, command(false, source, target), &c),
+            field_error
+        );
+        let (block, _, _) = txrun::prepare(&off, source, params(), MESSAGE, target, &c).unwrap();
+        let (e, offset) =
+            lqh::h_of_tx(&block.text, &block.params, &schema, &ids, &binder).unwrap_err();
+        assert_eq!(e, field_error);
+        let offset = offset.expect("located binder refusal");
+        assert_eq!(Some(offset), block.text.find("tx_guard_unknown"));
+        assert_eq!(
+            block
+                .spans
+                .iter()
+                .position(|&(start, end)| start <= offset && offset < end),
+            Some(1)
+        );
+    }
+    let escaped = "'\\DROP /* */ } TX {\n";
+    compare_targets(
+        &refuse(&off, command(false, SOURCE, Some(escaped)), &c),
+        escaped,
+    );
+
+    let drop = "/* DROP */ tx{ drop query q }";
+    let (original, _, _) = txrun::prepare(&off, drop, Params::new(), "", None, &c).unwrap();
+    let (joined, _, _) = txrun::prepare(&off, drop, Params::new(), "", Some(STALE), &c).unwrap();
+    assert_eq!(original.stmts, ["DROP QUERY q"]);
+    assert_eq!(original.spans, [(3, 27)]);
+    let option = format!(" IF TARGETS '{STALE}'");
+    let joined_text = format!("/* DROP */ tx{option}{{ drop query q }}");
+    let joined_spans = [(3, 27 + option.len())];
+    if joined.spans != joined_spans || joined.text != joined_text || joined.stmts != original.stmts
+    {
+        mismatches.push(format!(
+            "DROP source anchors: expected {joined_spans:?}, got {:?}",
+            joined.spans
+        ));
+    }
+    let mut named = scoped.clone();
+    let r = named.run(
+        &Cmd::Mutation {
+            name: "tx.set".into(),
+            params: vec![
+                ("id".into(), P::Text("#52".into())),
+                (
+                    "fields".into(),
+                    P::List(vec![P::Text("title=named target guard control".into())]),
+                ),
+            ],
+            message: String::new(),
+            move_lease: None,
+        },
+        &c,
+    );
+    assert_eq!(r.outcome, Outcome::Ok, "named mutation: {:?}", r.error);
+    assert!(r.rev_new.is_some());
+    assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+}
+
 /// `DEFINE QUERY` stores a project query that a later read calls ([50 §4.4]).
 #[test]
 fn project_queries_define_and_run() {
