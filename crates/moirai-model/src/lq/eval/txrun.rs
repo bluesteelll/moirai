@@ -19,8 +19,8 @@ use crate::value::{Nid, hex, lp};
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
-/// An LQ block of a `Tx` command ([API §9.1] `lq`): its text (with the command's `message` as its `MESSAGE` when the
-/// text has none), its parameters, each statement's source text, and `IF TARGETS`.
+/// An LQ block of a `Tx` command ([API §9.1] `lq`): its text with any command-supplied `IF TARGETS` and `MESSAGE`,
+/// its parameters, each statement's source text, and the parsed `IF TARGETS`.
 #[derive(Clone, Debug)]
 pub struct LqBlock {
     /// The text the block binds from.
@@ -99,43 +99,52 @@ pub fn prepare(
         }
         c.if_tip = Some(seq);
     }
-    let targets = match (&t.if_targets, if_targets) {
-        (Some(a), Some(b)) if a != b => return Err(differ("IF TARGETS")),
-        (Some(a), _) => Some(a.clone()),
-        (None, b) => b.map(str::to_string),
-    };
+    if let (Some(a), Some(b)) = (&t.if_targets, if_targets)
+        && a != b
+    {
+        return Err(differ("IF TARGETS"));
+    }
     let msg = match (&t.message, message) {
         (Some(a), m) if !m.is_empty() && m != a => return Err(differ("MESSAGE")),
         (Some(a), _) => a.clone(),
         (None, m) => m.to_string(),
     };
-    // A command `message` the text does not spell is the block's `MESSAGE`, inside `H` ([API §7.3], §9.3).
-    let text = if t.message.is_none() && !message.is_empty() {
-        let at = t.span.start as usize + 2;
-        format!(
-            "{} MESSAGE {}{}",
-            &text[..at],
-            crate::lq::printer::string_lit(message),
-            &text[at..]
-        )
-    } else {
-        text.to_string()
-    };
+    // Both command options join the block before binding and hashing ([API §7.3], §9.1).
+    let at = t.span.start as usize + 2;
+    let mut options = String::new();
+    if t.if_targets.is_none()
+        && let Some(targets) = if_targets
+    {
+        options.push_str(" IF TARGETS ");
+        options.push_str(&crate::lq::printer::string_lit(targets));
+    }
+    if t.message.is_none() && !message.is_empty() {
+        options.push_str(" MESSAGE ");
+        options.push_str(&crate::lq::printer::string_lit(message));
+    }
+    let mut prepared = String::with_capacity(text.len() + options.len());
+    prepared.push_str(&text[..at]);
+    prepared.push_str(&options);
+    prepared.push_str(&text[at..]);
     let reparsed =
-        crate::lq::parser::parse_write(&text, crate::lq::parser::ParseOptions::default())
+        crate::lq::parser::parse_write(&prepared, crate::lq::parser::ParseOptions::default())
             .map_err(|d| crate::lqh::refusal(&d[0]).0)?;
-    let stmts = reparsed
-        .tree
+    // Find statement text and anchors in the supplied source. The DROP fallback can find an anchor before TX.
+    let shift = |offset| {
+        if offset < at {
+            offset
+        } else {
+            offset + options.len()
+        }
+    };
+    let (stmts, spans) = t
         .stmts
         .iter()
-        .map(|s| stmt_text(&text, s).0)
-        .collect();
-    let spans = reparsed
-        .tree
-        .stmts
-        .iter()
-        .map(|s| stmt_text(&text, s).1)
-        .collect();
+        .map(|s| {
+            let (source, (start, end)) = stmt_text(text, s);
+            (source, (shift(start), shift(end)))
+        })
+        .unzip();
     let resolve_only = reparsed
         .tree
         .stmts
@@ -147,10 +156,10 @@ pub fn prepare(
     };
     Ok((
         LqBlock {
-            text,
+            text: prepared,
             params,
             stmts,
-            if_targets: targets,
+            if_targets: reparsed.tree.if_targets,
             one_call,
             spans,
             resolve_only,
