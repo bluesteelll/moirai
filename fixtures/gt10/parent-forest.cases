@@ -1,0 +1,259 @@
+# fixtures/gt10/parent-forest.cases (WP-22 gt10/, R-FIX). Format: fixtures/gt10/INDEX.md §2.
+# Parent depth counts edges to the root. A root has depth zero.
+# The direct stream (seed 70) and merge-depth stream (seed 72) each bind d0 through d12 to #1 through #13
+# in order and outer to #14. Both direct refusal cases continue the depth-12 case with those same bindings.
+# The merge-cycle stream (seed 71) binds a to #1 and b to #2.
+
+%% case i4-depth-12
+%% from -
+%% source [F08 §9.6]; [F13 §3.2] I4, [F13 §5] V05, VO-4; [API §9.1, §9.2, §9.6]
+%% note The path from d12 to d0 has 12 parent edges. The outer task is a separate root.
+%% script
+1 EnvSlots hold=[claude:s1]
+2 Init seed=70 params=["query.safelist.model.unknown=off"]
+3 Claim @agent=orch @env.CLAUDECODE="1" @env.CLAUDE_CODE_SESSION_ID="s1" role=orchestrator session=true
+4 Tx @lease=L-1 message="Create a depth-12 forest"
+  create as=d0 kind=task fields={title="Depth node 0"}
+  create as=d1 kind=task fields={title="Depth node 1"} under=$d0
+  create as=d2 kind=task fields={title="Depth node 2"} under=$d1
+  create as=d3 kind=task fields={title="Depth node 3"} under=$d2
+  create as=d4 kind=task fields={title="Depth node 4"} under=$d3
+  create as=d5 kind=task fields={title="Depth node 5"} under=$d4
+  create as=d6 kind=task fields={title="Depth node 6"} under=$d5
+  create as=d7 kind=task fields={title="Depth node 7"} under=$d6
+  create as=d8 kind=task fields={title="Depth node 8"} under=$d7
+  create as=d9 kind=task fields={title="Depth node 9"} under=$d8
+  create as=d10 kind=task fields={title="Depth node 10"} under=$d9
+  create as=d11 kind=task fields={title="Depth node 11"} under=$d10
+  create as=d12 kind=task fields={title="Depth node 12"} under=$d11
+  create as=outer kind=task fields={title="Outer root"}
+%% result
+exit 0
+%% expect
+main $d0 parent -
+main $d1 parent $d0
+main $d2 parent $d1
+main $d3 parent $d2
+main $d4 parent $d3
+main $d5 parent $d4
+main $d6 parent $d5
+main $d7 parent $d6
+main $d8 parent $d7
+main $d9 parent $d8
+main $d10 parent $d9
+main $d11 parent $d10
+main $d12 parent $d11
+main $outer parent -
+main $d0 exists yes
+main $d1 exists yes
+main $d2 exists yes
+main $d3 exists yes
+main $d4 exists yes
+main $d5 exists yes
+main $d6 exists yes
+main $d7 exists yes
+main $d8 exists yes
+main $d9 exists yes
+main $d10 exists yes
+main $d11 exists yes
+main $d12 exists yes
+main $outer exists yes
+* ref:main ref_seq_next 2
+* lease:L-1 live yes
+* c@4 kind ordinary
+%% end
+
+%% case i4-depth-13-refused
+%% from i4-depth-12
+%% source [F08 §9.6]; [F13 §3.2] I4, [F13 §5] V05, VO-3, VO-4; [API §9.1, §9.2]; [F19 §12.4]; [LQ/errors §5.5]
+%% note The move would put d0 at depth 1 and its descendant d12 at depth 13. Only d12 would exceed the bound.
+%% script
+5 Tx @lease=L-1 message="Move the chain under the outer root"
+  move target=$d0 under=$outer
+%% result
+exit 6
+error E405
+mentions depth
+commit none
+%% expect
+main $d0 parent -
+main $d1 parent $d0
+main $d2 parent $d1
+main $d3 parent $d2
+main $d4 parent $d3
+main $d5 parent $d4
+main $d6 parent $d5
+main $d7 parent $d6
+main $d8 parent $d7
+main $d9 parent $d8
+main $d10 parent $d9
+main $d11 parent $d10
+main $d12 parent $d11
+main $outer parent -
+main $d0 exists yes
+main $d1 exists yes
+main $d2 exists yes
+main $d3 exists yes
+main $d4 exists yes
+main $d5 exists yes
+main $d6 exists yes
+main $d7 exists yes
+main $d8 exists yes
+main $d9 exists yes
+main $d10 exists yes
+main $d11 exists yes
+main $d12 exists yes
+main $outer exists yes
+* ref:main ref_seq_next 2
+* lease:L-1 live yes
+%% end
+
+%% case i4-cycle-refused
+%% from i4-depth-12
+%% source [F08 §9.6]; [F13 §3.2] I4, [F13 §5] V05, VO-3, VO-4; [API §9.1, §9.2]; [F19 §12.4]; [LQ/errors §5.5]
+%% source [F13 §5] V03; [F17 §8.1] (no added blocks, gates or implied exogenous edges)
+%% note The move would form the two-node parent cycle d0 to d1 to d0 in an ordinary Tx.
+%% script
+5 Tx @lease=L-1 message="Move the root under its child"
+  move target=$d0 under=$d1
+%% result
+exit 6
+error E405
+mentions cycles
+commit none
+%% expect
+main $d0 parent -
+main $d1 parent $d0
+main $d2 parent $d1
+main $d3 parent $d2
+main $d4 parent $d3
+main $d5 parent $d4
+main $d6 parent $d5
+main $d7 parent $d6
+main $d8 parent $d7
+main $d9 parent $d8
+main $d10 parent $d9
+main $d11 parent $d10
+main $d12 parent $d11
+main $outer parent -
+main $d0 exists yes
+main $d1 exists yes
+main $d2 exists yes
+main $d3 exists yes
+main $d4 exists yes
+main $d5 exists yes
+main $d6 exists yes
+main $d7 exists yes
+main $d8 exists yes
+main $d9 exists yes
+main $d10 exists yes
+main $d11 exists yes
+main $d12 exists yes
+main $outer exists yes
+* ref:main ref_seq_next 2
+* lease:L-1 live yes
+%% end
+
+%% case i4-merge-cycle
+%% from -
+%% source [F13 §3.2] I4, [F13 §5] V01, VO-3; RS-007, MR-039, VA-001; [F12 §7.4, §7.9, §9.1, §9.2]; [API §6.2, §11.1, §11.7]
+%% note Each lane has depth 1. Combining its one-sided move with the other lane's creates a cycle.
+%% note RS-007 step (1) resets b to its base value because command 8 gave its move the later origin (CK-4).
+%% script
+1 EnvSlots hold=[claude:s1]
+2 Init seed=71 params=["query.safelist.model.unknown=off"]
+3 Claim @agent=orch @env.CLAUDECODE="1" @env.CLAUDE_CODE_SESSION_ID="s1" role=orchestrator session=true
+4 Tx @lease=L-1 message="Create two roots"
+  create as=a kind=task fields={title="Root A"}
+  create as=b kind=task fields={title="Root B"}
+5 BranchCreate @lease=L-1 name=lane/i4-dst from=main
+6 BranchCreate @lease=L-1 name=lane/i4-src from=main
+7 Tx @lease=L-1 @branch=lane/i4-dst message="Move A under B"
+  move target=$a under=$b
+8 Tx @lease=L-1 @branch=lane/i4-src message="Move B under A"
+  move target=$b under=$a
+9 Merge @lease=L-1 src=lane/i4-src into=lane/i4-dst
+%% result
+exit 6
+outcome staged
+staging-ref merge/lane/i4-dst/from/lane/i4-src
+conflicts none
+violation $b.parent HierarchyCycle
+%% expect
+* ref:merge/lane/i4-dst/from/lane/i4-src exists yes
+* ref:merge/lane/i4-dst/from/lane/i4-src violations [HierarchyCycle:$b.parent]
+* ref:main ref_seq_next 2
+* ref:lane/i4-dst ref_seq_next 2
+* ref:lane/i4-src ref_seq_next 2
+* lease:L-1 live yes
+main $a parent -
+main $b parent -
+lane/i4-dst $a parent $b
+lane/i4-dst $b parent -
+lane/i4-src $a parent -
+lane/i4-src $b parent $a
+merge/lane/i4-dst/from/lane/i4-src $a parent $b
+merge/lane/i4-dst/from/lane/i4-src $b parent -
+%% end
+
+%% case i4-merge-depth
+%% from -
+%% source [F08 §9.6]; [F13 §3.2] I4, [F13 §5] V01, V05, VO-3; RS-007, VA-005; [F12 §7.9, §9.1, §9.2]; [API §11.1, §11.7]
+%% note The base has an 11-edge chain and two separate roots, d12 and outer. Each lane adds one parent edge.
+%% note Each lane's longest path has 12 edges. The staged candidate has both moves, with only d12 at depth 13.
+%% script
+1 EnvSlots hold=[claude:s1]
+2 Init seed=72 params=["query.safelist.model.unknown=off"]
+3 Claim @agent=orch @env.CLAUDECODE="1" @env.CLAUDE_CODE_SESSION_ID="s1" role=orchestrator session=true
+4 Tx @lease=L-1 message="Create a chain and two separate roots"
+  create as=d0 kind=task fields={title="Depth node 0"}
+  create as=d1 kind=task fields={title="Depth node 1"} under=$d0
+  create as=d2 kind=task fields={title="Depth node 2"} under=$d1
+  create as=d3 kind=task fields={title="Depth node 3"} under=$d2
+  create as=d4 kind=task fields={title="Depth node 4"} under=$d3
+  create as=d5 kind=task fields={title="Depth node 5"} under=$d4
+  create as=d6 kind=task fields={title="Depth node 6"} under=$d5
+  create as=d7 kind=task fields={title="Depth node 7"} under=$d6
+  create as=d8 kind=task fields={title="Depth node 8"} under=$d7
+  create as=d9 kind=task fields={title="Depth node 9"} under=$d8
+  create as=d10 kind=task fields={title="Depth node 10"} under=$d9
+  create as=d11 kind=task fields={title="Depth node 11"} under=$d10
+  create as=d12 kind=task fields={title="Depth node 12"}
+  create as=outer kind=task fields={title="Outer root"}
+5 BranchCreate @lease=L-1 name=lane/i4-dst from=main
+6 BranchCreate @lease=L-1 name=lane/i4-src from=main
+7 Tx @lease=L-1 @branch=lane/i4-dst message="Extend the chain at the leaf"
+  move target=$d12 under=$d11
+8 Tx @lease=L-1 @branch=lane/i4-src message="Extend the chain at the root"
+  move target=$d0 under=$outer
+9 Merge @lease=L-1 src=lane/i4-src into=lane/i4-dst
+%% result
+exit 6
+outcome staged
+staging-ref merge/lane/i4-dst/from/lane/i4-src
+conflicts none
+violation $d12.parent DepthExceeded
+%% expect
+* ref:merge/lane/i4-dst/from/lane/i4-src exists yes
+* ref:merge/lane/i4-dst/from/lane/i4-src violations [DepthExceeded:$d12.parent]
+* ref:main ref_seq_next 2
+* ref:lane/i4-dst ref_seq_next 2
+* ref:lane/i4-src ref_seq_next 2
+* lease:L-1 live yes
+main $d0 parent -
+main $d11 parent $d10
+main $d12 parent -
+main $outer parent -
+lane/i4-dst $d0 parent -
+lane/i4-dst $d11 parent $d10
+lane/i4-dst $d12 parent $d11
+lane/i4-dst $outer parent -
+lane/i4-src $d0 parent $outer
+lane/i4-src $d11 parent $d10
+lane/i4-src $d12 parent -
+lane/i4-src $outer parent -
+merge/lane/i4-dst/from/lane/i4-src $d0 parent $outer
+merge/lane/i4-dst/from/lane/i4-src $d11 parent $d10
+merge/lane/i4-dst/from/lane/i4-src $d12 parent $d11
+merge/lane/i4-dst/from/lane/i4-src $outer parent -
+%% end
