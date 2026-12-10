@@ -540,19 +540,23 @@ underline line belongs to the heading's section and to no header.
 
 ### 4.6 Container lines
 
-The scanner does not track block quotes and list items; it recognises only their first lines, so that a heading inside
-one is not taken for a document heading and a list item does not make the paragraph above it a setext heading:
+The scanner recognises the first lines of block quotes and list items and tracks a single container run.
 
 - a **container marker** is a shallow line whose `rest` starts with `>`; or with `-`, `+` or `*` followed by SP, HT or
   the end of the line; or with 1 to 9 ASCII digits and then `.` or `)`, followed by SP, HT or the end of the line;
 - it **can interrupt a paragraph** iff it is a `>`; or a bullet or ordered marker whose line holds a byte other than SP
   and HT after the marker and, for an ordered marker, whose digits have the value 1 (CommonMark);
-- a container marker, and every later non-blank line up to the next blank line that no rule of §4.2 before rule 7
-  classifies, are **container lines**: never headings, never paragraph lines.
+- when a marker opens a container run, rule 5.5 clears `para` and sets `cont`. The marker line is a **container line**.
+  Rule 7 classifies subsequent lines as container lines while `cont` is set and no earlier rule applies.
 
-So `> # Quote`, `- # Item` and `1. # Step` hold no heading; `Para⏎- item⏎---` has no heading (the `---` is a thematic
-break); `Para⏎2. two⏎---` is one setext heading `Para 2. two` (a list starting at 2 cannot interrupt a paragraph). A
-heading indented up to 3 columns inside a list item, after a blank line, is read as a heading (open point 9).
+So `> # Quote`, `- # Item` and `1. # Step` hold no heading. In `Para⏎- item⏎---`, the `---` is a thematic break and
+there is no heading. The source `Para⏎2. two⏎---` yields one setext heading `Para 2. two` because a list starting at 2
+cannot interrupt a paragraph.
+
+A valid ATX heading on its own line at no more than 3 columns of absolute indentation takes rule 5.1 before container
+continuation rule 7, even with `cont` set, and clears both `para` and `cont`. This includes a heading immediately after
+a list marker line at the item's content column (§8.2 M8), after a shallow continuation in the list, or after a blank
+line (rule 3 clears `cont`). The scanner measures indentation from the start of the line (§4.1).
 
 ### 4.7 Heading text: name and numbering
 
@@ -590,13 +594,16 @@ The headings of t, in line order, are the Markdown items; `skind` is the level.
 
 ### 4.9 Differences from CommonMark (informative)
 
-The scanner is a line scanner of 0.17 ms per file ([40 §2.7.1]), not a Markdown parser. On the headings of ordinary
-documents it agrees with CommonMark 0.31.2. It differs where CommonMark needs container structure: headings inside block
-quotes and list items are not items unless they stand after a blank line with at most 3 columns of indentation (then they
-are read as document headings); a fence opened inside a list item ends only at its closing fence, not with the item;
-HTML blocks other than comments are not recognised; an empty ATX heading is no item; setext content is joined with SP
-where CommonMark keeps a soft line break; heading text is the source text, not rendered inline content (`**x**` stays
-`**x**`). Each difference yields a deterministic result that the fixtures of §8.2 pin.
+The scanner classifies lines in 0.17 ms per file ([40 §2.7.1]) and agrees with CommonMark 0.31.2 on the headings of
+ordinary documents. CommonMark tracks a stack of open containers. The line scanner applies §4.2 in order, so an open
+fence or comment still takes precedence. A valid ATX heading on its own line at no more than 3 columns of absolute
+indentation takes rule 5.1 before container continuation rule 7. Examples include a heading immediately after a list
+marker line at the item's content column or after a blank line.
+The same rule applies after a shallow continuation in the list.
+
+A fence opened inside a list item stays open until its closing fence or EOF. HTML blocks other than comments are
+unrecognised. An empty ATX heading yields no item. The scanner joins setext content with SP where CommonMark keeps a
+soft line break. Heading text preserves inline source such as `**x**`. Section 8.2 gives examples of these rules.
 
 ## 5. TOML
 
@@ -1016,6 +1023,20 @@ Para
 Items: `h1 A` 1–16; `h2 Para 2. two` 14–16 in `h1 A`. Lines 2–7 are container lines; line 8 and line 12 are thematic
 breaks; `2.` cannot interrupt the paragraph of line 14, so lines 14–15 are one paragraph and line 16 its underline.
 
+A heading on the line immediately after a list marker can start at the item's content column.
+
+~~~~
+# A
+1. item
+   ## B
+    # indented code
+# C
+~~~~
+
+Items: `h1 A` 1–4; `h2 B` 3–4 in `h1 A`; `h1 C` 5–5. All qualifiers are empty.
+Line 3 has three leading SP and takes rule 5.1 before rule 7. It clears `cont`. Line 4 has four leading SP and reaches
+rule 9 as indented code.
+
 **M9. Levels and sections.** `## Two⏎#### Four⏎### Three⏎# One⏎###### Six⏎`: `h2 Two` 1–3; `h4 Four` 2–2 in `h2 Two`;
 `h3 Three` 3–3 in `h2 Two`; `h1 One` 4–5; `h6 Six` 5–5 in `h1 One`.
 
@@ -1230,24 +1251,25 @@ file near them, and a change after the tag would be a new resolver version.
    refusals that had none: several items match (with the list), a name path that is not recordable (deeper than 64
    segments or over 4,096 bytes), a failed scan and a malformed selector; §6.5's rows cite them, and `anchor_spec`'s
    "symbol or heading not found" row already takes its condition from [F21 §6.5].
-9. **Markdown containers** (§4.6, §4.9). The scanner recognises only the first lines of block quotes and list items and
-   keeps no container stack; CommonMark's container rules need a stack of open blocks with lazy continuation.
-   Consequences: a heading inside a list item after a blank line is read as a document heading, a fence opened inside a
-   list item ends only at its closing fence, and HTML blocks other than comments are not recognised. Front matter is
-   skipped though CommonMark has none, because a YAML block would otherwise yield a bogus setext heading. Alternative:
-   CommonMark 0.31.2 exactly, with a container stack. No M0 oracle checks the Markdown scanner ([40 §8.3.4] row 8 is the
-   Rust scanner's), so the fixtures of §8.2 are its only check; a host-only CommonMark differential, like WP-74's for
-   Rust, is possible later.
+9. **Markdown containers** (§4.6, §4.9). The scanner recognises the first lines of block quotes and list items and tracks
+   a single container run. CommonMark uses a stack of open blocks with lazy continuation. A valid ATX heading on its own
+   line at no more than 3 columns of absolute indentation takes rule 5.1 before container continuation rule 7, subject
+   to earlier rules for an open fence or comment. Examples include headings immediately after a list marker line at
+   the item's content column, after a shallow continuation in the list, and after a blank line. A fence opened inside a
+   list item runs to its closing fence or EOF. HTML blocks other than comments are unrecognised. The scanner skips front matter
+   because a YAML block could otherwise yield a setext heading. The alternative is full CommonMark 0.31.2 with a
+   container stack. Section 8.2 gives examples, including M8's immediate-line case. The Rust scanner tests include
+   the after-blank case in `more_markdown_rules`. The M0 differential ([40 §8.3.4] row 8)
+   checks the Rust language scanner. A host-only CommonMark differential like WP-74's for Rust is possible later.
 10. **TOML key spelling** (§5.2). Keys are spelled as written, so `a` and `"a"` differ and `[ a . b ]` equals `[a.b]`
     only through the whitespace rule. Decoding quoted keys would make equal TOML keys equal names, but a decoded key
     holding `.` would then collide with a dotted path. Kept as written; TOML files are rarely re-quoted.
-11. **TOML header texts** (§8.3 T1, T4). [F20 §2.8]'s header uses the Rust tokenisation for every `symbol` anchor, so
-    a TOML key with an inline table has the header `serde =` (as [40 §2.7] step 3's "first line up to `{`" also gives),
-    and a TOML comment inside a multi-line array is not a comment there. Both are deterministic. Proposal for pass 2:
-    for an anchor whose scope has `lang` 3, `header(l, symbol)` is `nl(l)`, the key or header line itself, which covers
-    the whole inline table and stops at a multi-line array's first line; it is a function of the anchor's stored scope,
-    so the resolver still needs no scanner at the hint. Not adopted here because it changes [F20 §2.8], which spec sync
-    2a revised after the WP-74 review, and [40 §2.7] step 3, which WP-81a aligns.
+11. **TOML header texts** (§8.3 T1, T4). R-433 retains [F20 §2.8]'s Rust-tokenized `header(l, symbol)` for TOML as
+    for Rust. An inline table gives the header `serde =` because the first `{` occurs at depth zero (also [40 §2.7]
+    step 3). In T4, Rust tokenisation treats `#` as punctuation, and the `]` on line 4 closes the bracket depth for
+    the header. The TOML scanner treats that `]` as part of a comment and reports the item through line 5.
+    The pass 2 alternative of using `nl(l)` for scope `lang = 3` remains unadopted. It would take the whole inline
+    table or only the first line of a multi-line array and would change [F20 §2.8] and [40 §2.7] step 3.
 12. **Same-kind headers** (§2.6) take the item kind from the last segment of the anchor's scope, the only place an
     anchor stores it. A captured `symbol` or `heading` anchor always has a scope (§6.5); an imported one without a scope
     gets no restriction, as under the interim rule.
