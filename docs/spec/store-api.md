@@ -1016,7 +1016,7 @@ idempotency.
 | a second live holder of an (root, exact path) key (I-F1) | `path_claimed` | 6 |
 | a restricted delete; the delete of a root node ([F08 §11.3]; [RULES/delete-policy-matrix] DP-010; review pass 2, S2-9); a live lease without `release` (I32′); a `replaced_by` that is not live, lies in the deleted set or does not fit a re-pointed edge ([RULES/delete-policy-matrix] DP-005 to DP-007; each case's text is [LQ/errors §5.5]'s) | E409 | 6 |
 | `UNLESS EXISTS` matching more than one node | E410 | 6 |
-| a free-form block under the `unknown` model profile, by a caller with a session identity (CX-4) or with `ctx.door` = `mcp` ([90 §8.1] L2; [RULES/role-write-policy] WR-012 as scoped by spec sync 2b, so example 02's CLI block without a session is not refused) | E411 | 6 |
+| for a free-form `TX` when the caller has a session identity (CX-4) or `ctx.door` = `mcp`, the caller's resolved model profile selects `query.safelist.model.<profile>`. In that scope, `named-only` refuses the block, `off` allows it through this check, and `dry-targets` refuses it except when previewing with `DRY` (including `ctx.dry`) or applying with `IF TARGETS <digest>` from a `DRY` of the same block ([90 §8.1] L2; [RULES/role-write-policy] WR-012). See [CFG §10.9] for the defaults. Example 02's CLI block has no session identity and is outside this check | E411 | 6 |
 | a read-only view (§4.3 row 7) | E305 | 6 |
 | an exhausted id space | `id_space_exhausted` | 7 |
 | `tx.max-statements`, `tx.max-ops` | E501 (a deterministic cap, compared, [F17 §1.5] SP-2; its texts and `budget` object are [LQ/errors §5.4] and §5.7's, spec sync 2b) | 10 |
