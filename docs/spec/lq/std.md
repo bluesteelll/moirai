@@ -1131,8 +1131,8 @@ None. The library's text is frozen at WP-72; it holds no measured value. The bud
 2. **`BUDGET` in the texts.** [50 §4.1] shows the definitions without a `BUDGET` clause and gives the class in the catalog table;
    this chapter writes the class into each definition, so `--show-query` prints it and F3 stores it as data.
 3. **Additions to [50 §4.1]'s signatures:** `find`'s `$done` ([AR §2.11]'s `done:false`), `changes`'s `$all` ([AR §7.1]'s
-   `--all`), and `find`'s positional `text`. [AR §2.11]'s `area:net` names an area by title; `$area` is a `node` as [50 §4.1]
-   types it, so `area:net` is E110 until the review decides whether areas are addressable by name.
+   `--all`), and `find`'s positional `text`. `find`'s `$area` takes a typed `node` ID such as
+   `area:40` (see §2.2). A title value such as `area:net` produces E110.
 4. **`stale`'s scope.** [50 §4.1] gives only the core predicate. Measurements and notes are rarely in a task subtree, so the
    scope follows `ABOUT` and `SCOPED_TO` into it.
 5. **`blame`** prints a table ordered by aspect and name, as Q14 shows, not [50 §4.1]'s "history · rev desc" row, which it shares
