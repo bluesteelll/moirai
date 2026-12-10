@@ -5,6 +5,8 @@
 use super::*;
 use crate::coord::{self, Oracle};
 use crate::derived::{self, Index};
+use crate::inv::{I3Endpoint, i3_historical_edges_resolve};
+use crate::lq::eval::{Ablations, at_rev, val::EdgeV, view::Ev};
 use crate::rules::rules;
 use crate::state::EdgeKey;
 use std::collections::BTreeMap;
@@ -441,24 +443,94 @@ fn node_40_rows_hold() {
     }
 }
 
+fn check_i3(store: &Store, rev: &str, edges: &[(&EdgeV, [I3Endpoint<'_>; 2])]) {
+    let ctx = orch();
+    let caller = store.resolve(&ctx, false).expect("I3 reader resolves");
+    let world = store.world(&caller, &ctx, Ablations::default(), None);
+    let at = at_rev(store, rev).expect("I3 revision parses");
+    let view = world.open(Some(&at)).expect("I3 view opens");
+    let ev = Ev::new(&world, &view);
+    for &(edge, endpoints) in edges {
+        i3_historical_edges_resolve(&ev, edge, endpoints)
+            .unwrap_or_else(|error| panic!("{rev}: {error}"));
+    }
+}
+
 /// [F13 §3.2] I3: the historical edge in C2 resolves to the tombstone in the selected past view.
 #[test]
 fn i3_historical_edge_resolves_its_tombstone_in_a_past_view() {
     use crate::api::{Data, QueryInput};
     use crate::lq::ctx::Params;
-    use crate::lq::eval::{Ablations, Mode, V};
+    use crate::lq::eval::{Mode, V};
 
     let mut x = c0(false);
+    let (source, deleted, replacement) = (x.id("#17"), x.id("#40"), x.id("#52"));
+    let derived = EdgeV {
+        src: source,
+        kind: "derived_from".into(),
+        dst: deleted,
+        disc: None,
+    };
+    let mentions = EdgeV {
+        src: x.id("#77"),
+        kind: "mentions".into(),
+        dst: deleted,
+        disc: None,
+    };
+    // Exercise a retained tombstone source as well as C2's retained destinations (EG-038).
+    let cites = EdgeV {
+        src: deleted,
+        kind: "cites".into(),
+        dst: source,
+        disc: None,
+    };
+    x.s.ok(
+        tx(vec![Stmt::Link {
+            src: Target::Id(cites.src),
+            kind: cites.kind.clone(),
+            dst: Target::Id(cites.dst),
+            pinned: None,
+        }]),
+        orch(),
+    );
+
     let case = rules().table("n40-cases").row("NC-003").expect("case C2");
     let deletion = run_action(&mut x, case.tok("ref"), case.tok("action")).expect("C2 runs");
     assert_eq!(deletion.outcome, Outcome::Ok, "{:?}", deletion.error);
     assert!(deletion.commit.is_some(), "C2 writes a commit");
 
-    let (source, deleted, replacement) = (x.id("#17"), x.id("#40"), x.id("#52"));
     let tip_title = "node #17 edited after C2";
     let edit =
         x.s.ok(tx(vec![set(source.0, &[("title", t(tip_title))])]), orch());
     assert!(edit.commit > deletion.commit, "title edit advances main");
+
+    let note = I3Endpoint::Live("note");
+    let task = I3Endpoint::Live("task");
+    let tombstone = I3Endpoint::Tombstone {
+        kind: "task",
+        reason: Some("obsolete"),
+        replaced_by: Some(replacement),
+    };
+    check_i3(
+        &x.s.st,
+        "main~2",
+        &[
+            (&derived, [note, task]),
+            (&mentions, [note, task]),
+            (&cites, [task, note]),
+        ],
+    );
+    for rev in ["main~1", "main"] {
+        check_i3(
+            &x.s.st,
+            rev,
+            &[
+                (&derived, [note, tombstone]),
+                (&mentions, [note, tombstone]),
+                (&cites, [tombstone, note]),
+            ],
+        );
+    }
 
     let mut query = |text: &str| {
         let reply = x.s.ok(
@@ -499,6 +571,36 @@ fn i3_historical_edge_resolves_its_tombstone_in_a_past_view() {
     assert_eq!(
         query(&format!("USE main~2 {edge}(dst:task) RETURN dst.id")),
         vec![vec![V::Node(deleted)]]
+    );
+}
+
+/// [F08 §10.4]: a store-wide mention can target an id that is live elsewhere but absent from this view.
+#[test]
+fn i3_missing_view_endpoint_is_not_a_tombstone() {
+    let mut x = c0(false);
+    let src = x.id("#77");
+    let create = x.s.ok(
+        tx(vec![task("target", "Only on lane x")]),
+        orch_on("lane/x"),
+    );
+    let dst = create.statements[0].targets[0];
+    let edge = EdgeV {
+        src,
+        kind: "mentions".into(),
+        dst,
+        disc: None,
+    };
+    let title = format!("Follow {dst}");
+    for rev in ["main", "lane/x"] {
+        x.s.ok(tx(vec![set(src.0, &[("title", t(&title))])]), orch_on(rev));
+    }
+
+    let note = I3Endpoint::Live("note");
+    check_i3(&x.s.st, "main", &[(&edge, [note, I3Endpoint::Absent])]);
+    check_i3(
+        &x.s.st,
+        "lane/x",
+        &[(&edge, [note, I3Endpoint::Live("task")])],
     );
 }
 
