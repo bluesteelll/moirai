@@ -309,6 +309,147 @@ fn status_machines_guard_transitions() {
 }
 
 #[test]
+fn flagged_gates_allows_claim_and_refuses_completion() {
+    // policies.cases: $g_t (#12) is #1 here and $g_v (#13) is #2.
+    let task_id = Nid(1);
+    let verdict_id = Nid(2);
+    let mut s = S::base();
+    s.ok(
+        tx(vec![
+            task("g_t", "Gates: gated task T"),
+            node(
+                "g_v",
+                "verdict",
+                &[
+                    ("title", t("Gates: failing verdict V")),
+                    ("role", t("architecture-critic")),
+                    ("outcome", t("fail_fixable")),
+                ],
+            ),
+            Stmt::Link {
+                src: Target::Var("g_v".into()),
+                kind: "gates".into(),
+                dst: Target::Var("g_t".into()),
+                pinned: None,
+            },
+        ]),
+        orch(),
+    );
+
+    // eg-014: deleting the failing verdict keeps its flagged gates edge.
+    let deleted = s.ok(
+        mutation(
+            "tx.rm",
+            &[("id", t(&verdict_id.to_string())), ("reason", t("gone"))],
+        ),
+        orch(),
+    );
+    assert_eq!(deleted.exit, 0);
+    assert!(deleted.ready.is_empty());
+    assert_eq!(deleted.markers.len(), 1);
+    let marker = &deleted.markers[0];
+    assert_eq!(
+        (marker.kind, marker.id, marker.ref_.as_str()),
+        (crate::markers::MKind::Deleted, verdict_id, "main")
+    );
+
+    let main_snapshot = |s: &S| s.st.snapshot("main", s.st.dag.live("main").unwrap().tip);
+    let after_delete = main_snapshot(&s);
+    let verdict = after_delete
+        .nodes
+        .iter()
+        .find(|n| n.id == verdict_id)
+        .unwrap();
+    assert!(!verdict.node.live());
+    assert_eq!(verdict.node.out.len(), 1);
+    let (edge, props) = verdict.node.out.iter().next().unwrap();
+    assert_eq!((edge.kind.as_str(), edge.dst), ("gates", task_id));
+    assert!(props.flagged, "the retained gates edge must be flagged");
+
+    let target = after_delete.nodes.iter().find(|n| n.id == task_id).unwrap();
+    assert_eq!(target.node.status, "open");
+    let row = target.derived.as_ref().unwrap();
+    assert!(row.has_dangling);
+    assert!(row.unblocked);
+    assert!(row.gated);
+    assert_eq!(
+        crate::coord::ready_set(
+            &s.st.dag,
+            &s.st.alloc,
+            "main",
+            &s.st.leases,
+            &s.st.env,
+            Some("dev#14"),
+            None,
+        ),
+        [task_id]
+    );
+
+    // Both eg-014-claim and eg-014-complete branch from eg-014.
+    let mut completion = S { st: s.st.clone() };
+    let claim = s.ok(
+        claim_one(task_id.0, None),
+        Ctx {
+            branch: Some("main".into()),
+            agent: Some("dev#14".into()),
+            ..Default::default()
+        },
+    );
+    assert_eq!((claim.outcome, claim.exit), (Outcome::Ok, 0));
+    assert_eq!(claim.yields.len(), 1);
+    let lease_yield = &claim.yields[0];
+    assert_eq!(lease_yield.proc, "tx.claim");
+    assert_eq!(lease_yield.rows.len(), 1);
+    let fields = &lease_yield.rows[0];
+    for (key, expected) in [
+        ("lease", "L-2"),
+        ("task", "#1"),
+        ("holder", "dev#14"),
+        ("branch", "main"),
+        ("run", "null"),
+    ] {
+        let actual = fields
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.as_str());
+        assert_eq!(actual, Some(expected), "Claim yield field {key}");
+    }
+    let runtime = s.st.runtime();
+    let lease = runtime.leases.iter().find(|l| l.lease.id == 2).unwrap();
+    assert_eq!(
+        (
+            lease.lease.task,
+            lease.lease.holder.as_str(),
+            lease.lease.branch.as_str(),
+            lease.lease.run,
+            lease.live,
+        ),
+        (Some(task_id), "dev#14", "main", None, Live::Alive)
+    );
+    assert_eq!(main_snapshot(&s), after_delete);
+
+    let before_complete = completion.st.commit_seq;
+    let refused = completion.refused(
+        mutation(
+            "tx.set",
+            &[("id", t(&task_id.to_string())), ("done", P::Bool(true))],
+        ),
+        orch(),
+        "E404",
+    );
+    assert_eq!((refused.exit, refused.commit), (6, None));
+    assert!(
+        refused
+            .error
+            .unwrap()
+            .detail
+            .contains(&verdict_id.to_string())
+    );
+    assert_eq!(completion.st.commit_seq, before_complete);
+    assert_eq!(main_snapshot(&completion), after_delete);
+}
+
+#[test]
 fn invariants_refuse_cycles_and_depth() {
     let mut s = S::base();
     base_tx(&mut s);
