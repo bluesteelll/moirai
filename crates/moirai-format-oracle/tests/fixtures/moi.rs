@@ -287,6 +287,79 @@ fn moi_fixtures() {
     );
 }
 
+/// The built-in lane schema pins the versioned fields in [F08 §9.3]. The worktree dirty count lives in runtime TREES.
+#[test]
+fn core_lane_has_no_versioned_dirty_count() {
+    use moirai_format_oracle::image::schema::{FieldDef, Storage, Sub, Ty};
+
+    let base = family("moi");
+    let expect = load(&base.join("node/lane.expect"), &base).expect("lane fixture expectation");
+    assert_eq!(expect.fixture, "node/lane.moi");
+    assert_eq!(expect.canonical.as_deref(), Some("self"));
+
+    let bytes = read(&base.join(&expect.fixture));
+    let place = Place::of_path(&expect.fixture);
+    let core = Schema::core();
+    let checked = check_file(&bytes, place, &core).expect("core lane fixture");
+    canonical_ok(&expect, &checked).expect("canonical lane image");
+    let Parsed::Node(lane) = checked.parsed else {
+        panic!("lane fixture must parse as a node");
+    };
+    assert_eq!(lane.kind, "lane");
+
+    let image = std::str::from_utf8(&bytes).expect("UTF-8 lane image");
+    let (fields, edges) = image
+        .split_once("\nedge ")
+        .expect("lane fixture edge block");
+    let injected = format!("{fields}\nfield dirty_count: 2\nedge {edges}");
+    let Err(error) = check_file(injected.as_bytes(), place, &core) else {
+        panic!("core lane image accepted a versioned dirty_count");
+    };
+    assert_eq!(error.rule, Some(Rule::UnknownName));
+    assert!(
+        error
+            .reason
+            .contains("unknown field dirty_count for kind lane "),
+        "{error}"
+    );
+
+    let declared = &core.kinds["lane"].fields;
+    let expected = [
+        ("base_sha", Ty::Oid, false, Sub::None),
+        ("git_branch", Ty::Text, true, Sub::None),
+        ("store_branch", Ty::Text, true, Sub::None),
+        ("target_dir", Ty::Path, false, Sub::AbsPath),
+        ("tip_sha", Ty::Oid, false, Sub::None),
+        ("worktree_path", Ty::Path, false, Sub::AbsPath),
+    ];
+    assert_eq!(
+        declared.len(),
+        expected.len(),
+        "core lane-local field count"
+    );
+    for (name, ty, one_line, sub) in expected {
+        let field = declared
+            .get(name)
+            .unwrap_or_else(|| panic!("missing lane field {name}"));
+        assert_eq!(
+            *field,
+            FieldDef {
+                name: name.into(),
+                ty,
+                storage: Storage::Field,
+                values: Vec::new(),
+                default: None,
+                one_line,
+                range: None,
+                sub,
+                implied_root: false,
+                retired: false,
+            },
+            "core lane field {name}"
+        );
+    }
+}
+
 /// An anchor's properties as the selector block of [F07 §8.2] sees them: the texts only as their BLAKE3-128 digests
 /// ([F07 §8.3]: full and hash-only anchors hash alike).
 fn as_hashed(p: &AProps) -> AProps {
