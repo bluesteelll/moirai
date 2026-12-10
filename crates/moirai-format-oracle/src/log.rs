@@ -3824,6 +3824,37 @@ pub(crate) mod tests {
                 },
             )),
         );
+        // F05 §9.23: sub 3 carries the dirty row for the same tree as the epoch above.
+        let dirty_bytes = [
+            0x03, // sub
+            0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04,
+            0x04, 0x04, // tree
+            0x04, 0x03, 0x02, 0x01, // count
+            0x01, // SHA-1 tag
+            0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89, 0x8A, // head
+            0x8B, 0x8C, 0x8D, 0x8E, 0x8F, 0x90, 0x91, 0x92, 0x93, 0x94, // head continued
+            0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01, // dirty HLC
+        ];
+        let dirty = Payload::TreeReg(TreeReg::Dirty(
+            [4; 16],
+            0x0102_0304,
+            Oid::Sha1([
+                0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89, 0x8A, 0x8B, 0x8C, 0x8D, 0x8E,
+                0x8F, 0x90, 0x91, 0x92, 0x93, 0x94,
+            ]),
+            0x0102_0304_0506_0708,
+        ));
+        let mut writer = Writer::new();
+        dirty.encode(&mut writer);
+        assert_eq!(
+            writer.as_slice(),
+            dirty_bytes.as_slice(),
+            "TreeReg dirty payload bytes"
+        );
+        assert_eq!(
+            Payload::decode(23, &mut Reader::new(&dirty_bytes)).unwrap(),
+            dirty
+        );
         payload_rt(
             25,
             Payload::GitFacts(vec![
