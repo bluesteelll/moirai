@@ -133,6 +133,31 @@ lane/x $n40 blocking-listed no PD-018
 lane/y $n40 excluded yes PD-012
 %% end
 
+%% case c2-i3-live
+%% from c2
+%% source [F13 §3.2] I3; [F08 §9.6]; [API §14.1]; [50 §3.9]; [F19 §6]
+%% note At c@5, before the C2 delete, the historical edge ends at the live task.
+%% script
+9 Query @lease=L-1 @branch=main use=c@5 mode=run ids=true lq="MATCH (s:note {id: #7})-[:DERIVED_FROM]->(t:task {id: #3}) RETURN t"
+%% result
+exit 0
+ids [$n40]
+%% end
+
+%% case c2-i3-tombstone
+%% from c2
+%% source [F13 §3.2] I3; [F08 §9.6]; [API §14.1]; [LQ/std §2.14, §7.2]; [F19 §6]
+%% note The title edit makes c@8 historical, and the old title distinguishes that view from the tip.
+%% script
+9 Mutation tx.set @lease=L-1 @branch=main id=$n17 fields=["title=Reader registry notes after deletion"]
+10 Query @lease=L-1 @branch=main use=c@8 mode=run ids=true lq="MATCH (s:note {id: #7})-[:DERIVED_FROM]->(t:DELETED {id: #3}) WHERE s.title = 'Reader registry notes' RETURN t"
+%% result
+exit 0
+ids [$n40]
+%% expect
+main $n17 title "Reader registry notes after deletion"
+%% end
+
 %% case c2k
 %% from c2
 %% source [API §7.4] row 2; [API §7.5]; [AR §6.4]
