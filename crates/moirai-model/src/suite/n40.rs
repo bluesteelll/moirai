@@ -441,6 +441,67 @@ fn node_40_rows_hold() {
     }
 }
 
+/// [F13 §3.2] I3: the historical edge in C2 resolves to the tombstone in the selected past view.
+#[test]
+fn i3_historical_edge_resolves_its_tombstone_in_a_past_view() {
+    use crate::api::{Data, QueryInput};
+    use crate::lq::ctx::Params;
+    use crate::lq::eval::{Ablations, Mode, V};
+
+    let mut x = c0(false);
+    let case = rules().table("n40-cases").row("NC-003").expect("case C2");
+    let deletion = run_action(&mut x, case.tok("ref"), case.tok("action")).expect("C2 runs");
+    assert_eq!(deletion.outcome, Outcome::Ok, "{:?}", deletion.error);
+    assert!(deletion.commit.is_some(), "C2 writes a commit");
+
+    let (source, deleted, replacement) = (x.id("#17"), x.id("#40"), x.id("#52"));
+    let tip_title = "node #17 edited after C2";
+    let edit =
+        x.s.ok(tx(vec![set(source.0, &[("title", t(tip_title))])]), orch());
+    assert!(edit.commit > deletion.commit, "title edit advances main");
+
+    let mut query = |text: &str| {
+        let reply = x.s.ok(
+            Cmd::Query {
+                input: QueryInput::Lq(text.into()),
+                params: Params::new(),
+                at: None,
+                mode: Mode::Run,
+                strict_gql: false,
+                ablations: Ablations::default(),
+            },
+            orch(),
+        );
+        let Data::Query(out) = reply.data else {
+            panic!("expected query rows for {text}");
+        };
+        out.rows
+    };
+
+    let edge = format!("MATCH (src:note {{id: {source}}})-[:DERIVED_FROM]->");
+    let tombstones = format!("{edge}(dst:DELETED) RETURN src.title, dst.id, dst.replaced_by");
+    assert_eq!(
+        query(&format!("USE main~1 {tombstones}")),
+        vec![vec![
+            V::text("node #17"),
+            V::Node(deleted),
+            V::Node(replacement)
+        ]]
+    );
+    assert_eq!(
+        query(&format!("USE main {tombstones}")),
+        vec![vec![
+            V::text(tip_title),
+            V::Node(deleted),
+            V::Node(replacement)
+        ]]
+    );
+    assert_eq!(
+        query(&format!("USE main~2 {edge}(dst:task) RETURN dst.id")),
+        vec![vec![V::Node(deleted)]]
+    );
+}
+
 /// NG-005 at `c0`: #17's `derived_from` edge to #40 on `main` is pinned at the commit that created #40, the nodes TX's
 /// commit as its reply returned it; and #17 is not suspect, since #40 is live and open and no predicate reads the pin
 /// ([F13 §6.2]; NN-007, NP-010).
