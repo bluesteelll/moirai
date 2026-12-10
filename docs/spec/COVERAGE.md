@@ -310,7 +310,7 @@ Decisions (a)-(c) as restated there govern ([F16 §4]); (g), (h) and (i) are add
 |---|---|---|---|---|
 | F13-I1 | A `#N` is unique across branches and never reused, a `uid` is unique, and a known derived uid reuses its `#N` | [F13 §3.1] I1: the statement, its enforcement points, model function and gates | | `inv::i1_ids_unique` |
 | F13-I35′ | A `#N` is bound to at most one `uid` over the store's life, across imports and GC | [F13 §3.1] I35′: the statement, its enforcement points, model function and gates | | |
-| F13-I2 | Structural edges have live endpoints in the same visible version, flagged `blocks` and `gates` edges excepted | [F13 §3.2] I2: the statement, its enforcement points, model function and gates | | |
+| F13-I2 | Structural edges have live endpoints in the same visible version, flagged `blocks` and `gates` edges excepted | [F13 §3.2] I2: the statement, its enforcement points, model function and gates | | `inv::i2_structural_edges_live` |
 | F13-I3 | Historical edges may reference dead ids and resolve through the tombstone view | [F13 §3.2] I3: the statement, its enforcement points, model function and gates | | |
 | F13-I4 | `parent` is a forest of depth ≤ 12 | [F13 §3.2] I4: the statement, its enforcement points, model function and gates | | `inv::i4_parent_forest` |
 | F13-I5′ | The combined precedence graph is acyclic | [F13 §3.2] I5′: the statement, its enforcement points, model function and gates | | `inv::i5p_precedence_acyclic`, `derived::i5p_cycle_witness` |
