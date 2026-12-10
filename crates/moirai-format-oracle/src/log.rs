@@ -3855,6 +3855,38 @@ pub(crate) mod tests {
             Payload::decode(23, &mut Reader::new(&dirty_bytes)).unwrap(),
             dirty
         );
+        // F05 §9.23 and F11 §12.4: sub 2 carries a 32-byte partial epoch.
+        let partial_epoch_bytes = [
+            0x02, // sub
+            0x24, 0x24, 0x24, 0x24, 0x24, 0x24, 0x24, 0x24, 0x24, 0x24, 0x24, 0x24, 0x24, 0x24,
+            0x24, 0x24, // tree
+            0x02, // scope_kind
+            0x00, 0x00, 0x00, // reserved
+            0x00, 0x00, 0x00, 0x00, // scope_ref
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, // digest
+            0x18, 0x17, 0x16, 0x15, 0x14, 0x13, 0x12, 0x11, // epoch HLC
+        ];
+        let partial_epoch = Payload::TreeReg(TreeReg::Epoch(
+            [0x24; 16],
+            Epoch {
+                scope_kind: 2,
+                scope_ref: 0,
+                digest: [0; 16],
+                hlc: 0x1112_1314_1516_1718,
+            },
+        ));
+        let mut writer = Writer::new();
+        partial_epoch.encode(&mut writer);
+        assert_eq!(
+            writer.as_slice(),
+            partial_epoch_bytes.as_slice(),
+            "TreeReg partial epoch payload bytes"
+        );
+        assert_eq!(
+            Payload::decode(23, &mut Reader::new(&partial_epoch_bytes)).unwrap(),
+            partial_epoch
+        );
         payload_rt(
             25,
             Payload::GitFacts(vec![
