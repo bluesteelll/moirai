@@ -146,7 +146,7 @@ pub const IMPLEMENTED: [(&str, &str, &str, &str, &str); 114] = [
         "merge-table.md",
         "procedure",
         "VA",
-        "row:id, order:int, check:token, emits:token, disposition:enum, basis:enum, source:cite, note:text",
+        "row:id, order:int, check:token, emits:tokens, disposition:enum, basis:enum, source:cite, note:text",
     ),
     (
         "land-or-stage",
