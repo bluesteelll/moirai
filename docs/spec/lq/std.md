@@ -1195,6 +1195,6 @@ None. The library's text is frozen at WP-72; it holds no measured value. The bud
     tokenizer v1's terms of the title, the abstract and the kind's text field, so it needs no embedding and no corpus
     statistic, gives the same rows on every machine, and handles Cyrillic as the full-text index does; its thresholds
     (`min` 0.5, two shared terms) are starting values that M9–M10 may change when they write its text. (e) Not changed:
-    C4 already shows a proposed decision through spec(T); `pack_hazards` keeps `note|rule` for its authoritative parts,
-    while [RULES/pack-classes] PM-023 and PM-024 also list `decision`, a difference that predates this sync (a finding
-    for R-MODEL and the review).
+    C4 already shows a proposed decision through spec(T); `pack_hazards` keeps active notes and rules in both
+    authoritative parts, the kinds listed by [RULES/pack-classes] PM-023 and PM-024. Proposed rules and decisions
+    use PM-029 and its `~proposed` marker.
