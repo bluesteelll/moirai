@@ -373,6 +373,20 @@ commit none
 main $g_t status open
 %% end
 
+%% case eg-014-claim
+%% from eg-014
+%% source [F13 §3.2] I2; [API §10.1]; EG-014; FL-002; BT-006, BT-007; GD-002
+%% script
+13 Claim @agent=dev#14 @branch=main ids=[$g_t]
+%% result
+exit 0
+lease L-2 task=$g_t holder=dev#14 branch=main run=-
+%% expect
+* lease:L-2 live yes
+main edge:$g_v:gates:$g_t flagged yes EG-014
+main $g_t gated yes BT-007
+%% end
+
 %% case eg-015
 %% from zoo
 %% source EG-015; CD-005; [RULES/delete-policy-matrix] OP-1
