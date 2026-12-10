@@ -1363,3 +1363,32 @@ violation edge:$b_x:blocks:$b_b NotFound
 main $b_x deleted yes
 main $b_b deleted yes
 %% end
+
+# Duplicate chain: dup_a #64, dup_b #65, dup_c #66.
+%% case i7-merge-chain
+%% from zoo
+%% source [F08 §8.4.6]; [F13 §3.2] I7, [F13 §5] V07; MR-048, MR-049, VA-007; [F12 §7.9, §9.1]; [API §11.7]
+%% script
+12 Tx @lease=L-1 message="Create duplicate chain candidates"
+  create as=dup_a kind=task fields={title="Duplicate chain A"}
+  create as=dup_b kind=task fields={title="Duplicate chain B"}
+  create as=dup_c kind=task fields={title="Duplicate chain C"}
+13 BranchCreate @lease=L-1 name=lane/dup-dst from=main
+14 BranchCreate @lease=L-1 name=lane/dup-src from=main
+15 Tx @lease=L-1 @branch=lane/dup-dst message="Mark B as a duplicate of C"
+  link src=$dup_b kind=duplicate_of dst=$dup_c
+16 Tx @lease=L-1 @branch=lane/dup-src message="Mark A as a duplicate of B"
+  link src=$dup_a kind=duplicate_of dst=$dup_b
+17 Merge @lease=L-1 src=lane/dup-src into=lane/dup-dst
+%% result
+exit 6
+outcome staged
+staging-ref merge/lane/dup-dst/from/lane/dup-src
+violation edge:$dup_a:duplicate_of:$dup_b Cardinality
+%% expect
+* ref:merge/lane/dup-dst/from/lane/dup-src exists yes
+lane/dup-dst edge:$dup_a:duplicate_of:$dup_b exists no
+lane/dup-dst edge:$dup_b:duplicate_of:$dup_c exists yes
+lane/dup-src edge:$dup_a:duplicate_of:$dup_b exists yes
+lane/dup-src edge:$dup_b:duplicate_of:$dup_c exists no
+%% end
