@@ -161,7 +161,7 @@ profile's `mcp.result-max-bytes.<client>` (36,000 for `codex`, [CFG §10.8]); a 
 | CL-004 | C4 | 4 | spec | pack_spec | design | [AR §7.4] C4; [50 §4.3] | The effective spec: implemented sections and decisions, per role (PM-007 to PM-014). |
 | CL-005 | C5 | 5 | findings | pack_findings | design | [AR §7.4] C5; [50 §4.3] | Findings about T, per role (PM-015 to PM-019). Branch-local ([OP-17]). |
 | CL-006 | C6 | 6 | measurements | pack_measurements | design | [AR §7.4] C6; [50 §4.3] | Current pins with their cached staleness, and known reds (PM-020 to PM-022). |
-| CL-007 | C7 | 7 | hazards | pack_hazards | design | [AR §7.4] C7; [50 §4.3] | Notes, rules and decisions scoped to or anchored in T's files (PM-023, PM-024), proposed ones marked (PM-029; spec sync 3). |
+| CL-007 | C7 | 7 | hazards | pack_hazards | design | [AR §7.4] C7; [50 §4.3] | Active notes and rules scoped to or anchored in T's files (PM-023, PM-024). Proposed rules and decisions that meet PM-029 render with `~proposed` (spec sync 3). |
 | CL-008 | C8 | 8 | delta | delta | design | [AR §7.4] C8; [50 §4.1] `std.delta` | Changes since this agent's cursor for T (PM-025). |
 
 <!-- table: pack-quotas -->
@@ -221,8 +221,8 @@ phase takes a class's candidates in class order whatever their floor ([AR §7.4]
 | PM-020 | C6 | pins | * | B | measurement | L1 | proposed | [AR §7.4] C6 "current pins L1 with their cached staleness verdict or `unverified`"; [OP-6] | status(n) = current, and about(n, S6) or an edge (n)-[:VERIFIES]->(x) exists with x in S6. Staleness by RN-017. |
 | PM-021 | C6 | pins | * | M | measurement | L1 | proposed | [AR §7.4] C6 "for the lane and `main`"; [OP-6] | B is not main; n satisfies PM-020's predicate evaluated on view M (with S6 taken from view B) and n is not a member of PM-020. |
 | PM-022 | C6 | reds | * | B | finding | L0 | proposed | [AR §7.4] C6 "known reds L0"; [AR §7.3] tester "findings `f_kind=test`"; [OP-6] | `f_kind(n)` = test, status(n) = confirmed and about(n, S6). |
-| PM-023 | C7 | globs | * | B | note, rule, decision | crit-map-l1 | design | [AR §7.4] C7 "whose `applies_to` paths intersect T's `files_owned`" | auth(n) and overlap(n). |
-| PM-024 | C7 | anchored | * | B | note, rule, decision | crit-map-l1 | design | [AR §7.4] C7 "or that are anchored (`at`) in those files"; [40 §6.2] | auth(n) and an edge (n)-[:AT]->(f) exists with infile(f). |
+| PM-023 | C7 | globs | * | B | note, rule | crit-map-l1 | design | [AR §7.4] C7 "whose `applies_to` paths intersect T's `files_owned`" | auth(n) and overlap(n). |
+| PM-024 | C7 | anchored | * | B | note, rule | crit-map-l1 | design | [AR §7.4] C7 "or that are anchored (`at`) in those files"; [40 §6.2] | auth(n) and an edge (n)-[:AT]->(f) exists with infile(f). |
 | PM-029 | C7 | proposed | * | B | rule, decision | L0 | derived | [AR §11] OQ-A-8; [AR §7.4] C7; [OP-21] | prop(n), and overlap(n) or an edge (n)-[:AT]->(f) exists with infile(f). Rendered with `~proposed` (RN-018); PO-006 puts it after the authoritative entries. |
 | PM-025 | C8 | delta | * | feed | change | L0 | design | [AR §7.4] C8 "delta since this (agent, T) cursor: L0, max 10"; [50 §4.1] `std.delta`; [OP-8] | The rows of `std.delta(since: cursor(A,T), agent: A)` with its limit replaced by 10: change rows after the cursor whose node is `relevant_to` A and whose actor is not A, ordered by seq. Empty when cursor(A,T) is absent. |
 
