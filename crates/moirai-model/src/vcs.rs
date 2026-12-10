@@ -276,6 +276,7 @@ impl<'a> Bases<'a> {
     /// one → its state, several → the recursive virtual base.
     // spec: [F12 §4.3]
     // rule: VB-001, VB-002, VB-003, VB-004
+    // spec: [F13 §3.5] I31′
     pub fn base(&mut self, x: Option<u64>, y: Option<u64>, forced: Option<u64>) -> Base {
         if let Some(c) = forced {
             return Base {

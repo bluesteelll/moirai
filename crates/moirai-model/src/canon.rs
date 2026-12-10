@@ -1028,6 +1028,7 @@ pub fn entries(p: &Cs, q: &Cs) -> Vec<Vec<u8>> {
 
 /// `changeset_digest` over entries already in the order of §10.3 ([F07 §10.4]).
 // spec: [F07 §10.4]
+// spec: [F07 §10]
 pub fn digest_of(entries: &[Vec<u8>]) -> [u8; 32] {
     let mut h = blake3::Hasher::new();
     let mut dom = Vec::new();
@@ -1175,6 +1176,7 @@ pub struct Header {
 
 /// The commit-id input C of [F07 §3.1]: items 1–9 and `changeset_digest`, in order.
 // spec: [F07 §3.1]
+// spec: [F07 §3]
 pub fn commit_input(h: &Header, digest: &[u8; 32]) -> Vec<u8> {
     let mut out = Vec::with_capacity(256);
     lp(&mut out, b"klotho-commit-v1");
