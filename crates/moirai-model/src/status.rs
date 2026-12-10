@@ -7,7 +7,7 @@ use crate::derived::{self, Index};
 use crate::err::{Refusal, Res};
 use crate::rules::{Row, rules};
 use crate::state::{Aspect, EdgeKey, State};
-use crate::value::{Nid, Value};
+use crate::value::{Nid, Oid, PathVal, Value};
 
 /// A door: the family of statements and verbs a status change comes through ([RULES/status-machines] `doors`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -66,7 +66,16 @@ pub trait History {
     /// The actor of the commit that added the edge key (src, key) to the view, when it is known.
     fn edge_actor(&self, src: Nid, key: &EdgeKey) -> Option<String>;
     /// The wall-clock milliseconds of the newest commit that changed a node's aspect on the view.
+    #[allow(dead_code)] // Kept for historical observation diagnostics.
     fn changed_ms(&self, n: Nid, aspect: &Aspect) -> Option<u64>;
+    /// The visible local opening HLC and its original stored seconds.
+    fn run_open(&self, _n: Nid) -> Option<(u64, Option<i64>)> {
+        None
+    }
+    /// The exact HLC of a matching byte read from the selected tree and artifact path.
+    fn readback_hlc(&self, _n: Nid, _path: &PathVal, _oid: &Oid) -> Option<u64> {
+        None
+    }
 }
 
 /// The statuses of a kind with their `initial` and `done` cells ([RULES/status-machines] `statuses`; [60 §2.5]
@@ -260,25 +269,43 @@ pub fn gd006_i14_artifacts(st: &State, n: Nid, h: &dyn History) -> Res<()> {
     let Some(run) = st.live(n) else {
         return Ok(());
     };
-    let started_ms = match run.fields.get("started") {
-        Some(Value::Int(s)) => (*s).max(0) as u64 * 1000,
-        _ => 0,
+    let Some(Value::Set(expected)) = run.fields.get("expected_artifacts") else {
+        return Ok(());
     };
-    let expected: Vec<String> = match run.fields.get("expected_artifacts") {
-        Some(Value::Set(v)) => v
-            .iter()
-            .filter_map(|x| x.as_str().map(str::to_string))
-            .collect(),
-        _ => Vec::new(),
+    if expected.is_empty() {
+        return Ok(());
+    }
+    let declared = match run.fields.get("started") {
+        Some(Value::Int(s)) => Some(*s),
+        _ => None,
     };
-    for sym in expected {
-        let found = run.out.keys().filter(|k| k.kind == "produced").any(|k| {
-            st.live(k.dst).is_some_and(|a| {
-                a.kind == "artifact"
-                    && matches!(a.fields.get("path"), Some(Value::Path(p)) if p.text == sym)
-                    && a.fields.contains_key("oid")
-                    && h.changed_ms(k.dst, &Aspect::Observation)
-                        .is_some_and(|t| t >= started_ms)
+    let opened = h.run_open(n);
+    let physical_floor = match opened {
+        Some((_, original)) if declared.is_none() || declared == original => Some(None),
+        _ => declared
+            .and_then(|s| u64::try_from(s).ok()?.checked_mul(1000))
+            .map(Some),
+    };
+    for sym in expected.iter().filter_map(Value::as_str) {
+        let found = physical_floor.is_some_and(|floor| {
+            run.out.keys().filter(|k| k.kind == "produced").any(|k| {
+                let Some(a) = st.live(k.dst) else {
+                    return false;
+                };
+                if a.kind != "artifact" {
+                    return false;
+                }
+                let (Some(Value::Path(path)), Some(Value::Oid(oid))) =
+                    (a.fields.get("path"), a.fields.get("oid"))
+                else {
+                    return false;
+                };
+                path.text == sym
+                    && h.readback_hlc(k.dst, path, oid).is_some_and(|read| {
+                        read != 0
+                            && opened.is_none_or(|(open, _)| read > open)
+                            && floor.is_none_or(|s| read >> 16 > s)
+                    })
             })
         });
         if !found {

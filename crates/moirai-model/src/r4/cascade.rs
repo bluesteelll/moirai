@@ -110,6 +110,8 @@ pub struct FileObs {
     pub creation_ns: Option<i64>,
     /// `last_oid`.
     pub last_oid: Option<Oid>,
+    /// Model-only disk spelling and time of the same successful byte read as `last_oid`.
+    pub readback: Option<Readback>,
     /// `verified_at` (an hlc).
     pub verified_at: u64,
     /// `missing_since` (an hlc); 0 = not missing.
@@ -118,6 +120,15 @@ pub struct FileObs {
     pub recorded: Option<(State, Vec<Detail>)>,
     /// `path_seen`.
     pub path_seen: Option<String>,
+}
+
+/// Transient provenance paired with the latest byte-derived OID of a row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Readback {
+    /// The actual tree-relative disk spelling given to the content read.
+    pub disk_path: String,
+    /// The HLC of the observation that produced the OID.
+    pub hlc: u64,
 }
 
 /// A settle epoch of `TREES` ([F11 §12.4]).
@@ -846,11 +857,20 @@ impl Cx<'_> {
     /// The `oid` under A(R) of the content of a present path ([F20 §2.3]), or the unavailable reason; each content is
     /// read and hashed once per command.
     fn oid_at(&self, disk: &str) -> Result<Oid, u8> {
-        let key = (self.p.algo, self.p.max_read_bytes, disk.to_string());
+        let algo = if self.f.root == "project" {
+            self.p.algo
+        } else {
+            Algo::Sha1
+        };
+        self.oid_at_with_algo(disk, algo)
+    }
+
+    fn oid_at_with_algo(&self, disk: &str, algo: Algo) -> Result<Oid, u8> {
+        let key = (algo, self.p.max_read_bytes, disk.to_string());
         if let Some(r) = self.pre.oids.borrow().get(&key) {
             return r.clone();
         }
-        let r = self.content(disk).map(|b| oid(self.p.algo, b));
+        let r = self.content(disk).map(|b| oid(algo, b));
         self.pre.oids.borrow_mut().insert(key, r.clone());
         r
     }
@@ -1725,7 +1745,8 @@ fn e1(cx: &Cx<'_>) -> Yield {
             continue;
         }
         if pr.tree != cx.tree.root {
-            let here = match cx.oid_at(&pr.to) {
+            // Use the algorithm of the PENDING producer for this cross-tree comparison.
+            let here = match cx.oid_at_with_algo(&pr.to, cx.p.algo) {
                 Ok(o) => o,
                 Err(reason) => {
                     y.unavailable.get_or_insert(reason);
@@ -2597,6 +2618,7 @@ mod tests {
             mtime_ns: s.mtime_ns,
             creation_ns: Some(s.btime_ns),
             last_oid: None,
+            readback: None,
             verified_at,
             missing_since: 0,
             recorded: None,

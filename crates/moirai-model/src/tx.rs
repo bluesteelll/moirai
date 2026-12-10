@@ -728,6 +728,7 @@ pub struct Yield {
 pub struct Cand<'a> {
     /// The context.
     pub cx: Ctx<'a>,
+    pub(crate) artifact_readback: Option<crate::links::ArtifactReadback<'a>>,
     /// The view before the block.
     pub base: Rc<State>,
     /// The candidate state.
@@ -785,14 +786,13 @@ fn e405(what: impl Into<String>) -> Refusal {
     Refusal::lq("E405", what)
 }
 
-/// The history a status guard reads on the candidate: the view's history, with every edge the block added counted as
-/// added by the block's actor and every aspect the block changed as changed now.
+/// The view history and the evidence available to guards on this candidate.
 struct CandHistory<'c> {
     base: &'c State,
     st: &'c State,
     actor: &'c str,
-    now_ms: u64,
     view: crate::dag::ViewHistory<'c>,
+    readback: Option<&'c crate::links::ArtifactReadback<'c>>,
 }
 
 impl History for CandHistory<'_> {
@@ -814,11 +814,20 @@ impl History for CandHistory<'_> {
     }
 
     fn changed_ms(&self, n: Nid, aspect: &Aspect) -> Option<u64> {
-        let get = |s: &State| s.nodes.get(&n).map(|x| x.kstate(&s.schema, aspect));
-        if get(self.base) != get(self.st) {
-            return Some(self.now_ms);
-        }
         self.view.changed_ms(n, aspect)
+    }
+
+    fn run_open(&self, n: Nid) -> Option<(u64, Option<i64>)> {
+        self.view.run_open(n, self.readback?.creation(n)?)
+    }
+
+    fn readback_hlc(
+        &self,
+        n: Nid,
+        path: &crate::value::PathVal,
+        oid: &crate::value::Oid,
+    ) -> Option<u64> {
+        self.readback?.readback_hlc(n, path, oid)
     }
 }
 
@@ -1280,6 +1289,7 @@ impl<'a> Cand<'a> {
         let fence = cx.fence;
         Cand {
             cx,
+            artifact_readback: None,
             st: CandState(base.clone()),
             base,
             leases,
@@ -1614,7 +1624,7 @@ impl<'a> Cand<'a> {
             base: &self.base,
             st: &self.st,
             actor: &self.cx.actor,
-            now_ms: self.cx.env.wall_ms.max(0) as u64,
+            readback: self.artifact_readback.as_ref(),
             view: self
                 .cx
                 .dag
