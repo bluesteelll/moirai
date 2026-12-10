@@ -314,9 +314,10 @@ in every case; the policy only decides what the node looks like until someone re
 | EP-013 | area/root | root-key | none | proposed | [40 §2.4]; [40 §5.5]; [OP-5] | Derived-uid kind: existence rules in [RULES/link-merge-rules]; no automatic policy, as for `artifact`. |
 | EP-014 | artifact | file-key | none | design | [40 §5.5] "existence" | "no automatic policy for `artifact`"; the provisional state (dst's) is [OP-5]. |
 
-`auto-policy` gives the allowed values of the per-kind policy data `merge.policy.<kind>` ([AR §13], opt-in, default
-`none`) and of `--policy` on `merge` and `resolve --all`. The model implements every value, swept pairwise with
-`merge.strict` ([AR §13] "Sweep plan").
+`auto-policy` gives the five values (AP-001 to AP-005) of the opt-in per-kind key `merge.policy.<kind>` ([AR §13],
+default `none`). The `--policy` flag on `merge` and `resolve --all` accepts only `delete-wins` or `resurrect`
+([API §11.7], [F12 §6.5]). The model implements every per-kind value, swept pairwise with `merge.strict`
+([AR §13] "Sweep plan").
 
 <!-- table: auto-policy -->
 | row | value | applies_to | effect | basis | source | note |
@@ -907,9 +908,10 @@ Each point names the rows it affects and the chapter or WP that owns the final t
     re-parse does not run on merged bodies, as on import ([AR §5b.6] step 5, CL2).
 25. **`contradicts` stored in one direction** (EC-022). Two lanes may add A→B and B→A, which are two keys. Proposed:
     the write path stores a symmetric kind with the lower uid as source, so both sides produce one key (WP-14).
-26. **Values of `merge.policy.<kind>`** (AP-001 to AP-005). Proposed: the key takes `none`, `ours`, `theirs`,
-    `delete-wins` and `resurrect` (PV-011); `--policy` takes the last two. An automatic `ours` or `theirs` makes no
-    conflict value; a side's conflict value it takes is carried and reported as PR-011 states. WP-18 registers the key.
+26. **Values of `merge.policy.<kind>`** (AP-001 to AP-005). The per-kind key takes `none`, `ours`, `theirs`,
+    `delete-wins` and `resurrect` (PV-011). The `--policy` flag on `merge` and `resolve --all` accepts only
+    `delete-wins` or `resurrect` ([API §11.7], [F12 §6.5]). An automatic `ours` or `theirs` makes no conflict value.
+    A side's conflict value it takes is carried and reported as PR-011 states. WP-18 registers the key.
 27. **`IdCollision` in a merge** (MR-045). Proposed as a structural violation for two creations of one random uid,
     which only a fault can produce.
 28. **`phase_state` has no lattice** (FC-036). It merges as a scalar; the "14 states" of [AR §3.2] do not state a
