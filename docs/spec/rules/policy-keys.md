@@ -324,7 +324,7 @@ Column notes:
 | PV-008 | `policy.role.<role>.authority-owner` | `policy.role.orchestrator.authority-owner` | `policy::Rights::value` | yes, no | design | [CFG §10.13]; [RULES/role-write-policy WA-001] | Writes with `authority = owner`, with WA-001's attestation and quote. |
 | PV-009 | `edges.blocks.on-src-deleted` | `edges.blocks.on-src-deleted` | `delete::edge_policy` | flag, drop-notify | design | [CFG §10.13]; [RULES/delete-policy-matrix EG-008] | A deleted `blocks` source: a flagged retained edge, or removed with a notice. |
 | PV-010 | `edges.gates.on-src-deleted` | `edges.gates.on-src-deleted` | `delete::edge_policy` | flag, drop-notify | design | [CFG §10.13]; [RULES/delete-policy-matrix EG-014] | As above for `gates`. |
-| PV-011 | `merge.policy.<kind>` | `merge.policy.task` | `merge::auto_policy` | none, ours, theirs, delete-wins, resurrect | design | [CFG §10.13]; [RULES/merge-table AP-001] | Opt-in per kind; `merge --policy` overrides it. |
+| PV-011 | `merge.policy.<kind>` | `merge.policy.task` | `merge::auto_policy` | none, ours, theirs, delete-wins, resurrect | design | [CFG §10.13]; [RULES/merge-table AP-001] | Opt-in per kind (default `none`). `merge --policy` overrides it and accepts only `delete-wins` or `resurrect`. |
 
 ## Coverage
 
