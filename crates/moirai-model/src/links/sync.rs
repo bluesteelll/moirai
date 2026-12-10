@@ -217,6 +217,14 @@ impl Store {
             out.rebinds.retain(|r| ok(r.n, &r.to));
             out.resolved.retain(|r| ok(r.n, &r.to));
             out.binds.retain(|b| ok(b.n, &b.path));
+            let accepted: BTreeSet<_> = out
+                .resolved
+                .iter()
+                .map(|r| r.n)
+                .chain(out.binds.iter().map(|b| b.n))
+                .collect();
+            out.fileobs
+                .retain(|((n, _), _)| !out.conditional_fileobs.contains(n) || accepted.contains(n));
         }
         let mut s = SyncOut::default();
         // `states`: each link's file state after the settle — `ok` for a node this settle re-bound, bound or resolved,

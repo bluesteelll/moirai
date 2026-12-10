@@ -3,8 +3,10 @@
 //! model's suites run them on every head.
 
 use crate::api::AllocTable;
+use crate::lq::cast::{BindingId, CEdgeP, CNode, CPath, CStep};
+use crate::lq::eval::{V, expr::Row, val::EdgeV, view::Ev};
 use crate::schema::{Card, EdgeClass, Elem, Props, Ty};
-use crate::state::State;
+use crate::state::{EdgeKey, State};
 use crate::value::{Nid, Value};
 use std::collections::BTreeMap;
 
@@ -65,6 +67,146 @@ pub fn i2_structural_edges_live(st: &State) -> Result<(), String> {
         {
             return Err(format!("{n}'s parent {p} is not live"));
         }
+    }
+    Ok(())
+}
+
+/// The expected state of one original endpoint of a historical edge in a selected view.
+#[derive(Clone, Copy, Debug)]
+pub enum I3Endpoint<'a> {
+    /// A live node of the given kind.
+    Live(&'a str),
+    /// A tombstone, with its original kind and deletion arguments.
+    Tombstone {
+        /// The original node kind.
+        kind: &'a str,
+        /// The deletion reason, if set.
+        reason: Option<&'a str>,
+        /// The replacement, if set.
+        replaced_by: Option<Nid>,
+    },
+    /// A store-wide allocated id with no row in this view.
+    Absent,
+}
+
+/// I3: verify an independently expected historical key and its endpoint bindings in the selected view.
+/// The matcher must bind the original ids, with DELETED at each tombstone end, and must leave an absent id unbound.
+// spec: [F13 §3.2] I3
+pub fn i3_historical_edges_resolve(
+    ev: &Ev<'_>,
+    edge: &EdgeV,
+    endpoints: [I3Endpoint<'_>; 2],
+) -> Result<(), String> {
+    let st = ev.st();
+    let def = st
+        .schema
+        .edge(&edge.kind)
+        .filter(|def| def.class == EdgeClass::Historical)
+        .ok_or_else(|| format!("{} is not a historical edge kind in this view", edge.kind))?;
+    let key = EdgeKey {
+        kind: edge.kind.clone(),
+        dst: edge.dst,
+        disc: edge.disc,
+    };
+    if !st
+        .nodes
+        .get(&edge.src)
+        .is_some_and(|n| n.out.contains_key(&key))
+    {
+        return Err(format!(
+            "selected view does not retain historical edge {edge:?}"
+        ));
+    }
+
+    let ids = [edge.src, edge.dst];
+    let mut visible = true;
+    for (id, expected) in ids.into_iter().zip(endpoints) {
+        let observed = st.nodes.get(&id);
+        let kind = match expected {
+            I3Endpoint::Live(kind) if observed.is_some_and(|n| n.live()) => kind,
+            I3Endpoint::Tombstone {
+                kind,
+                reason,
+                replaced_by,
+            } if observed.is_some_and(|n| !n.live()) => {
+                for (field, value) in [
+                    ("deleted_reason", reason.map_or(V::Absent, V::text)),
+                    ("replaced_by", replaced_by.map_or(V::Absent, V::Node)),
+                ] {
+                    if ev.prop(id, field).map_err(|e| e.to_string())? != value {
+                        return Err(format!("{id}: wrong {field} in the tombstone view"));
+                    }
+                }
+                kind
+            }
+            I3Endpoint::Absent if observed.is_none() && ev.store().alloc.rows.contains_key(&id) => {
+                visible = false;
+                continue;
+            }
+            _ => return Err(format!("{id}: expected {expected:?} in the selected view")),
+        };
+        if ev.prop(id, "kind").map_err(|e| e.to_string())? != V::text(kind) {
+            return Err(format!("{id}: expected kind {kind} in the selected view"));
+        }
+    }
+
+    const SRC: BindingId = 0;
+    const EDGE: BindingId = 1;
+    const DST: BindingId = 2;
+    let node = |var, admit_deleted| CNode {
+        var: Some(var),
+        labels: if admit_deleted {
+            vec!["DELETED".into()]
+        } else {
+            Vec::new()
+        },
+        props: Vec::new(),
+        where_: None,
+    };
+    let src = node(SRC, !matches!(endpoints[0], I3Endpoint::Live(_)));
+    let dst = node(DST, !matches!(endpoints[1], I3Endpoint::Live(_)));
+    let hop = CEdgeP {
+        var: Some(EDGE),
+        dir: 0,
+        types: vec![(def.lq_name.clone(), if def.symmetric { 3 } else { 1 })],
+        quant: None,
+        props: Vec::new(),
+        where_: None,
+    };
+    let mut base = Row::default();
+    base.set(SRC, V::Node(edge.src));
+    let expected_edge = V::Edge(Box::new(edge.clone()));
+    let bindings = |src: &CNode, dst: &CNode| {
+        let path = CPath {
+            start: src.clone(),
+            steps: vec![CStep::Edge(hop.clone(), dst.clone())],
+        };
+        let mut rows = Vec::new();
+        ev.match_paths(&base, &[path], None, &[], &mut rows, false)
+            .map_err(|e| e.to_string())?;
+        Ok::<_, String>(
+            rows.into_iter()
+                .filter(|row| row.get(EDGE) == &expected_edge)
+                .map(|row| [row.get(SRC).clone(), row.get(DST).clone()])
+                .collect::<Vec<_>>(),
+        )
+    };
+
+    let expected = if visible {
+        vec![ids.map(V::Node)]
+    } else {
+        Vec::new()
+    };
+    if bindings(&src, &dst)? != expected {
+        return Err(format!(
+            "{edge:?}: unexpected endpoint bindings in selected view"
+        ));
+    }
+    if !src.labels.is_empty() && !bindings(&node(SRC, false), &dst)?.is_empty() {
+        return Err(format!("{edge:?}: source bound without DELETED"));
+    }
+    if !dst.labels.is_empty() && !bindings(&src, &node(DST, false))?.is_empty() {
+        return Err(format!("{edge:?}: destination bound without DELETED"));
     }
     Ok(())
 }
