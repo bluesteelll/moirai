@@ -502,8 +502,10 @@ fn v09_schema(v: &mut V<'_>, st: &State) {
                         key(a),
                         format!("{}.{f} holds a value of another type", x.kind),
                     )),
-                    Some(_) => {
-                        if let Value::Enum(name) = val
+                    Some(fi) => {
+                        if let Some(detail) = crate::inv::int_range_violation(fi.range, val) {
+                            bad.push((key(a), format!("{}.{f} holds {detail}", x.kind)));
+                        } else if let Value::Enum(name) = val
                             && s.value(&x.kind, f, name).is_none_or(|e| e.retired)
                         {
                             bad.push((key(a), format!("{name} is not a value of {}.{f}", x.kind)));

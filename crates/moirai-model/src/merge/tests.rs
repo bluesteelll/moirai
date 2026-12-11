@@ -847,6 +847,116 @@ fn delete_versus_modify_follows_the_existence_policy() {
     assert!(!m.st.nodes[&Nid(1)].live() && m.st.nodes[&Nid(1)].conflicts.is_empty());
 }
 
+/// A narrowed destination declaration and an ordinary source write merge independently ([F12 §7.3],
+/// MR-053 and MR-008). The resulting stored value must fit the effective interval (I11, V09).
+#[test]
+fn a_source_integer_outside_the_merged_field_range_stages() {
+    use crate::schema::{FieldItem, Item, ItemKey, Storage, Ty};
+
+    let mut b = base();
+    let item_key = ItemKey::Field("task".into(), "effort".into());
+    let last_decl = crate::schema::core()
+        .fields
+        .iter()
+        .map(|field| field.decl)
+        .chain(b.schema.items.values().filter_map(|item| match item {
+            Item::Field(field) => Some(field.decl),
+            _ => None,
+        }))
+        .max()
+        .unwrap_or(0);
+    b.schema.items.insert(
+        item_key.clone(),
+        Item::Field(FieldItem {
+            kind: Some("task".into()),
+            name: "effort".into(),
+            ty: Ty::Int,
+            class: "scalar",
+            storage: Storage::Field,
+            decl: last_decl + 1,
+            optional: true,
+            default: None,
+            range: Some((0, 10)),
+            one_line: false,
+            ascii: false,
+            shape: Shape::Plain,
+            index: "none",
+            coerce: "none",
+            retired: false,
+        }),
+    );
+    let mut dst = b.clone();
+    let Some(Item::Field(field)) = dst.schema.items.get_mut(&item_key) else {
+        panic!("missing effort declaration");
+    };
+    field.range = Some((2, 5));
+
+    for input in [&b, &dst] {
+        assert!(
+            input
+                .nodes
+                .values()
+                .all(|node| !node.fields.contains_key("effort"))
+        );
+        assert_eq!(crate::inv::i11_schema_conformance(input), Ok(()));
+    }
+
+    let node_id = Nid(1);
+    let schema_key = Key::Schema(item_key);
+    let field_key = Key::Node(node_id, Aspect::Field("effort".into()));
+    let mut observations = Vec::new();
+    let mut all_match = true;
+    for (integer, fits) in [(1, false), (8, false), (2, true), (5, true)] {
+        let value = Value::Int(integer);
+        let mut src = b.clone();
+        src.nodes
+            .get_mut(&node_id)
+            .unwrap()
+            .set_field(&src.schema, "effort", Some(value.clone()));
+        assert_eq!(src.nodes[&node_id].fields.get("effort"), Some(&value));
+        assert_eq!(crate::inv::i11_schema_conformance(&src), Ok(()));
+
+        let m = run(&b, &dst, &src, Op::Merge);
+        assert_eq!(m.rows[&schema_key], "MR-053", "value {integer}");
+        assert_eq!(m.rows[&field_key], "MR-008", "value {integer}");
+        assert_eq!(
+            m.st.schema.field("task", "effort").unwrap().range,
+            Some((2, 5)),
+            "value {integer}"
+        );
+        assert_eq!(
+            m.st.nodes[&node_id].fields.get("effort"),
+            Some(&value),
+            "value {integer}"
+        );
+        assert!(m.conflicts.is_empty(), "value {integer}: {:?}", m.conflicts);
+
+        let conformance = crate::inv::i11_schema_conformance(&m.st);
+        let decision = land_or_stage(m.violations.len(), m.conflicts.len(), false);
+        let integer_detail = format!("integer {integer} ");
+        let describes_range =
+            |text: &str| text.contains(&integer_detail) && text.contains("[2, 5]");
+        let matches = if fits {
+            conformance.is_ok() && m.violations.is_empty() && decision == "land"
+        } else {
+            conformance
+                .as_ref()
+                .is_err_and(|text| describes_range(text))
+                && matches!(m.violations.as_slice(), [violation]
+                    if violation.class == "SchemaConflict"
+                        && violation.key.as_ref() == Some(&field_key)
+                        && describes_range(&violation.description))
+                && decision == "stage"
+        };
+        all_match &= matches;
+        observations.push(format!(
+            "value {integer}: matches={matches}, I11={conformance:?}, V09={:?}, decision={decision}",
+            m.violations
+        ));
+    }
+    assert!(all_match, "{}", observations.join("\n"));
+}
+
 #[test]
 fn land_or_stage_reads_its_table() {
     assert_eq!(land_or_stage(1, 0, false), "stage");

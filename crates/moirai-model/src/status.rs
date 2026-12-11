@@ -510,14 +510,38 @@ pub fn is_owner_confirmation(
         && knowledge_initial(kind, true, false) == Some(to)
 }
 
-/// I8 on a state: every node's status is one of its kind's statuses ([RULES/status-machines] GR-008 for merges and
-/// history verbs).
+/// I8 on a state: every node's status belongs to its kind, and live nodes do not hold the checked derived and
+/// runtime properties as ordinary source fields ([RULES/status-machines] SF-001, SF-002, GR-008, GR-013).
 // spec: [F13 §3.3] I8
-// rule: GR-008
+// rule: GR-008, GR-013
 pub fn i8_status_machine(st: &State) -> Result<(), String> {
     for (n, x) in &st.nodes {
         if st.schema.value(&x.kind, "status", &x.status).is_none() {
             return Err(format!("{n}: {} is not a status of {}", x.status, x.kind));
+        }
+        if !x.live() {
+            continue;
+        }
+        let forbidden: &[&str] = match x.kind.as_str() {
+            "task" => &["blocked", "ready", "claimed"],
+            "measurement" => &["stale"],
+            _ => &[],
+        };
+        let field = forbidden
+            .iter()
+            .copied()
+            .find(|f| x.fields.contains_key(*f));
+        let field = field.or_else(|| {
+            (x.kind == "task"
+                && x.fields.contains_key("done")
+                && st
+                    .nodes
+                    .values()
+                    .any(|child| child.live() && child.parent == Some(*n)))
+            .then_some("done")
+        });
+        if let Some(field) = field {
+            return Err(format!("{n}.{field} is stored as a source field (I8)"));
         }
     }
     Ok(())
@@ -526,6 +550,62 @@ pub fn i8_status_machine(st: &State) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn i8_rejects_plain_derived_and_runtime_source_fields() {
+        use crate::state::{Creator, Node};
+        use crate::value::Uid;
+
+        let mut st = State::default();
+        for (id, kind, title) in [
+            (1, "task", "Parent"),
+            (2, "task", "Child"),
+            (3, "measurement", "Measurement"),
+        ] {
+            let mut node = Node::new(Uid([id; 16]), kind, &st.schema, Creator::default());
+            node.set_field(&st.schema, "title", Some(Value::Text(title.into())));
+            if id == 2 {
+                node.parent = Some(Nid(1));
+                node.status = "done".into();
+                node.resolution = "completed".into();
+            }
+            st.nodes.insert(Nid(u32::from(id)), node);
+        }
+        assert_eq!(i8_status_machine(&st), Ok(()));
+
+        let mut closed = st.clone();
+        let parent = closed.nodes.get_mut(&Nid(1)).unwrap();
+        parent.status = "done".into();
+        parent.resolution = "completed".into();
+        assert_eq!(i8_status_machine(&closed), Ok(()));
+
+        let mut invalid_header = st.clone();
+        invalid_header.nodes.get_mut(&Nid(1)).unwrap().status = "blocked".into();
+        assert_eq!(
+            i8_status_machine(&invalid_header),
+            Err("#1: blocked is not a status of task".into())
+        );
+
+        for (node, field) in [
+            (Nid(1), "blocked"),
+            (Nid(1), "ready"),
+            (Nid(3), "stale"),
+            (Nid(1), "claimed"),
+            (Nid(1), "done"),
+        ] {
+            let mut invalid = st.clone();
+            invalid
+                .nodes
+                .get_mut(&node)
+                .unwrap()
+                .fields
+                .insert(field.into(), Value::Bool(false));
+            assert_eq!(
+                i8_status_machine(&invalid),
+                Err(format!("{node}.{field} is stored as a source field (I8)"))
+            );
+        }
+    }
 
     #[test]
     fn transitions_are_data() {

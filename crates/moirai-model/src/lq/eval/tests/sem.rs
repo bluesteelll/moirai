@@ -3,10 +3,12 @@
 //! history relations, search, notices, and `TX` blocks with `EXPECT`, `ASSERT`, `DRY`, `IF TARGETS` and the digest.
 
 use super::*;
-use crate::api::Outcome;
+use crate::api::{Data, Outcome};
 use crate::lq::diag::Code;
 use crate::lq::eval::txrun;
+use crate::suite::{child, link, node, orch_on, t, task};
 use crate::value::Nid;
+use std::collections::{BTreeMap, BTreeSet};
 
 fn n(i: u32) -> V {
     V::Node(Nid(i))
@@ -380,6 +382,201 @@ fn runtime_state_exists_at_tips() {
         "CALL leases() YIELD n, holder WHERE holder = 'dev#1' RETURN n",
     );
     assert_eq!(col_nodes(&l, 0), vec![89]);
+}
+
+fn topo_positions(out: &QueryOut, last: u32) -> BTreeMap<u32, i64> {
+    assert_eq!(out.rows.len(), last as usize, "live rows: {:?}", out.rows);
+    (1..=last)
+        .zip(&out.rows)
+        .map(|(expected, row)| {
+            let [V::Node(id), V::Int(position)] = row.as_slice() else {
+                panic!("expected a node id and integer topo, got {row:?}");
+            };
+            assert_eq!(*id, Nid(expected));
+            (expected, *position)
+        })
+        .collect()
+}
+
+fn assert_topo_precedence(positions: &BTreeMap<u32, i64>, from: u32, to: u32) {
+    let (a, b) = (positions[&from], positions[&to]);
+    assert!(a < b, "expected #{from} < #{to}, got topo {a} and {b}");
+}
+
+/// [F08 §3.4]: live topo positions respect precedence and belong to the full selected view.
+#[test]
+fn topo_orders_live_nodes_in_each_view() {
+    let mut s = S::base();
+    s.ok(
+        tx(vec![
+            task("parent", "parent task"),
+            child("child", "child task", Target::Var("parent".into())),
+            task("past_blocker", "past blocker"),
+            task("gated", "gated task"),
+            task("blocker", "current blocker"),
+            node(
+                "verdict",
+                "verdict",
+                &[("title", t("review")), ("outcome", t("fail_fixable"))],
+            ),
+            task("isolated_task", "isolated task"),
+            node("isolated_note", "note", &[("title", t("isolated note"))]),
+            task("deleted", "deleted blocker"),
+        ]),
+        orch(),
+    );
+    s.ok(
+        tx(vec![
+            link(3, "blocks", 5),
+            link(6, "gates", 4),
+            link(9, "blocks", 4),
+        ]),
+        orch(),
+    );
+    s.ok(
+        tx(vec![
+            Stmt::Unlink {
+                src: Target::Id(Nid(3)),
+                kind: "blocks".into(),
+                dst: Target::Id(Nid(5)),
+            },
+            link(5, "blocks", 3),
+            link(5, "blocks", 1),
+            Stmt::Delete {
+                target: Target::Id(Nid(9)),
+                policy: None,
+                replaced_by: None,
+                release: false,
+                reason: None,
+            },
+        ]),
+        orch(),
+    );
+
+    let current = rows(&mut s.st, "MATCH (n) RETURN n.id, n.topo ORDER BY n.id");
+    let current = topo_positions(&current, 8);
+    assert_ne!(
+        current[&7], current[&8],
+        "independent live nodes #7 and #8 share topo"
+    );
+    assert_eq!(
+        current.values().collect::<BTreeSet<_>>().len(),
+        current.len(),
+        "{current:?}"
+    );
+    for (from, to) in [(2, 1), (5, 3), (5, 1), (5, 2), (6, 4)] {
+        assert_topo_precedence(&current, from, to);
+    }
+
+    let flagged = rows(
+        &mut s.st,
+        "MATCH (d:DELETED)-[e:BLOCKS]->(t:task) WHERE d.id = #9 RETURN t.id, e.flagged, t.topo",
+    );
+    assert_eq!(
+        flagged.rows,
+        vec![vec![n(4), V::Bool(true), V::Int(current[&4])]]
+    );
+    assert!(current[&4] > 0, "#4 topo is {}", current[&4]);
+    let deleted = rows(
+        &mut s.st,
+        "MATCH (d:task|DELETED) WHERE d.id = #9 RETURN d.id, d.topo",
+    );
+    assert_eq!(deleted.rows, vec![vec![n(9), V::Absent]]);
+
+    let past = rows(
+        &mut s.st,
+        "USE main~1 MATCH (n) RETURN n.id, n.topo ORDER BY n.id",
+    );
+    let past = topo_positions(&past, 9);
+    assert_eq!(
+        past.values().collect::<BTreeSet<_>>().len(),
+        past.len(),
+        "{past:?}"
+    );
+    assert_topo_precedence(&past, 3, 5);
+
+    let filtered = rows(
+        &mut s.st,
+        "MATCH (n:task) WHERE n.id = #4 RETURN n.id, n.topo ORDER BY n.id",
+    );
+    assert_eq!(
+        filtered.rows,
+        vec![vec![n(4), V::Int(current[&4])]],
+        "#4 must keep its full-view topo {} when #6 is filtered out",
+        current[&4]
+    );
+}
+
+/// [F12 §9.2] and [F13 §5]: a staged candidate with a live cycle retains the existing topo values.
+#[test]
+fn topo_preserves_staged_cycle_results() {
+    let mut s = S::base();
+    s.ok(
+        tx(vec![
+            task("a", "task a"),
+            task("b", "task b"),
+            task("c", "task c"),
+            task("d", "task d"),
+            task("e", "task e"),
+        ]),
+        orch(),
+    );
+    s.ok(
+        Cmd::BranchCreate {
+            name: "topo".into(),
+            from: Some("main".into()),
+            kind: None,
+        },
+        orch(),
+    );
+    s.ok(
+        tx(vec![link(1, "blocks", 2), link(2, "blocks", 5)]),
+        orch_on("lane/topo"),
+    );
+    s.ok(tx(vec![link(2, "blocks", 1), link(3, "blocks", 1)]), orch());
+    let staged = s.run(
+        Cmd::Merge {
+            src: "main".into(),
+            into: Some("lane/topo".into()),
+            policy: None,
+            strict: None,
+            base: None,
+            message: String::new(),
+        },
+        orch(),
+    );
+    assert_eq!(staged.outcome, Outcome::Staged, "{:?}", staged.error);
+    let Data::Merge(merge) = staged.data else {
+        panic!("expected merge data, got {:?}", staged.data);
+    };
+    assert!(
+        merge
+            .violations
+            .iter()
+            .any(|violation| violation.class == "Cycle"),
+        "{:?}",
+        merge.violations
+    );
+
+    let out = rows(
+        &mut s.st,
+        "USE merge/lane/topo/from/main MATCH (n:task) RETURN n.id, n.topo ORDER BY n.id",
+    );
+    assert!(
+        out.notices.iter().any(|notice| notice.code == Code::N02),
+        "{:?}",
+        out.notices
+    );
+    assert_eq!(
+        out.rows,
+        vec![
+            vec![n(1), V::Int(1)],
+            vec![n(2), V::Int(0)],
+            vec![n(3), V::Int(0)],
+            vec![n(4), V::Int(0)],
+            vec![n(5), V::Int(0)],
+        ]
+    );
 }
 
 /// History relations by replay ([50 §3.9] item 4): `history`, `log` over a range, `diff` with N05, `across`, `refs`.

@@ -25,9 +25,15 @@ never here ([PLAN §3.2] WP-22).
 | `policies.cases` | 85 | Every row of [RULES/delete-policy-matrix] `edge-policy` (EG-001 to EG-064), the preconditions DP-001, DP-002, DP-003, DP-007 to DP-010, the flagged-edge rules FL-001, FL-002, FL-003, FL-009, the steps DS-003, DS-010, DS-011, the tombstone rows TB-001 to TB-013 and the revert rows UD-001 to UD-004, on one store of every edge kind |
 | `walkthrough.cases` | 23 | [AR §7.6] steps 1 to 10 as one stream: decomposition on `main`, `lane open`, the architect's `TX` and the critic's findings and gating verdict on the lane, the review loop, a rule on `main` reaching the lane at `sync`, dispatch with store-wide leases, `apply` completing a task on the lane (`settled` elsewhere, never re-dispatched, a replay changes nothing), a `TextHunk` resolved before the sync-first merge, `lane close`, `branch -d`, `run close`, and the image round trip of a colleague's hand edit |
 | `counter-merge.cases` | 8 | Counters merge by the sum of both deltas over the base (MR-026): through `main` with sync-first, `reopen_count` from two reopens, a merge whose LCA is a commit both sides merged, and a foreign git merge of the image whose tree lost one side's increments: the import takes the counter from the typed merge, never from the text ([AR §3.4] I30′) |
-| `parent-forest.cases` | 5 | F13 I4: depth 12 acceptance, depth 13 and cycle refusal, and the staged RS-007 cycle repair and V05 combined-depth violation |
+| `parent-forest.cases` | 11 | F13 I4: depth 12 acceptance, depth 13 and cycle refusal, staged merge and revert depth violations, RS-007 step (1) and both step (2) outcomes, an applying resolution at continue, and virtual fallback |
 | `artifact-readback.cases` | 8 | I14 on an explicit eligible simulated tree (group F): a stale readback and a fresh mismatching readback refuse green without a commit; a fresh matching readback permits green; with both artifacts freshly matched, the missing second produced edge refuses green until that edge is added |
 | `supersedes.cases` | 8 | I6 on ordinary writes and two diverged work lanes. One link changes the target status in the same commit, a second active superseder is refused, `SupersedeFork` lands or stages under strict mode, and an archived superseder can coexist with an active one. |
+| `precedence.cases` | 13 | Three ordinary precedence refusals and three adjacent controls, including a move out and back, plus the staged and landed X1 merge pair. Four setup cases and the return-move checkpoint record the input and transition states. |
+| `affected-budget.cases` | 3 | Deleting one task with two direct historical sources at and one above the suspect budget. Checks positive affected membership, the commit completeness flags, and the suspect state of both sources and an unrelated control. The over-budget case also checks the `SuspectBudget` hint. |
+| `finding-review.cases` | 30 | Nineteen I13 finding-to-fixed outcomes and eleven setup cases. Covers role and actor requirements, missing and retained historical edges, live sources with unlinked witness edges, measurement and correctness controls, a live eligible pair among other witnesses, and artifact-only addresses with mixed verdicts. |
+| `branch-key-replay.cases` | 9 | Four explicit-key Tx outcomes across refs: an unabsorbed retry and a changed-payload retry are refused; an absorbed retry replays with the source live or deleted. Five setup and checkpoint cases establish the write, ref selection, merge and deletion. |
+| `idempotency-default.cases` | 13 | Three ordinary default-key Tx outcomes. After absorption, the same command executes fresh on a different branch name. A recreated same-name ref refuses the retry without absorption and replays the original result with absorption. Ten setup and checkpoint cases establish the write, ref selection, merge, deletion, sentinel and forks. |
+| `lease-renewal.cases` | 6 | Ordinary task-lease Claim, expiry, a same-id Heartbeat renewal, a fresh Claim that ends the expired lease, and paired Heartbeats on the ended and current ids. |
 
 `.gitattributes` gives `fixtures/** -text`: every byte of these files is kept as written.
 
@@ -172,15 +178,18 @@ value is `yes`, `no`, an integer, a label, `-` (none or absent), a name, a JSON 
   and the orchestrator's session role lease `L-1` (holder `orch`, anchor `session`, [API] example 02). The key keeps
   free-form `TX` blocks from being refused by the model-profile rule ([RULES/role-write-policy] WR-012), which these files do
   not test (finding F-11). No other store parameter is set, so the production values apply.
+  `finding-review.cases` uses two held synthetic Claude sessions in its opening and explicit leases for the two writers.
 - **Writes** present `L-1` (`@lease=L-1`) unless a case is about another role; `L-1` is a session role lease and writes on
   any branch ([RULES/role-write-policy] WR-005). The clock is never advanced unless a script says so, so no TTL lapses.
 - **Repeated commands.** A command whose default idempotency key ([API §7.2]) can equal an earlier command's in its
   stream (the same actor and the same payload: the same `args`, or for a `TX` the same statements) carries
-  `@no_dedupe=true` where it is meant to run: on the same branch it would replay the earlier result. The cases that test
-  idempotency use explicit keys. Since spec sync 2b the default key holds the command's branch ([API §7.2]), so a repeat
-  on another branch runs, and `Sync`, `Merge`, `MergeContinue` and `Undo` take an explicit key only ([API §7.1], finding
-  F-14); the `@no_dedupe` tokens on such commands, and the notes that give E408 as their reason, are kept and change
-  nothing.
+  `@no_dedupe=true` where it is meant to run: on the same branch it would replay the earlier result.
+  The explicit-key cases in `branch-key-replay.cases` supply `@key`. The retries in `idempotency-default.cases`
+  leave it unset and exercise normal idempotency lookup, including replay.
+  The default key includes the branch name ([API §7.2]). The same payload runs fresh on a differently named
+  branch. When a name is reused, [API §7.4] checks the ref identity and absorption.
+  `Sync`, `Merge`, `MergeContinue` and `Undo` take an explicit key only ([API §7.1], finding F-14).
+  The `@no_dedupe` tokens on such commands, and the notes that give E408 as their reason, are kept and change nothing.
 - **Policy data**: policy-data rows are schema items of class `policy`, versioned per branch and written by `Schema`
   ([F08 §8.5.6], [API §9.8], [CFG §10.13]; spec sync 2b, finding F-6). A `%% policy` line is a harness shorthand for such
   a write, applied before the case: on the state its `from` case left, the harness runs one `Schema` on that ref with the
@@ -218,9 +227,12 @@ Each file builds its store in its first case; the header comments of each file l
 | `policies.cases` | seed 64: one node pair per edge kind (the "zoo"); seed 65 for the `at` rows | `main` |
 | `walkthrough.cases` | seed 76: the campaign of [AR §7.6], labels carrying the design's numbers (`t89` is the design's `#89`) | `main`, `lane/l10`, `lane/l11`, `lane/l5np`, and a staging ref |
 | `counter-merge.cases` | seed 100: one note with an `incidents` counter, one task | `main`, `lane/a`, `lane/b`, `lane/x` |
-| `parent-forest.cases` | seed 70: depth and cycle cases, seed 71: staged cycle, seed 72: staged combined depth | seed 70 uses `main`. Seeds 71 and 72 use `main`, `lane/i4-dst`, `lane/i4-src`, and the scoped staging ref |
+| `parent-forest.cases` | seed 70: depth and cycle cases and staged revert, seed 71: staged step (1) cycle, seed 72: staged combined depth, seed 73: shared setup, step (2) merges, applying continue, and virtual fallback | Seed 70 uses `main` and the commit-qualified revert staging ref. Seeds 71 and 72 use `main`, `lane/i4-dst`, `lane/i4-src`, and the scoped merge staging ref. Seed 73 uses `main`, `lane/i4-step2-dst`, `lane/i4-step2-src`, `lane/i4-step2-old-dst` for the virtual case, and the scoped merge staging ref for the strict and continue cases. |
 | `artifact-readback.cases` | seed 1465 in two independent stores on the simulated tree `/w/i14`: one for a single artifact and one for two artifacts | `main` |
 | `supersedes.cases` | seed 106: the original note and two revisions, one per work lane | `main`, `lane/i6-dst`, `lane/i6-src`, and `merge/lane/i6-dst/from/lane/i6-src` for the strict case |
+| `precedence.cases` | seeds 91, 92 and 93 for the descendant, deep inheritance and move streams, and seed 90 for the X1 merge pair | `main`, plus `lane/dst`, `lane/src` and the scoped staging ref in the X1 stream |
+| `affected-budget.cases` | seed 142: one open task, two notes derived from it, and one unrelated note | `main` |
+| `finding-review.cases` | seed 42: two holders, one finding per endpoint, and the task, verdict, measurement or artifact sources needed for that endpoint. The artifact stream registers its only file on the simulated Git tree `C:/synthetic/u105-proof`, bound to `main`. | `main` |
 
 The design numbers cannot be the store's numbers: they are not in allocation order ([AR §7.6] gives `#9` to a question
 created after `#93`, finding F-9), and reaching `#203` would need filler nodes that no expectation concerns.
@@ -302,13 +314,84 @@ across branches (`node40.cases`, `node40-branches.cases`); [AR §3.4] I2, I3, I3
 [F13 §3.2 and §5] I4 has partial fixture evidence in `parent-forest.cases`. The direct cases are `i4-depth-12`,
 `i4-depth-13-refused` and `i4-cycle-refused`. The merge cases are `i4-merge-cycle` (V01/RS-007 repair) and
 `i4-merge-depth` (V05 combined depth). All five typed Store API projections passed. Product text is outside their scope ([API §16.3]).
+`i4-revert-depth` adds the staged V05 reparent-delete inverse. `i4-merge-step2-nonstrict` and
+`i4-merge-step2-strict` cover the two outcomes of RS-007 step (2), sharing `i4-merge-step2-setup`.
+Independent typed Store API checks passed for the four added endpoints.
+`i4-merge-step2-continue-base` covers the applying resolution and V01 filtering at continue.
+`i4-merge-step2-virtual-fallback` checks the two LCAs and the final parents that depend on the virtual repair.
+Independent typed Store API checks confirmed both endpoints and the absence of an outer `MoveSkipped` hint in the virtual case.
+The V05 case where RS-007 leaves a cycle with no repairable key remains open.
 [F13 §3.3] I14 (`artifact-readback.cases` `i14-base`, `i14-stale`, `i14-mismatch`, `i14-match`, `i14-whole-readback`, `i14-whole-missing-edge`, `i14-whole-link`, `i14-whole-match`; all `requires files`). The empty expected-set boundary is `walkthrough.cases` `w8f`, which also covers release of run-scoped leases.
+
+[F13 §3.3] I14′ has partial fixture evidence for [API §7.4] rows 3–5 in `branch-key-replay.cases`.
+`i14p-explicit-unabsorbed` refuses an equal-payload retry before absorption, and `i14p-explicit-payload-mismatch`
+refuses a changed-payload retry after absorption. `i14p-explicit-absorbed-live` and `i14p-explicit-absorbed-deleted`
+replay the original result after absorption with the source live and after its deletion.
+Independent typed Store API checks passed for all four endpoints. Raw GT10 execution remains unverified.
+
+[F13 §3.4] I14′ has partial fixture evidence for [API §7.2] and §7.4 rows 1, 3 and 5 in `idempotency-default.cases`.
+`i14pd-default-other-name-new` executes the same payload fresh on `main` after absorption.
+`i14pd-default-recreated-unabsorbed` refuses with E408 after recreation from a historical fork that lacks the
+original commit. `i14pd-default-recreated-absorbed` replays after recreation from the absorbing `main` tip.
+Independent typed Store API checks passed for all three endpoints. Changing the historical fork to `main`
+made the refusal assertion fail on a replay. Raw GT10 execution remains unverified.
 
 [F13 §3.2 and §5] I6 (`supersedes.cases` `i6-base` → `i6-link`, `i6-second-active`, `i6-diverged`, `i6-fork`,
 `i6-fork-strict`, `i6-archive` → `i6-inactive`). The ordinary link updates its target's status in the same commit,
 and a second active superseder is refused. The source-owned `SupersedeFork` value conflict lands in ordinary mode
 and stages under strict mode. An archived superseder can coexist with an active one. All eight typed Store API
 projections passed. Fixture parsing and product execution are separate checks.
+
+[F13 §3.2 and §5] I5′ has partial fixture evidence in `precedence.cases`. The ordinary cases are
+`i5-own-descendant-refused` and `i5-child-blocks-parent`, `i5-deep-implied-cycle` and `i5-deep-implied-lands`,
+and `i5-move-implied-cycle` and the round trip `i5-move-exogenous` → `i5-move-endogenous-again`.
+`i5-x1-staged` asserts a single staged V03 `Cycle` on C's stored block of X and preserves the two work refs.
+`i5-x1-landed` omits that block and lands with inherited blocking on C. Both merge cases start from `i5-x1-base`.
+
+[F13 §6.3] I42′ has partial fixture coverage in `affected-budget.cases` (`i42-base`, `i42-at-budget`,
+`i42-over-budget`). The same deletion changes two surviving notes' `suspect` values at P23 = 2 and P23 = 1.
+The commit is complete at equality and incomplete one above the budget. The equal-budget case checks inclusion
+of the target and both sources, and the over-budget case checks inclusion of the target and the `SuspectBudget` hint.
+
+[F13 §3.3] I13 has whole-row authored ordinary-write fixture coverage for EP-W4 and GD-005
+in `finding-review.cases`. On `main`, a
+confirmed perf finding reaches fixed with a code-reviewer verdict and a distinct addresses writer
+(`perf-code-review-different-lands`), and a confirmed complexity finding reaches fixed with an
+architecture-critic verdict and a distinct addresses writer (`complexity-architecture-review-different-lands`).
+The guard refuses the verdict creator as the addresses writer, absence of either edge, and a tester
+verdict (`perf-same-creator-refuses`, `complexity-lacks-verifies-refuses`, `perf-missing-addresses-refuses`,
+`perf-wrong-verdict-role-refuses`). `correctness-no-edges-lands` is the unguarded control.
+
+The fix previews successfully with both witnesses live (`i13-perf-live-pair-before-delete`). The retained
+historical edge from a deleted verdict or task fails the guard even with the other source live
+(`perf-retained-verifies-dead-verdict-refuses`, `perf-retained-addresses-dead-task-refuses`). The
+sibling unlink checkpoints (`i13-perf-addresses-unlinked`, `i13-perf-verifies-unlinked`) each remove
+one previously committed edge with both sources and the opposite edge still live. The subsequent fix
+fails in `perf-unlinked-addresses-live-task-refuses` and `perf-unlinked-verifies-live-verdict-refuses`.
+A live measurement alone cannot supply the review verdict
+(`perf-measurement-only-verifies-refuses`). The alternate finding-kind and reviewer-role combinations
+land (`perf-architecture-critic-lands`, `complexity-code-reviewer-lands`), as does an eligible pair
+with additional live same-actor and measurement witnesses (`perf-multiple-witnesses-eligible-pair-lands`).
+
+In `perf-task-creator-writes-addresses-lands` and `perf-verdict-creator-writes-addresses-refuses`, the task creator
+and verdict creator differ. The addresses-writing lease is the only input that changes between the siblings.
+The first lands when the writer created the task. The second refuses when the writer created the verdict.
+
+The file-backed cases use `i13-artifact-tree-bound` and `i13-perf-artifact-mixed-base` with `requires files`.
+`perf-artifact-only-mixed-verdict-refuses` has one live review verdict by the addresses writer and one live tester
+verdict by a different actor. `perf-artifact-only-different-review-lands` adds a live architecture-critic verdict
+by that different actor and its verifies edge. The registered artifact is the sole addresses source in both.
+These scripts assert lease holders, graph state, the refusal code and absence of a commit, and the next ref sequence.
+The GT10 result facts do not directly project creator provenance or the worktree binding's designation fields.
+The two unlink scenarios have typed Store API proof. Raw GT10 E5 execution remains unverified.
+
+[F13 §3.4] I17′ has partial fixture evidence for [API §10.1] and §10.2 in `lease-renewal.cases`.
+The six cases are `i17p-live`, `i17p-expired`, `i17p-renewed`, `i17p-superseded`,
+`i17p-ended-heartbeat` and `i17p-current-heartbeat`. They assert lease liveness, retention or ending,
+holder, task, branch and run scope. The typed Store API replay passed all six endpoints and observed the
+lease deadlines, tokens and store fence. Changing only the ended Heartbeat's target from `L-2` to `L-3`
+changed `E407` (exit 5) to success (exit 0) while the other five endpoints passed.
+Raw GT10 execution, JSON key presence, record encoding and under-lock checks remain unverified here.
 
 ## 5. Labels and numbers
 

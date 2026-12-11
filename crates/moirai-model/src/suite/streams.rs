@@ -510,6 +510,12 @@ fn leases_expire_renew_and_fence() {
         },
         dev.clone(),
     );
+    let granted = &s.st.leases[&2];
+    assert_eq!(
+        (granted.id, granted.token),
+        (2, 2),
+        "grant key, id and token"
+    );
     // Another holder cannot claim it (PD-011); the same holder gets the same lease back.
     s.refused(
         Cmd::Claim {
@@ -547,7 +553,10 @@ fn leases_expire_renew_and_fence() {
         },
     );
     assert!(again.yields[0].rows[0].contains(&("reused".into(), "true".into())));
-    assert_eq!(s.st.fence, 2);
+    let fence_before = s.st.fence;
+    let token_before = s.st.leases[&2].token;
+    let expires_before = s.st.leases[&2].expires;
+    assert_eq!(fence_before, 2);
     // After the deadline the lease is not live (LL-003) and the task is ready again for others.
     s.ok(
         Cmd::EnvClock(EnvClock {
@@ -561,6 +570,28 @@ fn leases_expire_renew_and_fence() {
         rt.leases.iter().find(|l| l.lease.id == 2).unwrap().live,
         Live::Deadline
     );
+    let expired = &s.st.leases[&2];
+    assert_eq!(
+        (expired.token, s.st.fence),
+        (token_before, fence_before),
+        "expiry preserves lease token and store fence"
+    );
+    assert!(crate::lease::i17p_fencing(expired, token_before));
+    assert!(
+        !crate::lease::i17p_fencing(expired, s.st.leases[&1].token),
+        "an older token cannot fence an open lease"
+    );
+
+    s.refused(
+        Cmd::Heartbeat {
+            lease: "L-2".into(),
+        },
+        Ctx {
+            agent: Some("other".into()),
+            ..Default::default()
+        },
+        "E407",
+    );
     // Its holder renews it by a heartbeat (I17′: the same token).
     let hb = s.ok(
         Cmd::Heartbeat {
@@ -569,7 +600,17 @@ fn leases_expire_renew_and_fence() {
         dev.clone(),
     );
     assert!(hb.yields[0].rows[0].contains(&("renewed".into(), "true".into())));
-    assert_eq!(s.st.leases[&2].token, 2);
+    let renewed = &s.st.leases[&2];
+    assert_ne!(
+        renewed.expires, expires_before,
+        "renewal changes the deadline"
+    );
+    assert_eq!(crate::lease::is_live(renewed, &s.st.env), Live::Alive);
+    assert_eq!(
+        (renewed.token, s.st.fence),
+        (token_before, fence_before),
+        "renewal preserves lease token and store fence"
+    );
     // Release by another actor is refused; by the holder it ends the lease.
     s.refused(
         Cmd::Release {

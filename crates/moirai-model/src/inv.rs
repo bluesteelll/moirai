@@ -3,12 +3,13 @@
 //! model's suites run them on every head.
 
 use crate::api::AllocTable;
+use crate::derived::Index;
 use crate::lq::cast::{BindingId, CEdgeP, CNode, CPath, CStep};
 use crate::lq::eval::{V, expr::Row, val::EdgeV, view::Ev};
 use crate::schema::{Card, EdgeClass, Elem, Props, Ty};
 use crate::state::{EdgeKey, State};
 use crate::value::{Nid, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// I1: a `#N` is unique and never reused, and a uid is unique: the allocation is a bijection between the allocated
 /// `#N`s (1 … `next_id` − 1, holes excepted) and their uids.
@@ -211,6 +212,63 @@ pub fn i3_historical_edges_resolve(
     Ok(())
 }
 
+/// I-P3: the observed reverse adjacency is exactly the inverse of the forward data in this view.
+/// Parent links use their own relation. The ordinary relation follows F09's adjacency triples, so multiple
+/// anchors at one source and destination contribute one triple. Retained edges are included as stored.
+// spec: [F13 §3.2] I-P3
+pub fn ip3_reverse_is_inverse(ix: &Index<'_>) -> Result<(), String> {
+    let forward: BTreeSet<_> = ix
+        .st
+        .nodes
+        .iter()
+        .flat_map(|(&src, node)| {
+            node.out
+                .keys()
+                .map(move |key| (src, key.kind.as_str(), key.dst))
+        })
+        .collect();
+    let mut reverse = BTreeSet::new();
+    for (&dst, entries) in &ix.inn {
+        for &(src, key, _) in entries {
+            if key.dst != dst {
+                return Err(format!(
+                    "I-P3 ordinary adjacency: {src} -{}-> {} appears in {dst}'s reverse bucket",
+                    key.kind, key.dst
+                ));
+            }
+            reverse.insert((src, key.kind.as_str(), dst));
+        }
+    }
+    if forward != reverse {
+        return Err(format!(
+            "I-P3 ordinary adjacency: missing {:?}, surplus {:?}",
+            forward.difference(&reverse).next(),
+            reverse.difference(&forward).next()
+        ));
+    }
+
+    let parents: BTreeSet<_> = ix
+        .st
+        .nodes
+        .iter()
+        .filter(|(_, node)| node.live())
+        .filter_map(|(&child, node)| node.parent.map(|parent| (child, parent)))
+        .collect();
+    let children: BTreeSet<_> = ix
+        .children
+        .iter()
+        .flat_map(|(&parent, children)| children.iter().map(move |&child| (child, parent)))
+        .collect();
+    if parents != children {
+        return Err(format!(
+            "I-P3 parent adjacency: missing {:?}, surplus {:?}",
+            parents.difference(&children).next(),
+            children.difference(&parents).next()
+        ));
+    }
+    Ok(())
+}
+
 /// I4: `parent` is a forest of depth ≤ 12.
 // spec: [F13 §3.2] I4
 pub fn i4_parent_forest(st: &State) -> Result<(), String> {
@@ -371,10 +429,21 @@ pub fn value_fits(ty: Ty, v: &Value) -> bool {
     }
 }
 
+/// Describes a stored scalar integer outside its declared inclusive interval.
+pub(crate) fn int_range_violation(range: Option<(i64, i64)>, value: &Value) -> Option<String> {
+    if let (Some((min, max)), Value::Int(integer)) = (range, value)
+        && (*integer < min || *integer > max)
+    {
+        Some(format!("integer {integer} is outside [{min}, {max}]"))
+    } else {
+        None
+    }
+}
+
 /// I11: schema conformance at write time ([F08 §8.6] rules 1, 2's kinds, 4 and 5): a live node's kind, header values
-/// and fields belong to the effective schema with values of their fields' types, its required fields are present
-/// (the title of a kind whose title is derived is not stored, [F08 §9.2]), a rule with `authority = owner` has an
-/// `owner_quote`, and every edge meets its kind's endpoint kinds, `same_kind` and properties.
+/// and fields conform to the effective schema's types and integer ranges. Required fields are present (the title of a
+/// kind whose title is derived is not stored, [F08 §9.2]), a rule with `authority = owner` has an `owner_quote`, and
+/// every edge meets its kind's endpoint kinds, `same_kind` and properties.
 // spec: [F13 §3.3] I11
 pub fn i11_schema_conformance(st: &State) -> Result<(), String> {
     let s = &st.schema;
@@ -395,6 +464,9 @@ pub fn i11_schema_conformance(st: &State) -> Result<(), String> {
             };
             if !value_fits(fi.ty, v) {
                 return Err(format!("{n}: {}.{f} holds a value of another type", x.kind));
+            }
+            if let Some(detail) = int_range_violation(fi.range, v) {
+                return Err(format!("{n}: {}.{f} holds {detail}", x.kind));
             }
             if let Value::Enum(name) = v
                 && s.value(&x.kind, f, name).is_none_or(|e| e.retired)
