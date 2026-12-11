@@ -10,6 +10,7 @@ mod lex;
 mod record;
 mod result;
 mod script;
+mod tx_create;
 mod value;
 
 use std::collections::BTreeSet;
