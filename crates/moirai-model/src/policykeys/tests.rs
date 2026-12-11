@@ -38,6 +38,7 @@ fn store_params(init: &[String], user: &[(String, String)]) -> Store {
             seed: 42,
             params: init.to_vec(),
             default_branch: None,
+            tree: None,
         },
         &Ctx::default(),
     );

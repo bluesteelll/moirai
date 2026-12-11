@@ -26,6 +26,8 @@ never here ([PLAN §3.2] WP-22).
 | `walkthrough.cases` | 23 | [AR §7.6] steps 1 to 10 as one stream: decomposition on `main`, `lane open`, the architect's `TX` and the critic's findings and gating verdict on the lane, the review loop, a rule on `main` reaching the lane at `sync`, dispatch with store-wide leases, `apply` completing a task on the lane (`settled` elsewhere, never re-dispatched, a replay changes nothing), a `TextHunk` resolved before the sync-first merge, `lane close`, `branch -d`, `run close`, and the image round trip of a colleague's hand edit |
 | `counter-merge.cases` | 8 | Counters merge by the sum of both deltas over the base (MR-026): through `main` with sync-first, `reopen_count` from two reopens, a merge whose LCA is a commit both sides merged, and a foreign git merge of the image whose tree lost one side's increments: the import takes the counter from the typed merge, never from the text ([AR §3.4] I30′) |
 | `parent-forest.cases` | 5 | F13 I4: depth 12 acceptance, depth 13 and cycle refusal, and the staged RS-007 cycle repair and V05 combined-depth violation |
+| `artifact-readback.cases` | 8 | I14 on an explicit eligible simulated tree (group F): a stale readback and a fresh mismatching readback refuse green without a commit; a fresh matching readback permits green; with both artifacts freshly matched, the missing second produced edge refuses green until that edge is added |
+| `supersedes.cases` | 8 | I6 on ordinary writes and two diverged work lanes. One link changes the target status in the same commit, a second active superseder is refused, `SupersedeFork` lands or stages under strict mode, and an archived superseder can coexist with an active one. |
 
 `.gitattributes` gives `fixtures/** -text`: every byte of these files is kept as written.
 
@@ -216,6 +218,9 @@ Each file builds its store in its first case; the header comments of each file l
 | `policies.cases` | seed 64: one node pair per edge kind (the "zoo"); seed 65 for the `at` rows | `main` |
 | `walkthrough.cases` | seed 76: the campaign of [AR §7.6], labels carrying the design's numbers (`t89` is the design's `#89`) | `main`, `lane/l10`, `lane/l11`, `lane/l5np`, and a staging ref |
 | `counter-merge.cases` | seed 100: one note with an `incidents` counter, one task | `main`, `lane/a`, `lane/b`, `lane/x` |
+| `parent-forest.cases` | seed 70: depth and cycle cases, seed 71: staged cycle, seed 72: staged combined depth | seed 70 uses `main`. Seeds 71 and 72 use `main`, `lane/i4-dst`, `lane/i4-src`, and the scoped staging ref |
+| `artifact-readback.cases` | seed 1465 in two independent stores on the simulated tree `/w/i14`: one for a single artifact and one for two artifacts | `main` |
+| `supersedes.cases` | seed 106: the original note and two revisions, one per work lane | `main`, `lane/i6-dst`, `lane/i6-src`, and `merge/lane/i6-dst/from/lane/i6-src` for the strict case |
 
 The design numbers cannot be the store's numbers: they are not in allocation order ([AR §7.6] gives `#9` to a question
 created after `#93`, finding F-9), and reaching `#203` would need filler nodes that no expectation concerns.
@@ -296,7 +301,14 @@ across branches (`node40.cases`, `node40-branches.cases`); [AR §3.4] I2, I3, I3
 [F13 §3.2 and §5] I7 (`policies.cases` `eg-028`, `eg-029`, `dp-009`, `i7-merge-chain`).
 [F13 §3.2 and §5] I4 has partial fixture evidence in `parent-forest.cases`. The direct cases are `i4-depth-12`,
 `i4-depth-13-refused` and `i4-cycle-refused`. The merge cases are `i4-merge-cycle` (V01/RS-007 repair) and
-`i4-merge-depth` (V05 combined depth). Typed replay is pending.
+`i4-merge-depth` (V05 combined depth). All five typed Store API projections passed. Product text is outside their scope ([API §16.3]).
+[F13 §3.3] I14 (`artifact-readback.cases` `i14-base`, `i14-stale`, `i14-mismatch`, `i14-match`, `i14-whole-readback`, `i14-whole-missing-edge`, `i14-whole-link`, `i14-whole-match`; all `requires files`). The empty expected-set boundary is `walkthrough.cases` `w8f`, which also covers release of run-scoped leases.
+
+[F13 §3.2 and §5] I6 (`supersedes.cases` `i6-base` → `i6-link`, `i6-second-active`, `i6-diverged`, `i6-fork`,
+`i6-fork-strict`, `i6-archive` → `i6-inactive`). The ordinary link updates its target's status in the same commit,
+and a second active superseder is refused. The source-owned `SupersedeFork` value conflict lands in ordinary mode
+and stages under strict mode. An archived superseder can coexist with an active one. All eight typed Store API
+projections passed. Fixture parsing and product execution are separate checks.
 
 ## 5. Labels and numbers
 
