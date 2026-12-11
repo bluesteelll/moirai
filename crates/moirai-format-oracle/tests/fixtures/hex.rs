@@ -1046,6 +1046,175 @@ fn hex_store_table_folds() {
     }
 }
 
+/// [F01 §8.2–§8.3], [F08 §4], [F09 §5.3]: two adjacent CREATOR rows at the full widths.
+#[test]
+fn creator_column_preserves_full_widths() {
+    use moirai_format_oracle::prim::Reader;
+    use moirai_format_oracle::value::Creator;
+
+    let bytes = [
+        0x67, 0x45, 0x23, 0x81, 0xCD, 0xAB, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+    ];
+    let rows = [
+        Creator {
+            actor: 0x8123_4567,
+            role: 0xABCD,
+        },
+        Creator {
+            actor: u32::MAX,
+            role: u16::MAX,
+        },
+    ];
+    let mut reader = Reader::new(&bytes);
+    for expected in rows {
+        assert_eq!(
+            Creator::decode(&mut reader).expect("six-byte CREATOR"),
+            expected
+        );
+    }
+    assert!(reader.is_empty(), "CREATOR consumes six bytes per row");
+    assert_eq!(
+        segment::encode_sec(&segment::Sec::Creator(rows.to_vec())),
+        bytes,
+        "CREATOR must encode all actor and role bytes",
+    );
+}
+
+/// [F08 §4], [F09 §4.7, §5.3]: Store A's main #7 retains c1's creator through c16 and the rollup.
+#[test]
+fn store_a_creator_survives_updates_and_rollup() {
+    use moirai_format_oracle::commit::Op;
+    use moirai_format_oracle::segment::{Sec, Segment};
+
+    fn section(seg: &Segment, tag: u16) -> &Sec {
+        seg.sections
+            .iter()
+            .find_map(|(entry, contents)| (entry.tag == tag).then_some(contents))
+            .unwrap_or_else(|| panic!("missing section {tag:#06x}"))
+    }
+
+    fn upper_row(seg: &Segment, id: u32) -> Option<usize> {
+        let Sec::Ids(ids) = section(seg, 0x0001) else {
+            panic!("expected IDS column");
+        };
+        ids.iter().position(|&candidate| candidate == id)
+    }
+
+    let (_, log, _) =
+        scan_of("head/two-slot/new-new.bin", "store-a/log.1.bin", &[]).expect("decode Store A log");
+    let records = || log.scan.groups.iter().flat_map(|group| &group.records);
+    let main_commit = |seq| {
+        records()
+            .find_map(|record| match &record.payload {
+                Payload::Commit(commit) if commit.ref_id == 0 && commit.seq == seq => Some(commit),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing main commit c{seq}"))
+    };
+    let c1 = main_commit(1);
+    let births: Vec<_> = c1
+        .ops
+        .iter()
+        .filter_map(|op| match op {
+            Op::Create {
+                id: 7,
+                c_actor,
+                c_role,
+                ..
+            } => Some((*c_actor, *c_role)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        births,
+        [(1, 1)],
+        "c1 creates #7 under its own actor and role"
+    );
+    let origin = births[0];
+    assert_eq!(origin, (c1.actor, c1.role));
+
+    let c16 = main_commit(16);
+    assert_eq!((c16.actor, c16.role), (2, 2));
+    assert_ne!((c16.actor, c16.role), origin);
+    assert!(matches!(
+        c16.ops.as_slice(),
+        [Op::SetField { id: 7, .. }, Op::SetField { id: 7, .. }]
+    ));
+
+    let checkpoint = |lsn| {
+        records()
+            .find_map(|record| match &record.payload {
+                Payload::Checkpoint(checkpoint) if record.hdr.lsn == lsn => checkpoint.set.as_ref(),
+                _ => None,
+            })
+            .map(|(_, _, refs)| {
+                main_set(refs)
+                    .iter()
+                    .map(FileName::name)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_else(|| panic!("missing main set at checkpoint {lsn}"))
+    };
+    let deltas = checkpoint(19_475);
+    assert_eq!(deltas, ["seg.d1", "seg.d7", "seg.d8"]);
+    let rollup = checkpoint(19_642);
+    assert_eq!(rollup, ["seg.base.10"]);
+
+    let dir = family("hex").join("store-a");
+    let load = |name: &str| read(&dir.join(format!("{name}.bin")));
+    let d1_bytes = load(deltas[0].as_str());
+    let d7_bytes = load(deltas[1].as_str());
+    let d8_bytes = load(deltas[2].as_str());
+    let base_bytes = load(rollup[0].as_str());
+    let d1 = segment::decode_segment(&d1_bytes).expect("decode seg.d1");
+    let d7 = segment::decode_segment(&d7_bytes).expect("decode seg.d7");
+    let d8 = segment::decode_segment(&d8_bytes).expect("decode seg.d8");
+    let base = segment::decode_segment(&base_bytes).expect("decode seg.base.10");
+
+    let id = 7;
+    let d1_row = upper_row(&d1, id).expect("#7 in seg.d1");
+    let d7_row = upper_row(&d7, id).expect("#7 in seg.d7");
+    let base_row = usize::try_from(id - 1).expect("base row ordinal");
+    assert_eq!((d1_row, d7_row, base_row), (6, 1, 6));
+    assert!(matches!(section(&d8, 0x0001), Sec::Ids(ids) if ids.is_empty()));
+    assert!(matches!(section(&d8, 0x0003), Sec::Creator(rows) if rows.is_empty()));
+    let (newest, newest_row) = [(&deltas[2], &d8), (&deltas[1], &d7), (&deltas[0], &d1)]
+        .into_iter()
+        .find_map(|(name, seg)| upper_row(seg, id).map(|row| (name, row)))
+        .expect("resolve #7 in pre-rollup main set");
+    assert_eq!((newest.as_str(), newest_row), ("seg.d7", d7_row));
+
+    for (name, bytes, decoded, row) in [
+        ("seg.d1", &d1_bytes, &d1, d1_row),
+        ("seg.d7", &d7_bytes, &d7, d7_row),
+        ("seg.base.10", &base_bytes, &base, base_row),
+    ] {
+        let container = segment::decode_container(bytes).expect("decode CREATOR container");
+        let (entry, (payload, _)) = container
+            .entries
+            .iter()
+            .zip(container.sections)
+            .find(|(entry, _)| entry.tag == 0x0003)
+            .expect("CREATOR section");
+        assert_eq!(
+            payload.len() / 6,
+            entry.count as usize,
+            "{name} CREATOR count"
+        );
+        assert_eq!(payload.len() % 6, 0, "{name} CREATOR stride");
+        assert_eq!(
+            &payload[row * 6..(row + 1) * 6],
+            &[1, 0, 0, 0, 1, 0],
+            "{name} #7 raw CREATOR",
+        );
+        let Sec::Creator(creators) = section(decoded, 0x0003) else {
+            panic!("{name} expects a CREATOR column");
+        };
+        let observed = (creators[row].actor, creators[row].role);
+        assert_eq!(observed, origin, "{name} #7 CREATOR must match c1");
+    }
+}
+
 /// [F09 §§13.5, 15.2], [F11 §§11, 12.4, 12.13]: typed Store A segment rows and all three settle epoch kinds.
 #[test]
 fn store_a_r4_segment_rows() {
