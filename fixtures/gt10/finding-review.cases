@@ -869,3 +869,117 @@ main $finding field.f_kind perf
 main $finding status fixed
 * ref:main ref_seq_next 12
 %% end
+#
+# The unlink cases continue i13-perf-live-pair-before-delete and retain task #1, verdict #2, finding #3.
+#
+%% case i13-perf-addresses-unlinked
+%% from i13-perf-live-pair-before-delete
+%% source [F13 §3.3] I13; [RULES/status-machines] BM-001, TR-044, TG-007, GD-005, OP-11; [F08 §9.6]; [API §4.2], §9.2
+%% note Orch unlinks the previously committed addresses edge. The task, verdict and verifies edge stay live.
+%% script
+11 Tx @door=cli @lease=L-1 @branch=main
+  unlink src=$task kind=addresses dst=$finding
+%% result
+exit 0
+%% expect
+main $finding exists yes
+main $finding deleted no
+main $finding field.f_kind perf
+main $finding status confirmed
+main $verdict exists yes
+main $verdict deleted no
+main $verdict field.role code-reviewer
+main $task exists yes
+main $task deleted no
+main $task edges []
+main edge:$task:addresses:$finding exists no
+main $verdict edges [verifies:$finding]
+main edge:$verdict:verifies:$finding exists yes
+main edge:$verdict:verifies:$finding flagged no
+* ref:main ref_seq_next 7
+%% end
+#
+%% case perf-unlinked-addresses-live-task-refuses
+%% from i13-perf-addresses-unlinked
+%% source [F13 §3.3] I13; [RULES/status-machines] BM-001, TR-044, TG-007, GD-005, OP-11; [F08 §9.6]; [API §4.2], §9.2
+%% note The former addresses edge cannot supply a witness while the task stays live.
+%% script
+12 Tx @door=cli @lease=L-1 @branch=main
+  set target=$finding fields={status=fixed}
+%% result
+exit 6
+error E404
+commit none
+%% expect
+main $finding exists yes
+main $finding deleted no
+main $finding field.f_kind perf
+main $finding status confirmed
+main $verdict exists yes
+main $verdict deleted no
+main $verdict field.role code-reviewer
+main $task exists yes
+main $task deleted no
+main $task edges []
+main edge:$task:addresses:$finding exists no
+main $verdict edges [verifies:$finding]
+main edge:$verdict:verifies:$finding exists yes
+main edge:$verdict:verifies:$finding flagged no
+* ref:main ref_seq_next 7
+%% end
+#
+%% case i13-perf-verifies-unlinked
+%% from i13-perf-live-pair-before-delete
+%% source [F13 §3.3] I13; [RULES/status-machines] BM-001, TR-044, TG-007, GD-005, OP-11; [F08 §9.6]; [API §4.2], §9.2
+%% note Orch unlinks the previously committed verifies edge. The verdict, task and addresses edge stay live.
+%% script
+11 Tx @door=cli @lease=L-1 @branch=main
+  unlink src=$verdict kind=verifies dst=$finding
+%% result
+exit 0
+%% expect
+main $finding exists yes
+main $finding deleted no
+main $finding field.f_kind perf
+main $finding status confirmed
+main $verdict exists yes
+main $verdict deleted no
+main $verdict field.role code-reviewer
+main $task exists yes
+main $task deleted no
+main $verdict edges []
+main edge:$verdict:verifies:$finding exists no
+main $task edges [addresses:$finding]
+main edge:$task:addresses:$finding exists yes
+main edge:$task:addresses:$finding flagged no
+* ref:main ref_seq_next 7
+%% end
+#
+%% case perf-unlinked-verifies-live-verdict-refuses
+%% from i13-perf-verifies-unlinked
+%% source [F13 §3.3] I13; [RULES/status-machines] BM-001, TR-044, TG-007, GD-005, OP-11; [F08 §9.6]; [API §4.2], §9.2
+%% note The former verifies edge cannot supply a witness while the verdict stays live.
+%% script
+12 Tx @door=cli @lease=L-1 @branch=main
+  set target=$finding fields={status=fixed}
+%% result
+exit 6
+error E404
+commit none
+%% expect
+main $finding exists yes
+main $finding deleted no
+main $finding field.f_kind perf
+main $finding status confirmed
+main $verdict exists yes
+main $verdict deleted no
+main $verdict field.role code-reviewer
+main $task exists yes
+main $task deleted no
+main $verdict edges []
+main edge:$verdict:verifies:$finding exists no
+main $task edges [addresses:$finding]
+main edge:$task:addresses:$finding exists yes
+main edge:$task:addresses:$finding flagged no
+* ref:main ref_seq_next 7
+%% end
