@@ -26,7 +26,7 @@ use crate::dag::{self, Commit, Dag, MoveReason, Ref, RefKind, RefMove};
 use crate::derived::{self, Row};
 use crate::err::{Kv, Refusal, Res};
 use crate::feed::Feed;
-use crate::heads::{BindData, CheckoutData, Heads};
+use crate::heads::{self, BindData, CheckoutData, Head, HeadKind, Heads};
 use crate::idem::{self, Cj, Entry, Lookup, Recorded, ResultItem, Windows};
 use crate::lease::{self, Lease, Live};
 use crate::lq::ctx::{Caller as LqCaller, Params, Profile, Value as P};
@@ -245,6 +245,8 @@ pub enum Cmd {
         params: Vec<String>,
         /// `default_branch`.
         default_branch: Option<String>,
+        /// `tree`: the absolute path where `Init` runs.
+        tree: Option<String>,
     },
     /// `ConfigSet` ([API §8.2]).
     ConfigSet {
@@ -1331,7 +1333,8 @@ impl Store {
                 seed,
                 params,
                 default_branch,
-            } => self.init(*seed, params, default_branch.as_deref()),
+                tree,
+            } => self.init(*seed, params, default_branch.as_deref(), tree.as_deref()),
             _ if self.inited.is_none() => Err(Refusal::usage("the first store command is Init")),
             Cmd::ConfigSet { key, value, scope } => self.config_set(key, value, *scope),
             Cmd::ConfigUnset { key, scope } => self.config_unset(key, *scope),
@@ -1776,14 +1779,32 @@ impl Store {
     }
 
     /// `Init` ([API §8.1]): the store id of §17.3, the init-fixed values, the validated configuration ([CFG §7.6];
-    /// [`config`]), `main` with no commit.
-    // spec: [API §8.1]
+    /// [`config`]), `main` with no commit, and its binding when given an exact registered non-Git tree.
+    // spec: [API §8.1]; [F18 §3.5]
     // spec: [API §17.3]
-    fn init(&mut self, seed: u64, params: &[String], default_branch: Option<&str>) -> Res<Reply> {
+    fn init(
+        &mut self,
+        seed: u64,
+        params: &[String],
+        default_branch: Option<&str>,
+        tree: Option<&str>,
+    ) -> Res<Reply> {
         if self.inited.is_some() {
             return Err(Refusal::usage("a stream holds one Init"));
         }
         let vals = config::parse_init(params, default_branch)?;
+        let root = tree
+            .filter(|tree| {
+                tree.starts_with('/')
+                    || tree.starts_with(r"\\")
+                    || matches!(tree.as_bytes(), [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic())
+            })
+            .map(crate::links::canon_abs)
+            .filter(|root| {
+                crate::r4::path::abspath(root).is_ok()
+                    && self.files.fs.trees.contains_key(root)
+                    && self.files.git.of_tree(root).is_none()
+            });
         let mut t: u32 = 0;
         let store_id = loop {
             let id = blake3_128(&[
@@ -1847,6 +1868,20 @@ impl Store {
             },
         );
         self.next_ref_id = 1;
+        if let Some(root) = root {
+            self.heads.rows.insert(
+                (HeadKind::Directory, root.clone()),
+                Head {
+                    kind: HeadKind::Directory,
+                    key: root,
+                    target: heads::Target::Ref("main".into()),
+                    designated: true,
+                    expected_ref: None,
+                    base: None,
+                    hlc: self.hlc.record(self.env.wall_ms),
+                },
+            );
+        }
         let mut r = Reply::ok(Data::Init(store_id, init, config));
         r.branch = Some("main".into());
         r.rev = Some(0);
@@ -3049,6 +3084,7 @@ impl Store {
             drop_reasons: &self.drop_reasons,
         };
         let mut cand = Cand::new(cx, base.clone(), self.leases.clone());
+        cand.artifact_readback = Some(crate::links::ArtifactReadback::new(self, &caller, ctx));
         cand.door = exp.and_then(|(_, e, _)| e.door);
         let kernel_of: Vec<usize> = eq.stmts.iter().map(|(d, _)| *d).collect();
         cand.set_lq_map(&kernel_of);
@@ -5020,6 +5056,7 @@ mod tests {
                     "store.commit.inline-max-bytes=4KiB".into(),
                 ],
                 default_branch: None,
+                tree: None,
             },
             &Ctx::default(),
         );
