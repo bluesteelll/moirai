@@ -3,7 +3,7 @@
 #   n9 #1, n12 #2, n40 #3, n41 #4, n52 #5, n203 #6, n17 #7, n77 #8 on main, lane/x and lane/y (forked at c0 = c@5).
 # Nodes created here: n205 #9 (c8a), n80 #9 (c14a). Leases: L-1 (orchestrator), L-2 (dev#2, c9p).
 # Worked rows restated: NC-009 to NC-021, NX-042 to NX-084 of [RULES/delete-policy-matrix] §11.
-
+#
 %% case c5
 %% from node40.cases:c0
 %% core yes
@@ -33,7 +33,7 @@ lane/y $n40 excluded yes NX-048
 * marker:deleted:$n40:lane/x holders [lane/x] ME-001
 * marker:deleted:$n40:lane/x active_on [lane/y,main] MF-006
 %% end
-
+#
 %% case c6
 %% from c5
 %% core yes
@@ -64,7 +64,7 @@ lane/y $n40 excluded yes NX-054
 * marker:deleted:$n40:lane/x active_on [lane/y]
 * ref:main absorbed.lane/x 1 RE-005
 %% end
-
+#
 %% case c7a
 %% from c5
 %% core yes
@@ -77,7 +77,7 @@ exit 0
 main $n40 priority 0
 main $n40 excluded yes
 %% end
-
+#
 %% case c7b
 %% from c7a
 %% core yes
@@ -100,7 +100,7 @@ lane/x $n40 conflict.existence DeleteVsModify NX-055
 lane/x $n40 deleted yes NX-056
 lane/x $n40 hold deleted
 %% end
-
+#
 %% case c8a
 %% from c5
 %% core yes
@@ -115,7 +115,7 @@ main edge:$n205:blocks:$n40 exists yes
 main $n40 open_blockers 2
 lane/x $n205 exists no
 %% end
-
+#
 %% case c8b
 %% from c8a
 %% core yes
@@ -142,7 +142,7 @@ lane/x $n40 deleted yes
 * ref:merge/lane/x/from/main violations [DanglingEdge:edge:$n205:blocks:$n40] NX-060
 * marker:deleted:$n40:lane/x holders [lane/x] VK-003
 %% end
-
+#
 %% case c8c
 %% from c8b
 %% source [AR §5d.3] row 1 "with the suggested resolve … --take repoint:#52"; [F12 §6.5] choice 4 repoint; [F12 §9.3]; [API §4.3] row 7
@@ -157,7 +157,7 @@ merge/lane/x/from/main edge:$n205:blocks:$n52 exists yes
 merge/lane/x/from/main edge:$n205:blocks:$n40 exists no
 lane/x $n205 exists no
 %% end
-
+#
 %% case c8d
 %% from c8c
 %% source [AR §5a.7] step 8 merge --continue; [F12 §9.4]; [API §11.8]
@@ -175,7 +175,7 @@ lane/x edge:$n205:blocks:$n40 exists no
 lane/x $n40 deleted yes
 * ref:merge/lane/x/from/main exists no
 %% end
-
+#
 %% case c8e
 %% from c8d
 %% finding F-14
@@ -199,7 +199,7 @@ main $n12 open_blockers 1
 main $n40 hold deleted
 * marker:deleted:$n40:lane/x holders [lane/x,main]
 %% end
-
+#
 %% case c9p
 %% from node40.cases:c0
 %% core yes
@@ -226,7 +226,7 @@ lane/y $n40 ready@dev#2 yes
 * lease:L-2 branch lane/y
 main $n40 container yes
 %% end
-
+#
 %% case c9
 %% from c9p
 %% core yes
@@ -246,7 +246,7 @@ commit none
 lane/x $n40 deleted no NX-066
 * lease:L-2 live yes
 %% end
-
+#
 %% case c9r
 %% from c9p
 %% core yes
@@ -264,7 +264,7 @@ lane/x $n40 deleted yes NX-067
 lane/y $n40 excluded yes
 lane/y $n40 ready@dev#2 no
 %% end
-
+#
 %% case c10d
 %% from c5
 %% source [AR §5a.9] "branch -d: refused if not merged into main unless -D"; [API §11.2] not_merged
@@ -277,7 +277,7 @@ error not_merged
 * ref:lane/x exists yes
 main $n40 excluded yes
 %% end
-
+#
 %% case c10
 %% from c5
 %% core yes
@@ -299,7 +299,7 @@ lane/y $n40 excluded no NX-070
 main $n40 blocking-listed yes
 * marker:deleted:$n40:lane/x active no AB-003
 %% end
-
+#
 %% case c10f-a
 %% from c5
 %% core yes
@@ -313,7 +313,7 @@ lane/z $n40 deleted yes
 * marker:deleted:$n40:lane/x holders [lane/x,lane/z] ME-007
 * ref:lane/z absorbed.lane/x 1 VR-004
 %% end
-
+#
 %% case c10f-b
 %% from c10f-a
 %% core yes
@@ -332,7 +332,7 @@ lane/z $n40 deleted yes NX-072
 * marker:deleted:$n40:lane/x holders [lane/z]
 * marker:deleted:$n40:lane/x active yes
 %% end
-
+#
 %% case c11
 %% from node40.cases:c2
 %% core yes
@@ -364,7 +364,7 @@ lane/x $n40 excluded no
 lane/y $n40 excluded no
 * c@9 kind revert
 %% end
-
+#
 %% case c12
 %% from node40.cases:c0
 %% core yes
@@ -387,7 +387,7 @@ main $n40 deleted no NX-084
 import/main $n40 deleted yes
 import/main edge:$n40:blocks:$n12 flagged yes FL-008
 %% end
-
+#
 %% case c13
 %% from node40.cases:c0
 %% source [AR §5d.3] row 2 "rm 40 on main; lanes reference it"
@@ -405,7 +405,7 @@ lane/y $n40 excluded yes
 lane/y $n12 open_blockers 1
 lane/y $n12 has_dangling no
 %% end
-
+#
 %% case c13s
 %% from c13
 %% source [AR §5d.3] row 2 "sync applies the same rules with the lane as dst; a flagged blocker keeps #12 out of ready until resolve"; FL-010; MR-044; VA-004
@@ -429,7 +429,7 @@ lane/y $n40 excluded no
 * marker:deleted:$n40:main holders [lane/y,main] ME-002
 * ref:lane/y absorbed.main 3
 %% end
-
+#
 %% case c13r
 %% from c13s
 %% finding F-1
@@ -445,7 +445,7 @@ lane/y edge:$n52:blocks:$n12 exists yes
 lane/y $n12 open_blockers 1
 main $n12 has_dangling yes
 %% end
-
+#
 %% case c14a
 %% from c5
 %% source XB-005; [AR §5d.3] row 1 "historical edges become tombstone refs, their sources suspect"
@@ -459,7 +459,7 @@ exit 0
 main edge:$n80:derived_from:$n40 exists yes
 main $n80 suspect no
 %% end
-
+#
 %% case c14b
 %% from c14a
 %% source XB-005; MR-048, MR-049; EG-035; [AR §3.4] I3
@@ -479,7 +479,7 @@ main $n80 suspect yes XB-005
 lane/x $n80 exists yes
 lane/x $n80 suspect yes
 %% end
-
+#
 %% case c15a
 %% from c5
 %% source XB-006
@@ -493,7 +493,7 @@ marker deleted $n40 main
 %% expect
 main $n40 deleted yes
 %% end
-
+#
 %% case c15b
 %% from c15a
 %% source XB-006; MR-041; MR-047; RS-007; [RULES/state-definition] OR-004
@@ -517,7 +517,7 @@ lane/y $n40 excluded yes
 * marker:deleted:$n40:lane/x holders [lane/x]
 * marker:deleted:$n40:main holders [main]
 %% end
-
+#
 %% case c16a
 %% from c5
 %% source XB-006
@@ -529,7 +529,7 @@ exit 0
 %% expect
 main edge:$n40:blocks:$n12 flagged yes
 %% end
-
+#
 %% case c16b
 %% from c16a
 %% finding F-13

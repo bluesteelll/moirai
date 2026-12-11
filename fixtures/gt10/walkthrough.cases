@@ -22,7 +22,7 @@
 # Commits on main (ref_seq): n4 1, n5 2, n9 3, n11-n17 4-10, n19 11, n20 12, n37 13, n38 14, n51 15, n55 16,
 #   n56 17, n57 18, n58 19, n60 20. On lane/l5np: n21 1, n25 2, n26-n32 3-9, n34 10, n35 11, n36 12, n39 13,
 #   n43 14, n45 15, n47 16, n48 17, n52 18, n53 19, n54 20, and the sync of n57 21.
-
+#
 %% case w-setup
 %% from -
 %% core yes
@@ -73,7 +73,7 @@ lane/l11 $t61 excluded yes PD-012
 * ref:merge/lane/l10/from/main violations [DanglingEdge:edge:$t62:blocks:$t61]
 * marker:deleted:$t61:main holders [main]
 %% end
-
+#
 %% case w2
 %% from w-setup
 %% core yes
@@ -108,7 +108,7 @@ main $ql5 body "Does L5 include the SIMD kernel, or batching only?"
 main tasks ready-set [$t89,$t90]
 * ref:main ref_seq_next 11
 %% end
-
+#
 %% case w3
 %% from w2
 %% core yes
@@ -146,7 +146,7 @@ lane/l5np $run7 exists yes
 * lease:L-2 live yes LL-001
 * lease:L-3 holder wf:r7/critic
 %% end
-
+#
 %% case w4a
 %% from w3
 %% core yes
@@ -200,7 +200,7 @@ lane/l5np $s133 body "Sleeping bodies are skipped until the next step."
 lane/l5np $dec137 exists yes
 lane/l5np $dec139 exists yes
 %% end
-
+#
 %% case w4b
 %% from w4a
 %% core yes
@@ -252,7 +252,7 @@ main $v164 exists no
 main $f160 exists no
 main $t89 gated no
 %% end
-
+#
 %% case w4c
 %% from w4b
 %% core yes
@@ -266,7 +266,7 @@ commit none
 %% expect
 lane/l5np $s133 body "Sleeping bodies are skipped until the next step."
 %% end
-
+#
 %% case w4d
 %% from w4c
 %% core yes
@@ -286,7 +286,7 @@ lane/l5np $d130 review-loop 0
 lane/l5np $v164 status accepted
 lane/l5np $t89 gated no BT-008
 %% end
-
+#
 %% case w5a
 %% from w4d
 %% core yes
@@ -310,7 +310,7 @@ main $ql5 answered yes PD-026
 lane/l5np $ql5 status open
 main $t93 open_blockers 1
 %% end
-
+#
 %% case w5b
 %% from w5a
 %% core yes
@@ -333,7 +333,7 @@ lane/l5np tasks ready-set [$t89,$t90]
 * ref:lane/l5np absorbed.main 14 VR-003
 * c@39 kind sync
 %% end
-
+#
 %% case w6a
 %% from w5b
 %% core yes
@@ -344,7 +344,7 @@ lane/l5np tasks ready-set [$t89,$t90]
 exit 0
 ids [$t89,$t90]
 %% end
-
+#
 %% case w6b
 %% from w6a
 %% core yes
@@ -366,7 +366,7 @@ lane/l5np tasks ready-set [] LF-001
 lane/l5np $t89 ready@wf:r7/dev#1 yes PD-017
 main tasks ready-set [] LF-002
 %% end
-
+#
 %% case w7a
 %% from w6b
 %% core yes
@@ -397,7 +397,7 @@ main $fdev exists no
 * lease:L-7 live yes
 * lease:L-8 live yes
 %% end
-
+#
 %% case w7b
 %% from w7a
 %% core yes
@@ -429,7 +429,7 @@ main tasks ready-set []
 * marker:settled:$t89:lane/l5np holders [lane/l5np] ME-001
 * marker:settled:$t89:lane/l5np active yes
 %% end
-
+#
 %% case w7c
 %% from w7b
 %% core yes
@@ -441,7 +441,7 @@ exit 6
 error E404
 mentions lane/l5np
 %% end
-
+#
 %% case w7d
 %% from w7c
 %% core yes
@@ -472,7 +472,7 @@ main $t89 settled_elsewhere yes
 * ref:main ref_seq_next 15
 * ref:main absorbed.lane/l5np 0
 %% end
-
+#
 %% case w8a
 %% from w7d
 %% core yes
@@ -497,7 +497,7 @@ lane/l5np $s91 conflict.body TextHunk
 main $s91 body "Contacts flow from the broadphase to the narrowphase in batches of 64 pairs."
 * ref:lane/l5np absorbed.main 15
 %% end
-
+#
 %% case w8b
 %% from w8a
 %% core yes
@@ -512,7 +512,7 @@ exit 0
 lane/l5np $s91 conflicted no
 lane/l5np $s91 body "Contacts flow from the broadphase to the narrowphase in batches of 64 pairs."
 %% end
-
+#
 %% case w8c
 %% from w8b
 %% core yes
@@ -554,7 +554,7 @@ main $lane94 status merge_pending
 * marker:settled:$t89:lane/l5np holders [lane/l5np,main] ME-002
 * ref:main absorbed.lane/l5np 21 RE-005
 %% end
-
+#
 %% case w8d
 %% from w8c
 %% core yes
@@ -568,7 +568,7 @@ status merged
 %% expect
 main $lane94 status merged
 %% end
-
+#
 %% case w8e
 %% from w8d
 %% core yes
@@ -591,7 +591,7 @@ main $t90 ready yes
 * marker:settled:$t89:lane/l5np holders [main] ME-005
 * marker:settled:$t89:lane/l5np active yes
 %% end
-
+#
 %% case w8f
 %% from w8e
 %% core yes
@@ -608,7 +608,7 @@ main $run7 status green
 * lease:L-2 ended yes LE-004
 * lease:L-8 ended yes
 %% end
-
+#
 %% case w9
 %% from w8f
 %% core yes
@@ -626,7 +626,7 @@ imported ref=main native=0 foreign=1 outcome=applied
 main $q9 title "Is continuous collision detection in scope this quarter, or next?"
 main $nnight exists yes
 %% end
-
+#
 %% case w10
 %% from w8f
 %% core yes

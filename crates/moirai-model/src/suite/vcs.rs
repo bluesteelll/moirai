@@ -829,6 +829,198 @@ fn a_keyed_merge_replays() {
     assert_eq!((b.commit, &b.data), (a.commit, &a.data));
 }
 
+fn branch_replay_tx() -> Cmd {
+    tx(vec![node("n", "note", &[("title", t("branch replay"))])])
+}
+
+fn delete_replay_lane() -> Cmd {
+    Cmd::BranchDelete {
+        name: "lane/x".into(),
+        force: false,
+    }
+}
+
+fn ref_tips(s: &S) -> Vec<(u32, Option<u64>, bool)> {
+    s.st.dag
+        .refs
+        .values()
+        .map(|r| (r.id, r.tip, r.deleted))
+        .collect()
+}
+
+fn assert_branch_key_refusal(s: &mut S, ctx: Ctx, original: u64) {
+    use crate::err::Kv;
+
+    let counters = (s.st.commit_seq, s.st.next_id, s.st.idem.entries.len());
+    let tips = ref_tips(s);
+    let key = Kv::from(ctx.key.clone());
+    let reply = s.refused(branch_replay_tx(), ctx, "E408");
+    assert_eq!(reply.exit, 9);
+    let error = reply.error.unwrap();
+    assert_eq!(error.get("key"), Some(&key));
+    let recorded = error.get("original").unwrap();
+    assert_eq!(recorded.member("rev"), Some(&Kv::Int(original as i64)));
+    assert_eq!(recorded.member("commit"), Some(&Kv::Commit(original)));
+    assert_eq!(recorded.member("ref").and_then(Kv::as_str), Some("lane/x"));
+    assert_eq!(
+        counters,
+        (s.st.commit_seq, s.st.next_id, s.st.idem.entries.len())
+    );
+    assert_eq!(tips, ref_tips(s));
+}
+
+fn assert_branch_key_replay(s: &mut S, ctx: Ctx, branch: &str, original: &Reply) {
+    let counters = (s.st.commit_seq, s.st.next_id, s.st.idem.entries.len());
+    let tips = ref_tips(s);
+    let before = tip(s, branch);
+    let replay = s.run(branch_replay_tx(), ctx);
+    assert_eq!(
+        (replay.outcome, replay.exit),
+        (Outcome::Replayed, 0),
+        "{branch}: {:?}",
+        replay.error
+    );
+    assert_eq!(replay.branch.as_deref(), Some(branch));
+    assert_eq!(replay.rev, before);
+    assert_eq!(
+        (replay.commit, replay.rev_new),
+        (original.commit, original.commit)
+    );
+    assert_eq!(replay.diff, original.diff);
+    assert!(replay.statements.is_empty());
+    assert_eq!(
+        counters,
+        (s.st.commit_seq, s.st.next_id, s.st.idem.entries.len())
+    );
+    assert_eq!(tips, ref_tips(s));
+}
+
+/// [API §7.4] rows 3 and 5 use the caller ref's coverage of the original ref-local sequence.
+#[test]
+fn explicit_key_replay_requires_absorbing_the_recorded_commit() {
+    let mut s = two_tasks();
+    let earlier = s
+        .ok(
+            tx(vec![set(1, &[("priority", P::Int(1))])]),
+            orch_on("lane/x"),
+        )
+        .commit
+        .unwrap();
+    assert_eq!(s.ok(branch("y", "lane/x"), orch()).outcome, Outcome::Ok);
+    let keyed_on = |branch| Ctx {
+        key: Some("branch-retry".into()),
+        ..orch_on(branch)
+    };
+
+    let original = s.ok(branch_replay_tx(), keyed_on("lane/x"));
+    assert_eq!(original.outcome, Outcome::Ok);
+    let seq = original.commit.unwrap();
+    let old = &s.st.dag.commits[&earlier];
+    let recorded = &s.st.dag.commits[&seq];
+    assert_eq!(recorded.ref_id, s.st.dag.live("lane/x").unwrap().id);
+    assert_eq!(old.ref_id, recorded.ref_id);
+    assert!(old.ref_seq < recorded.ref_seq);
+
+    assert_branch_key_refusal(&mut s, keyed_on("main"), seq);
+    let landed = s.ok(merge("lane/x", "main"), orch());
+    assert_eq!(data(&landed).outcome, "landed");
+    assert!(s.st.dag.ancestors(tip(&s, "main")).contains(&seq));
+    assert_eq!(tip(&s, "lane/y"), Some(earlier));
+    assert!(!s.st.dag.ancestors(tip(&s, "lane/y")).contains(&seq));
+    assert_branch_key_refusal(&mut s, keyed_on("lane/y"), seq);
+    assert_branch_key_replay(&mut s, keyed_on("main"), "main", &original);
+
+    assert_eq!(s.ok(delete_replay_lane(), orch()).outcome, Outcome::Ok);
+    assert!(s.st.dag.live("lane/x").is_none());
+    assert_branch_key_replay(&mut s, keyed_on("main"), "main", &original);
+}
+
+fn fresh_default_branch_tx(s: &mut S, branch: &str) -> Reply {
+    let seq = s.st.commit_seq + 1;
+    let next_id = s.st.next_id + 1;
+    let id = s.st.dag.live(branch).unwrap().id;
+    let mut tips = ref_tips(s);
+    tips.iter_mut().find(|r| r.0 == id).unwrap().1 = Some(seq);
+
+    let reply = s.run(branch_replay_tx(), orch_on(branch));
+    assert_eq!(
+        (reply.outcome, reply.exit),
+        (Outcome::Ok, 0),
+        "{branch}: {:?}",
+        reply.error
+    );
+    assert_eq!(reply.branch.as_deref(), Some(branch));
+    assert_eq!((reply.commit, reply.rev_new), (Some(seq), Some(seq)));
+    assert_eq!((s.st.commit_seq, s.st.next_id), (seq, next_id));
+    assert_eq!(ref_tips(s), tips);
+    reply
+}
+
+/// [API §7.2] and §7.4 row 1: a different branch name gives the same command a fresh default key.
+#[test]
+fn default_key_runs_again_on_a_different_branch_name() {
+    let mut s = two_tasks();
+    assert_eq!(s.ok(branch("y", "main"), orch()).outcome, Outcome::Ok);
+    let original = fresh_default_branch_tx(&mut s, "lane/x");
+    assert_branch_key_replay(&mut s, orch_on("lane/x"), "lane/x", &original);
+    assert!(
+        !s.st
+            .dag
+            .ancestors(tip(&s, "lane/y"))
+            .contains(&original.commit.unwrap())
+    );
+    let unrelated = fresh_default_branch_tx(&mut s, "lane/y");
+    assert_branch_key_replay(&mut s, orch_on("lane/y"), "lane/y", &unrelated);
+
+    let landed = s.ok(merge("lane/x", "main"), orch());
+    assert_eq!(data(&landed).outcome, "landed");
+    assert!(
+        s.st.dag
+            .ancestors(tip(&s, "main"))
+            .contains(&original.commit.unwrap())
+    );
+    let absorbed = fresh_default_branch_tx(&mut s, "main");
+    assert_branch_key_replay(&mut s, orch_on("main"), "main", &absorbed);
+}
+
+/// [API §7.4] rows 3 and 5: reusing the name retains the default key and tests the replacement ref's coverage.
+#[test]
+fn default_key_on_a_recreated_name_checks_the_old_ref() {
+    let mut s = two_tasks();
+    assert_eq!(s.ok(branch("y", "main"), orch()).outcome, Outcome::Ok);
+    let original = fresh_default_branch_tx(&mut s, "lane/x");
+    let seq = original.commit.unwrap();
+    let old = s.st.dag.live("lane/x").unwrap().id;
+    let landed = s.ok(merge("lane/x", "main"), orch());
+    assert_eq!(data(&landed).outcome, "landed");
+    assert_eq!(s.ok(delete_replay_lane(), orch()).outcome, Outcome::Ok);
+    assert!(s.st.dag.live("lane/x").is_none());
+
+    assert_eq!(
+        s.ok(branch("x", "lane/y"), fresh_on("main")).outcome,
+        Outcome::Ok
+    );
+    let replacement = s.st.dag.live("lane/x").unwrap().id;
+    assert_ne!(replacement, old);
+    assert!(!s.st.dag.ancestors(tip(&s, "lane/x")).contains(&seq));
+    assert_branch_key_refusal(&mut s, orch_on("lane/x"), seq);
+
+    assert_eq!(
+        s.ok(delete_replay_lane(), fresh_on("main")).outcome,
+        Outcome::Ok
+    );
+    assert!(s.st.dag.live("lane/x").is_none());
+    assert_eq!(
+        s.ok(branch("x", "main"), fresh_on("main")).outcome,
+        Outcome::Ok
+    );
+    let absorbed = s.st.dag.live("lane/x").unwrap().id;
+    assert_ne!(absorbed, old);
+    assert_ne!(absorbed, replacement);
+    assert!(s.st.dag.ancestors(tip(&s, "lane/x")).contains(&seq));
+    assert_branch_key_replay(&mut s, orch_on("lane/x"), "lane/x", &original);
+}
+
 /// Two lanes that each set `priority` of task #1 from its base R, then merge each other's first commit and resolve:
 /// `lane/a` keeps `ra`, `lane/b` keeps `rb` (either may be `None`, leaving the conflict value). The next merge of
 /// `lane/b` into `lane/a` has two LCAs ([F12 §5.8]).
