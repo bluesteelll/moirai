@@ -556,6 +556,65 @@ fn a_revert_whose_node_is_gone_stages_not_found() {
 }
 
 #[test]
+fn a_revert_with_a_scalar_mismatch_lands_a_field_edit() {
+    let mut s = two_tasks();
+    s.ok(tx(vec![set(1, &[("priority", P::Int(1))])]), orch());
+    let c = s
+        .ok(tx(vec![set(1, &[("priority", P::Int(0))])]), orch())
+        .commit
+        .unwrap();
+    s.ok(tx(vec![set(1, &[("priority", P::Int(3))])]), orch());
+    let before = tip(&s, "main").unwrap();
+
+    let r = s.run(
+        Cmd::Revert {
+            commit: format!("s{c}"),
+            onto: Some("main".into()),
+            mainline: None,
+            message: String::new(),
+        },
+        orch(),
+    );
+    assert_eq!((r.outcome, r.exit), (Outcome::Ok, 0), "{:?}", r.error);
+    let d = data(&r);
+    assert_eq!(
+        d.conflicts,
+        vec![("#1.priority".to_string(), "FieldEdit".to_string())]
+    );
+    assert!(d.violations.is_empty(), "{:?}", d.violations);
+    assert!(d.staging_ref.is_none(), "{:?}", d.staging_ref);
+
+    let landed = r.commit.unwrap();
+    assert_eq!(tip(&s, "main"), Some(landed));
+    let commit = &s.st.dag.commits[&landed];
+    assert_eq!(
+        (commit.kind, commit.parents.as_slice(), commit.origin),
+        ("revert", [before].as_slice(), Some(c))
+    );
+
+    let KState::Conflict(conflict) = field(&s, "main", 1, "priority") else {
+        panic!("the landed priority must hold a conflict value");
+    };
+    assert_eq!(conflict.class, "FieldEdit");
+    assert_eq!(
+        conflict.base,
+        Some(KVal::Value(Value::Enum("P0".into()))),
+        "reverted value is the base"
+    );
+    assert_eq!(
+        conflict.ours,
+        Some(KVal::Value(Value::Enum("P3".into()))),
+        "tip value is ours"
+    );
+    assert_eq!(
+        conflict.theirs,
+        Some(KVal::Value(Value::Enum("P1".into()))),
+        "prior value is theirs"
+    );
+    ids_verify(&s);
+}
+
+#[test]
 fn undo_and_op_restore_move_refs_back() {
     let mut s = S::base();
     let c1 = s.ok(tx(vec![task("a", "task a")]), orch()).commit.unwrap();
