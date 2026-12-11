@@ -460,18 +460,42 @@ mod tests {
         });
     }
 
+    fn compare_eq<T: std::fmt::Debug + PartialEq>(
+        property: &str,
+        actual: T,
+        expected: T,
+    ) -> Result<(), String> {
+        if actual == expected {
+            Ok(())
+        } else {
+            Err(format!(
+                "{property}: expected {expected:?}; observed {actual:?}"
+            ))
+        }
+    }
+
     fn assert_segments(
         body: &LiteralBody<'_>,
         expected: &[(usize, usize, Range<usize>, &str)],
         joined: &str,
     ) {
-        assert_eq!(
+        compare_segments(body, expected, joined).unwrap();
+    }
+
+    fn compare_segments(
+        body: &LiteralBody<'_>,
+        expected: &[(usize, usize, Range<usize>, &str)],
+        joined: &str,
+    ) -> Result<(), String> {
+        compare_eq(
+            "literal segments",
             body.segments()
                 .map(|segment| (segment.line, segment.column, segment.span, segment.text))
-                .collect::<Vec<_>>(),
-            expected
-        );
-        assert_eq!(body.joined_text(), joined);
+                .collect::<Vec<_>>()
+                .as_slice(),
+            expected,
+        )?;
+        compare_eq("joined literal", body.joined_text().as_str(), joined)
     }
 
     #[test]
@@ -622,16 +646,33 @@ mod tests {
         operation: &CellShape<'_>,
         fields: &[FieldShape<'_>],
     ) {
-        assert_eq!(scan.line, line);
-        assert_eq!(
+        compare_scan(scan, line, operation, fields).unwrap();
+    }
+
+    fn compare_scan(
+        scan: &lex::ScannedLine<'_>,
+        line: usize,
+        operation: &CellShape<'_>,
+        fields: &[FieldShape<'_>],
+    ) -> Result<(), String> {
+        compare_eq("scan line", scan.line, line)?;
+        compare_eq(
+            "scan tokens",
             scan.tokens
                 .iter()
-                .map(|token| token_shape(token, &scan.text[token.span.clone()]))
+                .map(|token| {
+                    (
+                        token.span.clone(),
+                        token.assignment_offset,
+                        scan.text.get(token.span.clone()),
+                    )
+                })
                 .collect::<Vec<_>>(),
             std::iter::once(operation.clone())
                 .chain(fields.iter().map(|(cell, ..)| cell.clone()))
-                .collect::<Vec<_>>()
-        );
+                .map(|(span, assignment, text)| (span, assignment, Some(text)))
+                .collect::<Vec<_>>(),
+        )
     }
 
     fn assert_statement(
@@ -640,41 +681,77 @@ mod tests {
         operation: CellShape<'_>,
         fields: &[FieldShape<'_>],
     ) {
-        let direct = lex::scan(located).unwrap();
-        assert_scan(&direct, located.line, &operation, fields);
-        assert_eq!(
-            record::parse(&direct).unwrap_err(),
-            record::Diagnostic {
+        compare_statement(statement, located, operation, fields).unwrap();
+    }
+
+    fn compare_statement(
+        statement: &record::Statement<'_>,
+        located: &LocatedLine<'_>,
+        operation: CellShape<'_>,
+        fields: &[FieldShape<'_>],
+    ) -> Result<(), String> {
+        let direct = lex::scan(located).map_err(|error| format!("statement scan: {error:?}"))?;
+        compare_scan(&direct, located.line, &operation, fields)?;
+        compare_eq(
+            "statement parsed as a head",
+            record::parse(&direct),
+            Err(record::Diagnostic {
                 line: located.line,
                 column: operation.0.start + 1,
                 issue: record::Issue::OutsideEntryPoint,
-            }
-        );
-        assert_eq!(statement.scanned, &direct);
-        assert_eq!(
+            }),
+        )?;
+        compare_eq("statement scan", statement.scanned, &direct)?;
+        compare_eq(
+            "statement operation",
             token_shape(statement.operation.token, statement.operation.raw),
-            operation
-        );
-        assert_eq!(statement.operation.token.column(), operation.0.start + 1);
-        assert!(std::ptr::eq(
-            statement.operation.token,
-            &statement.scanned.tokens[0]
-        ));
-        assert_eq!(statement.fields.len(), fields.len());
-        for ((field, (cell, key, value)), token) in statement
-            .fields
-            .iter()
-            .zip(fields)
-            .zip(&statement.scanned.tokens[1..])
+            operation.clone(),
+        )?;
+        compare_eq(
+            "operation column",
+            statement.operation.token.column(),
+            operation.0.start + 1,
+        )?;
+        let (operation_token, field_tokens) = statement
+            .scanned
+            .tokens
+            .split_first()
+            .ok_or("statement scan has no operation token")?;
+        compare_eq(
+            "operation token identity",
+            std::ptr::eq(statement.operation.token, operation_token),
+            true,
+        )?;
+        compare_eq(
+            "statement field count",
+            statement.fields.len(),
+            fields.len(),
+        )?;
+        for ((field, (cell, key, value)), token) in
+            statement.fields.iter().zip(fields).zip(field_tokens)
         {
-            assert_eq!(token_shape(field.cell.token, field.cell.raw), *cell);
-            assert_eq!(field.cell.token.column(), cell.0.start + 1);
-            assert_eq!(
+            compare_eq(
+                "statement field token",
+                token_shape(field.cell.token, field.cell.raw),
+                cell.clone(),
+            )?;
+            compare_eq(
+                "statement field column",
+                field.cell.token.column(),
+                cell.0.start + 1,
+            )?;
+            compare_eq(
+                "statement field",
                 (&field.kind, field.key, field.value),
-                (&Argument, *key, *value)
-            );
-            assert!(std::ptr::eq(field.cell.token, token));
+                (&Argument, *key, *value),
+            )?;
+            compare_eq(
+                "statement field token identity",
+                std::ptr::eq(field.cell.token, token),
+                true,
+            )?;
         }
+        Ok(())
     }
 
     fn assert_head_only(rows: &[&str]) {
@@ -1300,6 +1377,16 @@ mod tests {
         command: &str,
         expected: &[NumberedFieldShape<'_>],
     ) {
+        compare_numbered_fields(entry, line, ordinal, command, expected).unwrap();
+    }
+
+    fn compare_numbered_fields(
+        entry: &GroupedRecord<'_>,
+        line: usize,
+        ordinal: &str,
+        command: &str,
+        expected: &[NumberedFieldShape<'_>],
+    ) -> Result<(), String> {
         let record::Kind::Numbered {
             ordinal: actual_ordinal,
             command: actual_command,
@@ -1307,45 +1394,82 @@ mod tests {
             ..
         } = &entry.head.kind
         else {
-            panic!("expected numbered head");
+            return Err(format!(
+                "expected numbered head; observed {:?}",
+                entry.head.kind
+            ));
         };
-        assert_eq!(
+        compare_eq(
+            "numbered head",
             (
                 entry.head.scanned.line,
                 actual_ordinal.raw,
-                actual_command.raw
+                actual_command.raw,
             ),
-            (line, ordinal, command)
-        );
-        assert_eq!(fields.len(), expected.len());
-        assert_eq!(entry.values.len(), fields.len());
+            (line, ordinal, command),
+        )?;
+        compare_eq("numbered field count", fields.len(), expected.len())?;
+        compare_eq("admitted value count", entry.values.len(), fields.len())?;
         for ((field, value), (key, kind, raw, token, span)) in
             fields.iter().zip(&entry.values).zip(expected)
         {
-            assert_eq!((field.key, &field.kind, field.value), (*key, kind, *raw));
-            assert_eq!(&field.cell.token.span, token);
-            assert_eq!(field.cell.token.assignment_offset, Some(key.len()));
-            assert_eq!(value.line, line);
-            assert_eq!(&value.nodes[0].span, span);
-            assert_eq!(value.raw(span.clone()), *raw);
-            assert_eq!(&entry.head.scanned.text[span.clone()], *raw);
+            compare_eq(
+                "numbered field",
+                (field.key, &field.kind, field.value),
+                (*key, kind, *raw),
+            )?;
+            compare_eq("numbered field token", &field.cell.token.span, token)?;
+            compare_eq(
+                "numbered assignment offset",
+                field.cell.token.assignment_offset,
+                Some(key.len()),
+            )?;
+            compare_eq("value line", value.line, line)?;
+            let root = value
+                .nodes
+                .first()
+                .ok_or("admitted value has no root node")?;
+            compare_eq("value root span", &root.span, span)?;
+            compare_eq("raw value spelling", value.raw(span.clone()), *raw)?;
+            compare_eq(
+                "head spelling at value span",
+                entry.head.scanned.text.get(span.clone()),
+                Some(*raw),
+            )?;
         }
+        Ok(())
     }
 
     fn assert_value_nodes(value: &value::LocatedValue<'_>, expected: &[ValueNodeShape<'_>]) {
-        assert_eq!(value.nodes.len(), expected.len());
+        compare_value_nodes(value, expected).unwrap();
+    }
+
+    fn compare_value_nodes(
+        value: &value::LocatedValue<'_>,
+        expected: &[ValueNodeShape<'_>],
+    ) -> Result<(), String> {
+        compare_eq("value node count", value.nodes.len(), expected.len())?;
         let mut next_label = 0;
         for (node, (kind, span, subtree_end, raw, labels)) in value.nodes.iter().zip(expected) {
-            assert_eq!(
+            compare_eq(
+                "value node kind, span and subtree end",
                 (&node.kind, &node.span, node.subtree_end),
-                (kind, span, *subtree_end)
-            );
-            assert_eq!(value.raw(node.span.clone()), *raw);
-            assert_eq!(node.labels, next_label..next_label + labels.len());
-            assert_eq!(&value.labels[node.labels.clone()], *labels);
+                (kind, span, *subtree_end),
+            )?;
+            compare_eq("value node spelling", value.raw(node.span.clone()), *raw)?;
+            compare_eq(
+                "value node label indices",
+                &node.labels,
+                &(next_label..next_label + labels.len()),
+            )?;
+            compare_eq(
+                "value node label spans",
+                value.labels.get(node.labels.clone()),
+                Some(*labels),
+            )?;
             next_label += labels.len();
         }
-        assert_eq!(value.labels.len(), next_label);
+        compare_eq("value label count", value.labels.len(), next_label)
     }
 
     fn assert_one_value(row: &str, check: impl FnOnce(&value::LocatedValue<'_>, &LocatedLine<'_>)) {
@@ -1554,19 +1678,19 @@ mod tests {
         Statement,
     }
 
-    fn assert_precedence_group(
+    fn compare_precedence_group(
         entries: &[GroupedRecord<'_>],
         rows: &[LocatedLine<'_>],
-        expected: PrecedenceGroup,
-    ) {
+        expected: &PrecedenceGroup,
+    ) -> Result<(), String> {
         use value::Kind::{Quoted, Word};
 
         match expected {
             PrecedenceGroup::Literal => {
                 let [entry] = entries else {
-                    panic!("expected one Tx");
+                    return Err(format!("expected one Tx, observed {} heads", entries.len()));
                 };
-                assert_numbered_fields(
+                compare_numbered_fields(
                     entry,
                     3,
                     "1",
@@ -1575,63 +1699,75 @@ mod tests {
                         ("lq", Argument, "|", 5..9, 8..9),
                         ("x", Argument, "good", 10..16, 12..16),
                     ],
-                );
-                assert_value_nodes(&entry.values[0], &[(Word, 8..9, 1, "|", &[])]);
-                assert_value_nodes(&entry.values[1], &[(Word, 12..16, 1, "good", &[])]);
-                assert!(entry.statements.is_empty());
-                assert_segments(
-                    entry.literal.as_ref().unwrap(),
+                )?;
+                compare_value_nodes(&entry.values[0], &[(Word, 8..9, 1, "|", &[])])?;
+                compare_value_nodes(&entry.values[1], &[(Word, 12..16, 1, "good", &[])])?;
+                compare_eq("literal Tx statement count", entry.statements.len(), 0)?;
+                compare_segments(
+                    entry
+                        .literal
+                        .as_ref()
+                        .ok_or("literal Tx is missing its body")?,
                     &[(4, 5, 4..9, "plain")],
                     "plain",
-                );
+                )
             }
             PrecedenceGroup::TwoHeads => {
                 let [first, second] = entries else {
-                    panic!("expected two numbered heads");
+                    return Err(format!(
+                        "expected two numbered heads, observed {}",
+                        entries.len()
+                    ));
                 };
-                assert!(
-                    entries
-                        .iter()
-                        .all(|entry| entry.literal.is_none() && entry.statements.is_empty())
-                );
-                assert_numbered_fields(
+                for entry in entries {
+                    compare_eq("numbered head literal body", &entry.literal, &None)?;
+                    compare_eq("numbered head statement count", entry.statements.len(), 0)?;
+                }
+                compare_numbered_fields(
                     first,
                     3,
                     "1",
                     "Tx",
                     &[("x", Argument, "good", 5..11, 7..11)],
-                );
-                assert_numbered_fields(
+                )?;
+                compare_numbered_fields(
                     second,
                     4,
                     "2",
                     "Synthetic",
                     &[("x", Argument, r#""closed""#, 12..22, 14..22)],
-                );
-                assert_value_nodes(&first.values[0], &[(Word, 7..11, 1, "good", &[])]);
-                assert_value_nodes(
+                )?;
+                compare_value_nodes(&first.values[0], &[(Word, 7..11, 1, "good", &[])])?;
+                compare_value_nodes(
                     &second.values[0],
                     &[(Quoted, 14..22, 1, r#""closed""#, &[])],
-                );
+                )
             }
             PrecedenceGroup::Statement => {
                 let [entry] = entries else {
-                    panic!("expected one Tx");
+                    return Err(format!("expected one Tx, observed {} heads", entries.len()));
                 };
-                assert_numbered_fields(
+                compare_numbered_fields(
                     entry,
                     3,
                     "1",
                     "Tx",
                     &[("x", Argument, "good", 5..11, 7..11)],
-                );
-                assert_value_nodes(&entry.values[0], &[(Word, 7..11, 1, "good", &[])]);
-                assert!(entry.literal.is_none());
+                )?;
+                compare_value_nodes(&entry.values[0], &[(Word, 7..11, 1, "good", &[])])?;
+                compare_eq("statement Tx literal body", &entry.literal, &None)?;
                 let [child] = entry.statements.as_slice() else {
-                    panic!("expected one typed create child");
+                    return Err(format!(
+                        "expected one typed create child, observed {}",
+                        entry.statements.len()
+                    ));
                 };
-                assert_eq!((child.scanned.line, child.scanned.text), (4, STATEMENT));
-                assert_statement(
+                compare_eq(
+                    "statement location",
+                    (child.scanned.line, child.scanned.text),
+                    (4, STATEMENT),
+                )?;
+                compare_statement(
                     child,
                     &rows[1],
                     (2..8, None, "create"),
@@ -1639,7 +1775,7 @@ mod tests {
                         ((9..13, Some(2), "as=n"), "as", "n"),
                         ((14..25, Some(6), "target=$old"), "target", "$old"),
                     ],
-                );
+                )
             }
         }
     }
@@ -1683,15 +1819,22 @@ mod tests {
             ("1 Tx x=good", STATEMENT, Ok(Statement)),
         ];
         let mut mismatches = Vec::new();
-        for (first, second, expected) in cases {
+        for (index, (first, second, expected)) in cases.into_iter().enumerate() {
             with_script(&[first, second], |rows| {
                 let script = PreparedScript::new(rows);
-                match (script.group(), expected) {
-                    (Ok(grouped), Ok(group)) => assert_precedence_group(&grouped, rows, group),
-                    (Err(actual), Err(expected)) if actual == expected => {}
-                    (actual, expected) => mismatches.push(format!(
-                        "{first:?}, {second:?}\n  expected {expected:?}\n  observed {actual:?}"
-                    )),
+                let comparison = match (script.group(), expected) {
+                    (Ok(grouped), Ok(group)) => compare_precedence_group(&grouped, rows, &group)
+                        .map_err(|detail| format!("expected {group:?}\n  {detail}")),
+                    (Err(actual), Err(expected)) => compare_eq("diagnostic", actual, expected),
+                    (actual, expected) => {
+                        Err(format!("expected {expected:?}\n  observed {actual:?}"))
+                    }
+                };
+                if let Err(detail) = comparison {
+                    mismatches.push(format!(
+                        "case {}: {first:?}, {second:?}\n  {detail}",
+                        index + 1
+                    ));
                 }
             });
         }
