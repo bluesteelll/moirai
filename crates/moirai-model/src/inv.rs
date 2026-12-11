@@ -371,10 +371,21 @@ pub fn value_fits(ty: Ty, v: &Value) -> bool {
     }
 }
 
+/// Describes a stored scalar integer outside its declared inclusive interval.
+pub(crate) fn int_range_violation(range: Option<(i64, i64)>, value: &Value) -> Option<String> {
+    if let (Some((min, max)), Value::Int(integer)) = (range, value)
+        && (*integer < min || *integer > max)
+    {
+        Some(format!("integer {integer} is outside [{min}, {max}]"))
+    } else {
+        None
+    }
+}
+
 /// I11: schema conformance at write time ([F08 §8.6] rules 1, 2's kinds, 4 and 5): a live node's kind, header values
-/// and fields belong to the effective schema with values of their fields' types, its required fields are present
-/// (the title of a kind whose title is derived is not stored, [F08 §9.2]), a rule with `authority = owner` has an
-/// `owner_quote`, and every edge meets its kind's endpoint kinds, `same_kind` and properties.
+/// and fields conform to the effective schema's types and integer ranges. Required fields are present (the title of a
+/// kind whose title is derived is not stored, [F08 §9.2]), a rule with `authority = owner` has an `owner_quote`, and
+/// every edge meets its kind's endpoint kinds, `same_kind` and properties.
 // spec: [F13 §3.3] I11
 pub fn i11_schema_conformance(st: &State) -> Result<(), String> {
     let s = &st.schema;
@@ -395,6 +406,9 @@ pub fn i11_schema_conformance(st: &State) -> Result<(), String> {
             };
             if !value_fits(fi.ty, v) {
                 return Err(format!("{n}: {}.{f} holds a value of another type", x.kind));
+            }
+            if let Some(detail) = int_range_violation(fi.range, v) {
+                return Err(format!("{n}: {}.{f} holds {detail}", x.kind));
             }
             if let Value::Enum(name) = v
                 && s.value(&x.kind, f, name).is_none_or(|e| e.retired)
