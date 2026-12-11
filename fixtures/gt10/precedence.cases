@@ -1,0 +1,317 @@
+# fixtures/gt10/precedence.cases (WP-22 gt10/, R-FIX). Format: fixtures/gt10/INDEX.md §2.
+# Seed 91 binds p #1 and c #2. Seed 92 binds p #1, c #2, d #3 and x #4.
+# Seed 93 binds p #1, c #2 and x #3. Seed 90 binds c #1, p #2 and x #3.
+# Each continuation starts from its named setup or checkpoint.
+#
+%% case i5-descendant-base
+%% from -
+%% source [F08 §9.6]; [API §9.2, §9.6]
+%% script
+1 EnvSlots hold=[claude:s1]
+2 Init seed=91 params=["query.safelist.model.unknown=off"]
+3 Claim @agent=orch @env.CLAUDECODE="1" @env.CLAUDE_CODE_SESSION_ID="s1" role=orchestrator session=true
+4 Tx @lease=L-1 message="Create a parent and child"
+  create as=p kind=task fields={title="Parent task"}
+  create as=c kind=task fields={title="Child task"} under=$p
+%% result
+exit 0
+%% expect
+main $p parent -
+main $c parent $p
+main edge:$p:blocks:$c exists no
+main edge:$c:blocks:$p exists no
+* ref:main ref_seq_next 2
+%% end
+#
+%% case i5-own-descendant-refused
+%% from i5-descendant-base
+%% source [F13 §3.2] I5′, [F13 §5] VO-3; [LQ/errors §5.5] E405
+%% note The new block points from P to C, closing a cycle with C's parent edge.
+%% script
+5 Tx @lease=L-1 message="Block a child from its parent"
+  link src=$p kind=blocks dst=$c
+%% result
+exit 6
+error E405
+mentions precedence
+commit none
+%% expect
+main $p parent -
+main $c parent $p
+main edge:$p:blocks:$c exists no
+* ref:main ref_seq_next 2
+%% end
+#
+%% case i5-child-blocks-parent
+%% from i5-descendant-base
+%% source [F13 §3.2] I5′; [API §9.2]
+%% script
+5 Tx @lease=L-1 message="Block a parent from its child"
+  link src=$c kind=blocks dst=$p
+%% result
+exit 0
+%% expect
+main $c parent $p
+main edge:$c:blocks:$p exists yes
+main edge:$p:blocks:$c exists no
+* ref:main ref_seq_next 3
+%% end
+#
+%% case i5-deep-base
+%% from -
+%% source [F08 §9.6]; [RULES/state-definition] PD-005, PD-021, PD-022
+%% script
+1 EnvSlots hold=[claude:s1]
+2 Init seed=92 params=["query.safelist.model.unknown=off"]
+3 Claim @agent=orch @env.CLAUDECODE="1" @env.CLAUDE_CODE_SESSION_ID="s1" role=orchestrator session=true
+4 Tx @lease=L-1 message="Create a two-level subtree and an external task"
+  create as=p kind=task fields={title="Root task"}
+  create as=c kind=task fields={title="Intermediate task"} under=$p
+  create as=d kind=task fields={title="Leaf task"} under=$c
+  create as=x kind=task fields={title="External task"}
+%% result
+exit 0
+%% expect
+main $c parent $p
+main $d parent $c
+main $x parent -
+main $c container yes
+main $c blocked no
+main $c unblocked no
+main $d container no
+main $d blocked no
+main $d unblocked yes
+* ref:main ref_seq_next 2
+%% end
+#
+%% case i5-deep-implied-cycle
+%% from i5-deep-base
+%% source [F13 §3.2] I5′, [F13 §5] VO-3; [LQ/errors §5.5] E405
+%% note With D blocking X, adding X blocks P would imply X to D and close the cycle.
+%% script
+5 Tx @lease=L-1 message="Block the external task from the leaf"
+  link src=$d kind=blocks dst=$x
+6 Tx @lease=L-1 message="Block the subtree from the external task"
+  link src=$x kind=blocks dst=$p
+%% result
+exit 6
+error E405
+mentions precedence
+commit none
+%% expect
+main $c parent $p
+main $d parent $c
+main $x parent -
+main edge:$d:blocks:$x exists yes
+main edge:$x:blocks:$p exists no
+* ref:main ref_seq_next 3
+%% end
+#
+%% case i5-deep-implied-lands
+%% from i5-deep-base
+%% source [F13 §3.2] I5′, [F13 §6.2]; [RULES/state-definition] PD-005, PD-007, PD-021, BT-001
+%% note The stored block reaches P. Both descendants inherit the blocker and C remains a container.
+%% script
+5 Tx @lease=L-1 message="Block the subtree from the external task"
+  link src=$x kind=blocks dst=$p
+%% result
+exit 0
+%% expect
+main $c parent $p
+main $d parent $c
+main $x edges [blocks:$p]
+main edge:$d:blocks:$x exists no
+main $p open_blockers 1
+main $c open_blockers 0
+main $c blocked yes
+main $c unblocked no
+main $d open_blockers 0
+main $d blocked yes
+main $d unblocked no
+* ref:main ref_seq_next 3
+%% end
+#
+%% case i5-move-base
+%% from -
+%% source [F13 §3.2] I5′; [RULES/state-definition] PD-007, PD-021, BT-001; [API §9.2]
+%% script
+1 EnvSlots hold=[claude:s1]
+2 Init seed=93 params=["query.safelist.model.unknown=off"]
+3 Claim @agent=orch @env.CLAUDECODE="1" @env.CLAUDE_CODE_SESSION_ID="s1" role=orchestrator session=true
+4 Tx @lease=L-1 message="Create a subtree with an internal blocker"
+  create as=p kind=task fields={title="Root task"}
+  create as=c kind=task fields={title="First child"} under=$p
+  create as=x kind=task fields={title="Second child"} under=$p
+  link src=$x kind=blocks dst=$p
+%% result
+exit 0
+%% expect
+main $c parent $p
+main $x parent $p
+main $x edges [blocks:$p]
+main $p open_blockers 1
+main $c open_blockers 0
+main $c blocked no
+main $c unblocked yes
+* ref:main ref_seq_next 2
+%% end
+#
+%% case i5-move-exogenous
+%% from i5-move-base
+%% source [F13 §3.2] I5′; [RULES/state-definition] PD-007, PD-021, BT-001; [API §9.2] move
+%% note Detaching X makes its existing block exogenous to P's subtree.
+%% script
+5 Tx @lease=L-1 message="Detach the blocker from the subtree"
+  move target=$x under=null
+%% result
+exit 0
+%% expect
+main $c parent $p
+main $x parent -
+main $x edges [blocks:$p]
+main $p open_blockers 1
+main $c open_blockers 0
+main $c blocked yes
+main $c unblocked no
+* ref:main ref_seq_next 3
+%% end
+#
+%% case i5-move-endogenous-again
+%% from i5-move-exogenous
+%% source [F13 §3.2] I5′; [RULES/state-definition] PD-007, PD-021, BT-001; [API §9.2] move
+%% script
+6 Tx @lease=L-1 message="Return the blocker to the subtree"
+  move target=$x under=$p
+%% result
+exit 0
+%% expect
+main $c parent $p
+main $x parent $p
+main $x edges [blocks:$p]
+main $p open_blockers 1
+main $c open_blockers 0
+main $c blocked no
+main $c unblocked yes
+* ref:main ref_seq_next 4
+%% end
+#
+%% case i5-move-implied-cycle
+%% from i5-move-base
+%% source [F13 §3.2] I5′, [F13 §5] VO-3; [API §9.2] move; [LQ/errors §5.5] E405
+%% note C can block X while both are under P. Detaching X would imply X to C and close the cycle.
+%% script
+5 Tx @lease=L-1 message="Block the second child from the first child"
+  link src=$c kind=blocks dst=$x
+6 Tx @lease=L-1 message="Detach the blocker from the subtree"
+  move target=$x under=null
+%% result
+exit 6
+error E405
+mentions precedence
+commit none
+%% expect
+main $c parent $p
+main $x parent $p
+main $x edges [blocks:$p]
+main $c edges [blocks:$x]
+main $p open_blockers 1
+* ref:main ref_seq_next 3
+%% end
+#
+%% case i5-x1-base
+%% from -
+%% source [AR §8.2] X1 merge variant; [F13 §3.2] I5′; [API §9.6, §11.1, §17.4]
+%% note Create C before P and X. With this seed and allocation order, C's uid sorts before X's uid.
+%% script
+1 EnvSlots hold=[claude:s1]
+2 Init seed=90 params=["query.safelist.model.unknown=off"]
+3 Claim @agent=orch @env.CLAUDECODE="1" @env.CLAUDE_CODE_SESSION_ID="s1" role=orchestrator session=true
+4 Tx @lease=L-1 message="Create three root tasks"
+  create as=c kind=task fields={title="Potential child"}
+  create as=p kind=task fields={title="Potential parent"}
+  create as=x kind=task fields={title="External blocker"}
+5 BranchCreate @lease=L-1 name=lane/dst from=main
+6 BranchCreate @lease=L-1 name=lane/src from=main
+7 Tx @lease=L-1 @branch=lane/dst message="Block the root on the destination"
+  link src=$x kind=blocks dst=$p
+%% result
+exit 0
+%% expect
+* ref:main ref_seq_next 2
+* ref:lane/dst ref_seq_next 2
+* ref:lane/src ref_seq_next 1
+lane/dst $p parent -
+lane/dst $c parent -
+lane/dst $x parent -
+lane/dst $x edges [blocks:$p]
+lane/dst $c edges []
+lane/src $p parent -
+lane/src $c parent -
+lane/src $x parent -
+lane/src $x edges []
+lane/src $c edges []
+%% end
+#
+%% case i5-x1-staged
+%% from i5-x1-base
+%% source [AR §8.2] X1 merge variant; [F13 §3.2] I5′, [F13 §5] V01–V03; [F12 §7.9]; [API §11.7]
+%% note The merged hierarchy makes X's block of P imply X to C. C blocks X is the canonical Cycle witness.
+%% script
+8 Tx @lease=L-1 @branch=lane/src message="Move the child and block the external task"
+  move target=$c under=$p
+  link src=$c kind=blocks dst=$x
+9 Merge @lease=L-1 src=lane/src into=lane/dst strict=false
+%% result
+exit 6
+outcome staged
+staging-ref merge/lane/dst/from/lane/src
+conflicts none
+violation edge:$c:blocks:$x Cycle
+%% expect
+* ref:main ref_seq_next 2
+* ref:lane/dst ref_seq_next 2
+* ref:lane/src ref_seq_next 2
+* ref:merge/lane/dst/from/lane/src exists yes
+* ref:merge/lane/dst/from/lane/src violations [Cycle:edge:$c:blocks:$x]
+lane/dst $c parent -
+lane/dst $x edges [blocks:$p]
+lane/dst $c edges []
+lane/src $c parent $p
+lane/src $x edges []
+lane/src $c edges [blocks:$x]
+merge/lane/dst/from/lane/src $p parent -
+merge/lane/dst/from/lane/src $c parent $p
+merge/lane/dst/from/lane/src $x parent -
+merge/lane/dst/from/lane/src $x edges [blocks:$p]
+merge/lane/dst/from/lane/src $c edges [blocks:$x]
+%% end
+#
+%% case i5-x1-landed
+%% from i5-x1-base
+%% source [F13 §3.2] I5′, [F13 §5] V01–V03; [F12 §8.1]; [API §11.7]; [RULES/state-definition] PD-007, PD-021
+%% note The source adds only the parent move. C inherits X's blocker after the merge.
+%% script
+8 Tx @lease=L-1 @branch=lane/src message="Move the child under the root"
+  move target=$c under=$p
+9 Merge @lease=L-1 src=lane/src into=lane/dst strict=false
+%% result
+exit 0
+outcome landed
+conflicts none
+violations none
+%% expect
+* c@9 kind merge
+* ref:main ref_seq_next 2
+* ref:lane/dst ref_seq_next 3
+* ref:lane/src ref_seq_next 2
+* ref:merge/lane/dst/from/lane/src exists no
+lane/dst $c parent $p
+lane/dst $x edges [blocks:$p]
+lane/dst $c edges []
+lane/dst $c open_blockers 0
+lane/dst $c blocked yes
+lane/dst $c unblocked no
+lane/src $c parent $p
+lane/src $x edges []
+lane/src $c edges []
+%% end

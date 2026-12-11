@@ -1,0 +1,185 @@
+# fixtures/gt10/supersedes.cases (WP-22 gt10/, R-FIX). Format: fixtures/gt10/INDEX.md §2.
+# Synthetic store (seed 106): old #1, dst_new #2, src_new #3, all notes.
+#
+%% case i6-base
+%% from -
+%% source [F08 §9.5]; [RULES/status-machines] ST-011; [API §11.1]
+%% script
+1 EnvSlots hold=[claude:s1]
+2 Init seed=106 params=["query.safelist.model.unknown=off"]
+3 Claim @agent=orch @env.CLAUDECODE="1" @env.CLAUDE_CODE_SESSION_ID="s1" role=orchestrator session=true
+4 Tx @lease=L-1 message="Create three notes"
+  create as=old kind=note fields={title="Original note"}
+  create as=dst_new kind=note fields={title="Destination revision"}
+  create as=src_new kind=note fields={title="Source revision"}
+5 BranchCreate @lease=L-1 name=lane/i6-dst from=main
+6 BranchCreate @lease=L-1 name=lane/i6-src from=main
+%% result
+exit 0
+%% expect
+* ref:lane/i6-dst ref_seq_next 1
+* ref:lane/i6-src ref_seq_next 1
+lane/i6-dst $old status active ST-011
+lane/i6-dst $dst_new status active ST-011
+lane/i6-dst $src_new status active ST-011
+lane/i6-dst edge:$dst_new:supersedes:$old exists no
+lane/i6-dst edge:$src_new:supersedes:$old exists no
+lane/i6-src $old status active ST-011
+lane/i6-src edge:$dst_new:supersedes:$old exists no
+lane/i6-src edge:$src_new:supersedes:$old exists no
+%% end
+#
+%% case i6-link
+%% from i6-base
+%% source [F13 §3.2] I6 EP-W4; [API §9.2] link; [RULES/status-machines] DR-006, TR-023
+%% script
+7 Tx @lease=L-1 @branch=lane/i6-dst message="Supersede the original on the destination"
+  link src=$dst_new kind=supersedes dst=$old
+%% result
+exit 0
+%% expect
+* c@7 kind ordinary
+* ref:lane/i6-dst ref_seq_next 2
+lane/i6-dst edge:$dst_new:supersedes:$old exists yes I6
+lane/i6-dst edge:$src_new:supersedes:$old exists no I6
+lane/i6-dst $old status superseded I6
+lane/i6-dst $dst_new status active
+lane/i6-dst $src_new status active
+lane/i6-src $old status active
+%% end
+#
+%% case i6-second-active
+%% from i6-link
+%% source [F13 §3.2] I6 EP-W4; [F08 §8.4.6] card 2, [F08 §8.6] rule 5; [API §9.1]; [LQ/errors §5.5] E405
+%% note The second link is refused by I6 even though the target is already superseded.
+%% script
+8 Tx @lease=L-1 @branch=lane/i6-dst message="Try a second active superseder on the destination"
+  link src=$src_new kind=supersedes dst=$old
+%% result
+exit 6
+error E405
+commit none
+%% expect
+* ref:lane/i6-dst ref_seq_next 2
+lane/i6-dst edge:$dst_new:supersedes:$old exists yes I6
+lane/i6-dst edge:$src_new:supersedes:$old exists no I6
+lane/i6-dst $old status superseded I6
+lane/i6-dst $dst_new status active
+lane/i6-dst $src_new status active
+%% end
+#
+%% case i6-diverged
+%% from i6-link
+%% source [F13 §3.2] I6 EP-W4; [API §9.2] link
+%% script
+8 Tx @lease=L-1 @branch=lane/i6-src message="Supersede the original on the source"
+  link src=$src_new kind=supersedes dst=$old
+%% result
+exit 0
+%% expect
+* c@8 kind ordinary
+* ref:lane/i6-dst ref_seq_next 2
+* ref:lane/i6-src ref_seq_next 2
+lane/i6-dst edge:$dst_new:supersedes:$old exists yes I6
+lane/i6-dst edge:$src_new:supersedes:$old exists no I6
+lane/i6-dst $old status superseded I6
+lane/i6-dst $dst_new status active
+lane/i6-src edge:$src_new:supersedes:$old exists yes I6
+lane/i6-src edge:$dst_new:supersedes:$old exists no I6
+lane/i6-src $old status superseded I6
+lane/i6-src $src_new status active
+%% end
+#
+%% case i6-fork
+%% from i6-diverged
+%% source [F13 §5] V06; [RULES/merge-table] VA-006, CM-005; [F12 §6.2-6.3, 6.6]; [API §11.7]
+%% script
+9 Merge @lease=L-1 src=lane/i6-src into=lane/i6-dst strict=false
+%% result
+exit 0
+outcome landed
+conflict edge:$src_new:supersedes:$old SupersedeFork
+violations none
+%% expect
+* c@9 kind merge
+* ref:lane/i6-dst ref_seq_next 3
+* ref:lane/i6-src ref_seq_next 2
+* ref:merge/lane/i6-dst/from/lane/i6-src exists no
+lane/i6-dst $old status superseded I6
+lane/i6-dst $dst_new status active
+lane/i6-dst $src_new status active
+lane/i6-dst edge:$dst_new:supersedes:$old exists yes V06
+lane/i6-dst edge:$src_new:supersedes:$old exists yes V06
+lane/i6-dst $src_new conflict.edge:supersedes:$old SupersedeFork V06
+lane/i6-dst $src_new conflicted yes V06
+lane/i6-dst $dst_new conflicted no V06
+lane/i6-dst $old conflicted no V06
+%% end
+#
+%% case i6-fork-strict
+%% from i6-diverged
+%% source [F13 §5] V06; [F12 §6.2-6.3, 9.1-9.2]; [API §11.7]
+%% script
+9 Merge @lease=L-1 src=lane/i6-src into=lane/i6-dst strict=true
+%% result
+exit 6
+outcome staged
+staging-ref merge/lane/i6-dst/from/lane/i6-src
+violations none
+%% expect
+* ref:lane/i6-dst ref_seq_next 2
+* ref:lane/i6-src ref_seq_next 2
+* ref:merge/lane/i6-dst/from/lane/i6-src exists yes
+* ref:merge/lane/i6-dst/from/lane/i6-src violations []
+lane/i6-dst $old status superseded I6
+lane/i6-dst edge:$dst_new:supersedes:$old exists yes I6
+lane/i6-dst edge:$src_new:supersedes:$old exists no I6
+lane/i6-dst $src_new conflicted no V06
+merge/lane/i6-dst/from/lane/i6-src $old status superseded I6
+merge/lane/i6-dst/from/lane/i6-src edge:$dst_new:supersedes:$old exists yes V06
+merge/lane/i6-dst/from/lane/i6-src edge:$src_new:supersedes:$old exists yes V06
+merge/lane/i6-dst/from/lane/i6-src $src_new conflict.edge:supersedes:$old SupersedeFork V06
+merge/lane/i6-dst/from/lane/i6-src $src_new conflicted yes V06
+merge/lane/i6-dst/from/lane/i6-src $dst_new conflicted no V06
+%% end
+#
+%% case i6-archive
+%% from i6-diverged
+%% source [RULES/status-machines] TR-025; [F08 §8.4.6] card 2; [API §9.2] set
+%% script
+9 Tx @lease=L-1 @branch=lane/i6-dst message="Archive the destination revision"
+  set target=$dst_new fields={status=archived}
+%% result
+exit 0
+%% expect
+* c@9 kind ordinary
+* ref:lane/i6-dst ref_seq_next 3
+lane/i6-dst $dst_new status archived TR-025
+lane/i6-dst $old status superseded I6
+lane/i6-dst edge:$dst_new:supersedes:$old exists yes I6
+lane/i6-dst edge:$src_new:supersedes:$old exists no I6
+%% end
+#
+%% case i6-inactive
+%% from i6-archive
+%% source [F08 §8.4.6] card 2; [F13 §3.2] I6 and [F13 §5] V06; [API §11.7]
+%% script
+10 Merge @lease=L-1 src=lane/i6-src into=lane/i6-dst strict=false
+%% result
+exit 0
+outcome landed
+conflicts none
+violations none
+%% expect
+* c@10 kind merge
+* ref:lane/i6-dst ref_seq_next 4
+* ref:lane/i6-src ref_seq_next 2
+* ref:merge/lane/i6-dst/from/lane/i6-src exists no
+lane/i6-dst $old status superseded I6
+lane/i6-dst $dst_new status archived TR-025
+lane/i6-dst $src_new status active
+lane/i6-dst edge:$dst_new:supersedes:$old exists yes I6
+lane/i6-dst edge:$src_new:supersedes:$old exists yes I6
+lane/i6-dst $dst_new conflicted no V06
+lane/i6-dst $src_new conflicted no V06
+%% end

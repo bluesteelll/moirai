@@ -1,0 +1,187 @@
+# I14 artifact readback on an explicitly selected eligible simulated tree (WP-22).
+# Single-artifact stream: root #1, file #2, run #3.
+# Two-artifact stream: whole_root #1, whole_out #2, whole_other #3, whole_run #4.
+# Both streams use the orchestrator's session lease L-1 on main.
+#
+%% case i14-base
+%% from -
+%% requires files
+%% bind root #1
+%% bind file #2
+%% source [API §6.5] EnvTree; [API §8.1] Init; [API §9.2] Tx; [API §12.2] FileAdd; [F08 §9.3, §11.3]
+%% note Registration at 1790000000000 ms precedes the run start at 1790000001 Unix seconds.
+%% script
+1 EnvSlots hold=[claude:s1]
+2 EnvTree tree=/w/i14 ops=[{op=write,path="out.txt",text="hello\n"}]
+3 Init seed=1465 tree=/w/i14 params=["query.safelist.model.unknown=off"]
+4 Claim @agent=orch @env.CLAUDECODE="1" @env.CLAUDE_CODE_SESSION_ID="s1" role=orchestrator session=true
+5 FileAdd @lease=L-1 @branch=main @tree=/w/i14 paths=["out.txt"] kind=generated root=project
+6 EnvClock advance_ms=1000
+7 Tx @lease=L-1 @branch=main message="Declare run for artifact readback"
+  create as=run kind=run fields={title="i14-readback",status=running,started=1790000001,expected_artifacts=["out.txt"]} edges_out=[{kind=produced,dst=$file}]
+%% result
+exit 0
+%% expect
+main $root field.root project
+main $file field.path "project:out.txt"
+main $file field.oid "sha1:ce013625030ba8dba906f756967f9e9ca394464a"
+main $run field.started 1790000001
+main $run field.expected_artifacts ["out.txt"]
+main edge:$run:produced:$file exists yes
+main $run status running
+* ref:main ref_seq_next 3
+%% end
+#
+%% case i14-stale
+%% from i14-base
+%% requires files
+%% source [F13 §3.3] I14; [API §10.7] RunClose; GD-006; TG-008
+%% note The stored OID matches the bytes observed before the run began.
+%% script
+8 RunClose @lease=L-1 @branch=main @tree=/w/i14 name=i14-readback outcome=green
+%% result
+exit 6
+error E404
+commit none
+%% expect
+main $file field.oid "sha1:ce013625030ba8dba906f756967f9e9ca394464a"
+main edge:$run:produced:$file exists yes
+main $run status running
+* ref:main ref_seq_next 3
+%% end
+#
+%% case i14-mismatch
+%% from i14-base
+%% requires files
+%% source [F13 §3.3] I14; [API §6.5, §7.1, §10.7, §12.2]; GD-006; TG-008
+%% note The readback at 1790000002000 ms observes SHA-1 0a207c060e61f3b88eaee0a8cd0696f46fb155eb; the graph retains its original OID.
+%% script
+8 EnvClock advance_ms=1000
+9 EnvTree tree=/w/i14 ops=[{op=write,path="out.txt",text="a\nb"}]
+10 FileAdd @lease=L-1 @branch=main @tree=/w/i14 @no_dedupe=true paths=["out.txt"] kind=generated root=project
+11 RunClose @lease=L-1 @branch=main @tree=/w/i14 name=i14-readback outcome=green
+%% result
+exit 6
+error E404
+commit none
+%% expect
+main $file field.oid "sha1:ce013625030ba8dba906f756967f9e9ca394464a"
+main edge:$run:produced:$file exists yes
+main $run status running
+* ref:main ref_seq_next 3
+%% end
+#
+%% case i14-match
+%% from i14-base
+%% requires files
+%% source [F13 §3.3] I14; [API §7.1, §10.7, §12.2]; TR-055; GD-006; TG-008
+%% note The readback at 1790000002000 ms matches the stored OID.
+%% script
+8 EnvClock advance_ms=1000
+9 FileAdd @lease=L-1 @branch=main @tree=/w/i14 @no_dedupe=true paths=["out.txt"] kind=generated root=project
+10 RunClose @lease=L-1 @branch=main @tree=/w/i14 name=i14-readback outcome=green
+%% result
+exit 0
+status green
+released []
+%% expect
+main $file field.oid "sha1:ce013625030ba8dba906f756967f9e9ca394464a"
+main edge:$run:produced:$file exists yes
+main $run status green
+* ref:main ref_seq_next 4
+%% end
+#
+%% case i14-whole-readback
+%% from -
+%% requires files
+%% bind whole_root #1
+%% bind whole_out #2
+%% bind whole_other #3
+%% source [F13 §3.3] I14; [API §6.5, §7.1, §9.2, §12.2]; GD-006
+%% note Both files have distinct identities and matching byte OIDs read back at 1790000002000 ms. Only out.txt has a produced edge.
+%% script
+1 EnvSlots hold=[claude:s1]
+2 EnvTree tree=/w/i14 ops=[{op=write,path="out.txt",text="hello\n"},{op=write,path="other.txt",text="hello\n"}]
+3 Init seed=1465 tree=/w/i14 params=["query.safelist.model.unknown=off"]
+4 Claim @agent=orch @env.CLAUDECODE="1" @env.CLAUDE_CODE_SESSION_ID="s1" role=orchestrator session=true
+5 FileAdd @lease=L-1 @branch=main @tree=/w/i14 paths=["out.txt","other.txt"] kind=generated root=project
+6 EnvClock advance_ms=1000
+7 Tx @lease=L-1 @branch=main message="Declare run for artifact readback"
+  create as=whole_run kind=run fields={title="i14-readback",status=running,started=1790000001,expected_artifacts=["other.txt","out.txt"]} edges_out=[{kind=produced,dst=$whole_out}]
+8 EnvClock advance_ms=1000
+9 FileAdd @lease=L-1 @branch=main @tree=/w/i14 @no_dedupe=true paths=["out.txt","other.txt"] kind=generated root=project
+%% result
+exit 0
+replayed no
+commit none
+%% expect
+main $whole_root field.root project
+main $whole_out field.path "project:out.txt"
+main $whole_other field.path "project:other.txt"
+main $whole_out field.oid "sha1:ce013625030ba8dba906f756967f9e9ca394464a"
+main $whole_other field.oid "sha1:ce013625030ba8dba906f756967f9e9ca394464a"
+main $whole_run field.started 1790000001
+main $whole_run field.expected_artifacts ["other.txt","out.txt"]
+main edge:$whole_run:produced:$whole_out exists yes
+main edge:$whole_run:produced:$whole_other exists no
+main $whole_run status running
+* ref:main ref_seq_next 3
+%% end
+#
+%% case i14-whole-missing-edge
+%% from i14-whole-readback
+%% requires files
+%% source [F13 §3.3] I14; [API §10.7] RunClose; GD-006; TG-008
+%% script
+10 RunClose @lease=L-1 @branch=main @tree=/w/i14 name=i14-readback outcome=green
+%% result
+exit 6
+error E404
+commit none
+%% expect
+main $whole_out field.oid "sha1:ce013625030ba8dba906f756967f9e9ca394464a"
+main $whole_other field.oid "sha1:ce013625030ba8dba906f756967f9e9ca394464a"
+main edge:$whole_run:produced:$whole_out exists yes
+main edge:$whole_run:produced:$whole_other exists no
+main $whole_run status running
+* ref:main ref_seq_next 3
+%% end
+#
+%% case i14-whole-link
+%% from i14-whole-missing-edge
+%% requires files
+%% source [API §9.2] Tx link; [F13 §3.3] I14; GD-006
+%% script
+11 Tx @lease=L-1 @branch=main message="Link second produced artifact"
+  link src=$whole_run kind=produced dst=$whole_other
+%% result
+exit 0
+%% expect
+main $whole_out field.oid "sha1:ce013625030ba8dba906f756967f9e9ca394464a"
+main $whole_other field.oid "sha1:ce013625030ba8dba906f756967f9e9ca394464a"
+main edge:$whole_run:produced:$whole_out exists yes
+main edge:$whole_run:produced:$whole_other exists yes
+main $whole_run status running
+* ref:main ref_seq_next 4
+%% end
+#
+%% case i14-whole-match
+%% from i14-whole-link
+%% requires files
+%% source [F13 §3.3] I14; [API §7.1, §10.7]; TR-055; GD-006; TG-008
+%% note Adding the second produced edge suffices for green with the same two readbacks.
+%% script
+12 RunClose @lease=L-1 @branch=main @tree=/w/i14 @no_dedupe=true name=i14-readback outcome=green
+%% result
+exit 0
+replayed no
+status green
+released []
+%% expect
+main $whole_out field.oid "sha1:ce013625030ba8dba906f756967f9e9ca394464a"
+main $whole_other field.oid "sha1:ce013625030ba8dba906f756967f9e9ca394464a"
+main edge:$whole_run:produced:$whole_out exists yes
+main edge:$whole_run:produced:$whole_other exists yes
+main $whole_run status green
+* ref:main ref_seq_next 5
+%% end

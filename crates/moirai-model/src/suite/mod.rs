@@ -56,6 +56,7 @@ impl S {
                     "store.commit.inline-max-bytes=4KiB".into(),
                 ],
                 default_branch: None,
+                tree: None,
             },
             Ctx::default(),
         );

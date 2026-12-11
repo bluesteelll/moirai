@@ -3148,3 +3148,952 @@ fn file_rm_reads_a_dropped_body_as_no_text() {
         "a dropped body has no text"
     );
 }
+
+const I14_PATH: &str = "artifact.txt";
+const I14_BODY: &str = "artifact bytes\n";
+const I14_T0: i64 = 1_790_000_000_000;
+
+fn i14_clock(s: &mut S, offset: i64) {
+    s.ok(
+        Cmd::EnvClock(crate::clock::EnvClock {
+            set_wall_ms: Some(I14_T0 + offset),
+            ..Default::default()
+        }),
+        Ctx::default(),
+    );
+}
+
+fn i14_ctx() -> Ctx {
+    Ctx {
+        no_dedupe: true,
+        ..in_tree()
+    }
+}
+
+fn i14_tree(s: &mut S, ctx: &Ctx, caps: Option<crate::r4::tree::VolumeCaps>, ops: Vec<TreeOp>) {
+    s.ok(
+        Cmd::EnvTree {
+            tree: ctx.tree.clone().unwrap(),
+            volume: None,
+            caps,
+            ops,
+        },
+        Ctx::default(),
+    );
+}
+
+fn i14_fixture() -> S {
+    let mut s = S::base();
+    i14_tree(&mut s, &i14_ctx(), None, vec![w(I14_PATH, I14_BODY)]);
+    bind(&mut s);
+    s
+}
+
+fn i14_add(s: &mut S, ctx: &Ctx, path: &str, root: Option<&str>) -> (Nid, Option<u64>) {
+    let r = s.ok(
+        Cmd::FileAdd {
+            paths: vec![path.into()],
+            kind: None,
+            root: root.map(str::to_string),
+        },
+        ctx.clone(),
+    );
+    let Data::FileAdd(files) = r.data else {
+        panic!("{:?}", r.data)
+    };
+    (files[0].1, r.rev_new)
+}
+
+fn i14_open(s: &mut S, ctx: &Ctx, path: &str) -> (Nid, u64) {
+    let r = s.ok(
+        Cmd::RunOpen {
+            name: "Synthetic run".into(),
+            fields: vec![("expected_artifacts".into(), P::List(vec![t(path)]))],
+        },
+        ctx.clone(),
+    );
+    let Data::RunOpen(run, _) = r.data else {
+        panic!("{:?}", r.data)
+    };
+    (run, r.rev_new.unwrap())
+}
+
+fn i14_manual(
+    s: &mut S,
+    ctx: &Ctx,
+    path: Option<&str>,
+    started: Option<i64>,
+    imported: bool,
+) -> Nid {
+    let mut fields = vec![("title", t("Synthetic run"))];
+    if let Some(path) = path {
+        fields.push(("expected_artifacts", P::List(vec![t(path)])));
+    }
+    if let Some(started) = started {
+        fields.push(("started", P::Int(started)));
+    }
+    let r = s.ok(tx(vec![node("run", "run", &fields)]), ctx.clone());
+    if imported {
+        let c = s.st.dag.commits.get_mut(&r.rev_new.unwrap()).unwrap();
+        c.stmt_origin = "import";
+        c.stmt_sym = None;
+    }
+    r.statements[0].targets[0]
+}
+
+fn i14_produced(s: &mut S, ctx: &Ctx, run: Nid, artifact: Nid) {
+    s.ok(
+        tx(vec![super::link(run.0, "produced", artifact.0)]),
+        ctx.clone(),
+    );
+}
+
+fn i14_green(run: Nid, started: Option<P>) -> Cmd {
+    let mut fields = vec![("status", t("green"))];
+    if let Some(started) = started {
+        fields.push(("started", started));
+    }
+    tx(vec![set(run.0, &fields)])
+}
+
+fn i14_close_verb() -> Cmd {
+    Cmd::RunClose {
+        name: "Synthetic run".into(),
+        outcome: "green".into(),
+    }
+}
+
+fn i14_reject(s: &mut S, ctx: &Ctx, c: Cmd) {
+    let branch = ctx.branch.as_deref().unwrap_or("main");
+    let tip = s.st.dag.live(branch).unwrap().tip;
+    let r = s.run(c, ctx.clone());
+    assert_eq!(
+        r.outcome,
+        Outcome::Refused,
+        "I14 expected refusal, got {:?}",
+        r.data
+    );
+    let e = r.error.unwrap();
+    assert_eq!((e.code.as_str(), e.exit), ("E404", 6), "{e:?}");
+    assert!(e.detail.contains("(I14)"), "{e:?}");
+    assert_eq!(s.st.dag.live(branch).unwrap().tip, tip);
+}
+
+fn i14_runtime<'a>(s: &'a S, ctx: &Ctx, artifact: Nid) -> &'a crate::r4::cascade::FileObs {
+    &s.st.files.rt.fileobs[&(artifact.0, ctx.tree.clone().unwrap())]
+}
+
+fn i14_oid(algo: Algo) -> crate::value::Oid {
+    crate::r4::text::oid(algo, I14_BODY.as_bytes())
+}
+
+fn i14_sync() -> Cmd {
+    Cmd::LinksSync {
+        scope: None,
+        budget_ms: None,
+        since: None,
+        deep: false,
+        all: true,
+        force: false,
+    }
+}
+
+fn i14_lane(s: &mut S, name: &str, replace: bool) -> Ctx {
+    if s.st.dag.live("main").unwrap().tip.is_none() {
+        s.ok(tx(vec![task("seed", "Synthetic seed")]), orch());
+    }
+    s.ok(
+        Cmd::BranchCreate {
+            name: name.into(),
+            from: Some("main".into()),
+            kind: None,
+        },
+        orch(),
+    );
+    bind_lane(s, name, replace);
+    on_lane(name)
+}
+
+fn i14_sha256(s: &mut S) {
+    let head = format!("sha256:{}", "42".repeat(32));
+    let Cmd::EnvGit {
+        repo,
+        commits,
+        refs,
+        heads,
+        ..
+    } = env_git(&head, &[], &[])
+    else {
+        unreachable!()
+    };
+    s.ok(
+        Cmd::EnvGit {
+            repo,
+            algo: Some(Algo::Sha256),
+            commits,
+            refs,
+            heads,
+        },
+        Ctx::default(),
+    );
+}
+
+fn i14_named(s: &mut S) {
+    i14_sha256(s);
+    s.ok(
+        Cmd::ConfigSet {
+            key: "roots.readback".into(),
+            value: TREE.into(),
+            scope: crate::confcmd::FileScope::User,
+        },
+        Ctx::default(),
+    );
+}
+
+fn i14_case_recent_metadata_without_readback() {
+    let mut s = i14_fixture();
+    let ctx = i14_ctx();
+    let (run, _) = i14_open(&mut s, &ctx, I14_PATH);
+    i14_clock(&mut s, 1000);
+    let (artifact, Some(seq)) = i14_add(&mut s, &ctx, I14_PATH, None) else {
+        panic!("no create")
+    };
+    assert!(s.st.dag.commits[&seq].hlc >> 16 > I14_T0 as u64);
+    i14_produced(&mut s, &ctx, run, artifact);
+    assert!(
+        s.st.files
+            .rt
+            .fileobs
+            .remove(&(artifact.0, TREE.into()))
+            .is_some()
+    );
+    i14_reject(&mut s, &ctx, i14_green(run, None));
+}
+
+fn i14_case_preopen_same_second_readback() {
+    let mut s = i14_fixture();
+    let ctx = i14_ctx();
+    i14_clock(&mut s, 100);
+    let (artifact, _) = i14_add(&mut s, &ctx, I14_PATH, None);
+    assert_eq!(
+        i14_runtime(&s, &ctx, artifact).verified_at >> 16,
+        I14_T0 as u64 + 100
+    );
+    i14_clock(&mut s, 500);
+    let (run, open) = i14_open(&mut s, &ctx, I14_PATH);
+    i14_produced(&mut s, &ctx, run, artifact);
+    i14_reject(&mut s, &ctx, i14_close_verb());
+    let opened = s.st.dag.commits[&open].hlc;
+    assert_eq!(i14_add(&mut s, &ctx, I14_PATH, None), (artifact, None));
+    let reread = i14_runtime(&s, &ctx, artifact).verified_at;
+    assert_eq!(reread >> 16, opened >> 16);
+    assert!(reread > opened);
+    s.ok(i14_close_verb(), ctx);
+}
+
+fn i14_case_eligible_reader_readback() {
+    let mut s = i14_fixture();
+    let primary = i14_ctx();
+    let (artifact, _) = i14_add(&mut s, &primary, I14_PATH, None);
+    i14_clock(&mut s, 1000);
+    let (run, _) = i14_open(&mut s, &primary, I14_PATH);
+    i14_produced(&mut s, &primary, run, artifact);
+    let reader = Ctx {
+        tree: Some("C:/reader".into()),
+        ..primary.clone()
+    };
+    i14_tree(&mut s, &reader, None, vec![w(I14_PATH, I14_BODY)]);
+    i14_clock(&mut s, 2000);
+    assert_eq!(i14_add(&mut s, &reader, I14_PATH, None), (artifact, None));
+    i14_reject(&mut s, &primary, i14_green(run, None));
+    s.ok(i14_green(run, None), reader);
+}
+
+fn i14_case_named_root_file_verb_oid() {
+    let mut s = i14_fixture();
+    i14_named(&mut s);
+    let ctx = i14_ctx();
+    let (run, _) = i14_open(&mut s, &ctx, I14_PATH);
+    i14_clock(&mut s, 1000);
+    let (artifact, _) = i14_add(&mut s, &ctx, I14_PATH, Some("readback"));
+    let expected = i14_oid(Algo::Sha1);
+    assert_eq!(
+        tip_state(&s).live(artifact).unwrap().fields["oid"],
+        Value::Oid(expected.clone())
+    );
+    assert_eq!(
+        i14_runtime(&s, &ctx, artifact).last_oid,
+        Some(expected),
+        "named file verb typed OID"
+    );
+    i14_produced(&mut s, &ctx, run, artifact);
+    s.ok(i14_green(run, None), ctx);
+}
+
+fn i14_case_named_root_settle_oid(advance_mtime: bool) {
+    let mut s = i14_fixture();
+    i14_named(&mut s);
+    let ctx = i14_lane(&mut s, "readback", true);
+    let (artifact, _) = i14_add(&mut s, &ctx, I14_PATH, Some("readback"));
+    let (run, _) = i14_open(&mut s, &ctx, "moved.txt");
+    i14_produced(&mut s, &ctx, run, artifact);
+    i14_clock(&mut s, 1000);
+
+    let before = i14_runtime(&s, &ctx, artifact).mtime_ns;
+    let mut ops = vec![mv(I14_PATH, "moved.txt")];
+    if advance_mtime {
+        ops.push(w("moved.txt", I14_BODY));
+    }
+    i14_tree(&mut s, &ctx, None, ops);
+    let crate::r4::tree::StatOut::Present(stat) = s.st.files.fs.trees[TREE].stat("moved.txt")
+    else {
+        panic!("renamed file missing");
+    };
+    assert!(
+        i14_runtime(&s, &ctx, artifact)
+            .file_id
+            .as_ref()
+            .unwrap()
+            .same(&stat.id)
+    );
+    if advance_mtime {
+        assert_ne!(before, stat.mtime_ns);
+    }
+    let reply = s.ok(i14_sync(), ctx.clone());
+    assert!(
+        reply.rev_new.is_some(),
+        "named settle did not rebind: {:?}",
+        reply.yields
+    );
+    let st = state_of(&s, "lane/readback");
+    let file = st.live(artifact).unwrap();
+    assert!(matches!(&file.fields["path"], Value::Path(path) if path.text == "moved.txt"));
+    let expected = i14_oid(Algo::Sha1);
+    assert_eq!(
+        file.fields["oid"],
+        Value::Oid(expected.clone()),
+        "named settle typed OID"
+    );
+    i14_clock(&mut s, 2000);
+    s.ok(i14_sync(), ctx.clone());
+    assert_eq!(i14_runtime(&s, &ctx, artifact).last_oid, Some(expected));
+    s.ok(i14_green(run, None), ctx);
+}
+
+fn i14_case_abs_settle_observed_path() {
+    use crate::r4::cascade::{Params, Runtime, View};
+    let mut s = i14_fixture();
+    let ctx = i14_ctx();
+    let (artifact, _) = i14_add(&mut s, &ctx, I14_PATH, None);
+    let mut f = file_node(&s, artifact.0);
+    f.root = "abs".into();
+    f.path = format!("{TREE}/{I14_PATH}");
+    let out = crate::r4::settle::settle(
+        &[f.n],
+        &View {
+            files: vec![f.clone()],
+            ..View::default()
+        },
+        &s.st.files.fs,
+        &s.st.files.git,
+        &Runtime::default(),
+        TREE,
+        &Params {
+            settle: true,
+            eligible: true,
+            algo: Algo::Sha256,
+            ..Params::default()
+        },
+        9 << 16,
+    );
+    assert_eq!(
+        out.results[&artifact.0].state,
+        crate::r4::strings::State::Ok
+    );
+    let observed = &out.fileobs[0].1;
+    assert_eq!(
+        observed.last_oid,
+        Some(i14_oid(Algo::Sha1)),
+        "absolute settle typed OID"
+    );
+    assert_eq!(observed.path_seen, None);
+    let read = observed.readback.as_ref().unwrap();
+    assert_eq!((read.disk_path.as_str(), read.hlc), (I14_PATH, 9 << 16));
+
+    let other = Ctx {
+        tree: Some("C:/other".into()),
+        ..ctx
+    };
+    i14_tree(&mut s, &other, None, vec![w(I14_PATH, I14_BODY)]);
+    let out = crate::r4::settle::settle(
+        &[f.n],
+        &View {
+            files: vec![f],
+            ..View::default()
+        },
+        &s.st.files.fs,
+        &s.st.files.git,
+        &Runtime::default(),
+        other.tree.as_deref().unwrap(),
+        &Params {
+            settle: true,
+            eligible: true,
+            algo: Algo::Sha256,
+            ..Params::default()
+        },
+        9 << 16,
+    );
+    assert_eq!(out.fileobs[0].1.readback, None);
+    assert_eq!(out.fileobs[0].1.last_oid, None);
+}
+
+fn i14_case_fat_earlier_path_is_not_candidate_path() {
+    let mut s = S::base();
+    let ctx = i14_ctx();
+    i14_tree(
+        &mut s,
+        &ctx,
+        Some(crate::r4::tree::VolumeCaps::FAT),
+        vec![w("a.txt", I14_BODY), w("b.txt", I14_BODY)],
+    );
+    bind(&mut s);
+    let (a, _) = i14_add(&mut s, &ctx, "a.txt", None);
+    let branch = i14_lane(&mut s, "readback", true);
+    let (run, _) = i14_open(&mut s, &branch, "b.txt");
+    i14_produced(&mut s, &branch, run, a);
+    i14_clock(&mut s, 1000);
+    s.ok(
+        Cmd::FileRelink {
+            from: a.to_string(),
+            to: "b.txt".into(),
+        },
+        branch.clone(),
+    );
+    i14_clock(&mut s, 2000);
+    assert_eq!(i14_add(&mut s, &branch, "b.txt", None), (a, None));
+    let b = i14_runtime(&s, &branch, a).clone();
+    assert_eq!(i14_add(&mut s, &ctx, "a.txt", None), (a, None));
+    let a_read = i14_runtime(&s, &ctx, a);
+    assert_eq!(
+        (
+            a_read.verified_at,
+            a_read.mtime_ns,
+            a_read.size,
+            a_read.parent_dir,
+            &a_read.last_oid
+        ),
+        (b.verified_at, b.mtime_ns, b.size, b.parent_dir, &b.last_oid)
+    );
+    let dry = Ctx {
+        dry: true,
+        ..branch
+    };
+    i14_reject(&mut s, &dry, i14_green(run, None));
+    let mut unwitnessed = b.clone();
+    unwitnessed.readback = None;
+    s.st.files
+        .rt
+        .fileobs
+        .insert((a.0, TREE.into()), unwitnessed);
+    i14_reject(&mut s, &dry, i14_green(run, None));
+    assert_eq!(b.readback.as_ref().unwrap().disk_path, "b.txt");
+    s.st.files.rt.fileobs.insert((a.0, TREE.into()), b);
+    assert_eq!(
+        s.ok(i14_green(run, None), dry.clone()).outcome,
+        Outcome::Dry
+    );
+    i14_tree(
+        &mut s,
+        &dry,
+        None,
+        vec![TreeOp::Deny {
+            path: "b.txt".into(),
+            on: true,
+        }],
+    );
+    assert_eq!(s.ok(i14_green(run, None), dry).outcome, Outcome::Dry);
+}
+
+fn i14_missing_start(imported: bool) {
+    let mut s = i14_fixture();
+    let ctx = i14_ctx();
+    let run = i14_manual(&mut s, &ctx, Some(I14_PATH), None, imported);
+    i14_clock(&mut s, 1000);
+    let (a, _) = i14_add(&mut s, &ctx, I14_PATH, None);
+    i14_produced(&mut s, &ctx, run, a);
+    i14_reject(&mut s, &ctx, i14_green(run, None));
+}
+
+fn i14_case_start_missing_manual() {
+    i14_missing_start(false);
+}
+
+fn i14_case_start_missing_imported() {
+    i14_missing_start(true);
+}
+
+fn i14_case_start_revised_floor() {
+    let mut s = i14_fixture();
+    let ctx = i14_ctx();
+    let (run, _) = i14_open(&mut s, &ctx, I14_PATH);
+    i14_clock(&mut s, 1000);
+    let (a, _) = i14_add(&mut s, &ctx, I14_PATH, None);
+    i14_produced(&mut s, &ctx, run, a);
+    let started = P::Int(I14_T0 / 1000 + 1);
+    i14_reject(&mut s, &ctx, i14_green(run, Some(started.clone())));
+    i14_reject(
+        &mut s,
+        &ctx,
+        i14_green(run, Some(P::Int(I14_T0 / 1000 + 2))),
+    );
+    i14_clock(&mut s, 1001);
+    assert_eq!(i14_add(&mut s, &ctx, I14_PATH, None), (a, None));
+    s.ok(i14_green(run, Some(started)), ctx);
+}
+
+fn i14_preopen_with_edited_start(started: P) {
+    let mut s = i14_fixture();
+    let ctx = i14_ctx();
+    let (a, _) = i14_add(&mut s, &ctx, I14_PATH, None);
+    i14_clock(&mut s, 1000);
+    let (run, _) = i14_open(&mut s, &ctx, I14_PATH);
+    i14_produced(&mut s, &ctx, run, a);
+    i14_reject(&mut s, &ctx, i14_green(run, Some(started.clone())));
+    assert_eq!(i14_add(&mut s, &ctx, I14_PATH, None), (a, None));
+    s.ok(i14_green(run, Some(started)), ctx);
+}
+
+fn i14_case_start_revised_preserves_open() {
+    i14_preopen_with_edited_start(P::Int(I14_T0 / 1000 - 1));
+}
+
+fn i14_case_start_removed_preserves_open() {
+    i14_preopen_with_edited_start(P::Null);
+}
+
+fn i14_case_imported_declared_time() {
+    let mut s = i14_fixture();
+    let ctx = i14_ctx();
+    i14_clock(&mut s, 1000);
+    let (a, _) = i14_add(&mut s, &ctx, I14_PATH, None);
+    i14_clock(&mut s, 2000);
+    let run = i14_manual(&mut s, &ctx, Some(I14_PATH), Some(I14_T0 / 1000), true);
+    i14_produced(&mut s, &ctx, run, a);
+    s.ok(i14_green(run, None), ctx);
+}
+
+fn i14_case_imported_declared_time_boundary() {
+    let mut s = i14_fixture();
+    let ctx = i14_ctx();
+    i14_clock(&mut s, 1000);
+    let (a, _) = i14_add(&mut s, &ctx, I14_PATH, None);
+    i14_clock(&mut s, 2000);
+    let run = i14_manual(&mut s, &ctx, Some(I14_PATH), Some(I14_T0 / 1000 + 1), true);
+    i14_produced(&mut s, &ctx, run, a);
+    i14_reject(&mut s, &ctx, i14_green(run, None));
+}
+
+fn i14_case_planned_bind_readback() {
+    let mut s = i14_fixture();
+    let ctx = i14_lane(&mut s, "readback", true);
+    let (run, opened) = i14_open(&mut s, &ctx, "planned.txt");
+    let r = s.ok(
+        Cmd::LinkFile {
+            node: Target::Id(run),
+            specs: vec!["planned.txt".into()],
+            watch: None,
+            planned: true,
+            quote: None,
+            end: None,
+        },
+        ctx.clone(),
+    );
+    let a = Nid(row(&r, "file").trim_start_matches('#').parse().unwrap());
+    i14_produced(&mut s, &ctx, run, a);
+    i14_clock(&mut s, 10_000);
+    i14_tree(&mut s, &ctx, None, vec![w("planned.txt", I14_BODY)]);
+    let dry = Ctx {
+        dry: true,
+        ..ctx.clone()
+    };
+    assert_eq!(s.ok(i14_sync(), dry).outcome, Outcome::Dry);
+    assert_eq!(
+        state_of(&s, "lane/readback").live(a).unwrap().status,
+        "planned"
+    );
+    assert!(!s.st.files.rt.fileobs.contains_key(&(a.0, TREE.into())));
+    s.ok(i14_sync(), ctx.clone());
+    let st = state_of(&s, "lane/readback");
+    let f = st.live(a).unwrap();
+    assert_eq!(f.status, "present");
+    let expected = i14_oid(Algo::Sha1);
+    assert_eq!(f.fields["oid"], Value::Oid(expected.clone()));
+    assert_eq!(
+        s.st.files
+            .rt
+            .fileobs
+            .get(&(a.0, TREE.into()))
+            .and_then(|r| r.last_oid.as_ref()),
+        Some(&expected),
+        "planned bind runtime OID"
+    );
+    let read = i14_runtime(&s, &ctx, a).readback.as_ref().unwrap();
+    assert_eq!(read.disk_path, "planned.txt");
+    assert!(read.hlc > s.st.dag.commits[&opened].hlc);
+    s.ok(i14_close_verb(), ctx);
+}
+
+fn i14_case_conflict_settle_readback() {
+    use crate::r4::cascade::{Params, Side, View};
+    let mut s = i14_fixture();
+    let ctx = i14_ctx();
+    let (a, _) = i14_add(&mut s, &ctx, I14_PATH, None);
+    let mut f = file_node(&s, a.0);
+    i14_tree(&mut s, &ctx, None, vec![mv(I14_PATH, "chosen.txt")]);
+    let expected = i14_oid(Algo::Sha1);
+    let side = |path: &str| Side {
+        path: path.into(),
+        oid: Some(expected.clone()),
+        observed_git: None,
+        observed_blob: None,
+    };
+    f.conflict = Some(Box::new([side(I14_PATH), side("chosen.txt")]));
+    let out = crate::r4::settle::settle(
+        &[a.0],
+        &View {
+            files: vec![f],
+            ..View::default()
+        },
+        &s.st.files.fs,
+        &s.st.files.git,
+        &s.st.files.rt,
+        TREE,
+        &Params {
+            settle: true,
+            eligible: true,
+            writer: true,
+            ..Params::default()
+        },
+        9 << 16,
+    );
+    assert_eq!(out.resolved.len(), 1, "{:?}", out.results);
+    assert_eq!(out.resolved[0].to, "chosen.txt");
+    assert_eq!(out.resolved[0].oid, Some(expected.clone()));
+    assert_eq!(
+        out.fileobs
+            .iter()
+            .find(|(k, _)| k == &(a.0, TREE.into()))
+            .and_then(|(_, r)| r.last_oid.as_ref()),
+        Some(&expected),
+        "conflict runtime OID"
+    );
+    let read = out.fileobs[0].1.readback.as_ref().unwrap();
+    assert_eq!((read.disk_path.as_str(), read.hlc), ("chosen.txt", 9 << 16));
+}
+
+fn i14_case_planned_bind_suppressed() {
+    let mut s = i14_fixture();
+    let ctx = i14_lane(&mut s, "readback", true);
+    let (run, _) = i14_open(&mut s, &ctx, "Planned.txt");
+    let r = s.ok(
+        Cmd::LinkFile {
+            node: Target::Id(run),
+            specs: vec!["Planned.txt".into()],
+            watch: None,
+            planned: true,
+            quote: None,
+            end: None,
+        },
+        ctx.clone(),
+    );
+    let a = Nid(row(&r, "file").trim_start_matches('#').parse().unwrap());
+    i14_clock(&mut s, 10_000);
+    i14_tree(&mut s, &ctx, None, vec![w("planned.txt", I14_BODY)]);
+    let (held, _) = i14_add(&mut s, &ctx, "planned.txt", None);
+    assert_ne!(a, held);
+    s.ok(i14_sync(), ctx.clone());
+    let st = state_of(&s, "lane/readback");
+    assert_eq!(st.live(a).unwrap().status, "planned");
+    assert!(!s.st.files.rt.fileobs.contains_key(&(a.0, TREE.into())));
+}
+
+fn i14_case_fresh_matching_bytes() {
+    use crate::status::History;
+
+    const PATH: &str = "artifact.txt";
+    const BYTES: &str = "synthetic artifact\n";
+    const WRONG: &str = "different bytes\n";
+    const START: i64 = 1_790_000_001;
+
+    let mut s = S::base();
+    let ctx = Ctx {
+        no_dedupe: true,
+        ..in_tree()
+    };
+    let add = || Cmd::FileAdd {
+        paths: vec![PATH.into()],
+        kind: None,
+        root: None,
+    };
+    let write = |bytes| env_tree(vec![w(PATH, bytes)]);
+    let advance = || {
+        Cmd::EnvClock(crate::clock::EnvClock {
+            advance_ms: Some(1000),
+            ..Default::default()
+        })
+    };
+    let row = |s: &S, n: Nid| s.st.files.rt.fileobs[&(n.0, TREE.to_string())].clone();
+    s.ok(write(BYTES), Ctx::default());
+    bind(&mut s);
+    let r = s.ok(add(), ctx.clone());
+    let artifact = match r.data {
+        Data::FileAdd(files) => {
+            assert_eq!(files.len(), 1);
+            assert!(files[0].2);
+            files[0].1
+        }
+        data => panic!("register returned {data:?}"),
+    };
+    let start_ms = (START * 1000) as u64;
+    let stored = tip_state(&s).live(artifact).unwrap().fields["oid"].clone();
+    let expected_oid = crate::r4::text::oid(Algo::Sha1, BYTES.as_bytes());
+    assert_eq!(stored, Value::Oid(expected_oid.clone()));
+    let initial = row(&s, artifact);
+    assert_eq!(initial.last_oid, Some(expected_oid.clone()));
+    assert!(initial.verified_at >> 16 < start_ms);
+
+    s.ok(advance(), Ctx::default());
+    let r = s.ok(
+        tx(vec![node(
+            "run",
+            "run",
+            &[
+                ("title", t("Verify synthetic artifact")),
+                ("started", P::Int(START)),
+                ("expected_artifacts", P::List(vec![t(PATH)])),
+            ],
+        )]),
+        ctx.clone(),
+    );
+    let run = r.statements[0].targets[0];
+    assert_eq!(tip_state(&s).live(run).unwrap().status, "running");
+    let r = s.ok(
+        tx(vec![super::link(run.0, "produced", artifact.0)]),
+        ctx.clone(),
+    );
+    let tip = r.rev_new;
+    assert!(tip.is_some());
+    let history = |s: &S| {
+        s.st.dag
+            .history(tip)
+            .changed_ms(artifact, &Aspect::Observation)
+    };
+    let change_ms = history(&s).unwrap();
+    assert!(change_ms < start_ms);
+    let close = || tx(vec![set(run.0, &[("status", t("green"))])]);
+
+    let stale = s.refused(close(), ctx.clone(), "E404");
+    assert!(stale.error.unwrap().detail.contains("(I14)"));
+    assert_eq!(tip_state(&s).live(run).unwrap().status, "running");
+
+    s.ok(advance(), Ctx::default());
+    s.ok(write(WRONG), Ctx::default());
+    let r = s.ok(add(), ctx.clone());
+    assert_eq!(r.rev_new, None);
+    let before = row(&s, artifact);
+    s.ok(
+        add(),
+        Ctx {
+            dry: true,
+            ..ctx.clone()
+        },
+    );
+    assert_eq!(row(&s, artifact), before);
+    let mismatch = row(&s, artifact);
+    assert!(mismatch.verified_at >> 16 >= start_ms);
+    assert_eq!(
+        mismatch.last_oid,
+        Some(crate::r4::text::oid(Algo::Sha1, WRONG.as_bytes()))
+    );
+    assert_ne!(mismatch.last_oid, Some(expected_oid.clone()));
+    let wrong = s.refused(close(), ctx.clone(), "E404");
+    assert!(wrong.error.unwrap().detail.contains("(I14)"));
+
+    s.ok(advance(), Ctx::default());
+    s.ok(write(BYTES), Ctx::default());
+    let r = s.ok(add(), ctx.clone());
+    assert_eq!(r.rev_new, None);
+    assert!(
+        matches!(r.data, Data::FileAdd(files) if files.len() == 1 && files[0].1 == artifact && !files[0].2)
+    );
+    assert_eq!(s.st.dag.live("main").unwrap().tip, tip);
+    let fresh = row(&s, artifact);
+    assert!(fresh.verified_at >> 16 > start_ms);
+    assert_eq!(fresh.last_oid, Some(expected_oid));
+    assert_eq!(tip_state(&s).live(artifact).unwrap().fields["oid"], stored);
+
+    let dry = Ctx {
+        dry: true,
+        ..ctx.clone()
+    };
+    assert_eq!(s.ok(close(), dry).outcome, Outcome::Dry);
+    assert_eq!(s.st.dag.live("main").unwrap().tip, tip);
+    assert_eq!(tip_state(&s).live(run).unwrap().status, "running");
+    let result = s.run(close(), ctx);
+    assert_eq!(
+        result.outcome,
+        Outcome::Ok,
+        "fresh matching I14 readback should admit green"
+    );
+    assert_eq!(tip_state(&s).live(run).unwrap().status, "green");
+}
+
+fn i14_case_named_fingerprint_matches_runtime_read() {
+    let mut s = i14_fixture();
+    i14_named(&mut s);
+    let ctx = i14_lane(&mut s, "readback", true);
+    let (a, _) = i14_add(&mut s, &ctx, I14_PATH, Some("readback"));
+    s.ok(i14_sync(), ctx.clone());
+    let last = i14_runtime(&s, &ctx, a).last_oid.as_ref().unwrap();
+    let fingerprint = crate::r4::text::fingerprint(I14_BODY.as_bytes()).unwrap();
+    assert_eq!(
+        s.st.files.rt.fprint.get(last),
+        Some(&fingerprint),
+        "fingerprint must remain addressable by the observed artifact OID",
+    );
+}
+
+fn i14_case_named_cross_tree_pending_digest() {
+    use crate::r4::cascade::{
+        PClass, Params, PendingRow, PendingSource, Runtime, View, resolve_file,
+    };
+    let mut s = i14_fixture();
+    let ctx = i14_ctx();
+    let (a, _) = i14_add(&mut s, &ctx, I14_PATH, None);
+    let mut file = file_node(&s, a.0);
+    file.root = "readback".into();
+    file.path = "old.txt".into();
+    file.oid = Some(i14_oid(Algo::Sha1));
+    let view = View {
+        files: vec![file.clone()],
+        ..View::default()
+    };
+    let p = Params {
+        eligible: true,
+        algo: Algo::Sha256,
+        named_roots: BTreeMap::from([("readback".into(), TREE.into())]),
+        ..Params::default()
+    };
+    let out = resolve_file(
+        &file,
+        &view,
+        &s.st.files.fs,
+        &s.st.files.git,
+        &Runtime {
+            pending: vec![PendingRow {
+                n: a.0,
+                tree: "C:/reader".into(),
+                class: PClass::Exact,
+                source: PendingSource::ReaderSettle,
+                evidence: 3,
+                oid: Some(i14_oid(Algo::Sha256)),
+                from: "old.txt".into(),
+                to: I14_PATH.into(),
+                hlc: 7 << 16,
+            }],
+            ..Runtime::default()
+        },
+        TREE,
+        &p,
+    );
+    assert_eq!(out.evidence, Some((7, "lazy")), "{out:?}");
+    assert_eq!(out.at.as_deref(), Some(I14_PATH));
+}
+
+fn i14_case_identity_and_failed_read() {
+    let mut s = i14_fixture();
+    let ctx = i14_ctx();
+    let (run, _) = i14_open(&mut s, &ctx, I14_PATH);
+    i14_clock(&mut s, 1000);
+    let (a, _) = i14_add(&mut s, &ctx, I14_PATH, None);
+    i14_produced(&mut s, &ctx, run, a);
+    let old_id = i14_runtime(&s, &ctx, a).file_id.clone().unwrap();
+    i14_tree(
+        &mut s,
+        &ctx,
+        None,
+        vec![
+            TreeOp::Rm {
+                path: I14_PATH.into(),
+            },
+            w(I14_PATH, I14_BODY),
+        ],
+    );
+    let crate::r4::tree::StatOut::Present(new_stat) = s.st.files.fs.trees[TREE].stat(I14_PATH)
+    else {
+        panic!("replacement file missing");
+    };
+    assert!(!new_stat.id.same(&old_id));
+    i14_reject(&mut s, &ctx, i14_green(run, None));
+
+    assert_eq!(i14_add(&mut s, &ctx, I14_PATH, None), (a, None));
+    let large = "x".repeat(128 * 1024 + 1);
+    i14_tree(&mut s, &ctx, None, vec![w(I14_PATH, &large)]);
+    s.ok(
+        Cmd::ConfigSet {
+            key: "files.max-read-bytes".into(),
+            value: "128KiB".into(),
+            scope: crate::confcmd::FileScope::Store,
+        },
+        Ctx::default(),
+    );
+    s.ok(i14_sync(), ctx.clone());
+    let refused_read = i14_runtime(&s, &ctx, a);
+    assert_eq!(refused_read.last_oid, None);
+    assert_eq!(refused_read.readback, None);
+    i14_reject(&mut s, &ctx, i14_green(run, None));
+
+    i14_tree(&mut s, &ctx, None, vec![w(I14_PATH, I14_BODY)]);
+    assert_eq!(i14_add(&mut s, &ctx, I14_PATH, None), (a, None));
+    s.ok(i14_green(run, None), ctx);
+}
+
+fn i14_case_epoch_and_empty() {
+    let mut s = i14_fixture();
+    let ctx = i14_ctx();
+    let empty = i14_manual(&mut s, &ctx, None, None, false);
+    s.ok(i14_green(empty, None), ctx.clone());
+    let mut s = i14_fixture();
+    let run = i14_manual(&mut s, &ctx, Some(I14_PATH), Some(0), false);
+    let (artifact, _) = i14_add(&mut s, &ctx, I14_PATH, None);
+    i14_produced(&mut s, &ctx, run, artifact);
+    s.ok(i14_green(run, None), ctx);
+}
+
+/// I14 requires matching byte-read evidence from the candidate artifact's selected tree and path, after the run start.
+#[test]
+fn i14_requires_fresh_matching_artifact_readback() {
+    i14_case_fresh_matching_bytes();
+    i14_case_recent_metadata_without_readback();
+    i14_case_preopen_same_second_readback();
+    i14_case_eligible_reader_readback();
+    i14_case_named_root_file_verb_oid();
+    i14_case_named_root_settle_oid(false);
+    i14_case_named_root_settle_oid(true);
+    i14_case_named_fingerprint_matches_runtime_read();
+    i14_case_named_cross_tree_pending_digest();
+    i14_case_abs_settle_observed_path();
+    i14_case_fat_earlier_path_is_not_candidate_path();
+    i14_case_identity_and_failed_read();
+    i14_case_start_missing_manual();
+    i14_case_start_missing_imported();
+    i14_case_start_revised_floor();
+    i14_case_start_revised_preserves_open();
+    i14_case_start_removed_preserves_open();
+    i14_case_imported_declared_time();
+    i14_case_imported_declared_time_boundary();
+    i14_case_epoch_and_empty();
+    i14_case_planned_bind_readback();
+    i14_case_conflict_settle_readback();
+    i14_case_planned_bind_suppressed();
+}
