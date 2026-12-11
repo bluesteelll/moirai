@@ -30,7 +30,7 @@ never here ([PLAN §3.2] WP-22).
 | `supersedes.cases` | 8 | I6 on ordinary writes and two diverged work lanes. One link changes the target status in the same commit, a second active superseder is refused, `SupersedeFork` lands or stages under strict mode, and an archived superseder can coexist with an active one. |
 | `precedence.cases` | 13 | Three ordinary precedence refusals and three adjacent controls, including a move out and back, plus the staged and landed X1 merge pair. Four setup cases and the return-move checkpoint record the input and transition states. |
 | `affected-budget.cases` | 3 | Deleting one task with two direct historical sources at and one above the suspect budget. Checks positive affected membership, the commit completeness flags, and the suspect state of both sources and an unrelated control. The over-budget case also checks the `SuspectBudget` hint. |
-| `finding-review.cases` | 19 | Thirteen I13 finding-to-fixed outcomes and six setup cases. Covers role and actor requirements, missing and retained historical edges, measurement and correctness controls, and a live eligible pair among other witnesses. |
+| `finding-review.cases` | 26 | Seventeen I13 finding-to-fixed outcomes and nine setup cases. Covers role and actor requirements, missing and retained historical edges, measurement and correctness controls, a live eligible pair among other witnesses, and artifact-only addresses with mixed verdicts. |
 
 `.gitattributes` gives `fixtures/** -text`: every byte of these files is kept as written.
 
@@ -227,7 +227,7 @@ Each file builds its store in its first case; the header comments of each file l
 | `supersedes.cases` | seed 106: the original note and two revisions, one per work lane | `main`, `lane/i6-dst`, `lane/i6-src`, and `merge/lane/i6-dst/from/lane/i6-src` for the strict case |
 | `precedence.cases` | seeds 91, 92 and 93 for the descendant, deep inheritance and move streams, and seed 90 for the X1 merge pair | `main`, plus `lane/dst`, `lane/src` and the scoped staging ref in the X1 stream |
 | `affected-budget.cases` | seed 142: one open task, two notes derived from it, and one unrelated note | `main` |
-| `finding-review.cases` | seed 42: two holders, one finding per endpoint, and the task, verdict or measurement sources needed for that endpoint, with multiple live sources in the witness-selection case | `main` |
+| `finding-review.cases` | seed 42: two holders, one finding per endpoint, and the task, verdict, measurement or artifact sources needed for that endpoint. The artifact stream registers its only file on the simulated Git tree `C:/synthetic/u105-proof`, bound to `main`. | `main` |
 
 The design numbers cannot be the store's numbers: they are not in allocation order ([AR §7.6] gives `#9` to a question
 created after `#93`, finding F-9), and reaching `#203` would need filler nodes that no expectation concerns.
@@ -346,6 +346,17 @@ fails the guard even with the other source live (`perf-retained-verifies-dead-ve
 (`perf-measurement-only-verifies-refuses`). The alternate finding-kind and reviewer-role combinations
 land (`perf-architecture-critic-lands`, `complexity-code-reviewer-lands`), as does an eligible pair
 with additional live same-actor and measurement witnesses (`perf-multiple-witnesses-eligible-pair-lands`).
+
+In `perf-task-creator-writes-addresses-lands` and `perf-verdict-creator-writes-addresses-refuses`, the task creator
+and verdict creator differ. The addresses-writing lease is the only input that changes between the siblings.
+The first lands when the writer created the task. The second refuses when the writer created the verdict.
+
+The file-backed cases use `i13-artifact-tree-bound` and `i13-perf-artifact-mixed-base` with `requires files`.
+`perf-artifact-only-mixed-verdict-refuses` has one live review verdict by the addresses writer and one live tester
+verdict by a different actor. `perf-artifact-only-different-review-lands` adds a live architecture-critic verdict
+by that different actor and its verifies edge. The registered artifact is the sole addresses source in both.
+These scripts assert lease holders, graph state, the refusal code and absence of a commit, and the next ref sequence.
+The GT10 result facts do not directly project creator provenance or the worktree binding's designation fields.
 
 ## 5. Labels and numbers
 
