@@ -209,7 +209,9 @@ pub struct AnchorText {
 }
 
 /// The selector block of an anchor, its 20 fields in order ([F07 §8.2]); an absent field is `lp("")`.
+/// For the retained texts, the native selector carries only their digests.
 // spec: [F07 §8.2]
+// spec: [F13 §3.7] I28′
 pub fn selector_block(a: &Anchor) -> Vec<u8> {
     let mut out = Vec::new();
     lp(&mut out, a.kind.as_bytes());
@@ -1220,7 +1222,9 @@ pub fn commit_input(h: &Header, digest: &[u8; 32]) -> Vec<u8> {
 }
 
 /// `commit_id = BLAKE3-256(C)` ([F07 §3.1]).
+/// Retaining anchor text leaves this native ID unchanged when the selector digests are unchanged.
 // spec: [F07 §3.1]
+// spec: [F13 §3.7] I28′
 pub fn commit_id(h: &Header, digest: &[u8; 32]) -> [u8; 32] {
     b3_256(&commit_input(h, digest))
 }
@@ -1484,6 +1488,246 @@ mod tests {
             b.windows(20)
                 .any(|w| w[..4] == [16, 0, 0, 0] && w[4..] == empty)
         );
+    }
+
+    #[test]
+    fn retained_anchor_text_leaves_native_commit_id_unchanged() {
+        const QUOTE: &[u8] = b"range start";
+        const PREFIX: &[u8] = b"before";
+        const SUFFIX: &[u8] = b"after";
+        const END: &[u8] = b"range end";
+        const CHANGED_END: &[u8] = b"alternate end";
+        const SPAN_HASH: u64 = 0x1020_3040_5060_7080;
+        const CAPTURED: [u8; 16] = [0x5C; 16];
+        const CHILD_HLC: u64 = 0x01A0_C450_6C00_0002;
+
+        let source = Nid(1);
+        let destination = Nid(2);
+        let source_uid = uid_of(source);
+        let destination_uid = uid_of(destination);
+        let discriminator = Uid([0xA7; 16]);
+        let schema = Schema::default();
+        let mut file = Node::new(destination_uid, "artifact", &schema, Default::default());
+        file.set_field(&schema, "artifact_kind", Some(Value::Enum("source".into())));
+        file.set_field(
+            &schema,
+            "path",
+            Some(Value::Path(PathVal {
+                root: "project".into(),
+                text: "sample.txt".into(),
+            })),
+        );
+        let parent = st_with(vec![(source.0, task(source.0)), (destination.0, file)]);
+        let p = canonical_state(&parent, &uid_of);
+        let root = Header {
+            kind: "ordinary".into(),
+            parents: vec![],
+            hlc: CHILD_HLC - 1,
+            actor: "worker".into(),
+            role: "developer".into(),
+            session: "codex:test".into(),
+            git: None,
+            message: "create endpoints".into(),
+            schema_version: 1,
+            origin: None,
+            foreign: None,
+        };
+        let parent_id = commit_id(&root, &changeset_digest(&Cs::new(), &p));
+        let child = Header {
+            parents: vec![parent_id],
+            hlc: CHILD_HLC,
+            message: "attach range".into(),
+            ..root
+        };
+
+        let edge = EdgeKey {
+            kind: "at".into(),
+            dst: destination,
+            disc: Some(discriminator),
+        };
+        let text = AnchorText {
+            quote: QUOTE.to_vec(),
+            prefix: PREFIX.to_vec(),
+            suffix: SUFFIX.to_vec(),
+            end: END.to_vec(),
+        };
+        let mut full = parent;
+        full.nodes.get_mut(&source).unwrap().out.insert(
+            edge.clone(),
+            EdgeProps {
+                anchor: Some(Box::new(Anchor {
+                    kind: "range".into(),
+                    mode: "live".into(),
+                    watch: "span".into(),
+                    quote_h: Some(b3_128(&text.quote)),
+                    prefix_h: Some(b3_128(&text.prefix)),
+                    suffix_h: Some(b3_128(&text.suffix)),
+                    end_h: Some(b3_128(&text.end)),
+                    occurrence: Some(2),
+                    hint: Some((3, 7)),
+                    span_hash: Some(SPAN_HASH),
+                    captured: CAPTURED,
+                    resolver: 1,
+                    text: Some(Box::new(text.clone())),
+                    ..Anchor::default()
+                })),
+                ..EdgeProps::default()
+            },
+        );
+        let mut hash_only = full.clone();
+        let hash_only_anchor = hash_only
+            .nodes
+            .get_mut(&source)
+            .unwrap()
+            .out
+            .get_mut(&edge)
+            .unwrap()
+            .anchor
+            .as_deref_mut()
+            .unwrap();
+        hash_only_anchor.text = None;
+        let full_anchor = full.nodes[&source].out[&edge].anchor.as_deref().unwrap();
+        assert_eq!(full_anchor.text.as_deref(), Some(&text));
+        assert_eq!(hash_only_anchor.text, None);
+        let digests = |a: &Anchor| (a.quote_h, a.prefix_h, a.suffix_h, a.end_h);
+        assert_eq!(digests(full_anchor), digests(hash_only_anchor));
+        let mut changed = hash_only.clone();
+        changed
+            .nodes
+            .get_mut(&source)
+            .unwrap()
+            .out
+            .get_mut(&edge)
+            .unwrap()
+            .anchor
+            .as_deref_mut()
+            .unwrap()
+            .end_h = Some(b3_128(CHANGED_END));
+
+        // F07 §§6.6, 7.3, 8.1–8.2 and 10.2, framed from the input literals.
+        let [quote, prefix, suffix, end, changed_end] =
+            [QUOTE, PREFIX, SUFFIX, END, CHANGED_END].map(blake3::hash);
+        let expected_entry = |end: &blake3::Hash| {
+            [
+                b"\x01".as_slice(),
+                &source_uid.0,
+                b"\x07\x02\0\0\0at",
+                &destination_uid.0,
+                &16u32.to_le_bytes(),
+                &discriminator.0,
+                b"\x00\x01\x04", // Plain state, present edge, anchor flag.
+                b"\x05\0\0\0range\x04\0\0\0live\x04\0\0\0span",
+                &[0; 4], // Scope.
+                &16u32.to_le_bytes(),
+                &quote.as_bytes()[..16],
+                &16u32.to_le_bytes(),
+                &prefix.as_bytes()[..16],
+                &16u32.to_le_bytes(),
+                &suffix.as_bytes()[..16],
+                &16u32.to_le_bytes(),
+                &end.as_bytes()[..16],
+                &2u32.to_le_bytes(),
+                &2u16.to_le_bytes(),
+                &8u32.to_le_bytes(),
+                &3u32.to_le_bytes(),
+                &7u32.to_le_bytes(),
+                &[0; 4], // Window.
+                &8u32.to_le_bytes(),
+                &SPAN_HASH.to_le_bytes(),
+                &[0; 16], // Blob and Git algorithm/digest pairs.
+                &CAPTURED,
+                &[0; 8], // Predecessor and marker.
+                &1u16.to_le_bytes(),
+            ]
+            .concat()
+        };
+        let expected_entry_full = expected_entry(&end);
+        let expected_entry_changed = expected_entry(&changed_end);
+        let changeset_domain = b"\x13\0\0\0klotho-changeset-v1".as_slice();
+        let expected_digest =
+            |entry: &[u8]| blake3::hash(&[changeset_domain, entry, &1u64.to_le_bytes()].concat());
+        let expected_input = |digest: &blake3::Hash| {
+            [
+                b"\x10\0\0\0klotho-commit-v1\x08\0\0\0ordinary".as_slice(),
+                &1u32.to_le_bytes(),
+                &parent_id,
+                &CHILD_HLC.to_le_bytes(),
+                b"\x06\0\0\0worker\x09\0\0\0developer\x0A\0\0\0codex:test",
+                &[0; 20], // Git provenance.
+                b"\x0C\0\0\0attach range",
+                &1u32.to_le_bytes(),
+                &[0; 12], // Origin and foreign OID.
+                digest.as_bytes(),
+            ]
+            .concat()
+        };
+        let full_digest = expected_digest(&expected_entry_full);
+        let changed_digest = expected_digest(&expected_entry_changed);
+        let full_input = expected_input(&full_digest);
+        let changed_input = expected_input(&changed_digest);
+        let full_id = blake3::hash(&full_input);
+        let changed_id = blake3::hash(&changed_input);
+        assert_ne!(expected_entry_full, expected_entry_changed);
+        assert_ne!(full_digest, changed_digest);
+        assert_ne!(full_input, changed_input);
+        assert_ne!(full_id, changed_id);
+
+        let full = canonical_state(&full, &uid_of);
+        let hash_only = canonical_state(&hash_only, &uid_of);
+        let changed = canonical_state(&changed, &uid_of);
+        for (case, state, entry, digest, input, id) in [
+            (
+                "full",
+                &full,
+                &expected_entry_full,
+                full_digest,
+                &full_input,
+                full_id,
+            ),
+            (
+                "hash-only",
+                &hash_only,
+                &expected_entry_full,
+                full_digest,
+                &full_input,
+                full_id,
+            ),
+            (
+                "changed",
+                &changed,
+                &expected_entry_changed,
+                changed_digest,
+                &changed_input,
+                changed_id,
+            ),
+        ] {
+            assert_eq!(
+                entries(&p, state),
+                std::slice::from_ref(entry),
+                "{case} anchor item-10 entries"
+            );
+            let observed_digest = changeset_digest(&p, state);
+            assert_eq!(
+                &observed_digest,
+                digest.as_bytes(),
+                "{case} changeset digest"
+            );
+            assert_eq!(
+                &commit_input(&child, &observed_digest),
+                input,
+                "{case} commit input"
+            );
+            assert_eq!(
+                &commit_id(&child, &observed_digest),
+                id.as_bytes(),
+                "{case} native commit ID"
+            );
+        }
+        let empty_digest = blake3::hash(&[changeset_domain, &0u64.to_le_bytes()].concat());
+        for (before, after) in [(&full, &hash_only), (&hash_only, &full)] {
+            assert!(entries(before, after).is_empty());
+            assert_eq!(&changeset_digest(before, after), empty_digest.as_bytes());
+        }
     }
 
     #[test]
