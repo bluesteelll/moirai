@@ -509,13 +509,17 @@ pub fn affected_with_budget(parent: &State, child: &State, budget: u32) -> (Vec<
     affected_rows(&p, &c, budget)
 }
 
+fn suspect_membership_changed(parent: Option<&Row>, child: Option<&Row>) -> bool {
+    parent.is_some_and(|row| row.suspect) != child.is_some_and(|row| row.suspect)
+}
+
 /// The number of nodes whose `suspect` differs between two sets of rows ([F17 §8.2]'s S), which the `SuspectBudget` hint
 /// names ([F19 §12.3]).
 pub fn suspect_changes(p: &BTreeMap<Nid, Row>, c: &BTreeMap<Nid, Row>) -> usize {
     let nodes: BTreeSet<Nid> = p.keys().chain(c.keys()).copied().collect();
     nodes
         .into_iter()
-        .filter(|n| p.get(n).map(|r| r.suspect) != c.get(n).map(|r| r.suspect))
+        .filter(|n| suspect_membership_changed(p.get(n), c.get(n)))
         .count()
 }
 
@@ -544,7 +548,7 @@ pub fn affected_rows(
         if other_differs {
             a.insert(*n);
         }
-        if x.map(|r| r.suspect) != y.map(|r| r.suspect) {
+        if suspect_membership_changed(x, y) {
             s.insert(*n);
         }
     }
