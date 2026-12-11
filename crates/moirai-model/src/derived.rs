@@ -131,7 +131,20 @@ impl<'a> Index<'a> {
 
     /// Whether `x` lies in `subtree(p)`: `x` is `p` or one of its descendants.
     pub fn in_subtree(&self, x: Nid, p: Nid) -> bool {
-        x == p || self.ancestors(x).contains(&p)
+        let mut current = x;
+        let mut seen = BTreeSet::new();
+        loop {
+            if current == p {
+                return true;
+            }
+            if !seen.insert(current) {
+                return false;
+            }
+            let Some(parent) = self.st.live(current).and_then(|node| node.parent) else {
+                return false;
+            };
+            current = parent;
+        }
     }
 }
 
@@ -760,6 +773,49 @@ mod tests {
                 disc: None,
             },
             EdgeProps::default(),
+        );
+    }
+
+    #[test]
+    fn subtree_membership_reaches_the_root_past_sixty_four_ancestors() {
+        let mut st = State::default();
+        for n in 1..=67 {
+            add(&mut st, n, "task");
+        }
+        for n in 2..=66 {
+            st.nodes.get_mut(&Nid(n)).unwrap().parent = Some(Nid(n - 1));
+        }
+
+        let ix = Index::new(&st);
+        assert!(!ix.in_subtree(Nid(66), Nid(67)), "disconnected root");
+        assert!(
+            ix.in_subtree(Nid(65), Nid(1)),
+            "64 ancestors reach the root"
+        );
+        assert!(
+            ix.in_subtree(Nid(66), Nid(1)),
+            "65 ancestors reach the root"
+        );
+        assert!(ix.in_subtree(Nid(1), Nid(1)), "subtree includes its root");
+        assert!(
+            ix.in_subtree(Nid(2), Nid(1)),
+            "child is in its parent's subtree"
+        );
+        assert!(
+            !ix.in_subtree(Nid(1), Nid(2)),
+            "parent is outside its child's subtree"
+        );
+
+        for (n, parent) in [(68, 69), (69, 70), (70, 69)] {
+            add(&mut st, n, "task");
+            st.nodes.get_mut(&Nid(n)).unwrap().parent = Some(Nid(parent));
+        }
+
+        let ix = Index::new(&st);
+        assert!(ix.in_subtree(Nid(68), Nid(70)), "cycle vertex is reachable");
+        assert!(
+            !ix.in_subtree(Nid(68), Nid(67)),
+            "cycle excludes the disconnected root"
         );
     }
 
