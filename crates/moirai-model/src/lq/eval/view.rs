@@ -507,40 +507,82 @@ impl<'a> Ev<'a> {
         })
     }
 
-    /// `topo` ([F08 §3.4]): the length of the longest precedence path into the node — a topological rank of the
-    /// combined precedence graph that is a function of the view's state, computed once per view by Kahn's order.
+    /// `topo` ([F08 §3.4]): the position of a live node in the selected view's combined precedence order.
     // spec: [F08 §3.4] topo
     fn topo(&self, n: Nid) -> i64 {
-        let ranks = self.topo.get_or_init(|| {
+        let positions = self.topo.get_or_init(|| {
             let edges = derived::precedence_edges(self.ix());
-            let mut indeg: BTreeMap<Nid, usize> = BTreeMap::new();
-            let mut succ: BTreeMap<Nid, Vec<Nid>> = BTreeMap::new();
-            for (a, b, _) in &edges {
-                *indeg.entry(*b).or_insert(0) += 1;
-                indeg.entry(*a).or_insert(0);
-                succ.entry(*a).or_default().push(*b);
+            self.live_topo_positions(&edges)
+                .unwrap_or_else(|| Self::cyclic_topo_ranks(&edges))
+        });
+        positions.get(&n).copied().unwrap_or(0)
+    }
+
+    fn live_topo_positions(&self, edges: &[(Nid, Nid, &str)]) -> Option<BTreeMap<Nid, i64>> {
+        let mut indegree: BTreeMap<Nid, usize> = self
+            .st()
+            .nodes
+            .iter()
+            .filter_map(|(&id, node)| (id != Nid(0) && node.live()).then_some((id, 0)))
+            .collect();
+        let mut successors: BTreeMap<Nid, Vec<Nid>> = BTreeMap::new();
+        for &(from, to, _) in edges {
+            if indegree.contains_key(&from)
+                && let Some(degree) = indegree.get_mut(&to)
+            {
+                *degree += 1;
+                successors.entry(from).or_default().push(to);
             }
-            let mut rank: BTreeMap<Nid, i64> = BTreeMap::new();
-            let mut ready: std::collections::BTreeSet<Nid> = indeg
-                .iter()
-                .filter(|(_, d)| **d == 0)
-                .map(|(n, _)| *n)
-                .collect();
-            while let Some(a) = ready.pop_first() {
-                let ra = *rank.entry(a).or_insert(0);
-                for b in succ.get(&a).into_iter().flatten() {
-                    let rb = rank.entry(*b).or_insert(0);
-                    *rb = (*rb).max(ra + 1);
-                    let d = indeg.get_mut(b).expect("an edge end");
-                    *d -= 1;
-                    if *d == 0 {
-                        ready.insert(*b);
-                    }
+        }
+
+        let mut ready: BTreeSet<Nid> = indegree
+            .iter()
+            .filter_map(|(&id, &degree)| (degree == 0).then_some(id))
+            .collect();
+        let mut positions = BTreeMap::new();
+        let mut next = 1;
+        while let Some(id) = ready.pop_first() {
+            positions.insert(id, next);
+            next += 1;
+            for successor in successors.get(&id).into_iter().flatten() {
+                let degree = indegree.get_mut(successor).expect("a live edge end");
+                *degree -= 1;
+                if *degree == 0 {
+                    ready.insert(*successor);
                 }
             }
-            rank
-        });
-        ranks.get(&n).copied().unwrap_or(0)
+        }
+        (positions.len() == indegree.len()).then_some(positions)
+    }
+
+    /// Staged live cycles keep the previous longest-path result over the original edges, including any partial ranks.
+    fn cyclic_topo_ranks(edges: &[(Nid, Nid, &str)]) -> BTreeMap<Nid, i64> {
+        let mut indeg: BTreeMap<Nid, usize> = BTreeMap::new();
+        let mut succ: BTreeMap<Nid, Vec<Nid>> = BTreeMap::new();
+        for (a, b, _) in edges {
+            *indeg.entry(*b).or_insert(0) += 1;
+            indeg.entry(*a).or_insert(0);
+            succ.entry(*a).or_default().push(*b);
+        }
+        let mut rank: BTreeMap<Nid, i64> = BTreeMap::new();
+        let mut ready: BTreeSet<Nid> = indeg
+            .iter()
+            .filter(|(_, d)| **d == 0)
+            .map(|(n, _)| *n)
+            .collect();
+        while let Some(a) = ready.pop_first() {
+            let ra = *rank.entry(a).or_insert(0);
+            for b in succ.get(&a).into_iter().flatten() {
+                let rb = rank.entry(*b).or_insert(0);
+                *rb = (*rb).max(ra + 1);
+                let d = indeg.get_mut(b).expect("an edge end");
+                *d -= 1;
+                if *d == 0 {
+                    ready.insert(*b);
+                }
+            }
+        }
+        rank
     }
 
     /// The tombstone properties of a node bound through `DELETED` ([LQ/std §2.11]; [50 §3.6]).

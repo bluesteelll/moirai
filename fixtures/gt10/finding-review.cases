@@ -309,3 +309,271 @@ main edge:$task:addresses:$finding exists yes
 main edge:$task:addresses:$finding flagged no
 * ref:main ref_seq_next 6
 %% end
+#
+# Live-witness cases reuse the seed and holders from i13-leases.
+# The predelete pair and alternate verdict cases use task #1, verdict #2, finding #3.
+# The measurement-only case uses measurement #1, task #2, finding #3.
+# The multiple-witness case uses same_actor_task #1, measurement #2, task #3, verdict #4, finding #5.
+#
+%% case i13-perf-live-pair-before-delete
+%% from i13-perf-code-review-base
+%% source [F13 §3.3] I13; [RULES/status-machines] BM-001, TR-044, TG-007, GD-005, OP-11; [F08 §9.6]; [API §4.2], §9.2; [API §9.1] DRY
+%% note The preview accepts the fix with both sources live. The finding stays confirmed and the ref does not advance.
+%% script
+8 Tx @door=cli @lease=L-1 @branch=main
+  link src=$verdict kind=verifies dst=$finding
+9 Tx @door=cli @lease=L-1 @branch=main
+  link src=$task kind=addresses dst=$finding
+10 Tx @door=cli @lease=L-1 @branch=main @dry=true
+  set target=$finding fields={status=fixed}
+%% result
+exit 0
+dry yes
+commit none
+%% expect
+main $finding exists yes
+main $finding field.f_kind perf
+main $finding status confirmed
+main $verdict exists yes
+main $verdict deleted no
+main $task exists yes
+main $task deleted no
+main $verdict field.role code-reviewer
+main $verdict edges [verifies:$finding]
+main edge:$verdict:verifies:$finding exists yes
+main edge:$verdict:verifies:$finding flagged no
+main $task edges [addresses:$finding]
+main edge:$task:addresses:$finding exists yes
+main edge:$task:addresses:$finding flagged no
+* ref:main ref_seq_next 6
+%% end
+#
+%% case perf-retained-verifies-dead-verdict-refuses
+%% from i13-perf-live-pair-before-delete
+%% source [F13 §3.3] I13; [RULES/status-machines] BM-001, TR-044, TG-007, GD-005, OP-11; [F08 §9.6]; [API §4.2], §9.2; [RULES/delete-policy-matrix] EG-046; [API §9.7] tx.rm
+%% note Deleting the verdict retains its historical verifies edge. The other source and its edge remain live.
+%% script
+11 Mutation tx.rm @door=cli @lease=L-1 @branch=main id=$verdict reason="Retire the synthetic verdict."
+12 Tx @door=cli @lease=L-1 @branch=main
+  set target=$finding fields={status=fixed}
+%% result
+exit 6
+error E404
+commit none
+%% expect
+main $finding exists yes
+main $finding field.f_kind perf
+main $finding status confirmed
+main $verdict exists no
+main $verdict deleted yes
+main $task exists yes
+main $task deleted no
+main $verdict edges [verifies:$finding]
+main edge:$verdict:verifies:$finding exists yes
+main edge:$verdict:verifies:$finding flagged no
+main $task edges [addresses:$finding]
+main edge:$task:addresses:$finding exists yes
+main edge:$task:addresses:$finding flagged no
+main $verdict reason "Retire the synthetic verdict."
+* ref:main ref_seq_next 7
+%% end
+#
+%% case perf-retained-addresses-dead-task-refuses
+%% from i13-perf-live-pair-before-delete
+%% source [F13 §3.3] I13; [RULES/status-machines] BM-001, TR-044, TG-007, GD-005, OP-11; [F08 §9.6]; [API §4.2], §9.2; [RULES/delete-policy-matrix] EG-048; [API §9.7] tx.rm
+%% note Deleting the task retains its historical addresses edge. The other source and its edge remain live.
+%% script
+11 Mutation tx.rm @door=cli @lease=L-1 @branch=main id=$task reason="Retire the synthetic task."
+12 Tx @door=cli @lease=L-1 @branch=main
+  set target=$finding fields={status=fixed}
+%% result
+exit 6
+error E404
+commit none
+%% expect
+main $finding exists yes
+main $finding field.f_kind perf
+main $finding status confirmed
+main $verdict exists yes
+main $verdict deleted no
+main $task exists no
+main $task deleted yes
+main $verdict field.role code-reviewer
+main $verdict edges [verifies:$finding]
+main edge:$verdict:verifies:$finding exists yes
+main edge:$verdict:verifies:$finding flagged no
+main $task edges [addresses:$finding]
+main edge:$task:addresses:$finding exists yes
+main edge:$task:addresses:$finding flagged no
+main $task reason "Retire the synthetic task."
+* ref:main ref_seq_next 7
+%% end
+#
+%% case perf-measurement-only-verifies-refuses
+%% from i13-leases
+%% source [F13 §3.3] I13; [RULES/status-machines] BM-001, TR-044, TG-007, GD-005, OP-11; [F08 §9.6]; [API §4.2], §9.2
+%% note The stream creates a measurement and no verdict. Both edges exist at the fix.
+%% script
+5 Tx @door=cli @lease=L-2 @branch=main
+  create as=measurement kind=measurement fields={title="Synthetic measurement",metric=lock_wait_ms,value=1.5}
+  create as=task kind=task fields={title="Repair the synthetic finding"}
+6 Tx @door=cli @lease=L-1 @branch=main
+  create as=finding kind=finding fields={title="Synthetic finding",f_kind=perf,failure_scenario="The recorded symptom occurs on the synthetic input."}
+7 Tx @door=cli @lease=L-1 @branch=main
+  set target=$finding fields={status=confirmed}
+8 Tx @door=cli @lease=L-1 @branch=main
+  link src=$measurement kind=verifies dst=$finding
+9 Tx @door=cli @lease=L-1 @branch=main
+  link src=$task kind=addresses dst=$finding
+10 Tx @door=cli @lease=L-1 @branch=main
+  set target=$finding fields={status=fixed}
+%% result
+exit 6
+error E404
+commit none
+%% expect
+main $finding exists yes
+main $finding field.f_kind perf
+main $finding status confirmed
+main $measurement exists yes
+main $measurement deleted no
+main $task exists yes
+main $task deleted no
+main $measurement edges [verifies:$finding]
+main edge:$measurement:verifies:$finding exists yes
+main edge:$measurement:verifies:$finding flagged no
+main $task edges [addresses:$finding]
+main edge:$task:addresses:$finding exists yes
+main edge:$task:addresses:$finding flagged no
+* ref:main ref_seq_next 6
+%% end
+#
+%% case perf-architecture-critic-lands
+%% from i13-leases
+%% source [F13 §3.3] I13; [RULES/status-machines] BM-001, TR-044, TG-007, GD-005, OP-11; [F08 §9.6]; [API §4.2], §9.2
+%% note Peer creates the architecture-critic verdict. Orch adds both edges and issues the fix.
+%% script
+5 Tx @door=cli @lease=L-2 @branch=main
+  create as=task kind=task fields={title="Repair the synthetic finding"}
+  create as=verdict kind=verdict fields={title="Synthetic verdict",role=architecture-critic,round=1,outcome=pass,return_to=none}
+6 Tx @door=cli @lease=L-1 @branch=main
+  create as=finding kind=finding fields={title="Synthetic finding",f_kind=perf,failure_scenario="The recorded symptom occurs on the synthetic input."}
+7 Tx @door=cli @lease=L-1 @branch=main
+  set target=$finding fields={status=confirmed}
+8 Tx @door=cli @lease=L-1 @branch=main
+  link src=$verdict kind=verifies dst=$finding
+9 Tx @door=cli @lease=L-1 @branch=main
+  link src=$task kind=addresses dst=$finding
+10 Tx @door=cli @lease=L-1 @branch=main
+  set target=$finding fields={status=fixed}
+%% result
+exit 0
+%% expect
+main $finding exists yes
+main $finding field.f_kind perf
+main $finding status fixed
+main $verdict exists yes
+main $verdict deleted no
+main $task exists yes
+main $task deleted no
+main $verdict field.role architecture-critic
+main $verdict edges [verifies:$finding]
+main edge:$verdict:verifies:$finding exists yes
+main edge:$verdict:verifies:$finding flagged no
+main $task edges [addresses:$finding]
+main edge:$task:addresses:$finding exists yes
+main edge:$task:addresses:$finding flagged no
+* ref:main ref_seq_next 7
+%% end
+#
+%% case complexity-code-reviewer-lands
+%% from i13-leases
+%% source [F13 §3.3] I13; [RULES/status-machines] BM-001, TR-044, TG-007, GD-005, OP-11; [F08 §9.6]; [API §4.2], §9.2
+%% note Peer creates the code-reviewer verdict. Orch adds both edges and issues the fix.
+%% script
+5 Tx @door=cli @lease=L-2 @branch=main
+  create as=task kind=task fields={title="Repair the synthetic finding"}
+  create as=verdict kind=verdict fields={title="Synthetic verdict",role=code-reviewer,round=1,outcome=pass,return_to=none}
+6 Tx @door=cli @lease=L-1 @branch=main
+  create as=finding kind=finding fields={title="Synthetic finding",f_kind=complexity,failure_scenario="The recorded symptom occurs on the synthetic input."}
+7 Tx @door=cli @lease=L-1 @branch=main
+  set target=$finding fields={status=confirmed}
+8 Tx @door=cli @lease=L-1 @branch=main
+  link src=$verdict kind=verifies dst=$finding
+9 Tx @door=cli @lease=L-1 @branch=main
+  link src=$task kind=addresses dst=$finding
+10 Tx @door=cli @lease=L-1 @branch=main
+  set target=$finding fields={status=fixed}
+%% result
+exit 0
+%% expect
+main $finding exists yes
+main $finding field.f_kind complexity
+main $finding status fixed
+main $verdict exists yes
+main $verdict deleted no
+main $task exists yes
+main $task deleted no
+main $verdict field.role code-reviewer
+main $verdict edges [verifies:$finding]
+main edge:$verdict:verifies:$finding exists yes
+main edge:$verdict:verifies:$finding flagged no
+main $task edges [addresses:$finding]
+main edge:$task:addresses:$finding exists yes
+main edge:$task:addresses:$finding flagged no
+* ref:main ref_seq_next 7
+%% end
+#
+%% case perf-multiple-witnesses-eligible-pair-lands
+%% from i13-leases
+%% source [F13 §3.3] I13; [RULES/status-machines] BM-001, TR-044, TG-007, GD-005, OP-11; [F08 §9.6]; [API §4.2], §9.2
+%% note The same-actor addresses edge and the measurement verifies edge coexist with an eligible pair of live witnesses.
+%% script
+5 Tx @door=cli @lease=L-2 @branch=main
+  create as=same_actor_task kind=task fields={title="Synthetic same-actor task"}
+  create as=measurement kind=measurement fields={title="Synthetic measurement",metric=lock_wait_ms,value=1.5}
+  create as=task kind=task fields={title="Repair the synthetic finding"}
+  create as=verdict kind=verdict fields={title="Synthetic verdict",role=code-reviewer,round=1,outcome=pass,return_to=none}
+6 Tx @door=cli @lease=L-1 @branch=main
+  create as=finding kind=finding fields={title="Synthetic finding",f_kind=perf,failure_scenario="The recorded symptom occurs on the synthetic input."}
+7 Tx @door=cli @lease=L-1 @branch=main
+  set target=$finding fields={status=confirmed}
+8 Tx @door=cli @lease=L-2 @branch=main
+  link src=$same_actor_task kind=addresses dst=$finding
+9 Tx @door=cli @lease=L-1 @branch=main
+  link src=$measurement kind=verifies dst=$finding
+10 Tx @door=cli @lease=L-1 @branch=main
+  link src=$verdict kind=verifies dst=$finding
+11 Tx @door=cli @lease=L-1 @branch=main
+  link src=$task kind=addresses dst=$finding
+12 Tx @door=cli @lease=L-1 @branch=main
+  set target=$finding fields={status=fixed}
+%% result
+exit 0
+%% expect
+main $finding exists yes
+main $finding field.f_kind perf
+main $finding status fixed
+main $same_actor_task exists yes
+main $same_actor_task deleted no
+main $measurement exists yes
+main $measurement deleted no
+main $verdict exists yes
+main $verdict deleted no
+main $task exists yes
+main $task deleted no
+main $verdict field.role code-reviewer
+main $same_actor_task edges [addresses:$finding]
+main edge:$same_actor_task:addresses:$finding exists yes
+main edge:$same_actor_task:addresses:$finding flagged no
+main $measurement edges [verifies:$finding]
+main edge:$measurement:verifies:$finding exists yes
+main edge:$measurement:verifies:$finding flagged no
+main $verdict edges [verifies:$finding]
+main edge:$verdict:verifies:$finding exists yes
+main edge:$verdict:verifies:$finding flagged no
+main $task edges [addresses:$finding]
+main edge:$task:addresses:$finding exists yes
+main edge:$task:addresses:$finding flagged no
+* ref:main ref_seq_next 9
+%% end
