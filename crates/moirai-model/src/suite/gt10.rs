@@ -3,6 +3,7 @@
 mod ancestry;
 mod env_clock;
 mod envslots;
+mod init;
 mod lex;
 mod record;
 mod result;
