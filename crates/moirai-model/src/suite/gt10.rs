@@ -1,5 +1,6 @@
 //! In-memory framing for GT10 cases. Directive values and block contents stay opaque.
 
+mod ancestry;
 mod lex;
 
 use std::collections::BTreeSet;
@@ -234,11 +235,7 @@ impl<'a> Parser<'a> {
         if id.starts_with([' ', '\t']) || id.ends_with([' ', '\t', '\r']) {
             return Err(LineIssue::UnsupportedSpelling);
         }
-        let word = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit();
-        let mut bytes = id.bytes();
-        if !bytes.next().is_some_and(word)
-            || !bytes.all(|byte| word(byte) || matches!(byte, b'.' | b'-'))
-        {
+        if !is_case_id(id) {
             return Err(LineIssue::InvalidCaseId);
         }
         if !self.ids.insert(id) {
@@ -251,6 +248,12 @@ impl<'a> Parser<'a> {
         });
         Ok(())
     }
+}
+
+fn is_case_id(id: &str) -> bool {
+    let word = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit();
+    let mut bytes = id.bytes();
+    bytes.next().is_some_and(word) && bytes.all(|byte| word(byte) || matches!(byte, b'.' | b'-'))
 }
 
 impl<'a> CaseFrame<'a> {
