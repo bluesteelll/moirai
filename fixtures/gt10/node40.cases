@@ -13,7 +13,7 @@
 #   n77  #8  note "Registry design review"            its body mentions #3 (n40)
 # Commits: c@4 (seq 1) and c@5 (seq 2) on main; c0 is c@5. lane/x and lane/y fork from main at c0.
 # Lease: L-1, the orchestrator's session role lease (token 1, holder orch).
-
+#
 %% case c0
 %% from -
 %% core yes
@@ -65,7 +65,7 @@ lane/y $n40 excluded no
 * ref:lane/y absorbed.main 2 VR-004
 * lease:L-1 live yes LL-005
 %% end
-
+#
 %% case c1
 %% from c0
 %% core yes
@@ -84,7 +84,7 @@ main $n41 parent $n40
 main edge:$n40:blocks:$n12 exists yes
 * ref:main ref_seq_next 3
 %% end
-
+#
 %% case c2
 %% from c0
 %% core yes
@@ -132,7 +132,7 @@ lane/x $n40 is_blocker yes
 lane/x $n40 blocking-listed no PD-018
 lane/y $n40 excluded yes PD-012
 %% end
-
+#
 %% case c2-i3-live
 %% from c2
 %% source [F13 §3.2] I3; [F08 §9.6]; [API §14.1]; [50 §3.9]; [F19 §6]
@@ -143,7 +143,7 @@ lane/y $n40 excluded yes PD-012
 exit 0
 ids [$n40]
 %% end
-
+#
 %% case c2-i3-tombstone
 %% from c2
 %% source [F13 §3.2] I3; [F08 §9.6]; [API §14.1]; [LQ/std §2.14, §7.2]; [F19 §6]
@@ -157,7 +157,7 @@ ids [$n40]
 %% expect
 main $n17 title "Reader registry notes after deletion"
 %% end
-
+#
 %% case c2k
 %% from c2
 %% source [API §7.4] row 2; [API §7.5]; [AR §6.4]
@@ -171,7 +171,7 @@ replayed yes
 main $n40 deleted yes
 * ref:main ref_seq_next 4
 %% end
-
+#
 %% case c2d
 %% from c0
 %% source DS-011; [AR §7.1] rm --dry-run; [API §9.7] (rm without --yes runs with DRY); [API §2.3] dry
@@ -189,7 +189,7 @@ main edge:$n40:blocks:$n12 exists yes
 main $n41 parent $n40
 * ref:main ref_seq_next 3
 %% end
-
+#
 %% case c3
 %% from c0
 %% core yes
@@ -220,7 +220,7 @@ main $n17 suspect yes EG-035
 main tasks ready-set [$n41,$n52,$n203]
 lane/y $n40 excluded yes PD-012
 %% end
-
+#
 %% case c3r
 %% from c3
 %% core yes
@@ -242,7 +242,7 @@ main $n12 unblocked yes NX-032
 main $n12 ready yes
 main $n40 edges []
 %% end
-
+#
 %% case c3p
 %% from c3
 %% core yes
@@ -265,7 +265,7 @@ main $n12 has_dangling no NX-036
 main $n52 is_blocker yes
 main $n40 edges []
 %% end
-
+#
 %% case c3n
 %% from c0
 %% core yes
@@ -288,7 +288,7 @@ main $n12 has_dangling no
 main $n40 edges []
 main edge:$n203:blocks:$n40 exists no EG-005
 %% end
-
+#
 %% case c4
 %% from c0
 %% core yes
@@ -320,7 +320,7 @@ main $n12 open_blockers 1
 main $n17 suspect yes
 main tasks ready-set [$n9,$n203]
 %% end
-
+#
 %% case l3-set
 %% from c3
 %% source [AR §5d.3] L3; [API §9.1] (a literal target that is not live); [RULES/delete-policy-matrix] DP-003; [F19 §10.2] not_found
@@ -332,7 +332,7 @@ exit 3
 error not_found
 commit none
 %% end
-
+#
 %% case l3-link
 %% from c3
 %% source [AR §5d.3] L3 "link --blocks 40"; [API §9.1]; [F19 §10.2] not_found
@@ -345,7 +345,7 @@ commit none
 %% expect
 main $n52 edges []
 %% end
-
+#
 %% case l3-rev
 %% from c3
 %% finding F-3
