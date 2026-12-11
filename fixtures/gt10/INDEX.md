@@ -33,6 +33,7 @@ never here ([PLAN §3.2] WP-22).
 | `finding-review.cases` | 30 | Nineteen I13 finding-to-fixed outcomes and eleven setup cases. Covers role and actor requirements, missing and retained historical edges, live sources with unlinked witness edges, measurement and correctness controls, a live eligible pair among other witnesses, and artifact-only addresses with mixed verdicts. |
 | `branch-key-replay.cases` | 9 | Four explicit-key Tx outcomes across refs: an unabsorbed retry and a changed-payload retry are refused; an absorbed retry replays with the source live or deleted. Five setup and checkpoint cases establish the write, ref selection, merge and deletion. |
 | `idempotency-default.cases` | 13 | Three ordinary default-key Tx outcomes. After absorption, the same command executes fresh on a different branch name. A recreated same-name ref refuses the retry without absorption and replays the original result with absorption. Ten setup and checkpoint cases establish the write, ref selection, merge, deletion, sentinel and forks. |
+| `lease-renewal.cases` | 6 | Ordinary task-lease Claim, expiry, a same-id Heartbeat renewal, a fresh Claim that ends the expired lease, and paired Heartbeats on the ended and current ids. |
 
 `.gitattributes` gives `fixtures/** -text`: every byte of these files is kept as written.
 
@@ -383,6 +384,14 @@ by that different actor and its verifies edge. The registered artifact is the so
 These scripts assert lease holders, graph state, the refusal code and absence of a commit, and the next ref sequence.
 The GT10 result facts do not directly project creator provenance or the worktree binding's designation fields.
 The two unlink scenarios have typed Store API proof. Raw GT10 E5 execution remains unverified.
+
+[F13 §3.4] I17′ has partial fixture evidence for [API §10.1] and §10.2 in `lease-renewal.cases`.
+The six cases are `i17p-live`, `i17p-expired`, `i17p-renewed`, `i17p-superseded`,
+`i17p-ended-heartbeat` and `i17p-current-heartbeat`. They assert lease liveness, retention or ending,
+holder, task, branch and run scope. The typed Store API replay passed all six endpoints and observed the
+lease deadlines, tokens and store fence. Changing only the ended Heartbeat's target from `L-2` to `L-3`
+changed `E407` (exit 5) to success (exit 0) while the other five endpoints passed.
+Raw GT10 execution, JSON key presence, record encoding and under-lock checks remain unverified here.
 
 ## 5. Labels and numbers
 
