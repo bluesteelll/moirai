@@ -5,7 +5,7 @@
 use super::*;
 use crate::coord::{self, Oracle};
 use crate::derived::{self, Index};
-use crate::inv::{I3Endpoint, i3_historical_edges_resolve};
+use crate::inv::{I3Endpoint, i3_historical_edges_resolve, ip3_reverse_is_inverse};
 use crate::lq::eval::{Ablations, at_rev, val::EdgeV, view::Ev};
 use crate::rules::rules;
 use crate::state::EdgeKey;
@@ -454,6 +454,166 @@ fn check_i3(store: &Store, rev: &str, edges: &[(&EdgeV, [I3Endpoint<'_>; 2])]) {
         i3_historical_edges_resolve(&ev, edge, endpoints)
             .unwrap_or_else(|error| panic!("{rev}: {error}"));
     }
+}
+
+/// I-P3: both directions agree in the materialized view, including retained historical edges and parents.
+#[test]
+fn ip3_reverse_is_inverse_in_each_visible_version() {
+    use crate::lq::eval::view::ViewKind;
+
+    let mut x = c0(false);
+    let (parent, dependent, deleted, child, replacement, note) = (
+        x.id("#9"),
+        x.id("#12"),
+        x.id("#40"),
+        x.id("#41"),
+        x.id("#52"),
+        x.id("#17"),
+    );
+    let shared =
+        x.s.ok(tx(vec![link(deleted.0, "cites", note.0)]), orch())
+            .commit
+            .expect("historical link writes the shared commit");
+    let sibling = "lane/ip3";
+    x.s.ok(
+        Cmd::BranchCreate {
+            name: "ip3".into(),
+            from: Some(format!("s{shared}")),
+            kind: None,
+        },
+        orch(),
+    );
+    assert_eq!(
+        x.s.st.dag.live(sibling).expect("sibling ref").tip,
+        Some(shared)
+    );
+    let sibling_tip =
+        x.s.ok(
+            tx(vec![set(note.0, &[("title", t("Sibling title"))])]),
+            orch_on(sibling),
+        )
+        .commit
+        .expect("title edit writes the sibling commit");
+
+    let case = rules().table("n40-cases").row("NC-003").expect("case C2");
+    let deletion = run_action(&mut x, case.tok("ref"), case.tok("action")).expect("C2 runs");
+    assert_eq!(deletion.outcome, Outcome::Ok, "{:?}", deletion.error);
+    let main_tip = deletion.commit.expect("C2 writes the changed commit");
+    assert_ne!(main_tip, sibling_tip);
+    let store = &x.s.st;
+    for tip in [main_tip, sibling_tip] {
+        assert_ne!(tip, shared);
+        assert_eq!(store.dag.commits[&tip].parents, vec![shared]);
+    }
+
+    let ctx = orch();
+    let caller = store.resolve(&ctx, false).expect("I-P3 reader resolves");
+    let world = store.world(&caller, &ctx, Ablations::default(), None);
+    let as_of = format!("s{shared}");
+    for (rev, seq, branch, blocker, current_parent) in [
+        (as_of.as_str(), shared, None, deleted, deleted),
+        ("main", main_tip, Some("main"), replacement, parent),
+        (sibling, sibling_tip, Some(sibling), deleted, deleted),
+    ] {
+        let at = at_rev(store, rev).expect("I-P3 revision parses");
+        let view = world.open(Some(&at)).expect("I-P3 view opens");
+        let live_deleted = blocker == deleted;
+        assert_eq!(view.commit, Some(seq), "{rev}");
+        assert_eq!(view.branch.as_deref(), branch, "{rev}");
+        assert_eq!(
+            view.kind,
+            if branch.is_some() {
+                ViewKind::Tip
+            } else {
+                ViewKind::AsOf
+            }
+        );
+        let ev = Ev::new(&world, &view);
+        let ix = ev.ix();
+        let check_edge = |src: Nid, kind: &str, dst: Nid, present: bool| {
+            let key = EdgeKey {
+                kind: kind.into(),
+                dst,
+                disc: None,
+            };
+            assert_eq!(
+                ix.st.nodes[&src].out.contains_key(&key),
+                present,
+                "{rev}: out {src} {kind} {dst}"
+            );
+            assert_eq!(
+                ix.in_edges(dst, kind)
+                    .any(|(from, entry, _)| from == src && *entry == key),
+                present,
+                "{rev}: in {dst} {kind} {src}"
+            );
+        };
+        check_edge(deleted, "blocks", dependent, live_deleted);
+        check_edge(replacement, "blocks", dependent, !live_deleted);
+        check_edge(dependent, "blocks", blocker, false);
+        assert_eq!(
+            ix.in_edges(dependent, "blocks")
+                .map(|(src, _, _)| src)
+                .collect::<Vec<_>>(),
+            vec![blocker],
+            "{rev}: exact incoming blockers"
+        );
+        assert_eq!(ix.st.nodes[&deleted].live(), live_deleted, "{rev}");
+        assert_eq!(ix.st.nodes[&child].parent, Some(current_parent), "{rev}");
+        for candidate in [deleted, parent] {
+            assert_eq!(
+                ix.children
+                    .get(&candidate)
+                    .is_some_and(|children| children.contains(&child)),
+                current_parent == candidate,
+                "{rev}: child {child} under {candidate}"
+            );
+        }
+        check_edge(note, "derived_from", deleted, true);
+        check_edge(deleted, "cites", note, true);
+        ip3_reverse_is_inverse(ix).unwrap_or_else(|error| panic!("{rev}: {error}"));
+    }
+
+    let shared_state = store.dag.state_at(Some(shared), &store.alloc);
+    let mut dropped = Index::new(&shared_state);
+    let incoming = dropped
+        .inn
+        .get_mut(&dependent)
+        .expect("nonempty pinned reverse bucket");
+    let pos = incoming
+        .iter()
+        .position(|(src, key, _)| *src == deleted && key.kind == "blocks")
+        .expect("pinned blocker is in its destination bucket");
+    let edge = incoming.remove(pos);
+    assert!(
+        ip3_reverse_is_inverse(&dropped)
+            .is_err_and(|error| error.starts_with("I-P3 ordinary adjacency:")),
+        "I-P3 accepts a dropped ordinary reverse entry"
+    );
+
+    let mut surplus = Index::new(&shared_state);
+    surplus.inn.entry(replacement).or_default().push(edge);
+    assert!(
+        ip3_reverse_is_inverse(&surplus)
+            .is_err_and(|error| error.starts_with("I-P3 ordinary adjacency:")),
+        "I-P3 accepts a wrong destination bucket"
+    );
+
+    let mut dropped_child = Index::new(&shared_state);
+    let children = dropped_child
+        .children
+        .get_mut(&deleted)
+        .expect("nonempty pinned parent bucket");
+    let pos = children
+        .iter()
+        .position(|candidate| *candidate == child)
+        .expect("pinned child is indexed");
+    children.remove(pos);
+    assert!(
+        ip3_reverse_is_inverse(&dropped_child)
+            .is_err_and(|error| error.starts_with("I-P3 parent adjacency:")),
+        "I-P3 accepts a dropped reverse child"
+    );
 }
 
 /// [F13 §3.2] I3: the historical edge in C2 resolves to the tombstone in the selected past view.
