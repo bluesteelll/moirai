@@ -308,6 +308,52 @@ mod tests {
         assert_eq!(reply.branch.as_deref(), Some("main"), "{}", case.name);
         assert_eq!((reply.commit, reply.rev_new), (None, None), "{}", case.name);
         assert_eq!(reply.data, Data::None, "{}", case.name);
+        let runtime = store.runtime();
+        let [observed] = runtime.leases.as_slice() else {
+            panic!("{}: missing lease readback from supplied Store", case.name);
+        };
+        let lease = &observed.lease;
+        assert_eq!(
+            (
+                lease.role.as_str(),
+                lease.holder.as_str(),
+                lease.branch.as_str()
+            ),
+            ("orchestrator", case.actor, "main"),
+            "{}: supplied Store runtime role, holder, and branch",
+            case.name
+        );
+        assert_eq!(
+            (lease.anchor, lease.session.as_deref()),
+            (AnchorKind::Session, Some(case.held)),
+            "{}: supplied Store runtime session and anchor",
+            case.name
+        );
+        assert_eq!(observed.live, Live::Alive, "{}", case.name);
+        assert_eq!(
+            (lease.id, lease.token, lease.kind),
+            (1, 1, LeaseKind::Role),
+            "{}",
+            case.name
+        );
+        assert_eq!(
+            (lease.task, lease.run, lease.ended),
+            (None, None, None),
+            "{}",
+            case.name
+        );
+        assert!(lease.session_role, "{}", case.name);
+        assert!(!lease.run_scoped, "{}", case.name);
+        assert_eq!(store.leases.len(), 1, "{}", case.name);
+        assert_eq!(store.leases.get(&1), Some(lease), "{}", case.name);
+        assert_eq!(
+            (store.n, store.fence, runtime.counters.3),
+            (n_before + 1, 1, 1),
+            "{}",
+            case.name
+        );
+        pin_graph(store, &runtime);
+
         let [yielded] = reply.yields.as_slice() else {
             panic!("{}: expected only one yield", case.name);
         };
@@ -333,51 +379,6 @@ mod tests {
         ] {
             assert_eq!(member(key), Some(expected), "{}: {key}", case.name);
         }
-        let runtime = store.runtime();
-        let [observed] = runtime.leases.as_slice() else {
-            panic!("{}: missing lease readback from supplied Store", case.name);
-        };
-        let lease = &observed.lease;
-        assert_eq!(observed.live, Live::Alive, "{}", case.name);
-        assert_eq!(
-            (lease.id, lease.token, lease.kind),
-            (1, 1, LeaseKind::Role),
-            "{}",
-            case.name
-        );
-        assert_eq!(
-            (
-                lease.role.as_str(),
-                lease.holder.as_str(),
-                lease.branch.as_str()
-            ),
-            ("orchestrator", case.actor, "main"),
-            "{}",
-            case.name
-        );
-        assert_eq!(
-            (lease.task, lease.run, lease.ended),
-            (None, None, None),
-            "{}",
-            case.name
-        );
-        assert!(lease.session_role, "{}", case.name);
-        assert!(!lease.run_scoped, "{}", case.name);
-        assert_eq!(
-            (lease.anchor, lease.session.as_deref()),
-            (AnchorKind::Session, Some(case.held)),
-            "{}",
-            case.name
-        );
-        assert_eq!(store.leases.len(), 1, "{}", case.name);
-        assert_eq!(store.leases.get(&1), Some(lease), "{}", case.name);
-        assert_eq!(
-            (store.n, store.fence, runtime.counters.3),
-            (n_before + 1, 1, 1),
-            "{}",
-            case.name
-        );
-        pin_graph(store, &runtime);
     }
 
     #[test]
@@ -483,10 +484,6 @@ mod tests {
                 let mut supplied = setup(&CASES[0]);
                 let (before, n_before) = (supplied.runtime(), supplied.n);
                 let local = with_group(&text, |group| run(group, &mut supplied));
-                assert_eq!(supplied.n, n_before, "{text}");
-                assert_eq!(supplied.runtime(), before, "{text}");
-                assert!(supplied.leases.is_empty(), "{text}");
-                assert_eq!(supplied.fence, 0, "{text}");
                 (
                     local,
                     Diagnostic {
@@ -494,6 +491,7 @@ mod tests {
                         column,
                         issue,
                     },
+                    (text, supplied, before, n_before),
                 )
             })
             .collect();
@@ -502,16 +500,20 @@ mod tests {
             "GROUPED REJECTION CONTROLS OK: {:?}",
             observed
                 .iter()
-                .map(|(_, expected)| expected)
+                .map(|(_, expected, _)| expected)
                 .collect::<Vec<_>>()
         );
-        for (actual, expected) in observed {
+        for (actual, expected, (text, supplied, before, n_before)) in observed {
             match actual {
                 Err(local) => assert_eq!(local, expected),
                 _ => panic!(
                     "expected specific local Claim admission diagnostic {expected:?}, got {actual:?}"
                 ),
             }
+            assert_eq!(supplied.n, n_before, "{text}");
+            assert_eq!(supplied.runtime(), before, "{text}");
+            assert!(supplied.leases.is_empty(), "{text}");
+            assert_eq!(supplied.fence, 0, "{text}");
         }
     }
 }
