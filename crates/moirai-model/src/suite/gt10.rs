@@ -1,5 +1,7 @@
 //! In-memory framing for GT10 cases. Directive values and block contents stay opaque.
 
+mod lex;
+
 use std::collections::BTreeSet;
 
 #[derive(Debug, PartialEq, Eq)]
