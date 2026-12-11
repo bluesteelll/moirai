@@ -225,6 +225,7 @@ pub fn lease_live_row(i: LiveInputs) -> &'static crate::rules::Row {
 /// Whether a lease is live now, and how it reads in the runtime snapshot ([API §15.7] `live`).
 // spec: [RULES/state-definition] lease-live
 // spec: [AR §6.2]
+// spec: [F13 §3.4] I17′
 // rule: LE-009, LF-006
 pub fn is_live(l: &Lease, env: &Env) -> Live {
     if l.ended.is_some() {
