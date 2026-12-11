@@ -29,6 +29,7 @@ never here ([PLAN §3.2] WP-22).
 | `artifact-readback.cases` | 8 | I14 on an explicit eligible simulated tree (group F): a stale readback and a fresh mismatching readback refuse green without a commit; a fresh matching readback permits green; with both artifacts freshly matched, the missing second produced edge refuses green until that edge is added |
 | `supersedes.cases` | 8 | I6 on ordinary writes and two diverged work lanes. One link changes the target status in the same commit, a second active superseder is refused, `SupersedeFork` lands or stages under strict mode, and an archived superseder can coexist with an active one. |
 | `precedence.cases` | 13 | Three ordinary precedence refusals and three adjacent controls, including a move out and back, plus the staged and landed X1 merge pair. Four setup cases and the return-move checkpoint record the input and transition states. |
+| `affected-budget.cases` | 3 | Deleting one task with two direct historical sources at and one above the suspect budget. Checks positive affected membership, the commit completeness flags, and the suspect state of both sources and an unrelated control. The over-budget case also checks the `SuspectBudget` hint. |
 
 `.gitattributes` gives `fixtures/** -text`: every byte of these files is kept as written.
 
@@ -223,6 +224,7 @@ Each file builds its store in its first case; the header comments of each file l
 | `artifact-readback.cases` | seed 1465 in two independent stores on the simulated tree `/w/i14`: one for a single artifact and one for two artifacts | `main` |
 | `supersedes.cases` | seed 106: the original note and two revisions, one per work lane | `main`, `lane/i6-dst`, `lane/i6-src`, and `merge/lane/i6-dst/from/lane/i6-src` for the strict case |
 | `precedence.cases` | seeds 91, 92 and 93 for the descendant, deep inheritance and move streams, and seed 90 for the X1 merge pair | `main`, plus `lane/dst`, `lane/src` and the scoped staging ref in the X1 stream |
+| `affected-budget.cases` | seed 142: one open task, two notes derived from it, and one unrelated note | `main` |
 
 The design numbers cannot be the store's numbers: they are not in allocation order ([AR §7.6] gives `#9` to a question
 created after `#93`, finding F-9), and reaching `#203` would need filler nodes that no expectation concerns.
@@ -320,6 +322,11 @@ projections passed. Fixture parsing and product execution are separate checks.
 and `i5-move-implied-cycle` and the round trip `i5-move-exogenous` → `i5-move-endogenous-again`.
 `i5-x1-staged` asserts a single staged V03 `Cycle` on C's stored block of X and preserves the two work refs.
 `i5-x1-landed` omits that block and lands with inherited blocking on C. Both merge cases start from `i5-x1-base`.
+
+[F13 §6.3] I42′ has partial fixture coverage in `affected-budget.cases` (`i42-base`, `i42-at-budget`,
+`i42-over-budget`). The same deletion changes two surviving notes' `suspect` values at P23 = 2 and P23 = 1.
+The commit is complete at equality and incomplete one above the budget. The equal-budget case checks inclusion
+of the target and both sources, and the over-budget case checks inclusion of the target and the `SuspectBudget` hint.
 
 ## 5. Labels and numbers
 
