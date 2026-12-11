@@ -269,6 +269,7 @@ fn init_refuses_what_it_cannot_validate() {
                 seed: 1,
                 params: params.iter().map(|p| p.to_string()).collect(),
                 default_branch: None,
+                tree: None,
             },
             &Ctx::default(),
         );
@@ -286,6 +287,7 @@ fn init_refuses_what_it_cannot_validate() {
                 "lease.ttl-default=900s".into(),
             ],
             default_branch: Some("lane/dev".into()),
+            tree: None,
         },
         &Ctx::default(),
     );
@@ -296,6 +298,206 @@ fn init_refuses_what_it_cannot_validate() {
     assert_eq!(config["lease.ttl-default"], "15m");
     assert_eq!(config["default-branch"], "lane/dev");
     assert!(!config.contains_key("store.log-extent-bytes"));
+}
+
+/// `Init` designates an exact, registered non-Git root and writes one durable directory head.
+#[test]
+fn init_designates_explicit_non_git_tree() {
+    use crate::api::RuntimeSnap;
+    use crate::clock::{EnvClock, Hlc};
+    use crate::heads::{Head, HeadKind, Target as HeadTarget};
+    use crate::links::{EnvGitCommit, EnvHead};
+    use crate::r4::settle::{Designated, writer_tree};
+    use crate::r4::tree::TreeOp;
+
+    const ROOT: &str = "D:/work";
+    const WALL_MS: i64 = 12_345;
+    let registered = |root: &str| {
+        let mut s = S { st: Store::new() };
+        s.ok(
+            Cmd::EnvClock(EnvClock {
+                set_wall_ms: Some(WALL_MS),
+                ..EnvClock::default()
+            }),
+            Ctx::default(),
+        );
+        let tree = s.ok(
+            Cmd::EnvTree {
+                tree: root.into(),
+                volume: None,
+                caps: None,
+                ops: vec![TreeOp::Mkdir {
+                    path: "child".into(),
+                    case_sensitive: None,
+                }],
+            },
+            Ctx::default(),
+        );
+        assert!(matches!(tree.data, Data::Tree(t) if t.tree == root && t.dirs == 1));
+        s
+    };
+    let init = |s: &mut S, tree: Option<&str>| {
+        s.ok(
+            Cmd::Init {
+                seed: 42,
+                params: vec![],
+                default_branch: None,
+                tree: tree.map(str::to_string),
+            },
+            Ctx::default(),
+        )
+    };
+    let runtime = |s: &mut S| -> Box<RuntimeSnap> {
+        let Data::Runtime(runtime) = s.ok(Cmd::Runtime, Ctx::default()).data else {
+            panic!("expected a runtime snapshot");
+        };
+        runtime
+    };
+    let state = |s: &mut S| {
+        let Data::State(state) = s
+            .ok(
+                Cmd::State {
+                    ref_: Some("main".into()),
+                    at: None,
+                    parts: None,
+                },
+                Ctx::default(),
+            )
+            .data
+        else {
+            panic!("expected a versioned snapshot");
+        };
+        state
+    };
+
+    let mut omitted = registered(ROOT);
+    let omitted_clock = omitted.st.hlc;
+    let omitted_reply = init(&mut omitted, None);
+    assert_eq!(
+        omitted.st.hlc, omitted_clock,
+        "omitted tree leaves HLC unchanged"
+    );
+    let omitted_runtime = runtime(&mut omitted);
+    assert!(omitted_runtime.heads.is_empty());
+    assert!(omitted.st.designation().is_empty());
+    let omitted_state = state(&mut omitted);
+
+    let mut explicit = registered(ROOT);
+    let clock_before = explicit.st.hlc;
+    let wall_before = explicit.st.env.wall_ms;
+    assert_eq!(clock_before, Hlc::default());
+    assert_eq!(wall_before, WALL_MS);
+    let expected_hlc = ((wall_before as u64) << 16).max(clock_before.seq + 1);
+    let explicit_reply = init(&mut explicit, Some(r"d:\work\"));
+    let initial = runtime(&mut explicit);
+    assert_eq!(initial.heads.len(), 1, "initial directory designation");
+    assert_eq!(
+        initial.heads[0],
+        Head {
+            kind: HeadKind::Directory,
+            key: ROOT.into(),
+            target: HeadTarget::Ref("main".into()),
+            designated: true,
+            expected_ref: None,
+            base: None,
+            hlc: expected_hlc,
+        },
+    );
+    assert!(expected_hlc > clock_before.seq);
+    assert_eq!(
+        explicit.st.hlc.seq, expected_hlc,
+        "directory head advances the HLC sequence"
+    );
+    assert_eq!(explicit.st.hlc.commit, clock_before.commit);
+    let designation = explicit.st.designation();
+    assert_eq!(
+        designation,
+        vec![Designated {
+            branch: "main".into(),
+            tree: ROOT.into(),
+            expected_ref: None,
+            base: None,
+        }]
+    );
+    assert!(writer_tree(
+        "main",
+        ROOT,
+        &designation,
+        &explicit.st.files.git
+    ));
+
+    assert_eq!(explicit_reply, omitted_reply);
+    assert_eq!(
+        (
+            explicit_reply.exit,
+            explicit_reply.branch.as_deref(),
+            explicit_reply.rev
+        ),
+        (0, Some("main"), Some(0))
+    );
+    assert!(matches!(explicit_reply.data, Data::Init(..)));
+    assert_eq!(initial.counters, (0, 1, 1, 0, 1));
+    assert_eq!(initial.counters, omitted_runtime.counters);
+    assert_eq!(initial.refs, omitted_runtime.refs);
+    let [main] = initial.refs.as_slice() else {
+        panic!("expected one initial ref");
+    };
+    assert_eq!(
+        (main.id, main.name.as_str(), main.kind, main.tip),
+        (0, "main", RefKind::Work, None)
+    );
+    let explicit_state = state(&mut explicit);
+    assert_eq!(explicit_state, omitted_state);
+    assert_eq!(explicit_state.commit, None);
+    assert!(explicit_state.nodes.is_empty());
+    assert!(explicit_state.schema.is_empty());
+
+    for (root, tree) in [(ROOT, "D:/work/child"), ("/", ""), ("D:/", "d:")] {
+        let mut other = registered(root);
+        assert_eq!(init(&mut other, Some(tree)), omitted_reply);
+        assert!(
+            runtime(&mut other).heads.is_empty(),
+            "ineligible Init tree {tree:?}"
+        );
+    }
+
+    let mut git = registered(ROOT);
+    let commit = "01".repeat(20);
+    let branch = "refs/heads/main";
+    let association = git.ok(
+        Cmd::EnvGit {
+            repo: "example".into(),
+            algo: Some(crate::value::Algo::Sha1),
+            commits: vec![EnvGitCommit {
+                id: format!("sha1:{commit}"),
+                parents: vec![],
+                committer_time: 12,
+                author_time: 12,
+                tree: vec![],
+            }],
+            refs: vec![(branch.into(), Some(format!("sha1:{commit}")))],
+            heads: vec![(ROOT.into(), EnvHead::Ref(branch.into()))],
+        },
+        Ctx::default(),
+    );
+    assert_eq!(association.data, Data::Git("example".into(), 1));
+    let (repo, head) = git
+        .st
+        .files
+        .git
+        .of_tree(ROOT)
+        .expect("registered Git association");
+    assert_eq!(head, &crate::r4::git::Head::Ref(branch.into()));
+    assert_eq!(repo.refs[branch], commit);
+    assert!(repo.commits.contains_key(&commit));
+    assert_eq!(init(&mut git, Some(ROOT)), omitted_reply);
+    assert!(
+        runtime(&mut git)
+            .heads
+            .iter()
+            .all(|head| head.kind != HeadKind::Directory || head.key != ROOT),
+        "Git-associated root has no ordinary directory head"
+    );
 }
 
 /// A bulk claim with `start`: the commit takes the first HLC, each lease's `Lease` record the next, in grant order
