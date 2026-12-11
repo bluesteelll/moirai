@@ -1744,6 +1744,7 @@ fn build_field(kind: Option<&str>, decl: u16, row: &FieldRow) -> FieldItem {
 
 /// The core schema of version 1, built once: kinds, fields and edges from the transcription of [F08 §9], statuses
 /// from the rule tables `statuses` and `status-lattice`.
+// spec: [F08 §9.3]
 pub fn core() -> &'static Core {
     static CORE: OnceLock<Core> = OnceLock::new();
     CORE.get_or_init(|| {
