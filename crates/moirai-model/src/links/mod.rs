@@ -308,7 +308,7 @@ pub fn root_dir(conf: &Conf, name: &str) -> Option<String> {
 }
 
 /// KF-034 `files.main-tree`: the tree the configuration pairs with `main` in the designation relation ([F18 §3.4]);
-/// unset, no pair (the model's `Init` runs in no tree).
+/// unset, no configuration pair. An explicit `Init` binding is recorded in `HEADS` ([F18 §3.5]).
 // spec: [CFG §10.1] files.main-tree; [F18 §3.4]
 pub fn designated_tree(conf: &Conf) -> Option<String> {
     conf.effective("files.main-tree", Proc::Cli)
@@ -704,8 +704,8 @@ impl Store {
         })
     }
 
-    /// The `oid` algorithm of the `project` root: the object format of the tree's repository, SHA-1 without one
-    /// ([40 §2.5]; the model's `Init` reads no repository, so it takes the command tree's); every other root SHA-1.
+    /// The `oid` algorithm of the `project` root comes from the repository associated with the command tree
+    /// ([40 §2.5]). Without a repository it is SHA-1, as it is for every other root.
     pub fn root_algo(&self, root_name: &str, tree: &str) -> Algo {
         match (root_name, self.files.git.of_tree(tree)) {
             ("project", Some((r, _))) => r.algo,
