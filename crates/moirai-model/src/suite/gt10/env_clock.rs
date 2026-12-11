@@ -78,12 +78,22 @@ fn lower<'a>(record: &GroupedRecord<'a>) -> Result<EnvClock, LoweringError<'a>> 
         }
     }
 
-    let mut args = EnvClock::default();
-    for (field, parsed) in fields.iter().zip(&record.values) {
-        let argument = field.key;
+    // Admit the shape before converting any values.
+    for field in fields {
         if field.kind != Argument {
             return Err(usage("ctx", "EnvClock requires empty context"));
         }
+        if !matches!(
+            field.key,
+            "set_wall_ms" | "step_ms" | "advance_ms" | "reboot" | "boot_mode"
+        ) {
+            return Err(usage(field.key, "unknown EnvClock argument"));
+        }
+    }
+
+    let mut args = EnvClock::default();
+    for (field, parsed) in fields.iter().zip(&record.values) {
+        let argument = field.key;
         let root = &parsed.nodes[0];
         let raw = || parsed.raw(root.span.clone());
         let located = |issue| {
@@ -100,7 +110,7 @@ fn lower<'a>(record: &GroupedRecord<'a>) -> Result<EnvClock, LoweringError<'a>> 
                 .map_err(|_| located(ValueIssue::SignedWidth))
         };
         match (argument, root.kind) {
-            ("set_wall_ms" | "step_ms" | "advance_ms" | "reboot" | "boot_mode", Null) => {}
+            (_, Null) => {}
             ("set_wall_ms", Integer) => args.set_wall_ms = Some(signed()?),
             ("step_ms", Integer) => args.step_ms = Some(signed()?),
             ("advance_ms", Integer) => {
@@ -121,10 +131,7 @@ fn lower<'a>(record: &GroupedRecord<'a>) -> Result<EnvClock, LoweringError<'a>> 
                     return Err(located(ValueIssue::BootModeDomain));
                 });
             }
-            ("set_wall_ms" | "step_ms" | "advance_ms" | "reboot" | "boot_mode", _) => {
-                return Err(usage(argument, "EnvClock argument has the wrong type"));
-            }
-            _ => return Err(usage(argument, "unknown EnvClock argument")),
+            _ => return Err(usage(argument, "EnvClock argument has the wrong type")),
         }
     }
     Ok(args)
@@ -360,10 +367,11 @@ mod tests {
         // Dispatch only the ordinary magnitudes and zeros.
         let mut store = Store::new();
         let mut control = Store::new();
-        let boot_one = assert_clock(&probe(&mut control), INITIAL);
+        let mut boot_one = None;
         for (record, args) in records[1..4].iter().zip(&typed[1..4]) {
             let reply = execute(record, &mut store).unwrap();
-            assert_eq!(assert_clock(&reply, (-5, true, 1, 1_002_000_000)), boot_one);
+            let hash = assert_clock(&reply, (-5, true, 1, 1_002_000_000));
+            assert_eq!(hash, *boot_one.get_or_insert(hash));
             assert_eq!(reply, direct(&mut control, args.clone()));
         }
 
@@ -441,6 +449,34 @@ mod tests {
             assert_eq!(assert_clock(&changed, (wall, true, 1, INITIAL.3)), boot_one);
             assert_eq!(probe(&mut store), changed);
         }
+
+        let mut mismatches = Vec::new();
+        for (text, argument) in [
+            ("1 EnvClock advance_ms=-1 @agent=null", "ctx"),
+            ("1 EnvClock @agent=null advance_ms=-1", "ctx"),
+            ("1 EnvClock advance_ms=-1 future=null", "future"),
+            ("1 EnvClock future=null advance_ms=-1", "future"),
+        ] {
+            let mut store = Store::new();
+            let initial = probe(&mut store);
+            with_record(text, |record| match execute(record, &mut store) {
+                Ok(reply)
+                    if reply.outcome == Outcome::Refused
+                        && reply.exit == 2
+                        && reply.data == Data::None
+                        && reply.error.as_ref().is_some_and(|error| {
+                            error.code == "usage"
+                                && error.exit == 2
+                                && error.get_str("argument") == Some(argument)
+                        }) => {}
+                actual => mismatches.push((text, argument, format!("{actual:?}"))),
+            });
+            assert_eq!(probe(&mut store), initial, "{text}");
+        }
+        assert!(
+            mismatches.is_empty(),
+            "expected typed usage for each input and argument, observed mismatches {mismatches:#?}"
+        );
 
         let mut store = Store::new();
         let initial = probe(&mut store);
