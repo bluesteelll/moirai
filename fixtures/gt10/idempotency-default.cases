@@ -1,0 +1,221 @@
+# Default-key Tx replay across ref identities (F13 I14', N13e).
+# Labels: probe #1. Lease: L-1, orchestrator session.
+# Main commits: n4 (ref_seq 1), n13 (2), and n15 (3) and n16 (4) in the main retry.
+# Helper lane/i14p-base commits: n7 (ref_seq 1) and n8 (2).
+# Original lane/i14p-default commit: n11 (ref_seq 1).
+#
+%% case i14pd-seed
+%% from -
+%% source [API §11.1] fork source
+%% script
+1 EnvSlots hold=[claude:s1]
+2 Init seed=134 params=["query.safelist.model.unknown=off"]
+3 Claim @agent=orch @env.CLAUDECODE="1" @env.CLAUDE_CODE_SESSION_ID="s1" role=orchestrator session=true
+4 Tx @lease=L-1
+  create as=probe kind=task fields={title="Initial title"}
+%% result
+exit 0
+%% expect
+main $probe title "Initial title"
+* ref:main ref_seq_next 2
+%% end
+#
+%% case i14pd-historical-base
+%% from i14pd-seed
+%% source [API §11.1], §11.3
+%% script
+5 BranchCreate @lease=L-1 @key=i14pd:create-base name=lane/i14p-base from=c@4
+6 Checkout @lease=L-1 @client=i14pd-probe @key=i14pd:checkout-base target=lane/i14p-base
+7 Tx @lease=L-1 @client=i14pd-probe @key=i14pd:historical-title
+  set target=$probe fields={title="Historical title"}
+%% result
+exit 0
+replayed no
+%% expect
+main $probe title "Initial title"
+lane/i14p-base $probe title "Historical title"
+* ref:main ref_seq_next 2
+* ref:lane/i14p-base ref_seq_next 2
+%% end
+#
+%% case i14pd-original-base
+%% from i14pd-historical-base
+%% source [API §11.1] fork source
+%% script
+8 Tx @lease=L-1 @client=i14pd-probe @key=i14pd:original-base-title
+  set target=$probe fields={title="Before the lane write"}
+%% result
+exit 0
+replayed no
+%% expect
+main $probe title "Initial title"
+lane/i14p-base $probe title "Before the lane write"
+* ref:main ref_seq_next 2
+* ref:lane/i14p-base ref_seq_next 3
+%% end
+#
+%% case i14pd-source-write
+%% from i14pd-original-base
+%% source [API §7.2], §7.4 row 1; [API §11.1], §11.3
+%% script
+9 BranchCreate @lease=L-1 @client=i14pd-probe @key=i14pd:create-original name=lane/i14p-default from=c@8
+10 Checkout @lease=L-1 @client=i14pd-probe @key=i14pd:checkout-original target=lane/i14p-default
+11 Tx @lease=L-1 @client=i14pd-probe @env.CLAUDECODE="1" @env.CLAUDE_CODE_SESSION_ID="s1"
+  set target=$probe fields={title="Applied on the lane"}
+%% result
+exit 0
+replayed no
+%% expect
+main $probe title "Initial title"
+lane/i14p-base $probe title "Before the lane write"
+lane/i14p-default $probe title "Applied on the lane"
+* ref:main ref_seq_next 2
+* ref:main absorbed.lane/i14p-default 0
+* ref:lane/i14p-base absorbed.lane/i14p-default 0
+* ref:lane/i14p-default exists yes
+* ref:lane/i14p-default ref_seq_next 2
+%% end
+#
+%% case i14pd-main-selected
+%% from i14pd-source-write
+%% source [API §4.2] CX-2; [API §11.3]
+%% script
+12 Checkout @lease=L-1 @client=i14pd-probe @key=i14pd:checkout-main target=main
+%% result
+exit 0
+%% expect
+main $probe title "Initial title"
+lane/i14p-default $probe title "Applied on the lane"
+* ref:main ref_seq_next 2
+* ref:lane/i14p-default ref_seq_next 2
+%% end
+#
+%% case i14pd-merged
+%% from i14pd-main-selected
+%% source [API §11.7] landed merge and absorbed vector
+%% script
+13 Merge @lease=L-1 @client=i14pd-probe @key=i14pd:merge src=lane/i14p-default into=main
+%% result
+exit 0
+outcome landed
+%% expect
+main $probe title "Applied on the lane"
+lane/i14p-base $probe title "Before the lane write"
+lane/i14p-default $probe title "Applied on the lane"
+* ref:main ref_seq_next 3
+* ref:main absorbed.lane/i14p-default 1
+* ref:lane/i14p-base absorbed.lane/i14p-default 0
+* ref:lane/i14p-default exists yes
+* ref:lane/i14p-default ref_seq_next 2
+%% end
+#
+%% case i14pd-source-deleted
+%% from i14pd-merged
+%% source [API §11.2] ordinary branch deletion
+%% script
+14 BranchDelete @lease=L-1 @client=i14pd-probe @key=i14pd:delete-original name=lane/i14p-default
+%% result
+exit 0
+%% expect
+main $probe title "Applied on the lane"
+* ref:main ref_seq_next 3
+* ref:lane/i14p-default deleted yes
+* ref:lane/i14p-default exists no
+%% end
+#
+%% case i14pd-main-sentinel
+%% from i14pd-source-deleted
+%% source [API §7.1], §7.4 row 1
+%% script
+15 Tx @lease=L-1 @client=i14pd-probe @key=i14pd:main-sentinel
+  set target=$probe fields={title="Main sentinel title"}
+%% result
+exit 0
+replayed no
+%% expect
+main $probe title "Main sentinel title"
+* ref:main ref_seq_next 4
+* ref:lane/i14p-default exists no
+%% end
+#
+%% case i14pd-default-other-name-new
+%% from i14pd-main-sentinel
+%% source [F13 §3.4] I14′; [API §7.2], §7.4 row 1
+%% script
+16 Tx @lease=L-1 @client=i14pd-probe @env.CLAUDECODE="1" @env.CLAUDE_CODE_SESSION_ID="s1"
+  set target=$probe fields={title="Applied on the lane"}
+%% result
+exit 0
+replayed no
+%% expect
+main $probe title "Applied on the lane"
+* ref:main ref_seq_next 5
+* ref:lane/i14p-default exists no
+%% end
+#
+%% case i14pd-recreated-unabsorbed
+%% from i14pd-source-deleted
+%% source [API §11.1] fork from the historical helper commit
+%% script
+15 BranchCreate @lease=L-1 @client=i14pd-probe @key=i14pd:create-unabsorbed name=lane/i14p-default from=c@7
+%% result
+exit 0
+%% expect
+main $probe title "Applied on the lane"
+lane/i14p-default $probe title "Historical title"
+* ref:main ref_seq_next 3
+* ref:lane/i14p-default exists yes
+* ref:lane/i14p-default ref_seq_next 1
+%% end
+#
+%% case i14pd-default-recreated-unabsorbed
+%% from i14pd-recreated-unabsorbed
+%% source [F13 §3.4] I14′; [API §7.2], §7.4 row 5
+%% script
+16 Checkout @lease=L-1 @client=i14pd-probe @key=i14pd:checkout-recreated target=lane/i14p-default
+17 Tx @lease=L-1 @client=i14pd-probe @env.CLAUDECODE="1" @env.CLAUDE_CODE_SESSION_ID="s1"
+  set target=$probe fields={title="Applied on the lane"}
+%% result
+exit 9
+error E408
+commit none
+%% expect
+main $probe title "Applied on the lane"
+lane/i14p-default $probe title "Historical title"
+* ref:main ref_seq_next 3
+* ref:lane/i14p-default exists yes
+* ref:lane/i14p-default ref_seq_next 1
+%% end
+#
+%% case i14pd-recreated-absorbed
+%% from i14pd-source-deleted
+%% source [API §11.1] fork from the absorbing main tip
+%% script
+15 BranchCreate @lease=L-1 @client=i14pd-probe @key=i14pd:create-absorbed name=lane/i14p-default from=main
+%% result
+exit 0
+%% expect
+main $probe title "Applied on the lane"
+lane/i14p-default $probe title "Applied on the lane"
+* ref:main ref_seq_next 3
+* ref:lane/i14p-default exists yes
+* ref:lane/i14p-default ref_seq_next 1
+%% end
+#
+%% case i14pd-default-recreated-absorbed
+%% from i14pd-recreated-absorbed
+%% source [F13 §3.4] I14′; [API §7.2], §7.4 row 3, §7.5
+%% script
+16 Checkout @lease=L-1 @client=i14pd-probe @key=i14pd:checkout-recreated target=lane/i14p-default
+17 Tx @lease=L-1 @client=i14pd-probe @env.CLAUDECODE="1" @env.CLAUDE_CODE_SESSION_ID="s1"
+  set target=$probe fields={title="Applied on the lane"}
+%% result
+exit 0
+replayed yes
+%% expect
+main $probe title "Applied on the lane"
+lane/i14p-default $probe title "Applied on the lane"
+* ref:main ref_seq_next 3
+* ref:lane/i14p-default exists yes
+* ref:lane/i14p-default ref_seq_next 1
+%% end

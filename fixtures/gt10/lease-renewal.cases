@@ -1,0 +1,126 @@
+# I17' ordinary task-lease liveness and heartbeat.
+# Synthetic stream: one task and no run or worktree bindings.
+#
+%% case i17p-live
+%% from -
+%% source [API §6.3] SL-1; [API §10.1]; [F13 §3.4] I17′
+%% note task #1. The setup role lease L-1 is session anchored. worker-a self-claims without session input.
+%% script
+1 EnvSlots hold=[claude:s1]
+2 Init seed=1717 params=["query.safelist.model.unknown=off"]
+3 Claim @agent=orch @env.CLAUDECODE="1" @env.CLAUDE_CODE_SESSION_ID="s1" role=orchestrator session=true
+4 Tx @lease=L-1
+  create as=task kind=task fields={title="Lease renewal probe"}
+5 Claim @agent=worker-a @branch=main ids=[$task] ttl=1000
+%% result
+exit 0
+lease L-2 task=$task holder=worker-a branch=main run=-
+commit none
+%% expect
+* lease:L-2 live yes
+* lease:L-2 ended no
+* lease:L-2 holder worker-a
+* lease:L-2 task $task
+* lease:L-2 branch main
+* lease:L-2 run_scoped no
+main $task status open
+%% end
+#
+%% case i17p-expired
+%% from i17p-live
+%% source [API §6.2] CK-1, CK-3; [F13 §3.4] I17′
+%% note task #1. Only elapsed time changes; the known boot and slot table stay fixed.
+%% script
+6 EnvClock advance_ms=2000
+%% expect
+* lease:L-2 live no
+* lease:L-2 ended no
+* lease:L-2 holder worker-a
+* lease:L-2 task $task
+* lease:L-2 branch main
+* lease:L-2 run_scoped no
+main $task status open
+%% end
+#
+%% case i17p-renewed
+%% from i17p-expired
+%% source [API §10.2]; [F13 §3.4] I17′
+%% note task #1. The holder targets L-2 as the procedure argument with no presented caller lease.
+%% script
+7 Heartbeat @agent=worker-a @branch=main lease=L-2
+%% result
+exit 0
+commit none
+%% expect
+* lease:L-2 live yes
+* lease:L-2 ended no
+* lease:L-2 holder worker-a
+* lease:L-2 task $task
+* lease:L-2 branch main
+* lease:L-2 run_scoped no
+main $task status open
+%% end
+#
+%% case i17p-superseded
+%% from i17p-expired
+%% source [API §7.2]; [API §10.1] superseding; [F13 §3.4] I17′
+%% note task #1. The same holder claims again with dedupe disabled so the repeated payload executes.
+%% script
+7 Claim @agent=worker-a @branch=main @no_dedupe=true ids=[$task] ttl=1000
+%% result
+exit 0
+lease L-3 task=$task holder=worker-a branch=main run=-
+commit none
+%% expect
+* lease:L-2 live no
+* lease:L-2 ended yes
+* lease:L-3 live yes
+* lease:L-3 ended no
+* lease:L-3 holder worker-a
+* lease:L-3 task $task
+* lease:L-3 branch main
+* lease:L-3 run_scoped no
+main $task status open
+%% end
+#
+%% case i17p-ended-heartbeat
+%% from i17p-superseded
+%% source [API §10.2] ended-lease refusal; [F19 §8.6]
+%% note task #1. This targets the ended id with the same actor as the current-id sibling.
+%% script
+8 Heartbeat @agent=worker-a @branch=main lease=L-2
+%% result
+exit 5
+error E407
+%% expect
+* lease:L-2 live no
+* lease:L-2 ended yes
+* lease:L-3 live yes
+* lease:L-3 ended no
+* lease:L-3 holder worker-a
+* lease:L-3 task $task
+* lease:L-3 branch main
+* lease:L-3 run_scoped no
+main $task status open
+%% end
+#
+%% case i17p-current-heartbeat
+%% from i17p-superseded
+%% source [API §10.2]
+%% note task #1. Only the target id differs between the two final Heartbeat commands.
+%% script
+8 Heartbeat @agent=worker-a @branch=main lease=L-3
+%% result
+exit 0
+commit none
+%% expect
+* lease:L-2 live no
+* lease:L-2 ended yes
+* lease:L-3 live yes
+* lease:L-3 ended no
+* lease:L-3 holder worker-a
+* lease:L-3 task $task
+* lease:L-3 branch main
+* lease:L-3 run_scoped no
+main $task status open
+%% end

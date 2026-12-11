@@ -6,7 +6,7 @@
 use super::*;
 use crate::api::{Data, Outcome};
 use crate::history::MergeData;
-use crate::state::{Aspect, KState, KVal, Key};
+use crate::state::{Aspect, Conflict, KState, KVal, Key};
 use crate::tx::Take;
 use crate::value::Value;
 
@@ -79,6 +79,189 @@ fn two_tasks() -> S {
     s.ok(tx(vec![task("a", "task a"), task("b", "task b")]), orch());
     s.ok(branch("x", "main"), orch());
     s
+}
+
+fn status_value(status: &str) -> KVal {
+    KVal::Status {
+        status: status.into(),
+        resolution: "none".into(),
+    }
+}
+
+fn plain_status(status: &str) -> KState {
+    KState::Plain(Some(status_value(status)))
+}
+
+fn write_finding_status(s: &mut S, lane: &str, status: &str) -> u64 {
+    let before = tip(s, lane);
+    let r = s.run(tx(vec![set(1, &[("status", t(status))])]), fresh_on(lane));
+    assert_eq!(r.outcome, Outcome::Ok, "{lane} to {status}: {:?}", r.error);
+    let after = tip(s, lane).expect("status write advanced the lane");
+    assert_ne!(before, Some(after));
+    assert_eq!(r.commit, Some(after));
+    after
+}
+
+fn finding_on_merge_lanes() -> (S, u64, u64) {
+    let mut s = S::base();
+    s.ok(
+        tx(vec![node(
+            "f",
+            "finding",
+            &[
+                ("title", t("merge finding")),
+                ("failure_scenario", t("synthetic")),
+                ("f_kind", t("correctness")),
+            ],
+        )]),
+        orch(),
+    );
+    let base = tip(&s, "main").unwrap();
+    let st = state(&s, "main");
+    let finding = &st.nodes[&Nid(1)];
+    assert_eq!(finding.status, "open");
+    assert_eq!(finding.resolution, "none");
+    assert_eq!(
+        st.kstate(&Key::Node(Nid(1), Aspect::Status)),
+        KState::ABSENT
+    );
+    for lane in ["lane/ours", "lane/theirs"] {
+        s.ok(branch(lane, "main"), orch());
+        assert_eq!(tip(&s, lane), Some(base));
+    }
+    let ours = write_finding_status(&mut s, "lane/ours", "confirmed");
+    assert_eq!(
+        state(&s, "lane/ours").kstate(&Key::Node(Nid(1), Aspect::Status)),
+        plain_status("confirmed")
+    );
+    (s, base, ours)
+}
+
+fn ordinary_merge(src: &str, into: &str) -> Cmd {
+    Cmd::Merge {
+        src: src.into(),
+        into: Some(into.into()),
+        policy: None,
+        strict: Some(false),
+        base: None,
+        message: String::new(),
+    }
+}
+
+fn assert_ordinary_status_merge(s: &S, r: &Reply, base: u64, ours: u64, theirs: u64, before: u64) {
+    assert_eq!((r.outcome, r.exit), (Outcome::Ok, 0), "{:?}", r.error);
+    let d = data(r);
+    assert_eq!(d.outcome, "landed");
+    assert_eq!(d.src, "lane/theirs");
+    assert_eq!(d.into, "lane/ours");
+    assert!(d.sync.is_none());
+    assert_eq!(d.lca, vec![base]);
+    assert!(!d.virtual_base);
+    assert!(d.violations.is_empty());
+    assert!(d.staging_ref.is_none());
+
+    let merged = r.rev_new.expect("ordinary merge landed");
+    assert_eq!(r.rev, Some(ours));
+    assert_eq!(r.commit, Some(merged));
+    assert_eq!(tip(s, "lane/ours"), Some(merged));
+    assert_eq!(tip(s, "lane/theirs"), Some(theirs));
+    assert_eq!(tip(s, "main"), Some(base));
+    assert_eq!(s.st.commit_seq, before + 1);
+    assert_eq!(merged, s.st.commit_seq);
+    let commit = &s.st.dag.commits[&merged];
+    assert_eq!(commit.kind, "merge");
+    assert_eq!(commit.stmt_origin, "merge");
+    assert_eq!(commit.parents, vec![ours, theirs]);
+    assert!(commit.violations.is_empty());
+    assert!(commit.resolves.is_empty());
+    assert!(commit.sync_base.is_none());
+    assert!(commit.stage.is_none());
+    assert_eq!(
+        field(s, "lane/ours", 1, "title"),
+        KState::Plain(Some(KVal::Value(Value::Text("merge finding".into()))))
+    );
+    assert!(
+        !commit
+            .changeset
+            .contains_key(&Key::Node(Nid(1), Aspect::Field("title".into())))
+    );
+}
+
+#[test]
+fn an_ordinary_merge_joins_comparable_forward_statuses() {
+    let (mut s, base, ours) = finding_on_merge_lanes();
+    let key = Key::Node(Nid(1), Aspect::Status);
+    write_finding_status(&mut s, "lane/theirs", "confirmed");
+    let theirs = write_finding_status(&mut s, "lane/theirs", "fixed");
+    assert_eq!(state(&s, "lane/theirs").kstate(&key), plain_status("fixed"));
+
+    let before = s.st.commit_seq;
+    let r = s.run(ordinary_merge("lane/theirs", "lane/ours"), fresh_on("main"));
+    assert_eq!(
+        data(&r).conflicts,
+        Vec::<(String, String)>::new(),
+        "MR-024: comparable forward statuses must land without conflicts"
+    );
+    assert_ordinary_status_merge(&s, &r, base, ours, theirs, before);
+    let commit = &s.st.dag.commits[&r.commit.unwrap()];
+    assert_eq!(commit.changeset.len(), 1);
+    assert_eq!(
+        commit.changeset[&key],
+        (plain_status("confirmed"), plain_status("fixed"))
+    );
+    let st = state(&s, "lane/ours");
+    assert_eq!(st.kstate(&key), plain_status("fixed"));
+    let finding = &st.nodes[&Nid(1)];
+    assert_eq!(finding.status, "fixed");
+    assert_eq!(finding.resolution, "none");
+    assert!(finding.conflicts.is_empty());
+}
+
+#[test]
+fn an_ordinary_merge_lands_a_status_fork_for_incomparable_forward_statuses() {
+    let (mut s, base, ours) = finding_on_merge_lanes();
+    let key = Key::Node(Nid(1), Aspect::Status);
+    let theirs = write_finding_status(&mut s, "lane/theirs", "refuted");
+    assert_eq!(
+        state(&s, "lane/theirs").kstate(&key),
+        plain_status("refuted")
+    );
+
+    let before = s.st.commit_seq;
+    let r = s.run(ordinary_merge("lane/theirs", "lane/ours"), fresh_on("main"));
+    assert_eq!(
+        data(&r).conflicts,
+        vec![("#1.status".to_string(), "StatusFork".to_string())]
+    );
+    let conflict = Conflict {
+        class: "StatusFork".into(),
+        base: None,
+        ours: Some(status_value("confirmed")),
+        theirs: Some(status_value("refuted")),
+        prov: None,
+        images: [None, None, None],
+    };
+    let expected = KState::Conflict(Box::new(conflict.clone()));
+    let st =
+        s.st.dag
+            .state_at(Some(r.rev_new.expect("status fork landed")), &s.st.alloc);
+    assert_eq!(
+        st.kstate(&key),
+        expected,
+        "MR-025: StatusFork must preserve merge-side orientation"
+    );
+    assert_ordinary_status_merge(&s, &r, base, ours, theirs, before);
+    let commit = &s.st.dag.commits[&r.commit.unwrap()];
+    assert_eq!(commit.changeset.len(), 1);
+    assert_eq!(
+        commit.changeset[&key],
+        (plain_status("confirmed"), expected)
+    );
+    let finding = &st.nodes[&Nid(1)];
+    assert_eq!(finding.status, "confirmed");
+    assert_eq!(finding.resolution, "none");
+    assert_eq!(finding.conflicts.len(), 1);
+    assert_eq!(finding.conflicts[&Aspect::Status], conflict);
 }
 
 #[test]
@@ -556,6 +739,65 @@ fn a_revert_whose_node_is_gone_stages_not_found() {
 }
 
 #[test]
+fn a_revert_with_a_scalar_mismatch_lands_a_field_edit() {
+    let mut s = two_tasks();
+    s.ok(tx(vec![set(1, &[("priority", P::Int(1))])]), orch());
+    let c = s
+        .ok(tx(vec![set(1, &[("priority", P::Int(0))])]), orch())
+        .commit
+        .unwrap();
+    s.ok(tx(vec![set(1, &[("priority", P::Int(3))])]), orch());
+    let before = tip(&s, "main").unwrap();
+
+    let r = s.run(
+        Cmd::Revert {
+            commit: format!("s{c}"),
+            onto: Some("main".into()),
+            mainline: None,
+            message: String::new(),
+        },
+        orch(),
+    );
+    assert_eq!((r.outcome, r.exit), (Outcome::Ok, 0), "{:?}", r.error);
+    let d = data(&r);
+    assert_eq!(
+        d.conflicts,
+        vec![("#1.priority".to_string(), "FieldEdit".to_string())]
+    );
+    assert!(d.violations.is_empty(), "{:?}", d.violations);
+    assert!(d.staging_ref.is_none(), "{:?}", d.staging_ref);
+
+    let landed = r.commit.unwrap();
+    assert_eq!(tip(&s, "main"), Some(landed));
+    let commit = &s.st.dag.commits[&landed];
+    assert_eq!(
+        (commit.kind, commit.parents.as_slice(), commit.origin),
+        ("revert", [before].as_slice(), Some(c))
+    );
+
+    let KState::Conflict(conflict) = field(&s, "main", 1, "priority") else {
+        panic!("the landed priority must hold a conflict value");
+    };
+    assert_eq!(conflict.class, "FieldEdit");
+    assert_eq!(
+        conflict.base,
+        Some(KVal::Value(Value::Enum("P0".into()))),
+        "reverted value is the base"
+    );
+    assert_eq!(
+        conflict.ours,
+        Some(KVal::Value(Value::Enum("P3".into()))),
+        "tip value is ours"
+    );
+    assert_eq!(
+        conflict.theirs,
+        Some(KVal::Value(Value::Enum("P1".into()))),
+        "prior value is theirs"
+    );
+    ids_verify(&s);
+}
+
+#[test]
 fn undo_and_op_restore_move_refs_back() {
     let mut s = S::base();
     let c1 = s.ok(tx(vec![task("a", "task a")]), orch()).commit.unwrap();
@@ -768,6 +1010,198 @@ fn a_keyed_merge_replays() {
     assert_eq!(b.outcome, Outcome::Replayed);
     assert_eq!(s.st.commit_seq, n);
     assert_eq!((b.commit, &b.data), (a.commit, &a.data));
+}
+
+fn branch_replay_tx() -> Cmd {
+    tx(vec![node("n", "note", &[("title", t("branch replay"))])])
+}
+
+fn delete_replay_lane() -> Cmd {
+    Cmd::BranchDelete {
+        name: "lane/x".into(),
+        force: false,
+    }
+}
+
+fn ref_tips(s: &S) -> Vec<(u32, Option<u64>, bool)> {
+    s.st.dag
+        .refs
+        .values()
+        .map(|r| (r.id, r.tip, r.deleted))
+        .collect()
+}
+
+fn assert_branch_key_refusal(s: &mut S, ctx: Ctx, original: u64) {
+    use crate::err::Kv;
+
+    let counters = (s.st.commit_seq, s.st.next_id, s.st.idem.entries.len());
+    let tips = ref_tips(s);
+    let key = Kv::from(ctx.key.clone());
+    let reply = s.refused(branch_replay_tx(), ctx, "E408");
+    assert_eq!(reply.exit, 9);
+    let error = reply.error.unwrap();
+    assert_eq!(error.get("key"), Some(&key));
+    let recorded = error.get("original").unwrap();
+    assert_eq!(recorded.member("rev"), Some(&Kv::Int(original as i64)));
+    assert_eq!(recorded.member("commit"), Some(&Kv::Commit(original)));
+    assert_eq!(recorded.member("ref").and_then(Kv::as_str), Some("lane/x"));
+    assert_eq!(
+        counters,
+        (s.st.commit_seq, s.st.next_id, s.st.idem.entries.len())
+    );
+    assert_eq!(tips, ref_tips(s));
+}
+
+fn assert_branch_key_replay(s: &mut S, ctx: Ctx, branch: &str, original: &Reply) {
+    let counters = (s.st.commit_seq, s.st.next_id, s.st.idem.entries.len());
+    let tips = ref_tips(s);
+    let before = tip(s, branch);
+    let replay = s.run(branch_replay_tx(), ctx);
+    assert_eq!(
+        (replay.outcome, replay.exit),
+        (Outcome::Replayed, 0),
+        "{branch}: {:?}",
+        replay.error
+    );
+    assert_eq!(replay.branch.as_deref(), Some(branch));
+    assert_eq!(replay.rev, before);
+    assert_eq!(
+        (replay.commit, replay.rev_new),
+        (original.commit, original.commit)
+    );
+    assert_eq!(replay.diff, original.diff);
+    assert!(replay.statements.is_empty());
+    assert_eq!(
+        counters,
+        (s.st.commit_seq, s.st.next_id, s.st.idem.entries.len())
+    );
+    assert_eq!(tips, ref_tips(s));
+}
+
+/// [API §7.4] rows 3 and 5 use the caller ref's coverage of the original ref-local sequence.
+#[test]
+fn explicit_key_replay_requires_absorbing_the_recorded_commit() {
+    let mut s = two_tasks();
+    let earlier = s
+        .ok(
+            tx(vec![set(1, &[("priority", P::Int(1))])]),
+            orch_on("lane/x"),
+        )
+        .commit
+        .unwrap();
+    assert_eq!(s.ok(branch("y", "lane/x"), orch()).outcome, Outcome::Ok);
+    let keyed_on = |branch| Ctx {
+        key: Some("branch-retry".into()),
+        ..orch_on(branch)
+    };
+
+    let original = s.ok(branch_replay_tx(), keyed_on("lane/x"));
+    assert_eq!(original.outcome, Outcome::Ok);
+    let seq = original.commit.unwrap();
+    let old = &s.st.dag.commits[&earlier];
+    let recorded = &s.st.dag.commits[&seq];
+    assert_eq!(recorded.ref_id, s.st.dag.live("lane/x").unwrap().id);
+    assert_eq!(old.ref_id, recorded.ref_id);
+    assert!(old.ref_seq < recorded.ref_seq);
+
+    assert_branch_key_refusal(&mut s, keyed_on("main"), seq);
+    let landed = s.ok(merge("lane/x", "main"), orch());
+    assert_eq!(data(&landed).outcome, "landed");
+    assert!(s.st.dag.ancestors(tip(&s, "main")).contains(&seq));
+    assert_eq!(tip(&s, "lane/y"), Some(earlier));
+    assert!(!s.st.dag.ancestors(tip(&s, "lane/y")).contains(&seq));
+    assert_branch_key_refusal(&mut s, keyed_on("lane/y"), seq);
+    assert_branch_key_replay(&mut s, keyed_on("main"), "main", &original);
+
+    assert_eq!(s.ok(delete_replay_lane(), orch()).outcome, Outcome::Ok);
+    assert!(s.st.dag.live("lane/x").is_none());
+    assert_branch_key_replay(&mut s, keyed_on("main"), "main", &original);
+}
+
+fn fresh_default_branch_tx(s: &mut S, branch: &str) -> Reply {
+    let seq = s.st.commit_seq + 1;
+    let next_id = s.st.next_id + 1;
+    let id = s.st.dag.live(branch).unwrap().id;
+    let mut tips = ref_tips(s);
+    tips.iter_mut().find(|r| r.0 == id).unwrap().1 = Some(seq);
+
+    let reply = s.run(branch_replay_tx(), orch_on(branch));
+    assert_eq!(
+        (reply.outcome, reply.exit),
+        (Outcome::Ok, 0),
+        "{branch}: {:?}",
+        reply.error
+    );
+    assert_eq!(reply.branch.as_deref(), Some(branch));
+    assert_eq!((reply.commit, reply.rev_new), (Some(seq), Some(seq)));
+    assert_eq!((s.st.commit_seq, s.st.next_id), (seq, next_id));
+    assert_eq!(ref_tips(s), tips);
+    reply
+}
+
+/// [API §7.2] and §7.4 row 1: a different branch name gives the same command a fresh default key.
+#[test]
+fn default_key_runs_again_on_a_different_branch_name() {
+    let mut s = two_tasks();
+    assert_eq!(s.ok(branch("y", "main"), orch()).outcome, Outcome::Ok);
+    let original = fresh_default_branch_tx(&mut s, "lane/x");
+    assert_branch_key_replay(&mut s, orch_on("lane/x"), "lane/x", &original);
+    assert!(
+        !s.st
+            .dag
+            .ancestors(tip(&s, "lane/y"))
+            .contains(&original.commit.unwrap())
+    );
+    let unrelated = fresh_default_branch_tx(&mut s, "lane/y");
+    assert_branch_key_replay(&mut s, orch_on("lane/y"), "lane/y", &unrelated);
+
+    let landed = s.ok(merge("lane/x", "main"), orch());
+    assert_eq!(data(&landed).outcome, "landed");
+    assert!(
+        s.st.dag
+            .ancestors(tip(&s, "main"))
+            .contains(&original.commit.unwrap())
+    );
+    let absorbed = fresh_default_branch_tx(&mut s, "main");
+    assert_branch_key_replay(&mut s, orch_on("main"), "main", &absorbed);
+}
+
+/// [API §7.4] rows 3 and 5: reusing the name retains the default key and tests the replacement ref's coverage.
+#[test]
+fn default_key_on_a_recreated_name_checks_the_old_ref() {
+    let mut s = two_tasks();
+    assert_eq!(s.ok(branch("y", "main"), orch()).outcome, Outcome::Ok);
+    let original = fresh_default_branch_tx(&mut s, "lane/x");
+    let seq = original.commit.unwrap();
+    let old = s.st.dag.live("lane/x").unwrap().id;
+    let landed = s.ok(merge("lane/x", "main"), orch());
+    assert_eq!(data(&landed).outcome, "landed");
+    assert_eq!(s.ok(delete_replay_lane(), orch()).outcome, Outcome::Ok);
+    assert!(s.st.dag.live("lane/x").is_none());
+
+    assert_eq!(
+        s.ok(branch("x", "lane/y"), fresh_on("main")).outcome,
+        Outcome::Ok
+    );
+    let replacement = s.st.dag.live("lane/x").unwrap().id;
+    assert_ne!(replacement, old);
+    assert!(!s.st.dag.ancestors(tip(&s, "lane/x")).contains(&seq));
+    assert_branch_key_refusal(&mut s, orch_on("lane/x"), seq);
+
+    assert_eq!(
+        s.ok(delete_replay_lane(), fresh_on("main")).outcome,
+        Outcome::Ok
+    );
+    assert!(s.st.dag.live("lane/x").is_none());
+    assert_eq!(
+        s.ok(branch("x", "main"), fresh_on("main")).outcome,
+        Outcome::Ok
+    );
+    let absorbed = s.st.dag.live("lane/x").unwrap().id;
+    assert_ne!(absorbed, old);
+    assert_ne!(absorbed, replacement);
+    assert!(s.st.dag.ancestors(tip(&s, "lane/x")).contains(&seq));
+    assert_branch_key_replay(&mut s, orch_on("lane/x"), "lane/x", &original);
 }
 
 /// Two lanes that each set `priority` of task #1 from its base R, then merge each other's first commit and resolve:
