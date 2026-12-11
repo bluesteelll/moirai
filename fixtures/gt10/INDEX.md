@@ -31,6 +31,7 @@ never here ([PLAN §3.2] WP-22).
 | `precedence.cases` | 13 | Three ordinary precedence refusals and three adjacent controls, including a move out and back, plus the staged and landed X1 merge pair. Four setup cases and the return-move checkpoint record the input and transition states. |
 | `affected-budget.cases` | 3 | Deleting one task with two direct historical sources at and one above the suspect budget. Checks positive affected membership, the commit completeness flags, and the suspect state of both sources and an unrelated control. The over-budget case also checks the `SuspectBudget` hint. |
 | `finding-review.cases` | 30 | Nineteen I13 finding-to-fixed outcomes and eleven setup cases. Covers role and actor requirements, missing and retained historical edges, live sources with unlinked witness edges, measurement and correctness controls, a live eligible pair among other witnesses, and artifact-only addresses with mixed verdicts. |
+| `branch-key-replay.cases` | 9 | Four explicit-key Tx outcomes across refs: an unabsorbed retry and a changed-payload retry are refused; an absorbed retry replays with the source live or deleted. Five setup and checkpoint cases establish the write, ref selection, merge and deletion. |
 
 `.gitattributes` gives `fixtures/** -text`: every byte of these files is kept as written.
 
@@ -317,6 +318,12 @@ Independent typed Store API checks passed for the four added endpoints.
 Independent typed Store API checks confirmed both endpoints and the absence of an outer `MoveSkipped` hint in the virtual case.
 The V05 case where RS-007 leaves a cycle with no repairable key remains open.
 [F13 §3.3] I14 (`artifact-readback.cases` `i14-base`, `i14-stale`, `i14-mismatch`, `i14-match`, `i14-whole-readback`, `i14-whole-missing-edge`, `i14-whole-link`, `i14-whole-match`; all `requires files`). The empty expected-set boundary is `walkthrough.cases` `w8f`, which also covers release of run-scoped leases.
+
+[F13 §3.3] I14′ has partial fixture evidence for [API §7.4] rows 3–5 in `branch-key-replay.cases`.
+`i14p-explicit-unabsorbed` refuses an equal-payload retry before absorption, and `i14p-explicit-payload-mismatch`
+refuses a changed-payload retry after absorption. `i14p-explicit-absorbed-live` and `i14p-explicit-absorbed-deleted`
+replay the original result after absorption with the source live and after its deletion.
+Independent typed Store API checks passed for all four endpoints. Raw GT10 execution remains unverified.
 
 [F13 §3.2 and §5] I6 (`supersedes.cases` `i6-base` → `i6-link`, `i6-second-active`, `i6-diverged`, `i6-fork`,
 `i6-fork-strict`, `i6-archive` → `i6-inactive`). The ordinary link updates its target's status in the same commit,

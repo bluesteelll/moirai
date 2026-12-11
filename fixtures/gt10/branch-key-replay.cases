@@ -1,0 +1,158 @@
+# Explicit-key Tx replay across ref identities (F13 I14', N13e).
+# Labels: probe #1. Lease: L-1, orchestrator session.
+# Commits by ref_seq: main n4 1 and n9 2; lane/idem n7 1.
+#
+%% case i14p-seed
+%% from -
+%% source [API §11.1] fork source
+%% script
+1 EnvSlots hold=[claude:s1]
+2 Init seed=76 params=["query.safelist.model.unknown=off"]
+3 Claim @agent=orch @env.CLAUDECODE="1" @env.CLAUDE_CODE_SESSION_ID="s1" role=orchestrator session=true
+4 Tx @lease=L-1
+  create as=probe kind=task fields={title="Before the lane write"}
+%% result
+exit 0
+%% expect
+main $probe title "Before the lane write"
+* ref:main ref_seq_next 2
+%% end
+#
+%% case i14p-source-write
+%% from i14p-seed
+%% source [API §7.4] row 1; [API §11.1], §11.3
+%% script
+5 BranchCreate @lease=L-1 @key=i14p:create name=lane/idem from=c@4
+6 Checkout @lease=L-1 @client=idem-probe target=lane/idem
+7 Tx @lease=L-1 @client=idem-probe @key=idem-probe:explicit
+  set target=$probe fields={title="Applied on the lane"}
+%% result
+exit 0
+replayed no
+%% expect
+main $probe title "Before the lane write"
+lane/idem $probe title "Applied on the lane"
+* ref:main ref_seq_next 2
+* ref:main absorbed.lane/idem 0
+* ref:lane/idem exists yes
+* ref:lane/idem ref_seq_next 2
+%% end
+#
+%% case i14p-main-selected
+%% from i14p-source-write
+%% source [API §11.3] client checkout
+%% script
+8 Checkout @lease=L-1 @client=idem-probe target=main
+%% result
+exit 0
+%% expect
+main $probe title "Before the lane write"
+lane/idem $probe title "Applied on the lane"
+* ref:main ref_seq_next 2
+* ref:main absorbed.lane/idem 0
+* ref:lane/idem exists yes
+* ref:lane/idem ref_seq_next 2
+%% end
+#
+%% case i14p-explicit-unabsorbed
+%% from i14p-main-selected
+%% source [F13 §3.3] I14′; [API §7.4] row 5
+%% script
+9 Tx @lease=L-1 @client=idem-probe @key=idem-probe:explicit
+  set target=$probe fields={title="Applied on the lane"}
+%% result
+exit 9
+error E408
+commit none
+%% expect
+main $probe title "Before the lane write"
+lane/idem $probe title "Applied on the lane"
+* ref:main ref_seq_next 2
+* ref:main absorbed.lane/idem 0
+* ref:lane/idem exists yes
+* ref:lane/idem ref_seq_next 2
+%% end
+#
+%% case i14p-merged
+%% from i14p-main-selected
+%% source [API §11.7] landed merge and absorbed vector
+%% script
+9 Merge @lease=L-1 @client=idem-probe @key=i14p:merge src=lane/idem into=main
+%% result
+exit 0
+outcome landed
+%% expect
+main $probe title "Applied on the lane"
+lane/idem $probe title "Applied on the lane"
+* ref:main ref_seq_next 3
+* ref:main absorbed.lane/idem 1
+* ref:lane/idem exists yes
+* ref:lane/idem ref_seq_next 2
+%% end
+#
+%% case i14p-explicit-absorbed-live
+%% from i14p-merged
+%% source [F13 §3.3] I14′; [API §7.4] row 3, §7.5
+%% script
+10 Tx @lease=L-1 @client=idem-probe @key=idem-probe:explicit
+  set target=$probe fields={title="Applied on the lane"}
+%% result
+exit 0
+replayed yes
+%% expect
+main $probe title "Applied on the lane"
+lane/idem $probe title "Applied on the lane"
+* ref:main ref_seq_next 3
+* ref:main absorbed.lane/idem 1
+* ref:lane/idem exists yes
+* ref:lane/idem ref_seq_next 2
+%% end
+#
+%% case i14p-explicit-payload-mismatch
+%% from i14p-merged
+%% source [F13 §3.3] I14′; [API §7.4] row 4
+%% script
+10 Tx @lease=L-1 @client=idem-probe @key=idem-probe:explicit
+  set target=$probe fields={title="Changed retry payload"}
+%% result
+exit 9
+error E408
+commit none
+%% expect
+main $probe title "Applied on the lane"
+lane/idem $probe title "Applied on the lane"
+* ref:main ref_seq_next 3
+* ref:main absorbed.lane/idem 1
+* ref:lane/idem exists yes
+* ref:lane/idem ref_seq_next 2
+%% end
+#
+%% case i14p-source-deleted
+%% from i14p-merged
+%% source [API §11.2] ordinary branch deletion
+%% script
+10 BranchDelete @lease=L-1 @client=idem-probe @key=i14p:delete name=lane/idem
+%% result
+exit 0
+%% expect
+main $probe title "Applied on the lane"
+* ref:main ref_seq_next 3
+* ref:lane/idem deleted yes
+* ref:lane/idem exists no
+%% end
+#
+%% case i14p-explicit-absorbed-deleted
+%% from i14p-source-deleted
+%% source [F13 §3.3] I14′; [API §7.4] row 3, §7.5
+%% script
+11 Tx @lease=L-1 @client=idem-probe @key=idem-probe:explicit
+  set target=$probe fields={title="Applied on the lane"}
+%% result
+exit 0
+replayed yes
+%% expect
+main $probe title "Applied on the lane"
+* ref:main ref_seq_next 3
+* ref:lane/idem deleted yes
+* ref:lane/idem exists no
+%% end
