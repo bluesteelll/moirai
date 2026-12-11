@@ -290,3 +290,185 @@ fn a_retry_after_its_lease_ended_replays_before_the_lease_check() {
         "E407",
     );
 }
+
+/// [F13 §3.3] I10: the written ref owns the net row, and a keyed retry still names its original commit.
+#[test]
+fn i10_keyed_tx_lands_one_net_changeset_on_its_ref() {
+    use crate::state::{Aspect, Changeset, KState, KVal, Key};
+    use crate::tx::Guard;
+    use crate::value::Value;
+
+    let mut s = S::base();
+    let fork = s.ok(tx(vec![task("a", "before")]), orch()).rev_new.unwrap();
+    s.ok(
+        Cmd::BranchCreate {
+            name: "a".into(),
+            from: None,
+            kind: None,
+        },
+        orch(),
+    );
+    let branch = "lane/a";
+    let lane = s.st.dag.live(branch).unwrap();
+    let (ref_id, ref_seq) = (lane.id, lane.ref_seq_next);
+    let next_seq = s.st.commit_seq + 1;
+    let idem_count = s.st.idem.entries.len();
+    let ctx = Ctx {
+        key: Some("i10-title".into()),
+        stamp: Some(StampCtx {
+            session_id: Some("s1".into()),
+            ..Default::default()
+        }),
+        ..orch_on(branch)
+    };
+    let title = |s: &S, tip| {
+        s.st.dag
+            .state_at(tip, &s.st.alloc)
+            .live(Nid(1))
+            .unwrap()
+            .text("title")
+            .unwrap()
+            .to_string()
+    };
+    let history = |s: &mut S| {
+        let r = s.ok(
+            Cmd::History {
+                ref_: Some(branch.into()),
+                since_seq: fork,
+            },
+            Ctx::default(),
+        );
+        let Data::History(commits, _) = r.data else {
+            panic!("expected History commits");
+        };
+        commits
+    };
+    let block = |after, guard| {
+        let mut last = set(1, &[("title", t(after))]);
+        let Stmt::Set { guard: slot, .. } = &mut last else {
+            unreachable!("set constructs a Set");
+        };
+        *slot = guard;
+        Cmd::Tx {
+            stmts: vec![set(1, &[("title", t("intermediate"))]), last],
+            message: "i10 title  \r\n\r\n".into(),
+        }
+    };
+
+    let guard = Guard {
+        if_status: Some("done".into()),
+        ..Default::default()
+    };
+    let refused = s.refused(block("after", Some(guard)), ctx.clone(), "E401");
+    let e = refused.error.unwrap();
+    assert_eq!(refused.exit, 4);
+    assert_eq!(
+        e.detail,
+        "the guard of #1 does not hold (EXPECT 1 matched 0)"
+    );
+    assert_eq!(e.get("statement"), Some(&Kv::Int(2)));
+    assert_eq!(e.get("written"), Some(&Kv::Bool(false)));
+    assert!(history(&mut s).is_empty());
+    assert_eq!(s.st.dag.live(branch).unwrap().tip, Some(fork));
+    assert_eq!(title(&s, Some(fork)), "before");
+    assert_eq!(s.st.idem.entries.len(), idem_count);
+
+    let r = s.ok(block("after", None), ctx.clone());
+    assert_eq!((r.outcome, r.exit), (Outcome::Ok, 0));
+    assert_eq!(r.branch.as_deref(), Some(branch));
+    assert_eq!(r.rev, Some(fork));
+    assert_eq!((r.commit, r.rev_new), (Some(next_seq), Some(next_seq)));
+    assert_eq!(
+        r.statements
+            .iter()
+            .map(|s| (s.index, s.targets.as_slice()))
+            .collect::<Vec<_>>(),
+        vec![(1, &[Nid(1)][..]), (2, &[Nid(1)][..])]
+    );
+    let commits = history(&mut s);
+    let [landed] = commits.as_slice() else {
+        panic!(
+            "expected one lane commit after the fork, got {}",
+            commits.len()
+        );
+    };
+    let text = |s: &str| KState::Plain(Some(KVal::Value(Value::Text(s.into()))));
+    let expected = Changeset::from([(
+        Key::Node(Nid(1), Aspect::Field("title".into())),
+        (text("before"), text("after")),
+    )]);
+    assert_eq!(landed.changeset, expected, "I10 commit net title row");
+    assert_eq!(r.diff, expected);
+    assert_eq!(s.st.dag.live("main").unwrap().tip, Some(fork));
+    assert_eq!(s.st.dag.live(branch).unwrap().tip, Some(next_seq));
+    assert_eq!(
+        (landed.seq, landed.ref_id, landed.ref_seq),
+        (next_seq, ref_id, ref_seq)
+    );
+    assert_eq!(landed.parents, vec![fork]);
+    assert_eq!(landed.kind, "ordinary");
+    assert_eq!(
+        (landed.actor.as_str(), landed.actor_src.as_str()),
+        ("orch", "lease")
+    );
+    assert_eq!(landed.role, "orchestrator");
+    assert_eq!(landed.session, "claude:s1", "I10 commit session");
+    assert!(landed.git.is_none());
+    assert_eq!(landed.message, "i10 title");
+    assert_eq!(
+        (landed.stmt_origin, landed.stmt_sym.as_deref()),
+        ("tx", None)
+    );
+    let (key, payload) = landed
+        .idem
+        .expect("the keyed commit has an idempotency pair");
+    // F06 §4.4.7 and F01 §6.3: each operand starts with its u32 little-endian byte length.
+    let key_hash = blake3::hash(b"\x12\0\0\0klotho-idem-key-v1\x09\0\0\0i10-title");
+    assert_eq!(key, key_hash.as_bytes()[..16]);
+    assert_eq!(landed.stmt_hash, Some(payload));
+
+    let later = s
+        .ok(
+            tx(vec![set(1, &[("title", t("later"))])]),
+            Ctx {
+                no_dedupe: true,
+                ..orch_on(branch)
+            },
+        )
+        .rev_new
+        .unwrap();
+    assert_eq!(later, next_seq + 1);
+    let replay = s.run(block("after", None), ctx.clone());
+    assert_eq!((replay.outcome, replay.exit), (Outcome::Replayed, 0));
+    assert_eq!(replay.rev, Some(later));
+    assert_eq!(
+        (replay.commit, replay.rev_new),
+        (Some(next_seq), Some(next_seq))
+    );
+    assert!(replay.statements.is_empty());
+    assert_eq!(replay.diff, expected);
+    assert_eq!(s.st.dag.live(branch).unwrap().tip, Some(later));
+    assert_eq!(title(&s, Some(later)), "later");
+    let after_replay = history(&mut s);
+    assert_eq!(
+        after_replay.iter().map(|c| c.seq).collect::<Vec<_>>(),
+        vec![next_seq, later]
+    );
+    assert_eq!(&after_replay[0], landed);
+
+    let refused = s.refused(block("different", None), ctx, "E408");
+    let e = refused.error.unwrap();
+    assert_eq!(refused.exit, 9);
+    assert_eq!(e.detail, "the key was used for a different payload");
+    assert_eq!(e.get("key").and_then(Kv::as_str), Some("i10-title"));
+    assert_eq!(
+        e.get("original"),
+        Some(&Kv::Obj(vec![
+            ("rev".into(), Kv::Int(i64::try_from(next_seq).unwrap())),
+            ("commit".into(), Kv::Commit(next_seq)),
+            ("ref".into(), Kv::Str(branch.into())),
+        ]))
+    );
+    assert_eq!(s.st.dag.live(branch).unwrap().tip, Some(later));
+    assert_eq!(history(&mut s), after_replay);
+}
