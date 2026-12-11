@@ -1,5 +1,6 @@
 //! Admission of explicit continuations within an ordered selection of framed files.
 
+mod bindings;
 mod ordinal;
 
 use std::collections::{BTreeMap, BTreeSet};
