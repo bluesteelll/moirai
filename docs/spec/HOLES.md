@@ -48,7 +48,7 @@
 | `F17-promo-ops` | [F17 §3] P19, [F17 §7]; [CFG §10.2] | production value of `store.promotion.overlay-ops` | measurement 3 (WP-53a) | 3,000; 4,000; 5,000 |
 | `F17-promo-bytes` | [F17 §3] P20, [F17 §7]; [CFG §10.2] | production value of `store.promotion.overlay-bytes` | measurement 3 (WP-53a) | 1 MiB; 768 KiB |
 | `F17-promo-age` | [F17 §3] P21, [F17 §7]; [CFG §10.2] | production value of `store.promotion.age-checkpoints` | measurements 3 (WP-53a) and 5 (WP-53c) | 16; 8 |
-| `F17-loose-pack` | [F17 §3] P24, [F17 §9.1]; [CFG §10.2] | production value of `store.image.loose-pack-threshold` | measurement 8 (WP-54) | 8; 4; 16 |
+| `F17-loose-pack` | [F17 §3] P24, [F17 §9.1]; [CFG §10.2] | production value of `store.image.loose-pack-threshold` | measurement 8 (WP-54), due before M4 | 8; 4; 16 |
 | `F17-lock-writer` | [F17 §3] P26, [F17 §10]; [CFG §10.2]; used by [F03] Holes and [F16] P-27, P-41, P-72; alias in [OS/lock §4] | production value of `lock.writer-wait-ms` | measurements 2 and 12 (WP-52) | 2,000 ms; 1,000 ms; 5,000 ms |
 | `F17-lock-flush` | [F17 §3] P27, [F17 §10]; [CFG §10.2]; used by [F03] Holes and [F16] P-27, P-41, P-72; alias in [OS/lock §4] | production value of `lock.flush-wait-ms` | measurement 2 (WP-52), with measurement 12 for the flush byte | 2,000 ms; 1,000 ms; 5,000 ms |
 | `F20-window-lines` | [F20 §2.7.2], [F20 §6.1], [F20 §7]; lengths in [F07], [F08], [F14] | `WIN`: non-trivial lines hashed on each side of an anchor's quote span | replay row 2 of [40 §8.3.4] (WP-76) | 16 (draft); 8 |
