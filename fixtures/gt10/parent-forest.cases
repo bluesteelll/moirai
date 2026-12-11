@@ -257,3 +257,129 @@ merge/lane/i4-dst/from/lane/i4-src $d11 parent $d10
 merge/lane/i4-dst/from/lane/i4-src $d12 parent $d11
 merge/lane/i4-dst/from/lane/i4-src $outer parent -
 %% end
+#
+# The revert continues seed 70 with the i4-depth-12 bindings: d0 through d12 are #1 through #13, and outer is #14.
+#
+%% case i4-revert-depth
+%% from i4-depth-12
+%% source EG-003; DM-004, DM-008, DM-012, RS-007, VA-005; [F13 §3.2] I4, [F13 §5] V05, VO-3; [F12 §7.9, §9.1, §9.2]; [F19 §12.2, §12.4]; [API §9.2, §11.10]
+%% note Deleting d1 reparents d2 to d0, shortening the chain to depth 11. Moving d0 under outer restores depth 12.
+%% note The revert would restore d1 under d0 and d2 under d1, keeping d0 under outer. Only d12 would exceed depth 12.
+%% script
+5 Mutation tx.rm @lease=L-1 id=$d1 policy=reparent reason="Remove one hierarchy level"
+6 Tx @lease=L-1 message="Move the shortened chain under the outer task"
+  move target=$d0 under=$outer
+7 Revert @lease=L-1 commit=c@5 onto=main
+%% result
+exit 6
+outcome staged
+conflicts none
+violation $d12.parent DepthExceeded
+%% expect
+* ref:main ref_seq_next 4
+* lease:L-1 live yes
+main $d1 exists no
+main $d1 deleted yes
+main $outer parent -
+main $d0 parent $outer
+main $d2 parent $d0
+main $d3 parent $d2
+main $d4 parent $d3
+main $d5 parent $d4
+main $d6 parent $d5
+main $d7 parent $d6
+main $d8 parent $d7
+main $d9 parent $d8
+main $d10 parent $d9
+main $d11 parent $d10
+main $d12 parent $d11
+%% end
+#
+# The step (2) stream (seed 73) binds a to #1, b to #2, and c to #3. Its two merge cases share the setup.
+#
+%% case i4-merge-step2-setup
+%% from -
+%% source [F13 §3.2] I4; RS-007, MR-040; [F12 §7.4]; [API §6.2, §9.2, §11.1]
+%% note Only a has different moves on the two sides. The later destination move gives a the preferred parent b.
+%% script
+1 EnvSlots hold=[claude:s1]
+2 Init seed=73 params=["query.safelist.model.unknown=off"]
+3 Claim @agent=orch @env.CLAUDECODE="1" @env.CLAUDE_CODE_SESSION_ID="s1" role=orchestrator session=true
+4 Tx @lease=L-1 message="Create three roots"
+  create as=a kind=task fields={title="Root A"}
+  create as=b kind=task fields={title="Root B"}
+  create as=c kind=task fields={title="Root C"}
+5 BranchCreate @lease=L-1 name=lane/i4-step2-dst from=main
+6 BranchCreate @lease=L-1 name=lane/i4-step2-src from=main
+7 Tx @lease=L-1 @branch=lane/i4-step2-src message="Move A under C and B under A"
+  move target=$a under=$c
+  move target=$b under=$a
+8 Tx @lease=L-1 @branch=lane/i4-step2-dst message="Move A under B"
+  move target=$a under=$b
+%% result
+exit 0
+%% expect
+* ref:main ref_seq_next 2
+* ref:lane/i4-step2-dst ref_seq_next 2
+* ref:lane/i4-step2-src ref_seq_next 2
+main $a parent -
+main $b parent -
+main $c parent -
+lane/i4-step2-dst $a parent $b
+lane/i4-step2-dst $b parent -
+lane/i4-step2-dst $c parent -
+lane/i4-step2-src $a parent $c
+lane/i4-step2-src $b parent $a
+lane/i4-step2-src $c parent -
+%% end
+#
+%% case i4-merge-step2-nonstrict
+%% from i4-merge-step2-setup
+%% source RS-007, MR-039, MR-040, LS-004, HT-004; [F13 §3.2] I4, [F13 §5] V01; [F12 §7.4]; [F19 §12.3]; [API §3.4, §11.7]
+%% note The destination value of a.parent would close the cycle through b. The source value gives a path to root c.
+%% note Step (2) lands the source value for a.parent and emits MoveSkipped with reason cycle.
+%% script
+9 Merge @lease=L-1 src=lane/i4-step2-src into=lane/i4-step2-dst strict=false
+%% result
+exit 0
+outcome landed
+conflicts none
+violations none
+hint MoveSkipped
+%% expect
+* ref:merge/lane/i4-step2-dst/from/lane/i4-step2-src exists no
+* ref:main ref_seq_next 2
+* ref:lane/i4-step2-dst ref_seq_next 3
+* ref:lane/i4-step2-src ref_seq_next 2
+* lease:L-1 live yes
+lane/i4-step2-dst $a parent $c
+lane/i4-step2-dst $b parent $a
+lane/i4-step2-dst $c parent -
+%% end
+#
+%% case i4-merge-step2-strict
+%% from i4-merge-step2-setup
+%% source RS-007, MR-039, MR-040, VA-001, LS-001, HT-004; [F13 §3.2] I4, [F13 §5] V01, VO-3; [F12 §7.4, §7.9, §9.1, §9.2]; [F19 §12.2, §12.3]; [API §11.7]
+%% note Step (2) still uses the source value for a.parent in the candidate. Strict records the skipped key as HierarchyCycle.
+%% script
+9 Merge @lease=L-1 src=lane/i4-step2-src into=lane/i4-step2-dst strict=true
+%% result
+exit 6
+outcome staged
+staging-ref merge/lane/i4-step2-dst/from/lane/i4-step2-src
+conflicts none
+violation $a.parent HierarchyCycle
+%% expect
+* ref:merge/lane/i4-step2-dst/from/lane/i4-step2-src exists yes
+* ref:merge/lane/i4-step2-dst/from/lane/i4-step2-src violations [HierarchyCycle:$a.parent]
+* ref:main ref_seq_next 2
+* ref:lane/i4-step2-dst ref_seq_next 2
+* ref:lane/i4-step2-src ref_seq_next 2
+* lease:L-1 live yes
+lane/i4-step2-dst $a parent $b
+lane/i4-step2-dst $b parent -
+lane/i4-step2-dst $c parent -
+merge/lane/i4-step2-dst/from/lane/i4-step2-src $a parent $c
+merge/lane/i4-step2-dst/from/lane/i4-step2-src $b parent $a
+merge/lane/i4-step2-dst/from/lane/i4-step2-src $c parent -
+%% end
