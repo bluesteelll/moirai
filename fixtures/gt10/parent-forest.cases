@@ -383,3 +383,76 @@ merge/lane/i4-step2-dst/from/lane/i4-step2-src $a parent $c
 merge/lane/i4-step2-dst/from/lane/i4-step2-src $b parent $a
 merge/lane/i4-step2-dst/from/lane/i4-step2-src $c parent -
 %% end
+#
+# These continuations reuse seed 73 and the bindings a=#1, b=#2, and c=#3.
+#
+%% case i4-merge-step2-continue-base
+%% from i4-merge-step2-strict
+%% source [F13 §3.2] I4, [F13 §5] V01, V05; [F12 §6.5, §9.3, §9.4]; PR-014; [API §9.2, §11.8]
+%% note Choosing the base parent makes A a root. Continue applies it and drops the V01 violation for A.
+%% script
+10 Tx @lease=L-1 @branch=merge/lane/i4-step2-dst/from/lane/i4-step2-src message="Resolve A to its base parent"
+  resolve key=$a.parent take=base
+11 MergeContinue @lease=L-1 src=lane/i4-step2-src into=lane/i4-step2-dst
+%% result
+exit 0
+outcome landed
+conflicts none
+violations none
+%% expect
+* ref:merge/lane/i4-step2-dst/from/lane/i4-step2-src exists no
+* ref:main ref_seq_next 2
+* ref:lane/i4-step2-dst ref_seq_next 3
+* ref:lane/i4-step2-src ref_seq_next 2
+* lease:L-1 live yes
+main $a parent -
+main $b parent -
+main $c parent -
+lane/i4-step2-dst $a parent -
+lane/i4-step2-dst $b parent $a
+lane/i4-step2-dst $c parent -
+lane/i4-step2-src $a parent $c
+lane/i4-step2-src $b parent $a
+lane/i4-step2-src $c parent -
+%% end
+#
+%% case i4-merge-step2-virtual-fallback
+%% from i4-merge-step2-setup
+%% source [F13 §3.2] I4; [F12 §4.2, §5.3, §5.5, §5.7] VBC-10; RS-007, VB-009, VB-011, VB-019; [API §9.5, §11.1, §11.7]
+%% note The two cross-merges make the original move commits the incomparable LCAs of the outer merge.
+%% note A takes C in the virtual base, so the final strict merge takes the source's change to A under B.
+%% script
+9 BranchCreate @lease=L-1 name=lane/i4-step2-old-dst from=lane/i4-step2-dst
+10 Merge @lease=L-1 src=lane/i4-step2-src into=lane/i4-step2-dst strict=false
+11 Merge @lease=L-1 src=lane/i4-step2-old-dst into=lane/i4-step2-src strict=false
+12 Tx @lease=L-1 @branch=lane/i4-step2-src message="Detach B before moving A under it"
+  move target=$b under=null
+  move target=$a under=$b
+13 Merge @lease=L-1 src=lane/i4-step2-src into=lane/i4-step2-dst strict=true
+%% result
+exit 0
+outcome landed
+lca [c@8,c@7]
+virtual-base yes
+conflicts none
+violations none
+%% expect
+* ref:merge/lane/i4-step2-dst/from/lane/i4-step2-src exists no
+* ref:main ref_seq_next 2
+* ref:lane/i4-step2-dst ref_seq_next 4
+* ref:lane/i4-step2-src ref_seq_next 3
+* ref:lane/i4-step2-old-dst ref_seq_next 1
+* lease:L-1 live yes
+main $a parent -
+main $b parent -
+main $c parent -
+lane/i4-step2-dst $a parent $b
+lane/i4-step2-dst $b parent -
+lane/i4-step2-dst $c parent -
+lane/i4-step2-src $a parent $b
+lane/i4-step2-src $b parent -
+lane/i4-step2-src $c parent -
+lane/i4-step2-old-dst $a parent $b
+lane/i4-step2-old-dst $b parent -
+lane/i4-step2-old-dst $c parent -
+%% end
