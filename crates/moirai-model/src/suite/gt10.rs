@@ -2,6 +2,7 @@
 
 mod ancestry;
 mod lex;
+mod record;
 
 use std::collections::BTreeSet;
 
