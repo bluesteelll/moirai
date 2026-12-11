@@ -569,6 +569,86 @@ fn leases_record_their_own_hlc_and_root_session() {
 
 /// [API §9.1]: a counter assigned is E103; WR-009's role check on the created node precedes WR-011's invariants.
 #[test]
+fn append_hlc_follows_global_seq_under_wall_steps() {
+    use crate::clock::EnvClock;
+
+    const WALL_MS: i64 = 1_790_000_010_000;
+    const LANE: &str = "lane/clock";
+    let mut s = S::base();
+    let seed = s
+        .ok(tx(vec![task("seed", "Seed")]), orch())
+        .rev_new
+        .unwrap();
+    let main_id = s.st.dag.commits[&seed].ref_id;
+    let lane = s.ok(
+        Cmd::BranchCreate {
+            name: "clock".into(),
+            from: None,
+            kind: None,
+        },
+        orch(),
+    );
+    let Data::BranchCreate(lane_name, lane_id, _, Some(fork)) = lane.data else {
+        panic!("expected a writable lane forked from the seed commit");
+    };
+    assert_eq!((lane_name.as_str(), fork), (LANE, seed));
+    assert_ne!(lane_id, main_id);
+
+    let cases = [
+        ("forward", "main", main_id, WALL_MS, true),
+        ("equal", LANE, lane_id, WALL_MS, false),
+        ("backward", "main", main_id, WALL_MS - 1_000, false),
+        ("forward again", LANE, lane_id, WALL_MS + 1_000, true),
+    ];
+    let mut previous_append_hlc = s.st.dag.commits[&seed].append_hlc;
+    for (index, (case, branch, ref_id, wall, forward)) in cases.into_iter().enumerate() {
+        let injection = if forward {
+            Some(EnvClock {
+                set_wall_ms: Some(wall),
+                ..Default::default()
+            })
+        } else if wall < WALL_MS {
+            Some(EnvClock {
+                step_ms: Some(-1_000),
+                ..Default::default()
+            })
+        } else {
+            None
+        };
+        if let Some(injection) = injection {
+            s.ok(Cmd::EnvClock(injection), Ctx::default());
+        }
+        assert_eq!(s.st.env.wall_ms, wall, "{case}: injected wall");
+        let high_water = s.st.hlc.seq.max(s.st.hlc.commit);
+        let wall_hlc = (wall as u64) << 16;
+        let reply = s.ok(
+            tx(vec![task(&format!("clock{index}"), case)]),
+            Ctx {
+                no_dedupe: true,
+                ..orch_on(branch)
+            },
+        );
+        assert_eq!(reply.outcome, Outcome::Ok);
+        let seq = reply.rev_new.expect("a distinct task appends a commit");
+        assert_eq!(seq, seed + index as u64 + 1, "{case}: global sequence");
+        let stored = &s.st.dag.commits[&seq];
+        assert_eq!((stored.seq, stored.ref_id), (seq, ref_id), "{case}: commit");
+        let expected = if forward {
+            assert!(wall_hlc > high_water, "{case}: wall must lead the HLC");
+            wall_hlc
+        } else {
+            high_water + 1
+        };
+        assert_eq!(stored.append_hlc, expected, "{case}: stored append_hlc");
+        assert!(
+            stored.append_hlc > previous_append_hlc,
+            "{case}: append order"
+        );
+        previous_append_hlc = stored.append_hlc;
+    }
+}
+
+#[test]
 fn counters_and_the_order_of_checks() {
     let mut s = S::base();
     s.refused(
