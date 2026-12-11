@@ -25,6 +25,7 @@ never here ([PLAN §3.2] WP-22).
 | `policies.cases` | 85 | Every row of [RULES/delete-policy-matrix] `edge-policy` (EG-001 to EG-064), the preconditions DP-001, DP-002, DP-003, DP-007 to DP-010, the flagged-edge rules FL-001, FL-002, FL-003, FL-009, the steps DS-003, DS-010, DS-011, the tombstone rows TB-001 to TB-013 and the revert rows UD-001 to UD-004, on one store of every edge kind |
 | `walkthrough.cases` | 23 | [AR §7.6] steps 1 to 10 as one stream: decomposition on `main`, `lane open`, the architect's `TX` and the critic's findings and gating verdict on the lane, the review loop, a rule on `main` reaching the lane at `sync`, dispatch with store-wide leases, `apply` completing a task on the lane (`settled` elsewhere, never re-dispatched, a replay changes nothing), a `TextHunk` resolved before the sync-first merge, `lane close`, `branch -d`, `run close`, and the image round trip of a colleague's hand edit |
 | `counter-merge.cases` | 8 | Counters merge by the sum of both deltas over the base (MR-026): through `main` with sync-first, `reopen_count` from two reopens, a merge whose LCA is a commit both sides merged, and a foreign git merge of the image whose tree lost one side's increments: the import takes the counter from the typed merge, never from the text ([AR §3.4] I30′) |
+| `parent-forest.cases` | 5 | F13 I4: depth 12 acceptance, depth 13 and cycle refusal, and the staged RS-007 cycle repair and V05 combined-depth violation |
 
 `.gitattributes` gives `fixtures/** -text`: every byte of these files is kept as written.
 
@@ -293,6 +294,9 @@ The fixture column of these rows can cite (R-SPEC fills the column): [60 §3.13]
 across branches (`node40.cases`, `node40-branches.cases`); [AR §3.4] I2, I3, I32′, I39′ (`policies.cases`,
 `node40-branches.cases` `c9`); I26′ (`markers.cases`); I30′ (`counter-merge.cases` `k4`).
 [F13 §3.2 and §5] I7 (`policies.cases` `eg-028`, `eg-029`, `dp-009`, `i7-merge-chain`).
+[F13 §3.2 and §5] I4 has partial fixture evidence in `parent-forest.cases`. The direct cases are `i4-depth-12`,
+`i4-depth-13-refused` and `i4-cycle-refused`. The merge cases are `i4-merge-cycle` (V01/RS-007 repair) and
+`i4-merge-depth` (V05 combined depth). Typed replay is pending.
 
 ## 5. Labels and numbers
 
