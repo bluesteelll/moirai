@@ -1,6 +1,6 @@
 //! Located record, statement and literal LQ grouping for one framed GT10 Script block.
 
-use super::{LocatedLine, lex, record};
+use super::{LocatedLine, lex, record, value};
 use std::ops::Range;
 
 const LITERAL_PREFIX: &str = "    ";
@@ -22,6 +22,7 @@ pub(super) struct GroupedRecord<'view> {
     pub(super) head: record::Record<'view>,
     pub(super) literal: Option<LiteralBody<'view>>,
     pub(super) statements: Vec<record::Statement<'view>>,
+    pub(super) values: Vec<value::LocatedValue<'view>>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -46,6 +47,7 @@ pub(super) enum Diagnostic<'view> {
         column: usize,
         issue: Issue,
     },
+    Value(value::Diagnostic),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -117,10 +119,30 @@ impl<'input> PreparedScript<'input> {
                     None
                 }
             };
+            // Finish the current entry's body checks before admitting its values.
+            let values = match &head.kind {
+                record::Kind::Numbered { fields, .. } => fields
+                    .iter()
+                    .map(|field| {
+                        let token = field.cell.token;
+                        let assignment = token
+                            .assignment_offset
+                            .expect("numbered field has an assignment");
+                        value::parse(
+                            field.value,
+                            head.scanned.line,
+                            token.span.start + assignment + 1,
+                        )
+                    })
+                    .collect::<Result<_, _>>()
+                    .map_err(Diagnostic::Value)?,
+                record::Kind::Step { .. } => Vec::new(),
+            };
             grouped.push(GroupedRecord {
                 head,
                 literal,
                 statements,
+                values,
             });
         }
         Ok(grouped)
@@ -497,14 +519,13 @@ mod tests {
                 let scanned = lex::scan(&rows[0]).unwrap();
                 let standalone = record::parse(&scanned).unwrap();
                 let script = PreparedScript::new(rows);
-                assert_eq!(
-                    script.group().unwrap(),
-                    [GroupedRecord {
-                        head: standalone,
-                        literal: None,
-                        statements: Vec::new(),
-                    }]
-                );
+                let grouped = script.group().unwrap();
+                let [entry] = grouped.as_slice() else {
+                    panic!("expected one grouped head");
+                };
+                assert_eq!(entry.head, standalone);
+                assert!(entry.literal.is_none());
+                assert!(entry.statements.is_empty());
             });
         }
         with_script(&[MARKER, PLAIN], |rows| {
@@ -1164,5 +1185,516 @@ mod tests {
                 }
             });
         }
+    }
+
+    fn assert_bad_values(cases: &[(&str, &str, value::Issue, usize)]) {
+        let mut mismatches = Vec::new();
+        for &(bad, good, issue, column) in cases {
+            with_script(&[bad], |rows| {
+                let script = PreparedScript::new(rows);
+                let actual = script.group();
+                let expected = Diagnostic::Value(value::Diagnostic {
+                    line: 3,
+                    column,
+                    issue,
+                });
+                if actual.as_ref().err() != Some(&expected) {
+                    mismatches.push(format!(
+                        "{bad:?}\n  expected {expected:?}\n  observed {actual:?}"
+                    ));
+                }
+            });
+            with_script(&[good], |rows| {
+                let script = PreparedScript::new(rows);
+                match script.group() {
+                    Ok(grouped) if grouped.len() == 1 && grouped[0].values.len() == 1 => {}
+                    actual => {
+                        mismatches.push(format!("matched control {good:?} observed {actual:?}"))
+                    }
+                }
+            });
+        }
+        assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+    }
+
+    #[test]
+    fn rejects_malformed_quoted_numbered_values() {
+        use value::Issue::{MalformedEscape, UnescapedControl};
+
+        assert_bad_values(&[
+            (
+                r#"1 Synthetic x="\q""#,
+                r#"1 Synthetic x="\n""#,
+                MalformedEscape,
+                16,
+            ),
+            (
+                r#"1 Synthetic @actor.name=["\u12g4"]"#,
+                r#"1 Synthetic @actor.name=["\u12a4"]"#,
+                MalformedEscape,
+                27,
+            ),
+            (
+                r#"1 Synthetic x="\u12""#,
+                r#"1 Synthetic x="\u1234""#,
+                MalformedEscape,
+                16,
+            ),
+            (
+                "1 Synthetic x=\"a\tb\"",
+                r#"1 Synthetic x="a\tb""#,
+                UnescapedControl,
+                17,
+            ),
+        ]);
+    }
+
+    #[test]
+    fn rejects_malformed_numbered_collections() {
+        use value::Issue::{EmptyMapKey, MissingMapEquals, MissingValue};
+
+        assert_bad_values(&[
+            ("1 Synthetic x=", r#"1 Synthetic x="""#, MissingValue, 15),
+            (
+                "1 Synthetic x=[a,,b]",
+                "1 Synthetic x=[a,c,b]",
+                MissingValue,
+                18,
+            ),
+            ("1 Synthetic x=[a,]", "1 Synthetic x=[a]", MissingValue, 18),
+            (
+                "1 Synthetic x={k:v}",
+                "1 Synthetic x={k=v}",
+                MissingMapEquals,
+                19,
+            ),
+            ("1 Synthetic x={=v}", "1 Synthetic x={k=v}", EmptyMapKey, 16),
+            (
+                "1 Synthetic x={k=}",
+                "1 Synthetic x={k=v}",
+                MissingValue,
+                18,
+            ),
+        ]);
+    }
+
+    type NumberedFieldShape<'a> = (
+        &'a str,
+        record::FieldKind,
+        &'a str,
+        Range<usize>,
+        Range<usize>,
+    );
+    type ValueNodeShape<'a> = (
+        value::Kind,
+        Range<usize>,
+        usize,
+        &'a str,
+        &'a [Range<usize>],
+    );
+
+    fn assert_numbered_fields(
+        entry: &GroupedRecord<'_>,
+        line: usize,
+        ordinal: &str,
+        command: &str,
+        expected: &[NumberedFieldShape<'_>],
+    ) {
+        let record::Kind::Numbered {
+            ordinal: actual_ordinal,
+            command: actual_command,
+            fields,
+            ..
+        } = &entry.head.kind
+        else {
+            panic!("expected numbered head");
+        };
+        assert_eq!(
+            (
+                entry.head.scanned.line,
+                actual_ordinal.raw,
+                actual_command.raw
+            ),
+            (line, ordinal, command)
+        );
+        assert_eq!(fields.len(), expected.len());
+        assert_eq!(entry.values.len(), fields.len());
+        for ((field, value), (key, kind, raw, token, span)) in
+            fields.iter().zip(&entry.values).zip(expected)
+        {
+            assert_eq!((field.key, &field.kind, field.value), (*key, kind, *raw));
+            assert_eq!(&field.cell.token.span, token);
+            assert_eq!(field.cell.token.assignment_offset, Some(key.len()));
+            assert_eq!(value.line, line);
+            assert_eq!(&value.nodes[0].span, span);
+            assert_eq!(value.raw(span.clone()), *raw);
+            assert_eq!(&entry.head.scanned.text[span.clone()], *raw);
+        }
+    }
+
+    fn assert_value_nodes(value: &value::LocatedValue<'_>, expected: &[ValueNodeShape<'_>]) {
+        assert_eq!(value.nodes.len(), expected.len());
+        let mut next_label = 0;
+        for (node, (kind, span, subtree_end, raw, labels)) in value.nodes.iter().zip(expected) {
+            assert_eq!(
+                (&node.kind, &node.span, node.subtree_end),
+                (kind, span, *subtree_end)
+            );
+            assert_eq!(value.raw(node.span.clone()), *raw);
+            assert_eq!(node.labels, next_label..next_label + labels.len());
+            assert_eq!(&value.labels[node.labels.clone()], *labels);
+            next_label += labels.len();
+        }
+        assert_eq!(value.labels.len(), next_label);
+    }
+
+    fn assert_one_value(row: &str, check: impl FnOnce(&value::LocatedValue<'_>, &LocatedLine<'_>)) {
+        with_script(&[row], |rows| {
+            let script = PreparedScript::new(rows);
+            let grouped = script.group().unwrap();
+            let [entry] = grouped.as_slice() else {
+                panic!("expected one grouped head");
+            };
+            assert!(entry.literal.is_none() && entry.statements.is_empty());
+            let raw = &row[14..];
+            assert_numbered_fields(
+                entry,
+                3,
+                "1",
+                "Synthetic",
+                &[("x", Argument, raw, 12..row.len(), 14..row.len())],
+            );
+            check(&entry.values[0], &rows[0]);
+        });
+    }
+
+    #[test]
+    fn classifies_numbered_atoms_without_lowering() {
+        use value::Kind::{Array, Boolean, CommandOrdinal, Float, Integer, Null, Quoted, Word};
+
+        let long = "-0001234567890123456789012345678901234567890123456789012345678901234567890";
+        let atoms: &[(&str, value::Kind, &[Range<usize>])] = &[
+            ("-000", Integer, &[]),
+            ("0008", Integer, &[]),
+            ("-000.1200", Float, &[]),
+            (long, Integer, &[]),
+            ("true", Boolean(true), &[]),
+            ("false", Boolean(false), &[]),
+            ("null", Null, &[]),
+            ("c@00042", CommandOrdinal, &[]),
+            ("truex", Word, &[]),
+            ("-1.", Word, &[]),
+            (".1", Word, &[]),
+            ("+1", Word, &[]),
+            ("1e3", Word, &[]),
+            ("1.2.3", Word, &[]),
+            ("c@42x", Word, &[]),
+            ("pre-c@42", Word, &[]),
+            ("a=b", Word, &[]),
+            (r#""$old""#, Quoted, &[]),
+            (r#""c@42""#, Quoted, &[]),
+            ("foo:$left.$left!$9$UP", Word, &[18..23, 24..29]),
+        ];
+        for &(raw, kind, labels) in atoms {
+            assert_one_value(&format!("1 Synthetic x={raw}"), |value, _| {
+                assert_value_nodes(value, &[(kind, 14..14 + raw.len(), 1, raw, labels)]);
+                let digits = value.nodes[0].ordinal_digits();
+                if kind == CommandOrdinal {
+                    assert_eq!(digits, Some(16..21));
+                    assert_eq!(value.raw(digits.unwrap()), "00042");
+                } else {
+                    assert!(digits.is_none());
+                }
+                for label in &value.labels {
+                    assert_eq!(value.raw(label.clone()), "$left");
+                }
+            });
+        }
+        assert_one_value("1 Synthetic x=$left,$right", |value, row| {
+            assert_value_nodes(
+                value,
+                &[(Word, 14..26, 1, "$left,$right", &[14..19, 20..26])],
+            );
+            assert_eq!(value.raw(14..19), "$left");
+            assert_eq!(value.raw(20..26), "$right");
+            assert_eq!(&row.text[19..20], ",");
+            assert_eq!(value.raw(19..20), ",");
+        });
+        assert_one_value("1 Synthetic x=[$left,$right]", |value, row| {
+            assert_value_nodes(
+                value,
+                &[
+                    (Array, 14..28, 3, "[$left,$right]", &[]),
+                    (Word, 15..20, 2, "$left", std::slice::from_ref(&(15..20))),
+                    (Word, 21..27, 3, "$right", std::slice::from_ref(&(21..27))),
+                ],
+            );
+            assert_eq!(&row.text[20..21], ",");
+        });
+    }
+
+    #[test]
+    fn preserves_numbered_collection_order_and_spans() {
+        use value::Kind::{Array, Boolean, Float, Integer, Key, Map, Quoted, Word};
+
+        assert_one_value(r#"1 Synthetic x={k=["a,b\"c",$left],j=z}"#, |value, row| {
+            assert_value_nodes(
+                value,
+                &[
+                    (Map, 14..38, 7, r#"{k=["a,b\"c",$left],j=z}"#, &[]),
+                    (Key, 15..16, 2, "k", &[]),
+                    (Array, 17..33, 5, r#"["a,b\"c",$left]"#, &[]),
+                    (Quoted, 18..26, 4, r#""a,b\"c""#, &[]),
+                    (Word, 27..32, 5, "$left", std::slice::from_ref(&(27..32))),
+                    (Key, 34..35, 6, "j", &[]),
+                    (Word, 36..37, 7, "z", &[]),
+                ],
+            );
+            let quoted = &value.nodes[3];
+            assert_eq!(
+                value.raw(quoted.span.clone()).as_bytes(),
+                [0x22, 0x61, 0x2c, 0x62, 0x5c, 0x22, 0x63, 0x22]
+            );
+            assert_eq!(value.raw(22..24), r#"\""#);
+            assert_eq!(value.raw(25..26), "\"");
+            // The quote owns its comma. The other commas lie between complete sibling subtrees.
+            assert!(quoted.span.contains(&20));
+            assert_eq!(quoted.span.end..value.nodes[4].span.start, 26..27);
+            assert_eq!(value.nodes[2].span.end..value.nodes[5].span.start, 33..34);
+            for comma in [20..21, 26..27, 33..34] {
+                assert_eq!(&row.text[comma], ",");
+            }
+        });
+
+        with_script(&["1 Synthetic x=1 x=2 @actor.name=3 x=4"], |rows| {
+            let script = PreparedScript::new(rows);
+            let grouped = script.group().unwrap();
+            let [entry] = grouped.as_slice() else {
+                panic!("expected one grouped head");
+            };
+            let fields = [
+                ("x", Argument, "1", 12..15, 14..15),
+                ("x", Argument, "2", 16..19, 18..19),
+                ("@actor.name", Context, "3", 20..33, 32..33),
+                ("x", Argument, "4", 34..37, 36..37),
+            ];
+            assert_numbered_fields(entry, 3, "1", "Synthetic", &fields);
+            for (value, (_, _, raw, _, span)) in entry.values.iter().zip(fields) {
+                assert_value_nodes(value, &[(Integer, span, 1, raw, &[])]);
+            }
+        });
+
+        let context = "{k=[],k={},pre$ref=[{x=true},-000.120]}";
+        with_script(
+            &[&format!("1 Synthetic @ctx={context}"), "2 Synthetic x={}"],
+            |rows| {
+                let script = PreparedScript::new(rows);
+                let grouped = script.group().unwrap();
+                let [first, second] = grouped.as_slice() else {
+                    panic!("expected two grouped heads");
+                };
+                assert_numbered_fields(
+                    first,
+                    3,
+                    "1",
+                    "Synthetic",
+                    &[("@ctx", Context, context, 12..56, 17..56)],
+                );
+                assert_numbered_fields(
+                    second,
+                    4,
+                    "2",
+                    "Synthetic",
+                    &[("x", Argument, "{}", 12..16, 14..16)],
+                );
+                let value = &first.values[0];
+                assert_value_nodes(
+                    value,
+                    &[
+                        (Map, 17..56, 11, context, &[]),
+                        (Key, 18..19, 2, "k", &[]),
+                        (Array, 20..22, 3, "[]", &[]),
+                        (Key, 23..24, 4, "k", &[]),
+                        (Map, 25..27, 5, "{}", &[]),
+                        (Key, 28..35, 6, "pre$ref", std::slice::from_ref(&(31..35))),
+                        (Array, 36..55, 11, "[{x=true},-000.120]", &[]),
+                        (Map, 37..45, 10, "{x=true}", &[]),
+                        (Key, 38..39, 9, "x", &[]),
+                        (Boolean(true), 40..44, 10, "true", &[]),
+                        (Float, 46..54, 11, "-000.120", &[]),
+                    ],
+                );
+                assert_eq!(value.raw(value.labels[0].clone()), "$ref");
+                assert_value_nodes(&second.values[0], &[(Map, 14..16, 1, "{}", &[])]);
+            },
+        );
+
+        let depth = 1024;
+        let row = format!("1 Synthetic x={}z{}", "[".repeat(depth), "]".repeat(depth));
+        assert_one_value(&row, |value, _| {
+            assert_eq!(value.nodes.len(), depth + 1);
+            for (index, node) in value.nodes[..depth].iter().enumerate() {
+                assert_eq!(node.kind, Array);
+                assert_eq!(node.span, 14 + index..row.len() - index);
+                assert_eq!(node.subtree_end, depth + 1);
+                assert!(node.labels.is_empty());
+            }
+            let leaf = &value.nodes[depth];
+            assert_eq!(leaf.kind, Word);
+            assert_eq!(leaf.span, 14 + depth..15 + depth);
+            assert_eq!(leaf.subtree_end, depth + 1);
+            assert_eq!(value.raw(leaf.span.clone()), "z");
+        });
+    }
+
+    #[derive(Debug)]
+    enum PrecedenceGroup {
+        Literal,
+        TwoHeads,
+        Statement,
+    }
+
+    fn assert_precedence_group(
+        entries: &[GroupedRecord<'_>],
+        rows: &[LocatedLine<'_>],
+        expected: PrecedenceGroup,
+    ) {
+        use value::Kind::{Quoted, Word};
+
+        match expected {
+            PrecedenceGroup::Literal => {
+                let [entry] = entries else {
+                    panic!("expected one Tx");
+                };
+                assert_numbered_fields(
+                    entry,
+                    3,
+                    "1",
+                    "Tx",
+                    &[
+                        ("lq", Argument, "|", 5..9, 8..9),
+                        ("x", Argument, "good", 10..16, 12..16),
+                    ],
+                );
+                assert_value_nodes(&entry.values[0], &[(Word, 8..9, 1, "|", &[])]);
+                assert_value_nodes(&entry.values[1], &[(Word, 12..16, 1, "good", &[])]);
+                assert!(entry.statements.is_empty());
+                assert_segments(
+                    entry.literal.as_ref().unwrap(),
+                    &[(4, 5, 4..9, "plain")],
+                    "plain",
+                );
+            }
+            PrecedenceGroup::TwoHeads => {
+                let [first, second] = entries else {
+                    panic!("expected two numbered heads");
+                };
+                assert!(
+                    entries
+                        .iter()
+                        .all(|entry| entry.literal.is_none() && entry.statements.is_empty())
+                );
+                assert_numbered_fields(
+                    first,
+                    3,
+                    "1",
+                    "Tx",
+                    &[("x", Argument, "good", 5..11, 7..11)],
+                );
+                assert_numbered_fields(
+                    second,
+                    4,
+                    "2",
+                    "Synthetic",
+                    &[("x", Argument, r#""closed""#, 12..22, 14..22)],
+                );
+                assert_value_nodes(&first.values[0], &[(Word, 7..11, 1, "good", &[])]);
+                assert_value_nodes(
+                    &second.values[0],
+                    &[(Quoted, 14..22, 1, r#""closed""#, &[])],
+                );
+            }
+            PrecedenceGroup::Statement => {
+                let [entry] = entries else {
+                    panic!("expected one Tx");
+                };
+                assert_numbered_fields(
+                    entry,
+                    3,
+                    "1",
+                    "Tx",
+                    &[("x", Argument, "good", 5..11, 7..11)],
+                );
+                assert_value_nodes(&entry.values[0], &[(Word, 7..11, 1, "good", &[])]);
+                assert!(entry.literal.is_none());
+                let [child] = entry.statements.as_slice() else {
+                    panic!("expected one typed create child");
+                };
+                assert_eq!((child.scanned.line, child.scanned.text), (4, STATEMENT));
+                assert_statement(
+                    child,
+                    &rows[1],
+                    (2..8, None, "create"),
+                    &[
+                        ((9..13, Some(2), "as=n"), "as", "n"),
+                        ((14..25, Some(6), "target=$old"), "target", "$old"),
+                    ],
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn preserves_numbered_value_diagnostic_precedence() {
+        use PrecedenceGroup::{Literal, Statement, TwoHeads};
+
+        const CLOSED: &str = r#"2 Synthetic x="closed""#;
+        const UNCLOSED: lex::Diagnostic = lex::Diagnostic {
+            line: 4,
+            column: 15,
+            issue: lex::Issue::UnclosedQuote,
+        };
+        let competing = |line, column| {
+            Err(Diagnostic::Grouping {
+                line,
+                column,
+                issue: Issue::CompetingTxBody,
+            })
+        };
+        let bad_escape = |column| {
+            Err(Diagnostic::Value(value::Diagnostic {
+                line: 3,
+                column,
+                issue: value::Issue::MalformedEscape,
+            }))
+        };
+        let cases = [
+            (r#"1 Tx lq=| x="\q" ir=x"#, PLAIN, competing(3, 18)),
+            ("1 Tx lq=| x=good ir=x", PLAIN, competing(3, 18)),
+            (r#"1 Tx lq=| x="\q""#, PLAIN, bad_escape(14)),
+            ("1 Tx lq=| x=good", PLAIN, Ok(Literal)),
+            (r#"1 Tx x="\q""#, OPEN_QUOTE, bad_escape(9)),
+            ("1 Tx x=good", OPEN_QUOTE, Err(Diagnostic::Lex(&UNCLOSED))),
+            (r#"1 Tx x="\q""#, CLOSED, bad_escape(9)),
+            ("1 Tx x=good", CLOSED, Ok(TwoHeads)),
+            (r#"1 Tx lq=| x="\q""#, STATEMENT, competing(4, 3)),
+            ("1 Tx lq=| x=good", STATEMENT, competing(4, 3)),
+            (r#"1 Tx x="\q""#, STATEMENT, bad_escape(9)),
+            ("1 Tx x=good", STATEMENT, Ok(Statement)),
+        ];
+        let mut mismatches = Vec::new();
+        for (first, second, expected) in cases {
+            with_script(&[first, second], |rows| {
+                let script = PreparedScript::new(rows);
+                match (script.group(), expected) {
+                    (Ok(grouped), Ok(group)) => assert_precedence_group(&grouped, rows, group),
+                    (Err(actual), Err(expected)) if actual == expected => {}
+                    (actual, expected) => mismatches.push(format!(
+                        "{first:?}, {second:?}\n  expected {expected:?}\n  observed {actual:?}"
+                    )),
+                }
+            });
+        }
+        assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
     }
 }
