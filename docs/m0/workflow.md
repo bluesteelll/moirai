@@ -750,7 +750,7 @@ calls for it.
 ## 7. The gate kit
 
 A background shell of the agent harness can be reaped while a long gate still runs, and its children die with it.
-The kit therefore runs each long gate in its own minimized console (`Start-Process -WindowStyle Minimized`), under a
+The kit therefore runs each long gate in its own minimized console (`Process.Start` through the Windows shell), under a
 time budget, and leaves its state on disk so that any agent, or a new session after a crash, can wait on it, judge it
 or stop it.
 
@@ -1431,7 +1431,7 @@ function Remove-WorkdirOwner([string]$Lock, [hashtable]$Expected) {
 
 function Confirm-RunParameters([string]$RunDir, [hashtable]$Parameters) {
     if ([string]::IsNullOrEmpty($Parameters['unit']) -or [string]::IsNullOrEmpty($Parameters['run_id']) -or
-        $Parameters['kind'] -cnotin @('gate', 'tests') -or [string]::IsNullOrEmpty($Parameters['workdir']) -or
+        $Parameters['kind'] -notin @('gate', 'tests') -or [string]::IsNullOrEmpty($Parameters['workdir']) -or
         $Parameters['kit'] -cnotmatch '^[0-9a-f]{64}$' -or -not (Test-OwnershipToken $Parameters['owner_token']) -or
         -not (Test-AbsoluteRunPath $Parameters['run_dir']) -or -not (Test-SamePath $RunDir $Parameters['run_dir'])) {
         throw "invalid run parameters in $RunDir"
@@ -2656,9 +2656,9 @@ function Start-OwnershipTool($F, $Path, [string[]]$Words, $Label) {
     $F.Process += $proc
     @{ Process=$proc; Out=$out; Err=$err }
 }
-function Start-OwnershipJob($F, $R, $Label, $CommitFloor = '0') {
+function Start-OwnershipJob($F, $R, $Label, $CommitFloor = '0', $Kind = 'gate') {
     $command = "$PS -NoProfile -ExecutionPolicy Bypass -File $($F.Command) $($R.Run)"
-    $words = @('-RunDir',$R.Run,'-WorkDir',$R.Work,'-Unit','synthetic','-RunId',$R.Id,'-Kind','gate',
+    $words = @('-RunDir',$R.Run,'-WorkDir',$R.Work,'-Unit','synthetic','-RunId',$R.Id,'-Kind',$Kind,
         '-CmdLine',$command,'-BudgetMin','1','-TargetDir',$F.Root,'-DiskFloorGb','0','-RamFloorGb','0',
         '-CommitFloorGb',$CommitFloor,'-CapsFile',$caps,'-Guard',(Join-Path $K 'guard.exe'))
     $F.Release += $R.Release
@@ -2795,6 +2795,30 @@ function Test-OwnershipStale($F, [bool]$Old) {
         (Wait-OwnershipTool (Start-OwnershipJob $F $b 'retry-b')) -eq 0 -and (Complete-OwnershipJob $b)) { return 'serialized' }
     "B=$code absent=$absent owner=$owner"
 }
+function Test-OwnershipMixedKind($F) {
+    $failures = @()
+    foreach ($kind in @('Gate', 'Tests')) {
+        $r = New-OwnershipRun $F ('mixed-' + $kind.ToLowerInvariant())
+        $startCode = Wait-OwnershipTool (Start-OwnershipJob $F $r $r.Id '0' $kind)
+        if ($startCode -ne 0) { $failures += "$kind start=$startCode"; continue }
+        $donePath = Join-Path $r.Run 'DONE'
+        Wait-OwnershipFile $r.Ready $donePath
+        $ready = [IO.File]::Exists($r.Ready)
+        $owner = Read-KeyValues (Join-Path $r.Run 'owner.txt')
+        $params = Read-KeyValues (Join-Path $r.Run 'params.txt')
+        $originalCase = $owner['kind'] -ceq $kind -and $params['kind'] -ceq $kind
+        $done = Read-KeyValues $donePath
+        $stopCode = Wait-OwnershipTool (Stop-OwnershipJob $F $r ('stop-' + $r.Id))
+        $archive = @(Get-OwnershipArchive $F $r)
+        if (-not $ready -or -not $originalCase -or $stopCode -ne 0 -or $archive.Count -ne 1 -or
+            -not [IO.File]::Exists((Join-Path $archive[0].FullName 'STOPPED')) -or [IO.File]::Exists($r.Lock)) {
+            $failures += "$kind start=$startCode command=$ready verdict=$($done['verdict']) runner-exit=$($done['exit']) stop=$stopCode archived=$($archive.Count)"
+        }
+    }
+    if ($failures.Count -gt 0) { return ($failures -join ', ') }
+    return 'published before command; Gate and Tests started and stopped'
+}
+
 function Test-OwnershipHandoff($F, [bool]$Old, $Order) {
     $r = New-OwnershipRun $F 'a'
     $entry = if ($Old) { '$Par = Read-KeyValues' } else { '    $admission = Enter-WorkdirTransaction $lock' }
@@ -2816,7 +2840,7 @@ function Test-OwnershipHandoff($F, [bool]$Old, $Order) {
             if ((Wait-OwnershipTool $job) -ne 0) { throw 'publication control starter failed' }
             Signal-Ownership $runner.Release
             $restart = if (-not $Old) { $F } else { $null }
-            if (Complete-OwnershipJob $r $restart) { return 'published before command' }
+            if (Complete-OwnershipJob $r $restart) { return (Test-OwnershipMixedKind $F) }
             return 'publication control cleanup failed'
         }
         Wait-OwnershipFile $pause.Ready
@@ -2849,6 +2873,16 @@ function Test-OwnershipHandoff($F, [bool]$Old, $Order) {
         'published before command'
     } finally { $proc.Dispose() }
 }
+function Test-OwnershipReceiptBytes($RunDir, $Original) {
+    foreach ($name in $Original.Keys) {
+        $path = Join-Path $RunDir $name
+        if (-not [IO.File]::Exists($path) -or [Convert]::ToBase64String([IO.File]::ReadAllBytes($path)) -cne $Original[$name]) {
+            return $false
+        }
+    }
+    return $true
+}
+
 function Test-OwnershipCleanup($F, [bool]$Old, $Order) {
     $a = New-OwnershipRun $F 'a'
     $b = New-OwnershipRun $F 'b' $a.Work
@@ -2891,18 +2925,22 @@ function Test-OwnershipCleanup($F, [bool]$Old, $Order) {
     $before = Get-OwnershipLockText $a 'running' $token $dead.Id $dead.Start
     Write-Text $a.Lock $before
     if ($Order -eq 'retry') {
+        $receipts = @{}
+        foreach ($name in @('owner.txt', 'params.txt')) {
+            $receipts[$name] = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $a.Run $name)))
+        }
         $held = [IO.File]::Open($a.Lock + '.txn', 'OpenOrCreate', 'ReadWrite', 'None')
         try {
             $code = Wait-OwnershipTool (Stop-OwnershipJob $F $a 'stop-fail')
             $same = [IO.File]::Exists($a.Lock) -and [IO.File]::ReadAllText($a.Lock) -ceq $before
-            if ($code -ne 1 -or -not $same -or -not [IO.File]::Exists((Join-Path $a.Run 'STOPPED')) -or
-                @(Get-OwnershipArchive $F $a).Count -ne 0) { return "first stop=$code owner-preserved=$same" }
-            $receipt = [IO.File]::ReadAllText((Join-Path $a.Run 'owner.txt'))
+            $receiptsMatch = Test-OwnershipReceiptBytes $a.Run $receipts
+            if ($code -ne 1 -or -not $same -or -not $receiptsMatch -or -not [IO.File]::Exists((Join-Path $a.Run 'STOPPED')) -or
+                @(Get-OwnershipArchive $F $a).Count -ne 0) { return "first stop=$code owner-preserved=$same receipts-preserved=$receiptsMatch" }
         } finally { $held.Dispose() }
         $code = Wait-OwnershipTool (Stop-OwnershipJob $F $a 'stop-retry')
         $arch = @(Get-OwnershipArchive $F $a)
         if ($code -eq 0 -and $arch.Count -eq 1 -and -not [IO.File]::Exists($a.Lock) -and
-            [IO.File]::ReadAllText((Join-Path $arch[0].FullName 'owner.txt')) -ceq $receipt) { return 'retry archived' }
+            (Test-OwnershipReceiptBytes $arch[0].FullName $receipts)) { return 'retry archived' }
         return "second stop=$code archive=$($arch.Count)"
     }
     $stop = Stop-OwnershipJob $F $a 'stop-a'
@@ -3009,7 +3047,7 @@ function Invoke-OwnershipCases([bool]$Old = $false) {
     $cases = @(
         @('stale-claim-serialized','serialized',{ Test-OwnershipStale $f $Old }),
         @('handoff-runner-first','published before command',{ Test-OwnershipHandoff $f $Old 'runner' }),
-        @('handoff-publication-first','published before command',{ Test-OwnershipHandoff $f $Old 'publication' }),
+        @('handoff-publication-first','published before command; Gate and Tests started and stopped',{ Test-OwnershipHandoff $f $Old 'publication' }),
         @('cleanup-old-first','old cleanup serialized',{ Test-OwnershipCleanup $f $Old 'old' }),
         @('cleanup-successor-first','successor preserved',{ Test-OwnershipCleanup $f $Old 'successor' }),
         @('live-and-fresh-busy','busy in every leg',{ Test-OwnershipBusy $f $Old }),
