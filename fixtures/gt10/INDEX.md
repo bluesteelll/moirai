@@ -30,7 +30,7 @@ never here ([PLAN §3.2] WP-22).
 | `supersedes.cases` | 8 | I6 on ordinary writes and two diverged work lanes. One link changes the target status in the same commit, a second active superseder is refused, `SupersedeFork` lands or stages under strict mode, and an archived superseder can coexist with an active one. |
 | `precedence.cases` | 13 | Three ordinary precedence refusals and three adjacent controls, including a move out and back, plus the staged and landed X1 merge pair. Four setup cases and the return-move checkpoint record the input and transition states. |
 | `affected-budget.cases` | 3 | Deleting one task with two direct historical sources at and one above the suspect budget. Checks positive affected membership, the commit completeness flags, and the suspect state of both sources and an unrelated control. The over-budget case also checks the `SuspectBudget` hint. |
-| `finding-review.cases` | 26 | Seventeen I13 finding-to-fixed outcomes and nine setup cases. Covers role and actor requirements, missing and retained historical edges, measurement and correctness controls, a live eligible pair among other witnesses, and artifact-only addresses with mixed verdicts. |
+| `finding-review.cases` | 30 | Nineteen I13 finding-to-fixed outcomes and eleven setup cases. Covers role and actor requirements, missing and retained historical edges, live sources with unlinked witness edges, measurement and correctness controls, a live eligible pair among other witnesses, and artifact-only addresses with mixed verdicts. |
 
 `.gitattributes` gives `fixtures/** -text`: every byte of these files is kept as written.
 
@@ -335,7 +335,8 @@ and `i5-move-implied-cycle` and the round trip `i5-move-exogenous` → `i5-move-
 The commit is complete at equality and incomplete one above the budget. The equal-budget case checks inclusion
 of the target and both sources, and the over-budget case checks inclusion of the target and the `SuspectBudget` hint.
 
-[F13 §3.3] I13 has partial ordinary-write fixture evidence in `finding-review.cases`. On `main`, a
+[F13 §3.3] I13 has whole-row authored ordinary-write fixture coverage for EP-W4 and GD-005
+in `finding-review.cases`. On `main`, a
 confirmed perf finding reaches fixed with a code-reviewer verdict and a distinct addresses writer
 (`perf-code-review-different-lands`), and a confirmed complexity finding reaches fixed with an
 architecture-critic verdict and a distinct addresses writer (`complexity-architecture-review-different-lands`).
@@ -343,10 +344,13 @@ The guard refuses the verdict creator as the addresses writer, absence of either
 verdict (`perf-same-creator-refuses`, `complexity-lacks-verifies-refuses`, `perf-missing-addresses-refuses`,
 `perf-wrong-verdict-role-refuses`). `correctness-no-edges-lands` is the unguarded control.
 
-The live-witness cases add a successful preview before either source is deleted
-(`i13-perf-live-pair-before-delete`). The retained historical edge from a deleted verdict or task
-fails the guard even with the other source live (`perf-retained-verifies-dead-verdict-refuses`,
-`perf-retained-addresses-dead-task-refuses`). A live measurement alone cannot supply the review verdict
+The fix previews successfully with both witnesses live (`i13-perf-live-pair-before-delete`). The retained
+historical edge from a deleted verdict or task fails the guard even with the other source live
+(`perf-retained-verifies-dead-verdict-refuses`, `perf-retained-addresses-dead-task-refuses`). The
+sibling unlink checkpoints (`i13-perf-addresses-unlinked`, `i13-perf-verifies-unlinked`) each remove
+one previously committed edge with both sources and the opposite edge still live. The subsequent fix
+fails in `perf-unlinked-addresses-live-task-refuses` and `perf-unlinked-verifies-live-verdict-refuses`.
+A live measurement alone cannot supply the review verdict
 (`perf-measurement-only-verifies-refuses`). The alternate finding-kind and reviewer-role combinations
 land (`perf-architecture-critic-lands`, `complexity-code-reviewer-lands`), as does an eligible pair
 with additional live same-actor and measurement witnesses (`perf-multiple-witnesses-eligible-pair-lands`).
@@ -361,6 +365,7 @@ verdict by a different actor. `perf-artifact-only-different-review-lands` adds a
 by that different actor and its verifies edge. The registered artifact is the sole addresses source in both.
 These scripts assert lease holders, graph state, the refusal code and absence of a commit, and the next ref sequence.
 The GT10 result facts do not directly project creator provenance or the worktree binding's designation fields.
+The two unlink scenarios have typed Store API proof. Raw GT10 E5 execution remains unverified.
 
 ## 5. Labels and numbers
 
