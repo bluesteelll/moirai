@@ -1,8 +1,8 @@
 # fixtures/gt10/finding-review.cases (WP-22). Format: fixtures/gt10/INDEX.md §2.
 #
-# Every graph stream allocates task #1, verdict #2, finding #3 in that order.
+# In the original graph streams, task #1, verdict #2 and finding #3 are allocated in that order.
 #
-# The verdict and task are created by peer (L-2). Orch (L-1) creates and confirms the finding.
+# In those streams, peer (L-2) creates the verdict and task. Orch (L-1) creates and confirms the finding.
 #
 # The one changed lease in the opposed perf cases is the actor that adds addresses.
 #
