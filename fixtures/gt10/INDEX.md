@@ -182,11 +182,13 @@ value is `yes`, `no`, an integer, a label, `-` (none or absent), a name, a JSON 
   any branch ([RULES/role-write-policy] WR-005). The clock is never advanced unless a script says so, so no TTL lapses.
 - **Repeated commands.** A command whose default idempotency key ([API §7.2]) can equal an earlier command's in its
   stream (the same actor and the same payload: the same `args`, or for a `TX` the same statements) carries
-  `@no_dedupe=true` where it is meant to run: on the same branch it would replay the earlier result. The cases that test
-  idempotency use explicit keys. Since spec sync 2b the default key holds the command's branch ([API §7.2]), so a repeat
-  on another branch runs, and `Sync`, `Merge`, `MergeContinue` and `Undo` take an explicit key only ([API §7.1], finding
-  F-14); the `@no_dedupe` tokens on such commands, and the notes that give E408 as their reason, are kept and change
-  nothing.
+  `@no_dedupe=true` where it is meant to run: on the same branch it would replay the earlier result.
+  The explicit-key cases in `branch-key-replay.cases` supply `@key`. The retries in `idempotency-default.cases`
+  leave it unset and exercise normal idempotency lookup, including replay.
+  The default key includes the branch name ([API §7.2]). The same payload runs fresh on a differently named
+  branch. When a name is reused, [API §7.4] checks the ref identity and absorption.
+  `Sync`, `Merge`, `MergeContinue` and `Undo` take an explicit key only ([API §7.1], finding F-14).
+  The `@no_dedupe` tokens on such commands, and the notes that give E408 as their reason, are kept and change nothing.
 - **Policy data**: policy-data rows are schema items of class `policy`, versioned per branch and written by `Schema`
   ([F08 §8.5.6], [API §9.8], [CFG §10.13]; spec sync 2b, finding F-6). A `%% policy` line is a harness shorthand for such
   a write, applied before the case: on the state its `from` case left, the harness runs one `Schema` on that ref with the
