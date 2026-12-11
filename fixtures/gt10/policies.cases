@@ -26,7 +26,7 @@
 #   relates       re_b #62 <-> re_a #61 (tasks, symmetric)
 # Every case below continues the zoo at command 12; nodes a case creates take #64 onward.
 # The "at" rows use their own store (seed 65): at_src #1 (note), at_root #2 (the root node), at_file #3 (file node).
-
+#
 %% case zoo
 %% from -
 %% source [RULES/delete-policy-matrix] §5 edge-policy; [F08 §9.6]; [API §9.2]
@@ -129,9 +129,9 @@ main $sc_sub parent $sc_top
 main $me_src edges [mentions:$me_dst]
 main $df_src suspect no
 %% end
-
+#
 # ---- parent ---------------------------------------------------------------------------------------------------
-
+#
 %% case eg-001
 %% from zoo
 %% source EG-001; DP-006; EA-001; [LQ/errors §5.5] E409
@@ -145,7 +145,7 @@ commit none
 %% expect
 main $p_par deleted no
 %% end
-
+#
 %% case eg-002
 %% from zoo
 %% source EG-002, EG-004; DS-002, DS-003; EF-002, EF-004
@@ -163,7 +163,7 @@ main $p_root children_total 0 EF-004
 main $p_root container no
 main $p_root unblocked yes
 %% end
-
+#
 %% case eg-003
 %% from zoo
 %% source EG-003, EG-004; EA-009; EF-003, EF-004
@@ -179,7 +179,7 @@ main $p_root children_total 1
 main $p_root container yes
 main $p_kid ready yes
 %% end
-
+#
 %% case eg-004
 %% from zoo
 %% source EG-004; EF-004 (rollups updated)
@@ -195,9 +195,9 @@ main $p_par container no
 main $p_par unblocked yes
 main $p_kid edges []
 %% end
-
+#
 # ---- blocks ---------------------------------------------------------------------------------------------------
-
+#
 %% case eg-005-008
 %% from zoo
 %% source EG-005 (in-edge, dropped); EG-008 (out-edge, source unfinished, flagged); EF-005, EF-008; FL-001, FL-003; TB-009; CD-002
@@ -216,7 +216,7 @@ main $b_b open_blockers 1 FL-001
 main $b_b unblocked no
 main $b_x edges [blocks:$b_b:flagged] TB-009
 %% end
-
+#
 %% case eg-006-007
 %% from zoo
 %% source EG-006 (in-edge re-pointed to Y); EG-007 (out-edge re-pointed from Y); EF-006, EF-007; DP-007
@@ -237,7 +237,7 @@ main $b_y is_blocker yes
 main $b_x edges []
 main $b_x replaced_by $b_y
 %% end
-
+#
 %% case eg-009
 %% from zoo
 %% source EG-009; CD-003; [RULES/delete-policy-matrix] OP-1
@@ -255,7 +255,7 @@ main $b_e open_blockers 0
 main $b_e ready yes
 main $b_d edges []
 %% end
-
+#
 %% case eg-010
 %% from zoo
 %% finding F-6
@@ -275,7 +275,7 @@ main $b_b unblocked yes
 main $b_b has_dangling no
 main $b_x edges []
 %% end
-
+#
 %% case eg-008-question
 %% from zoo
 %% source EG-008; CD-002 ("a question whose answered predicate is false"); BT-004; HV-003
@@ -291,9 +291,9 @@ main $b_f has_dangling yes
 main $b_f open_blockers 1 BT-004
 main $b_q edges [blocks:$b_f:flagged]
 %% end
-
+#
 # ---- gates ----------------------------------------------------------------------------------------------------
-
+#
 %% case eg-011
 %% from zoo
 %% source EG-011
@@ -306,7 +306,7 @@ marker deleted $g_t main
 main edge:$g_v:gates:$g_t exists no EG-011
 main $g_v edges []
 %% end
-
+#
 %% case eg-012
 %% from zoo
 %% source EG-012; EF-011; [RULES/delete-policy-matrix] OP-2
@@ -320,7 +320,7 @@ main edge:$g_v:gates:$g_t2 exists yes EG-012
 main $g_t2 gated yes EF-011
 main $g_v edges [gates:$g_t2]
 %% end
-
+#
 %% case eg-013
 %% from zoo
 %% source EG-013; EF-011; DP-007 ("Y must be a verdict"); BT-008
@@ -338,7 +338,7 @@ main $g_t gated no BT-008
 main $g_t has_dangling no
 main $g_v edges []
 %% end
-
+#
 %% case eg-014
 %% from zoo
 %% source EG-014; CD-004; EF-012; FL-002, FL-003; BT-007; BT-006; [AR §3.3] X5
@@ -358,7 +358,7 @@ main $g_t unblocked yes BT-006
 main $g_t ready yes FL-002
 main $g_v edges [gates:$g_t:flagged]
 %% end
-
+#
 %% case eg-014-complete
 %% from eg-014
 %% source FL-002; GD-002; TG-002; EF-012; [LQ/errors §5.5] E404
@@ -372,7 +372,7 @@ commit none
 %% expect
 main $g_t status open
 %% end
-
+#
 %% case eg-014-claim
 %% from eg-014
 %% source [F13 §3.2] I2; [API §10.1]; EG-014; FL-002; BT-006, BT-007; GD-002
@@ -386,7 +386,7 @@ lease L-2 task=$g_t holder=dev#14 branch=main run=-
 main edge:$g_v:gates:$g_t flagged yes EG-014
 main $g_t gated yes BT-007
 %% end
-
+#
 %% case eg-015
 %% from zoo
 %% source EG-015; CD-005; [RULES/delete-policy-matrix] OP-1
@@ -401,7 +401,7 @@ main $g_tp has_dangling no
 main $g_tp gated no
 main $g_vp edges []
 %% end
-
+#
 %% case eg-016
 %% from zoo
 %% finding F-6
@@ -418,9 +418,9 @@ main edge:$g_v:gates:$g_t exists no EG-016
 main $g_t gated no EF-013
 main $g_t has_dangling no
 %% end
-
+#
 # ---- merge_after, runs_in, answers ----------------------------------------------------------------------------
-
+#
 %% case eg-017
 %% from zoo
 %% source EG-017; EA-003; EF-010
@@ -433,7 +433,7 @@ marker deleted $ma_b main
 %% expect
 main edge:$ma_a:merge_after:$ma_b exists no EG-017
 %% end
-
+#
 %% case eg-018
 %% from zoo
 %% source EG-018
@@ -446,7 +446,7 @@ marker deleted $ma_a main
 main edge:$ma_a:merge_after:$ma_b exists no EG-018
 main $ma_a edges []
 %% end
-
+#
 %% case eg-019
 %% from zoo
 %% source EG-019; DP-006
@@ -460,7 +460,7 @@ commit none
 %% expect
 main $ri_lane deleted no
 %% end
-
+#
 %% case eg-020
 %% from zoo
 %% source EG-020
@@ -473,7 +473,7 @@ marker deleted $ri_run main
 main edge:$ri_run:runs_in:$ri_lane exists no EG-020
 main $ri_run edges []
 %% end
-
+#
 %% case eg-021
 %% from zoo
 %% source EG-021; DP-006
@@ -487,7 +487,7 @@ commit none
 %% expect
 main $an_q deleted no
 %% end
-
+#
 %% case eg-022
 %% from zoo
 %% source EG-022; CD-006; EF-014; TR-039 (door delete-policy); DS-006; PD-026
@@ -504,7 +504,7 @@ main $an_q answered no PD-026
 main $an_q status open TR-039
 main $an_n edges []
 %% end
-
+#
 %% case eg-023
 %% from zoo
 %% source EG-023; CD-007; [F08 §8.4.6] card 2 `max-1-active-per-dst`; PD-026
@@ -527,9 +527,9 @@ main $an_q status answered
 main $an_n edges []
 main $su_old status superseded
 %% end
-
+#
 # ---- scoped_to, duplicate_of, depends_on ----------------------------------------------------------------------
-
+#
 %% case eg-024
 %% from zoo
 %% source EG-024; DP-006
@@ -541,7 +541,7 @@ error E409
 mentions #26
 commit none
 %% end
-
+#
 %% case eg-025
 %% from zoo
 %% finding F-5
@@ -557,7 +557,7 @@ main edge:$sc_n:scoped_to:$sc_top exists yes EG-025
 main edge:$sc_n:scoped_to:$sc_sub exists no
 main $sc_top children_total 0 EG-004
 %% end
-
+#
 %% case eg-026
 %% from zoo
 %% finding F-5
@@ -569,7 +569,7 @@ exit 6
 error E409
 commit none
 %% end
-
+#
 %% case eg-027
 %% from zoo
 %% source EG-027
@@ -582,7 +582,7 @@ marker deleted $sc_n main
 main edge:$sc_n:scoped_to:$sc_sub exists no EG-027
 main $sc_n edges []
 %% end
-
+#
 %% case eg-028
 %% from zoo
 %% source EG-028; DP-006
@@ -594,7 +594,7 @@ error E409
 mentions #30
 commit none
 %% end
-
+#
 %% case eg-029
 %% from zoo
 %% source EG-029; EF-016; DP-009; [RULES/delete-policy-matrix] OP-4
@@ -607,7 +607,7 @@ marker deleted $du_c main
 main edge:$du_d:duplicate_of:$du_y exists yes EG-029
 main edge:$du_d:duplicate_of:$du_c exists no
 %% end
-
+#
 %% case eg-030
 %% from zoo
 %% source EG-030
@@ -620,7 +620,7 @@ marker deleted $du_d main
 main edge:$du_d:duplicate_of:$du_c exists no EG-030
 main $du_d edges []
 %% end
-
+#
 %% case eg-031
 %% from zoo
 %% source EG-031; EF-017; [RULES/delete-policy-matrix] OP-5
@@ -635,7 +635,7 @@ marker deleted $dp_s1 main
 main edge:$dp_s2:depends_on:$dp_s1 exists no EG-031
 main $dp_s2 suspect no EF-017
 %% end
-
+#
 %% case eg-032
 %% from zoo
 %% source EG-032
@@ -648,9 +648,9 @@ marker deleted $dp_s2 main
 main edge:$dp_s2:depends_on:$dp_s1 exists no EG-032
 main $dp_s2 edges []
 %% end
-
+#
 # ---- historical kinds: the edge stays; a deleted target makes derived_from, cites and implements sources suspect ----
-
+#
 %% case eg-033
 %% from zoo
 %% source EG-033; EA-006; [AR §3.4] I3
@@ -663,7 +663,7 @@ marker deleted $su_old main
 main edge:$su_new:supersedes:$su_old exists yes EG-033
 main $su_new status active
 %% end
-
+#
 %% case eg-034
 %% from zoo
 %% source EG-034; EA-007; TB-010
@@ -677,7 +677,7 @@ main edge:$su_new:supersedes:$su_old exists yes EG-034
 main $su_new edges [supersedes:$su_old] TB-010
 main $su_old status superseded
 %% end
-
+#
 %% case eg-035
 %% from zoo
 %% source EG-035; EF-018
@@ -691,7 +691,7 @@ marker deleted $df_dst main
 main edge:$df_src:derived_from:$df_dst exists yes EG-035
 main $df_src suspect yes EF-018
 %% end
-
+#
 %% case eg-036
 %% from zoo
 %% source EG-036; TB-010
@@ -704,7 +704,7 @@ marker deleted $df_src main
 main edge:$df_src:derived_from:$df_dst exists yes EG-036
 main $df_src edges [derived_from:$df_dst] TB-010
 %% end
-
+#
 %% case eg-037
 %% from zoo
 %% source EG-037; EF-018
@@ -717,7 +717,7 @@ marker deleted $ci_dst main
 main edge:$ci_src:cites:$ci_dst exists yes EG-037
 main $ci_src suspect yes EF-018
 %% end
-
+#
 %% case eg-038
 %% from zoo
 %% source EG-038; TB-010
@@ -730,7 +730,7 @@ marker deleted $ci_src main
 main edge:$ci_src:cites:$ci_dst exists yes EG-038
 main $ci_src edges [cites:$ci_dst]
 %% end
-
+#
 %% case eg-039
 %% from zoo
 %% source EG-039; EF-018; [AR §3.5] suspect; [RULES/delete-policy-matrix] OP-7
@@ -743,7 +743,7 @@ marker deleted $im_dst main
 main edge:$im_src:implements:$im_dst exists yes EG-039
 main $im_src suspect yes EF-018
 %% end
-
+#
 %% case eg-040
 %% from zoo
 %% source EG-040; TB-010
@@ -756,7 +756,7 @@ marker deleted $im_src main
 main edge:$im_src:implements:$im_dst exists yes EG-040
 main $im_src edges [implements:$im_dst]
 %% end
-
+#
 %% case eg-041
 %% from zoo
 %% source EG-041
@@ -769,7 +769,7 @@ marker deleted $rf_dst main
 main edge:$rf_src:refutes:$rf_dst exists yes EG-041
 main $rf_src suspect no
 %% end
-
+#
 %% case eg-042
 %% from zoo
 %% source EG-042
@@ -782,7 +782,7 @@ marker deleted $rf_src main
 main edge:$rf_src:refutes:$rf_dst exists yes EG-042
 main $rf_src edges [refutes:$rf_dst]
 %% end
-
+#
 %% case eg-043
 %% from zoo
 %% source EG-043
@@ -795,7 +795,7 @@ marker deleted $cf_dst main
 main edge:$cf_src:confirms:$cf_dst exists yes EG-043
 main $cf_src suspect no
 %% end
-
+#
 %% case eg-044
 %% from zoo
 %% source EG-044
@@ -808,7 +808,7 @@ marker deleted $cf_src main
 main edge:$cf_src:confirms:$cf_dst exists yes EG-044
 main $cf_src edges [confirms:$cf_dst]
 %% end
-
+#
 %% case eg-045
 %% from zoo
 %% source EG-045
@@ -821,7 +821,7 @@ marker deleted $ve_dst main
 main edge:$ve_src:verifies:$ve_dst exists yes EG-045
 main $ve_src suspect no
 %% end
-
+#
 %% case eg-046
 %% from zoo
 %% source EG-046
@@ -834,7 +834,7 @@ marker deleted $ve_src main
 main edge:$ve_src:verifies:$ve_dst exists yes EG-046
 main $ve_src edges [verifies:$ve_dst]
 %% end
-
+#
 %% case eg-047
 %% from zoo
 %% source EG-047
@@ -847,7 +847,7 @@ marker deleted $ad_dst main
 main edge:$ad_src:addresses:$ad_dst exists yes EG-047
 main $ad_src suspect no
 %% end
-
+#
 %% case eg-048
 %% from zoo
 %% source EG-048
@@ -860,7 +860,7 @@ marker deleted $ad_src main
 main edge:$ad_src:addresses:$ad_dst exists yes EG-048
 main $ad_src edges [addresses:$ad_dst]
 %% end
-
+#
 %% case eg-049
 %% from zoo
 %% source EG-049
@@ -873,7 +873,7 @@ marker deleted $ab_dst main
 main edge:$ab_src:about:$ab_dst exists yes EG-049
 main $ab_src suspect no
 %% end
-
+#
 %% case eg-050
 %% from zoo
 %% source EG-050
@@ -886,7 +886,7 @@ marker deleted $ab_src main
 main edge:$ab_src:about:$ab_dst exists yes EG-050
 main $ab_src edges [about:$ab_dst]
 %% end
-
+#
 %% case eg-051
 %% from zoo
 %% source EG-051
@@ -899,7 +899,7 @@ marker deleted $dc_dst main
 main edge:$dc_src:discovered_from:$dc_dst exists yes EG-051
 main $dc_src suspect no
 %% end
-
+#
 %% case eg-052
 %% from zoo
 %% source EG-052
@@ -912,7 +912,7 @@ marker deleted $dc_src main
 main edge:$dc_src:discovered_from:$dc_dst exists yes EG-052
 main $dc_src edges [discovered_from:$dc_dst]
 %% end
-
+#
 %% case eg-053
 %% from zoo
 %% source EG-053
@@ -925,7 +925,7 @@ marker deleted $pr_dst main
 main edge:$pr_src:produced:$pr_dst exists yes EG-053
 main $pr_src suspect no
 %% end
-
+#
 %% case eg-054
 %% from zoo
 %% source EG-054
@@ -938,7 +938,7 @@ marker deleted $pr_src main
 main edge:$pr_src:produced:$pr_dst exists yes EG-054
 main $pr_src edges [produced:$pr_dst]
 %% end
-
+#
 %% case eg-055
 %% from zoo
 %% source EG-055
@@ -951,7 +951,7 @@ marker deleted $co_dst main
 main edge:$co_src:consumed:$co_dst exists yes EG-055
 main $co_src suspect no
 %% end
-
+#
 %% case eg-056
 %% from zoo
 %% source EG-056
@@ -964,7 +964,7 @@ marker deleted $co_src main
 main edge:$co_src:consumed:$co_dst exists yes EG-056
 main $co_src edges [consumed:$co_dst]
 %% end
-
+#
 %% case eg-057-a
 %% from zoo
 %% source EG-057, EG-058; [F08 §10.1] (a symmetric pair is stored from its smaller uid)
@@ -978,7 +978,7 @@ marker deleted $ct_a main
 %% expect
 main edge:$ct_b:contradicts:$ct_a exists yes
 %% end
-
+#
 %% case eg-057-b
 %% from zoo
 %% source EG-057, EG-058; [F08 §10.1]
@@ -990,7 +990,7 @@ marker deleted $ct_b main
 %% expect
 main edge:$ct_b:contradicts:$ct_a exists yes
 %% end
-
+#
 %% case eg-059
 %% from zoo
 %% source EG-059; EF-019; TB-015
@@ -1004,7 +1004,7 @@ marker deleted $me_dst main
 main edge:$me_src:mentions:$me_dst exists yes EG-059
 main $me_src suspect no
 %% end
-
+#
 %% case eg-060
 %% from zoo
 %% source EG-060; TB-010
@@ -1017,7 +1017,7 @@ marker deleted $me_src main
 main edge:$me_src:mentions:$me_dst exists yes EG-060
 main $me_src edges [mentions:$me_dst]
 %% end
-
+#
 %% case eg-061-a
 %% from zoo
 %% source EG-061, EG-062; [F08 §10.1]
@@ -1029,7 +1029,7 @@ marker deleted $re_a main
 %% expect
 main edge:$re_b:relates:$re_a exists yes
 %% end
-
+#
 %% case eg-061-b
 %% from zoo
 %% source EG-061, EG-062; [F08 §10.1]
@@ -1041,9 +1041,9 @@ marker deleted $re_b main
 %% expect
 main edge:$re_b:relates:$re_a exists yes
 %% end
-
+#
 # ---- at (R4): its own store ----------------------------------------------------------------------------------
-
+#
 %% case at0
 %% from -
 %% requires files
@@ -1064,7 +1064,7 @@ main edge:$at_src:at:$at_file exists yes
 main $at_file status present
 main $at_src suspect no
 %% end
-
+#
 %% case eg-063
 %% from at0
 %% requires files
@@ -1078,7 +1078,7 @@ marker deleted $at_file main
 main edge:$at_src:at:$at_file exists yes EG-063
 main $at_src suspect yes EF-018
 %% end
-
+#
 %% case eg-064
 %% from at0
 %% requires files
@@ -1092,7 +1092,7 @@ marker deleted $at_src main
 main edge:$at_src:at:$at_file exists yes EG-064
 main $at_src edges [at:$at_file] EF-020
 %% end
-
+#
 %% case dp-010
 %% from at0
 %% requires files
@@ -1105,9 +1105,9 @@ error E409
 mentions #2
 commit none
 %% end
-
+#
 # ---- preconditions ----------------------------------------------------------------------------------------------
-
+#
 %% case dp-001-mcp
 %% from zoo
 %% source DP-001; [RULES/role-write-policy] WX-013 (node DELETE through MCP refused for every role), WO-001; [AR §7.2] write
@@ -1118,7 +1118,7 @@ exit 6
 error E406
 commit none
 %% end
-
+#
 %% case dp-001-unleased
 %% from zoo
 %% source DP-001; [RULES/role-write-policy] WV-016, WO-013 (general-purpose)
@@ -1129,7 +1129,7 @@ exit 6
 error E406
 commit none
 %% end
-
+#
 %% case dp-002
 %% from zoo
 %% source DP-002; [API §4.3] row 7 (a tag); [API §11.6] Tag
@@ -1141,7 +1141,7 @@ exit 6
 error E305
 commit none
 %% end
-
+#
 %% case dp-003
 %% from zoo
 %% source DP-003; [API §9.1]; [F19 §10.2] not_found
@@ -1154,7 +1154,7 @@ exit 3
 error not_found
 commit none
 %% end
-
+#
 %% case dp-007-dead
 %% from zoo
 %% source DP-007 (the replacement is not live); [LQ/errors §5.5] E409 replacement case
@@ -1169,7 +1169,7 @@ commit none
 %% expect
 main $b_x deleted no
 %% end
-
+#
 %% case dp-007-deleted-set
 %% from zoo
 %% source DP-007 (the replacement lies in the deleted set); DS-002
@@ -1180,7 +1180,7 @@ exit 6
 error E409
 commit none
 %% end
-
+#
 %% case dp-007-fit
 %% from zoo
 %% source DP-007 (the replacement does not fit a re-pointed end: blocks ends only at tasks); [F08 §9.6]; [RULES/delete-policy-matrix] OP-3
@@ -1191,7 +1191,7 @@ exit 6
 error E409
 commit none
 %% end
-
+#
 %% case dp-008
 %% from zoo
 %% source DP-008; [AR §3.4] I5′; [LQ/errors §5.5] E405
@@ -1206,7 +1206,7 @@ commit none
 %% expect
 main $b_x deleted no
 %% end
-
+#
 %% case dp-009
 %% from zoo
 %% source DP-009; [AR §3.4] I7; EG-029
@@ -1221,9 +1221,9 @@ exit 6
 error E405
 commit none
 %% end
-
+#
 # ---- steps, flagged edges, tombstones, Undelete ------------------------------------------------------------------
-
+#
 %% case ds-003
 %% from zoo
 %% source DS-003; EG-002; TB-010; [RULES/delete-policy-matrix] OP-8
@@ -1245,7 +1245,7 @@ main $ds_k1 deleted yes
 main $ds_k1 edges [] DS-003
 main $ds_k2 edges [discovered_from:$ds_k1] DS-003
 %% end
-
+#
 %% case ds-010
 %% from zoo
 %% finding G-6
@@ -1267,7 +1267,7 @@ main $df2 suspect yes
 main $df3 suspect yes
 * c@14 affected_complete no DS-010
 %% end
-
+#
 %% case ds-011
 %% from zoo
 %% source DS-011
@@ -1282,7 +1282,7 @@ markers none
 main $b_x deleted no
 main edge:$b_a:blocks:$b_x exists yes
 %% end
-
+#
 %% case fl-001
 %% from zoo
 %% source FL-001; BT-004; PD-007
@@ -1304,7 +1304,7 @@ main $fl_p has_dangling yes
 main $fl_k unblocked no FL-001
 main $fl_k ready no
 %% end
-
+#
 %% case fl-009
 %% from eg-005-008
 %% source FL-009; UD-001, UD-002, UD-004, UD-006; DM-004; ME-004
@@ -1321,7 +1321,7 @@ main $b_b has_dangling no
 main edge:$b_a:blocks:$b_x exists yes UD-004
 main $b_a is_blocker yes
 %% end
-
+#
 %% case tb-contents
 %% from zoo
 %% finding F-15
@@ -1345,7 +1345,7 @@ main $b_y body - TB-013
 main $b_y parent -
 main $b_y edges [] TB-011
 %% end
-
+#
 %% case ud-notfound
 %% from zoo
 %% source UD-003 ("else NotFound staged"); DM-004, DM-012; CM-016; [AR §5a.5] revert; [AR §3.4] I34′
@@ -1363,7 +1363,7 @@ violation edge:$b_x:blocks:$b_b NotFound
 main $b_x deleted yes
 main $b_b deleted yes
 %% end
-
+#
 # Duplicate chain: dup_a #64, dup_b #65, dup_c #66.
 %% case i7-merge-chain
 %% from zoo

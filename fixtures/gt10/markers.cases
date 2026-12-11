@@ -10,7 +10,7 @@
 #   t7  #4  task "Fuzz the lock-file parser"      created on main in m13 only
 # c0 is c@4 (seq 1, main ref_seq 1). lane/a, lane/b, lane/c (work) and plan/p (plan) fork from main at c0.
 # The deleting commit of m1 is c@9 (lane/a ref_seq 1).
-
+#
 %% case m0
 %% from -
 %% source [RULES/state-definition] VK-001, VK-002; [API §11.1] BranchCreate
@@ -36,7 +36,7 @@ main $t5 blocking-listed yes
 main $t6 open_blockers 1
 * ref:plan/p kind plan
 %% end
-
+#
 %% case m1
 %% from m0
 %% source XB-001; HV-003; OR-003; ME-001; PD-012, PD-013, PD-015, PD-018; AB-001, AB-004; VK-002; EG-008; [AR §5d.3] row 1; [AR §5d.1] deleted
@@ -80,7 +80,7 @@ plan/p tasks ready-set []
 * marker:deleted:$t1:lane/a active_on [lane/b,lane/c,main,plan/p]
 * marker:deleted:$t5:lane/a holders [lane/a]
 %% end
-
+#
 %% case m1c
 %% from m1
 %% source PD-017; LF-003; [AR §6.2] claim requires ready on the claimer's branch; [API §10.1] refusals
@@ -94,7 +94,7 @@ mentions lane/a
 %% expect
 lane/b $t1 ready@dev#1 no
 %% end
-
+#
 %% case m2
 %% from m1
 %% source XB-002; MR-044; RE-003, RE-005; OR-005; ME-002; VR-003; FL-010; DC-009
@@ -118,7 +118,7 @@ plan/p $t1 excluded yes
 * marker:deleted:$t1:lane/a active_on [lane/b,lane/c,plan/p]
 * ref:main absorbed.lane/a 1 VR-003
 %% end
-
+#
 %% case m3
 %% from m2
 %% source DC-010; VR-003 ("a marker absorbed by main reaches every lane at its next sync, transitively"); ME-002
@@ -136,7 +136,7 @@ lane/c $t1 excluded yes
 * ref:lane/b absorbed.lane/a 1 VR-003
 * ref:lane/b absorbed.main 2
 %% end
-
+#
 %% case m4
 %% from m2
 %% source DC-016; ME-007; VR-004
@@ -151,7 +151,7 @@ lane/d $t1 excluded no
 * marker:deleted:$t1:lane/a holders [lane/a,lane/d,main] ME-007
 * ref:lane/d absorbed.lane/a 1 VR-004
 %% end
-
+#
 %% case m5
 %% from m3
 %% source DC-010; VK-002 (a plan ref never holds, but is excluded while it has not absorbed)
@@ -168,7 +168,7 @@ plan/p $t1 excluded yes
 * marker:deleted:$t1:lane/a holders [lane/a,lane/b,lane/c,main]
 * marker:deleted:$t1:lane/a active_on [plan/p]
 %% end
-
+#
 %% case m6
 %% from m1
 %% source XB-008; ME-005; DC-017; [AR §5a.9] -D; [API §11.2]
@@ -189,7 +189,7 @@ plan/p $t1 excluded no
 main $t5 blocking-listed yes
 main tasks ready-set [$t1,$t5]
 %% end
-
+#
 %% case m7
 %% from m1
 %% source DC-014; ME-006; VR-005; [AR §5a.5] undo "recomputes the markers of R over the moved range"; [API §11.11]
@@ -205,7 +205,7 @@ lane/a $t6 has_dangling no
 main $t1 excluded no
 main tasks ready-set [$t1,$t5]
 %% end
-
+#
 %% case m8
 %% from m1
 %% source DC-008; ME-004; UD-001, UD-002, UD-006; FL-009; DM-004
@@ -225,7 +225,7 @@ lane/a edge:$t5:blocks:$t6 flagged no FL-009
 lane/a $t6 has_dangling no
 main $t1 excluded no
 %% end
-
+#
 %% case m9
 %% from m1
 %% source XB-008; ME-005, ME-007; [RULES/state-definition] SN-006 to SN-008 (scenario S3)
@@ -243,7 +243,7 @@ main $t1 excluded yes
 lane/b $t1 excluded yes
 * marker:deleted:$t1:lane/a holders [lane/e]
 %% end
-
+#
 %% case m10
 %% from m0
 %% source VK-002; ME-008; [AR §3.4] I26′ "some live ref X ≠ R of kind work"; [AR §3.4] I33′ (existence is writable on plan/*)
@@ -260,7 +260,7 @@ main $t1 excluded no
 lane/a $t1 excluded no
 main $t1 ready yes
 %% end
-
+#
 %% case m10f
 %% from m10
 %% source ME-007, ME-003; [RULES/state-definition] SN-041 to SN-043 (scenario S14); SX-025
@@ -275,7 +275,7 @@ lane/f $t1 deleted yes
 main $t1 excluded yes
 * marker:deleted:$t1:plan/p holders [lane/f] ME-003
 %% end
-
+#
 %% case m13
 %% from m1
 %% source VK-003; ME-008; RE-004; VA-004; [AR §5a.7] step 7 "a staging ref emits none"
@@ -297,7 +297,7 @@ main $t1 excluded yes
 * ref:merge/lane/a/from/main exists yes
 * marker:deleted:$t1:lane/a holders [lane/a] VK-003
 %% end
-
+#
 %% case m13a
 %% from m13
 %% source ME-009; PR-015; [API §11.8] MergeAbort
