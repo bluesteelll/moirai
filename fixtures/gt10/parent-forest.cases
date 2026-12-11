@@ -3,7 +3,7 @@
 # The direct stream (seed 70) and merge-depth stream (seed 72) each bind d0 through d12 to #1 through #13
 # in order and outer to #14. Both direct refusal cases continue the depth-12 case with those same bindings.
 # The merge-cycle stream (seed 71) binds a to #1 and b to #2.
-
+#
 %% case i4-depth-12
 %% from -
 %% source [F08 §9.6]; [F13 §3.2] I4, [F13 §5] V05, VO-4; [API §9.1, §9.2, §9.6]
@@ -62,7 +62,7 @@ main $outer exists yes
 * lease:L-1 live yes
 * c@4 kind ordinary
 %% end
-
+#
 %% case i4-depth-13-refused
 %% from i4-depth-12
 %% source [F08 §9.6]; [F13 §3.2] I4, [F13 §5] V05, VO-3, VO-4; [API §9.1, §9.2]; [F19 §12.4]; [LQ/errors §5.5]
@@ -107,7 +107,7 @@ main $outer exists yes
 * ref:main ref_seq_next 2
 * lease:L-1 live yes
 %% end
-
+#
 %% case i4-cycle-refused
 %% from i4-depth-12
 %% source [F08 §9.6]; [F13 §3.2] I4, [F13 §5] V05, VO-3, VO-4; [API §9.1, §9.2]; [F19 §12.4]; [LQ/errors §5.5]
@@ -153,7 +153,7 @@ main $outer exists yes
 * ref:main ref_seq_next 2
 * lease:L-1 live yes
 %% end
-
+#
 %% case i4-merge-cycle
 %% from -
 %% source [F13 §3.2] I4, [F13 §5] V01, VO-3; RS-007, MR-039, VA-001; [F12 §7.4, §7.9, §9.1, §9.2]; [API §6.2, §11.1, §11.7]
@@ -195,7 +195,7 @@ lane/i4-src $b parent $a
 merge/lane/i4-dst/from/lane/i4-src $a parent $b
 merge/lane/i4-dst/from/lane/i4-src $b parent -
 %% end
-
+#
 %% case i4-merge-depth
 %% from -
 %% source [F08 §9.6]; [F13 §3.2] I4, [F13 §5] V01, V05, VO-3; RS-007, VA-005; [F12 §7.9, §9.1, §9.2]; [API §11.1, §11.7]
