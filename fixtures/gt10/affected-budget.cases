@@ -1,0 +1,79 @@
+# fixtures/gt10/affected-budget.cases (WP-22 gt10/, R-FIX). Format: fixtures/gt10/INDEX.md §2.
+# Synthetic store (seed 142): target #1 (task), src1 #2 and src2 #3 (notes
+# derived from target), control #4 (unrelated note).
+#
+%% case i42-base
+%% from -
+%% source [F13 §6.2–§6.3]; [F17 §8.2]; EG-035
+%% script
+1 EnvSlots hold=[claude:s1]
+2 Init seed=142 params=["query.safelist.model.unknown=off"]
+3 Claim @agent=orch @env.CLAUDECODE="1" @env.CLAUDE_CODE_SESSION_ID="s1" role=orchestrator session=true
+4 Tx @lease=L-1 message="Create the susceptibility control graph"
+  create as=target kind=task fields={title="Evidence target"}
+  create as=src1 kind=note fields={title="First derived note"} edges_out=[{kind=derived_from,dst=$target}]
+  create as=src2 kind=note fields={title="Second derived note"} edges_out=[{kind=derived_from,dst=$target}]
+  create as=control kind=note fields={title="Unrelated note"}
+%% result
+exit 0
+%% expect
+main $target exists yes
+main $target unblocked yes
+main edge:$src1:derived_from:$target exists yes
+main edge:$src2:derived_from:$target exists yes
+main $src1 exists yes
+main $src1 suspect no
+main $src2 exists yes
+main $src2 suspect no
+main $control exists yes
+main $control suspect no
+%% end
+#
+%% case i42-at-budget
+%% from i42-base
+%% source [F13 §6.3] I42′; [F17 §8.2]; [API §8.2]; EG-035
+%% script
+5 ConfigSet @lease=L-1 key=store.suspect-budget value="2"
+6 Mutation tx.rm @lease=L-1 id=$target reason="Evidence withdrawn"
+%% result
+exit 0
+affected-includes $target
+affected-includes $src1
+affected-includes $src2
+marker deleted $target main
+%% expect
+* c@6 affected_complete yes I42
+main $target deleted yes
+main edge:$src1:derived_from:$target exists yes EG-035
+main edge:$src2:derived_from:$target exists yes EG-035
+main $src1 exists yes
+main $src1 suspect yes
+main $src2 exists yes
+main $src2 suspect yes
+main $control exists yes
+main $control suspect no
+%% end
+#
+%% case i42-over-budget
+%% from i42-base
+%% source [F13 §6.3] I42′; [F17 §8.2]; [F19 §12.3]; [API §8.2]; EG-035; DS-010
+%% script
+5 ConfigSet @lease=L-1 key=store.suspect-budget value="1"
+6 Mutation tx.rm @lease=L-1 id=$target reason="Evidence withdrawn"
+%% result
+exit 0
+affected-includes $target
+marker deleted $target main
+hint SuspectBudget
+%% expect
+* c@6 affected_complete no I42
+main $target deleted yes
+main edge:$src1:derived_from:$target exists yes EG-035
+main edge:$src2:derived_from:$target exists yes EG-035
+main $src1 exists yes
+main $src1 suspect yes
+main $src2 exists yes
+main $src2 suspect yes
+main $control exists yes
+main $control suspect no
+%% end
