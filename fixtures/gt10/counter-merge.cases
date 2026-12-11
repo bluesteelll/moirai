@@ -8,7 +8,7 @@
 #   k1  #1  note "Flaky lock test" (note_kind hazard), counter incidents = 1 at c0
 #   kt  #2  task "Stabilise the lock test", done at c0 (reopen_count 0)
 # c0 is c@5 (main ref_seq 2). lane/a, lane/b and lane/x fork from main at c0.
-
+#
 %% case k0
 %% from -
 %% source [API §9.2] set with incr; [F08 §9.3] note.incidents, task.reopen_count
@@ -34,7 +34,7 @@ main $kt resolution completed GR-014
 main $kt counter.reopen_count 0
 lane/a $k1 counter.incidents 1
 %% end
-
+#
 %% case k1a
 %% from k0
 %% source MR-026; PR-001 (sync-first); [AR §5a.7] step 4 "sum of both deltas over base"
@@ -59,7 +59,7 @@ main $k1 counter.incidents 3 MR-026
 lane/a $k1 counter.incidents 3 MR-026
 lane/b $k1 counter.incidents 3
 %% end
-
+#
 %% case k1b
 %% from k1a
 %% source MR-026; X11 (counters never conflict)
@@ -76,7 +76,7 @@ main $k1 counter.incidents 5 MR-026
 lane/b $k1 counter.incidents 5
 lane/a $k1 counter.incidents 3
 %% end
-
+#
 %% case k2a
 %% from k0
 %% source GR-011; TR-015; MR-022, MR-026; [AR §5d.2] "reopen is an explicit op"
@@ -94,7 +94,7 @@ main $kt status open
 main $kt counter.reopen_count 1
 lane/b $kt counter.reopen_count 1
 %% end
-
+#
 %% case k2
 %% from k2a
 %% source MR-021 (both sides reopened: the same status), MR-026 (1 + 1 - 0 = 2)
@@ -110,7 +110,7 @@ main $kt status open
 main $kt counter.reopen_count 2 MR-026
 lane/b $kt counter.reopen_count 2
 %% end
-
+#
 %% case k3a
 %% from k0
 %% source [AR §5a.3] cross-lane merges; [API §11.7] (a merge into a ref other than main makes one merge commit)
@@ -133,7 +133,7 @@ lane/a $k1 counter.incidents 3
 lane/b $k1 counter.incidents 12
 main $k1 counter.incidents 1
 %% end
-
+#
 %% case k3
 %% from k3a
 %% finding F-12
@@ -153,7 +153,7 @@ conflicts none
 lane/b $k1 counter.incidents 13 MR-026
 lane/a $k1 counter.incidents 3
 %% end
-
+#
 %% case k4
 %% from k3a
 %% requires image
