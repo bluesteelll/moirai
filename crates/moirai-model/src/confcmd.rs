@@ -227,6 +227,7 @@ mod tests {
                 seed: 1,
                 params: vec![],
                 default_branch: None,
+                tree: None,
             },
             &Ctx::default(),
         );
