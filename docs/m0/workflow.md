@@ -762,7 +762,9 @@ or stop it.
   `selftest.ps1` and `selftest-fake.ps1` (the red-proof). Beside them: `budgets.txt` (`gate=<minutes>`,
   `tests=<minutes>`, §15 step 9), `caps.txt` (the counted directories of the pre-flight and their caps, `<dir>=<cap>`
   per line, from `xtask/nightly.toml` `[guard.caps]`, §10), `unit-allow.txt` (§8), `guard.exe` (a copy of
-  `moirai-probes-bin guard`, §15 step 5) and `locks/` (one lock per work directory).
+  `moirai-probes-bin guard`, §15 step 5) and `locks/`. Each workdir lock has a stable `.txn` sibling.
+  The kit holds its exclusive handle for compare-and-create, runner handoff and compare-and-remove.
+  The handle is released on process exit. The sibling remains for the next transaction.
 - **The unit config** (K1; RULINGS R-150, R-178 OQ-1, R-184): `<ORCH>/<unit>/unit.toml`, written at the unit's
   pre-launch (§5.2) and read-only to unit agents, holds flat TOML lines, each key once and no other key:
   `target_dir` and `gate_wt` (strings) and `jobs`, `test_threads` and `floor_gb` (integers). The unit's args carry
@@ -781,7 +783,10 @@ or stop it.
   `log.txt` (stdout and stderr in order), `exitcode.txt`, `summary.tsv` (one row per gate step or per test, the first
   line stamped with the kit hash) and, last, `DONE` (`verdict`, `exit`, `command_exit`, `kit`, `head`, `tree`,
   `lockfile`, `changes`, `finished`, `note`). A stopped run is renamed `<run dir>.stopped-<UTC time>` with a `STOPPED`
-  file: its outputs are void.
+  file: its outputs are void. A survivor or ownership release error leaves the run at its original path
+  for retry with the same `-RunDir`. The current receipt records the attempt token and original absolute run
+  path. A starter publishes it after recording the original runner identity in the workdir lock. A runner
+  requires both records before work. Completion removes its own tuple before publishing `DONE`.
 - **Verdicts.** `PASS` (exit 0); `FAIL` (1: the command exited non-zero, a row failed — even when the command itself
   exited 0 —, an expected test is missing, or the run changed a file other than a lockfile); `VACUOUS` (7: no gate rows,
   or zero tests: a vacuous green is red); `VOID` (8: the runner failed); `HANG` (124: past the budget, stopped by its
@@ -834,7 +839,9 @@ or stop it.
   - for each commit that changes Appendix A, it extracts the commit's scripts into `<ORCH>/<unit>/kit-<commit>/`
     exactly as printed (ASCII, CRLF), copies `guard.exe`, `caps.txt`, `budgets.txt` and `unit-allow.txt` from
     `<ORCH>/kit/`, adds an empty `locks/`, and runs `selftest.ps1` there;
-  - after the merge, with no kit run alive, the orchestrator writes the scripts of Appendix A over `<ORCH>/kit/`. It
+  - after the merge, finish or stop old work with the old kit. Wait for starters, runners, stops and their recorded
+    work to exit before installing Appendix A over `<ORCH>/kit/`. The current starter can reclaim stale legacy
+    locks using their earlier age and PID/start rules. Historical output remains readable. It
     keeps `budgets.txt`, `caps.txt`, `unit-allow.txt`, `guard.exe` and `locks/`, which hold this machine's values;
   - it then runs `selftest.ps1` and records the new hash and the summary line in `inventory.md` and in `RESUME.md`'s
     header;
@@ -1225,6 +1232,17 @@ and its exit codes. The red-proof of each is the `selftest.ps1` case that names 
 the case `gate-pass-rows-exit-3` (and others) must then report `FAIL` and the run must end `selftest: FAIL` with exit
 1. Restore the line (the kit hash returns to its recorded value) and run it again to `selftest: PASS`.
 
+
+The focused workdir ownership cases are also run by default. `-WorkdirOwnershipOnly` runs the same rows and verdict
+aggregator without the other kit cases. Each row uses a synthetic workdir and, where timing matters, an explicit
+barrier in a private script copy.
+
+| Workdir lifecycle | Red-proof cases in `selftest.ps1` |
+|---|---|
+| Reservation | `workdir-ownership-stale-claim-serialized`, `workdir-ownership-live-and-fresh-busy`, `workdir-ownership-legacy-stale-reclaimed`, `workdir-ownership-refusal-retry` |
+| Runner handoff | `workdir-ownership-handoff-runner-first`, `workdir-ownership-handoff-publication-first`, `workdir-ownership-incomplete-runner-receipt-refused`, `workdir-ownership-dispatched-runner-exited` |
+| Cleanup and stop | `workdir-ownership-cleanup-old-first`, `workdir-ownership-cleanup-successor-first`, `workdir-ownership-unestablished-stop-refused`, `workdir-ownership-stop-failure-retry` |
+
 ### A.1 `kit/kit-common.ps1`
 
 ```powershell
@@ -1306,6 +1324,137 @@ function Test-SamePath([string]$A, [string]$B) {
     $x = $A.Replace('\', '/').TrimEnd('/')
     $y = $B.Replace('\', '/').TrimEnd('/')
     return [string]::Equals($x, $y, [System.StringComparison]::OrdinalIgnoreCase)
+}
+
+function Get-AbsoluteRunPath([string]$Path) {
+    $provider = $null
+    $drive = $null
+    $resolved = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path, [ref]$provider, [ref]$drive)
+    if ($provider.Name -ne 'FileSystem') { throw "run path is outside the FileSystem provider: $Path" }
+    return [IO.Path]::GetFullPath($resolved)
+}
+
+function Get-WorkdirLock([string]$WorkDir) {
+    $key = ($WorkDir.Replace('\', '/').TrimEnd('/').ToLowerInvariant()) -replace '[^a-z0-9]+', '_'
+    return Join-Path (Join-Path $PSScriptRoot 'locks') ($key + '.lock')
+}
+
+function Enter-WorkdirTransaction([string]$Lock) {
+    [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($Lock))
+    $path = $Lock + '.txn'
+    $deadline = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        try {
+            return [IO.File]::Open($path, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+        } catch {
+            $cause = $_.Exception.GetBaseException()
+            if ($cause -isnot [IO.IOException] -or ($cause.HResult -band 0xffff) -notin @(32, 33)) { throw }
+            if ($deadline.ElapsedMilliseconds -ge 5000) { return $null }
+            Start-Sleep -Milliseconds 50
+        }
+    } while ($deadline.ElapsedMilliseconds -lt 5000)
+    return $null
+}
+
+function Read-OwnershipFields([string]$Path, [bool]$AllowMissing = $false) {
+    try { $lines = [IO.File]::ReadAllLines($Path, [Text.Encoding]::UTF8) }
+    catch {
+        if ($AllowMissing -and $_.Exception.GetBaseException() -is [IO.FileNotFoundException]) { return $null }
+        throw
+    }
+    $fields = @{}
+    foreach ($line in $lines) {
+        if ($line.Trim() -eq '') { continue }
+        $i = $line.IndexOf('=')
+        if ($i -le 0) { throw "invalid ownership field in $Path" }
+        $key = $line.Substring(0, $i).Trim()
+        if ($key -eq '' -or $fields.ContainsKey($key)) { throw "invalid or repeated ownership key in $Path" }
+        $fields[$key] = $line.Substring($i + 1).Trim()
+    }
+    return $fields
+}
+
+function Test-OwnershipToken([string]$Value) {
+    return $Value -cmatch '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
+}
+
+function Test-AbsoluteRunPath([string]$Value) {
+    return $Value -match '^([a-z]:[\\/]|\\\\[^\\/]+[\\/])'
+}
+
+function Test-OwnershipProcess([string]$Id, [string]$Start) {
+    $processId = 0
+    $time = [DateTime]::MinValue
+    return ($Id -match '^[1-9][0-9]*$' -and [int]::TryParse($Id, [ref]$processId) -and
+        [DateTime]::TryParseExact($Start, 'o', $script:Inv, [Globalization.DateTimeStyles]::RoundtripKind, [ref]$time) -and
+        $time.Kind -eq [DateTimeKind]::Utc)
+}
+
+function Read-WorkdirOwner([string]$Lock) {
+    $held = Read-OwnershipFields $Lock $true
+    if ($null -ne $held -and ($held.ContainsKey('owner_token') -or $held['state'] -eq 'running' -or
+            ($held['state'] -eq 'starting' -and $held.ContainsKey('pid')))) {
+        if ($held['state'] -cnotin @('starting', 'running') -or -not (Test-OwnershipToken $held['owner_token']) -or
+            [string]::IsNullOrEmpty($held['run']) -or -not (Test-AbsoluteRunPath $held['run_dir']) -or
+            -not (Test-OwnershipProcess $held['pid'] $held['start'])) {
+            throw "malformed current owner in $Lock"
+        }
+    } elseif ($null -ne $held -and $held.ContainsKey('state') -and $held['state'] -cne 'starting') {
+        throw "unexpected owner state in $Lock"
+    }
+    return $held
+}
+
+function Test-WorkdirOwner($Held, [hashtable]$Expected) {
+    return ($null -ne $Held -and $Held['state'] -ceq $Expected['state'] -and
+        $Held['owner_token'] -ceq $Expected['owner_token'] -and $Held['run'] -ceq $Expected['run'] -and
+        (Test-SamePath $Held['run_dir'] $Expected['run_dir']) -and
+        $Held['pid'] -ceq $Expected['pid'] -and $Held['start'] -ceq $Expected['start'])
+}
+
+function Write-WorkdirOwner([string]$Lock, [hashtable]$Owner, [bool]$Replace) {
+    $stage = $Lock + '.' + [Guid]::NewGuid().ToString('N') + '.tmp'
+    try {
+        $fields = @('state', 'owner_token', 'run', 'run_dir', 'pid', 'start')
+        $lines = @($fields | ForEach-Object { '{0}={1}' -f $_, $Owner[$_] })
+        Write-Text $stage (($lines -join "`n") + "`n")
+        if ($Replace) { [IO.File]::Replace($stage, $Lock, [System.Management.Automation.Language.NullString]::Value) }
+        else { [IO.File]::Move($stage, $Lock) }
+    } finally { [IO.File]::Delete($stage) }
+}
+
+function Remove-WorkdirOwner([string]$Lock, [hashtable]$Expected) {
+    if (Test-WorkdirOwner (Read-WorkdirOwner $Lock) $Expected) {
+        [IO.File]::Delete($Lock)
+    }
+}
+
+function Confirm-RunParameters([string]$RunDir, [hashtable]$Parameters) {
+    if ([string]::IsNullOrEmpty($Parameters['unit']) -or [string]::IsNullOrEmpty($Parameters['run_id']) -or
+        $Parameters['kind'] -cnotin @('gate', 'tests') -or [string]::IsNullOrEmpty($Parameters['workdir']) -or
+        $Parameters['kit'] -cnotmatch '^[0-9a-f]{64}$' -or -not (Test-OwnershipToken $Parameters['owner_token']) -or
+        -not (Test-AbsoluteRunPath $Parameters['run_dir']) -or -not (Test-SamePath $RunDir $Parameters['run_dir'])) {
+        throw "invalid run parameters in $RunDir"
+    }
+    $lock = Get-WorkdirLock $Parameters['workdir']
+    if ([string]::IsNullOrEmpty($Parameters['lock']) -or -not (Test-SamePath $lock $Parameters['lock'])) {
+        throw "invalid workdir lock in $RunDir"
+    }
+    return $lock
+}
+
+function Confirm-RunReceipt([string]$RunDir, [hashtable]$Parameters) {
+    $owner = Read-OwnershipFields (Join-Path $RunDir 'owner.txt')
+    foreach ($key in @('unit', 'run_id', 'kind', 'kit', 'owner_token')) {
+        if ($owner[$key] -cne $Parameters[$key]) { throw "receipt $key differs in $RunDir" }
+    }
+    if ([string]::IsNullOrEmpty($owner['workdir']) -or -not (Test-SamePath $owner['workdir'] $Parameters['workdir']) -or
+        -not (Test-AbsoluteRunPath $owner['run_dir']) -or -not (Test-SamePath $owner['run_dir'] $Parameters['run_dir']) -or
+        -not (Test-OwnershipProcess $owner['pid'] $owner['pid_start'])) {
+        throw "invalid process or paths in the runner receipt in $RunDir"
+    }
+    return @{ state = 'running'; owner_token = $owner['owner_token']; run = $owner['run_id'];
+        run_dir = $owner['run_dir']; pid = $owner['pid']; start = $owner['pid_start'] }
 }
 
 function Get-KitHash {
@@ -1562,7 +1711,7 @@ function ConvertTo-ClaudeAbs([string]$Path) {
 # CARGO_TARGET_DIR and CARGO_BUILD_JOBS (the orchestrator session's environment, docs/m0/workflow.md section 8),
 # -CommitFloorGb 4 (RULINGS R-10), -Guard <kit>/guard.exe, -CapsFile <kit>/caps.txt (the counted directories of the
 # pre-flight, preflight.ps1).
-# One run per work directory at a time: the lock is <kit>/locks/<work dir>.lock.
+# One run per existing workdir key. The .lock record is changed only while its .txn handle is held.
 # Writes in the run directory: params.txt and cmd.txt (before the start), PID and owner.txt (after it); the runner
 # (run-gate.ps1) writes the rest. Exit codes: 0 started; 1 pre-flight refused (the pre-flight line names its
 # reasons); 2 usage or precondition; 6 the work directory is busy (another live run holds its lock).
@@ -1625,87 +1774,134 @@ if ($BudgetMin -le 0) {
 }
 if ($BudgetMin -le 0) { Fail 2 'start-gate: the budget must be positive' }
 
-# The lock of the work directory.
-$lockDir = Join-Path $PSScriptRoot 'locks'
-if (-not (Test-Path -LiteralPath $lockDir)) { New-Item -ItemType Directory -Path $lockDir | Out-Null }
-$lock = Join-Path $lockDir ((($WorkDir.Replace('\', '/').TrimEnd('/').ToLowerInvariant()) -replace '[^a-z0-9]+', '_') + '.lock')
-if (Test-Path -LiteralPath $lock) {
-    $held = Read-KeyValues $lock
-    $age = ((Get-UtcNow) - (Get-Item -LiteralPath $lock).LastWriteTimeUtc).TotalSeconds
-    if ($held.ContainsKey('pid') -and (Test-SameProcess $held['pid'] $held['start'])) {
-        Fail 6 ("start-gate: busy: {0} is held by run {1} (PID {2}); wait on it: wait-gate.ps1 -RunDir {3}" -f $WorkDir, $held['run'], $held['pid'], $held['run_dir'])
-    }
-    if (-not $held.ContainsKey('pid') -and $age -lt 120) { Fail 6 "start-gate: busy: a run is starting in $WorkDir" }
-    $was = (Read-Lines $lock) -join '; '
-    Add-Content -LiteralPath ($lock + '.log') -Value ('{0} stale lock removed: {1}' -f (Get-UtcText), $was)
-    Remove-Item -LiteralPath $lock -Force
+$lock = Get-WorkdirLock $WorkDir
+$guardStream = $null
+$reserved = $null
+$p = $null
+$script:stopCode = 2
+function Stop-Start([int]$Code, [string]$Message) {
+    $script:stopCode = $Code
+    throw $Message
 }
+
 try {
-    $fs = [System.IO.File]::Open($lock, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
-    $fs.Close()
-} catch { Fail 6 "start-gate: busy: another start took $WorkDir" }
-Write-Text $lock ("state=starting`nrun={0}`n" -f $RunId)
-function Stop-Start([int]$Code, [string]$Message) { Remove-Item -LiteralPath $lock -Force; Fail $Code $Message }
-
-# The checkout of the gate worktree, under the lock.
-$head = ''
-if ($Detach -ne '') {
-    $st = Get-StatusPaths $WorkDir
-    if ($st.Code -ne 0) { Stop-Start 2 "start-gate: $WorkDir is not a git work directory" }
-    if ($st.Lines.Count -gt 0) {
-        if (-not (Test-OnlyLockfiles $st)) { Stop-Start 2 ('start-gate: {0} is not clean: {1}' -f $WorkDir, ($st.Lines -join '; ')) }
-        $same = Invoke-Git $WorkDir (@('diff', '--quiet', $Detach, '--') + $st.Paths)
-        if ($same.Code -ne 0) { Stop-Start 2 ("start-gate: the lockfiles in {0} differ from {1}'s: the orchestrator rules (docs/m0/workflow.md section 4)" -f $WorkDir, $Detach) }
-        $add = Invoke-Git $WorkDir (@('add', '--') + $st.Paths)
-        if ($add.Code -ne 0) { Stop-Start 2 ('start-gate: git add failed: {0}' -f $add.Out) }
+    $RunDir = Get-AbsoluteRunPath $RunDir
+    $guardStream = Enter-WorkdirTransaction $lock
+    if ($null -eq $guardStream) { Fail 6 "start-gate: busy: could not enter the workdir transaction for $WorkDir" }
+    $held = Read-WorkdirOwner $lock
+    $staleText = ''
+    if ($null -ne $held) {
+        if ($held.ContainsKey('pid') -and (Test-SameProcess $held['pid'] $held['start'])) {
+            Fail 6 ("start-gate: busy: {0} is held by run {1} (PID {2}); wait on it: wait-gate.ps1 -RunDir {3}" -f
+                $WorkDir, $held['run'], $held['pid'], $held['run_dir'])
+        }
+        $pending = -not $held.ContainsKey('pid') -or $held['state'] -eq 'starting'
+        if ($pending -and ((Get-UtcNow) - [IO.File]::GetLastWriteTimeUtc($lock)).TotalSeconds -lt 120) {
+            Fail 6 "start-gate: busy: a run is starting in $WorkDir"
+        }
+        $staleText = (Read-Lines $lock) -join '; '
     }
-    $sw = Invoke-Git $WorkDir @('switch', '--detach', $Detach)
-    if ($sw.Code -ne 0) { Stop-Start 2 ('start-gate: git switch --detach {0} failed: {1}' -f $Detach, $sw.Out) }
-    $h = Invoke-Git $WorkDir @('rev-parse', 'HEAD')
-    $t = Invoke-Git $WorkDir @('rev-parse', ($Detach + '^{commit}'))
-    if ($h.Code -ne 0 -or $h.Out.Trim() -ne $t.Out.Trim()) { Stop-Start 2 "start-gate: HEAD of $WorkDir is not the tip of $Detach" }
-    $head = $h.Out.Trim()
-}
+    $starting = @{ state = 'starting'; owner_token = [Guid]::NewGuid().ToString('D'); run = $RunId; run_dir = $RunDir;
+        pid = [string]$PID; start = (Get-ProcStart $PID) }
+    if (-not (Test-OwnershipProcess $starting['pid'] $starting['start'])) { throw 'could not identify the starter' }
+    Write-WorkdirOwner $lock $starting ($null -ne $held)
+    $reserved = $starting
+    if ($null -ne $held) {
+        Add-Content -LiteralPath ($lock + '.log') -Value ('{0} stale lock replaced: {1}' -f (Get-UtcText), $staleText)
+    }
+    if ($null -ne $guardStream) { $guardStream.Dispose(); $guardStream = $null }
 
-# The pre-flight: the guard of [MP 8], or the fallback check of the floors.
-$volume = $TargetDir
-if (-not (Test-Path -LiteralPath $volume -PathType Container)) { $volume = Split-Path -Parent $TargetDir }
-$pf = Join-Path $PSScriptRoot 'preflight.ps1'
-if ($null -ne $unitCfg) {
-    # The disk floor is the config's floor_gb, which the pre-flight reads from the config itself.
-    & $pf -Volume $volume -UnitConfig $UnitConfig -UnitConfigSha256 $UnitConfigSha256 -RamFloorGb $RamFloorGb -CommitFloorGb $CommitFloorGb -Guard $Guard -CapsFile $CapsFile
-} else {
-    & $pf -Volume $volume -DiskFloorGb $DiskFloorGb -RamFloorGb $RamFloorGb -CommitFloorGb $CommitFloorGb -Guard $Guard -CapsFile $CapsFile
-}
-$pfCode = $LASTEXITCODE
-if ($pfCode -eq 2) { Stop-Start 2 'start-gate: the pre-flight could not run (exit 2)' }
-if ($pfCode -ne 0) { Stop-Start 1 "start-gate: pre-flight refused (exit $pfCode): nothing started" }
+    # The checkout of the gate worktree, under the lock.
+    $head = ''
+    if ($Detach -ne '') {
+        $st = Get-StatusPaths $WorkDir
+        if ($st.Code -ne 0) { Stop-Start 2 "start-gate: $WorkDir is not a git work directory" }
+        if ($st.Lines.Count -gt 0) {
+            if (-not (Test-OnlyLockfiles $st)) { Stop-Start 2 ('start-gate: {0} is not clean: {1}' -f $WorkDir, ($st.Lines -join '; ')) }
+            $same = Invoke-Git $WorkDir (@('diff', '--quiet', $Detach, '--') + $st.Paths)
+            if ($same.Code -ne 0) { Stop-Start 2 ("start-gate: the lockfiles in {0} differ from {1}'s: the orchestrator rules (docs/m0/workflow.md section 4)" -f $WorkDir, $Detach) }
+            $add = Invoke-Git $WorkDir (@('add', '--') + $st.Paths)
+            if ($add.Code -ne 0) { Stop-Start 2 ('start-gate: git add failed: {0}' -f $add.Out) }
+        }
+        $sw = Invoke-Git $WorkDir @('switch', '--detach', $Detach)
+        if ($sw.Code -ne 0) { Stop-Start 2 ('start-gate: git switch --detach {0} failed: {1}' -f $Detach, $sw.Out) }
+        $h = Invoke-Git $WorkDir @('rev-parse', 'HEAD')
+        $t = Invoke-Git $WorkDir @('rev-parse', ($Detach + '^{commit}'))
+        if ($h.Code -ne 0 -or $h.Out.Trim() -ne $t.Out.Trim()) { Stop-Start 2 "start-gate: HEAD of $WorkDir is not the tip of $Detach" }
+        $head = $h.Out.Trim()
+    }
 
-$hash = Get-KitHash
-New-Item -ItemType Directory -Path $RunDir | Out-Null
-$params = @(
-    "unit=$Unit", "run_id=$RunId", "kind=$Kind", "workdir=$WorkDir", "target_dir=$TargetDir", "jobs=$Jobs",
-    ('budget_min={0}' -f $BudgetMin.ToString($script:Inv)), "expected=$Expected", "lock=$lock", "kit=$hash", "head=$head",
-    "unit_config=$UnitConfig", "test_threads=$threads"
-)
-Write-Text (Join-Path $RunDir 'params.txt') (($params -join "`n") + "`n")
-Write-Text (Join-Path $RunDir 'cmd.txt') (($argv -join "`n") + "`n")
-try {
-    $runner = Join-Path $PSScriptRoot 'run-gate.ps1'
-    $ps = Join-Path $PSHOME 'powershell.exe'
-    $a = '-NoProfile -ExecutionPolicy Bypass -File "{0}" -RunDir "{1}"' -f $runner, $RunDir
-    $p = Start-Process -FilePath $ps -ArgumentList $a -WindowStyle Minimized -PassThru
-} catch { Stop-Start 2 ('start-gate: the runner did not start: {0}' -f $_.Exception.Message) }
-$start = Get-ProcStart $p.Id
-$started = Get-UtcText
-Write-Text (Join-Path $RunDir 'PID') ("{0}`n" -f $p.Id)
-$owner = @(
-    "unit=$Unit", "run_id=$RunId", "kind=$Kind", ('pid={0}' -f $p.Id), "pid_start=$start", "started=$started",
-    ('budget_min={0}' -f $BudgetMin.ToString($script:Inv)), "workdir=$WorkDir", "kit=$hash", "head=$head"
-)
-Write-Text (Join-Path $RunDir 'owner.txt') (($owner -join "`n") + "`n")
-Write-Text $lock ("pid={0}`nstart={1}`nrun={2}`nrun_dir={3}`n" -f $p.Id, $start, $RunId, $RunDir)
-Write-Output ('start-gate: started {0} ({1}): runner PID {2}, budget {3} min, run dir {4}, head {5}, kit {6}' -f $RunId, $Kind, $p.Id, $BudgetMin.ToString($script:Inv), $RunDir, $head, $hash)
+    # The pre-flight: the guard of [MP 8], or the fallback check of the floors.
+    $volume = $TargetDir
+    if (-not (Test-Path -LiteralPath $volume -PathType Container)) { $volume = Split-Path -Parent $TargetDir }
+    $pf = Join-Path $PSScriptRoot 'preflight.ps1'
+    if ($null -ne $unitCfg) {
+        # The disk floor is the config's floor_gb, which the pre-flight reads from the config itself.
+        & $pf -Volume $volume -UnitConfig $UnitConfig -UnitConfigSha256 $UnitConfigSha256 -RamFloorGb $RamFloorGb -CommitFloorGb $CommitFloorGb -Guard $Guard -CapsFile $CapsFile
+    } else {
+        & $pf -Volume $volume -DiskFloorGb $DiskFloorGb -RamFloorGb $RamFloorGb -CommitFloorGb $CommitFloorGb -Guard $Guard -CapsFile $CapsFile
+    }
+    $pfCode = $LASTEXITCODE
+    if ($pfCode -eq 2) { Stop-Start 2 'start-gate: the pre-flight could not run (exit 2)' }
+    if ($pfCode -ne 0) { Stop-Start 1 "start-gate: pre-flight refused (exit $pfCode): nothing started" }
+
+    $hash = Get-KitHash
+    New-Item -ItemType Directory -Path $RunDir | Out-Null
+    $params = @(
+        "unit=$Unit", "run_id=$RunId", "kind=$Kind", "workdir=$WorkDir", "target_dir=$TargetDir", "jobs=$Jobs",
+        ('budget_min={0}' -f $BudgetMin.ToString($script:Inv)), "expected=$Expected", "lock=$lock", "kit=$hash", "head=$head",
+        "unit_config=$UnitConfig", "test_threads=$threads", "owner_token=$($starting['owner_token'])", "run_dir=$RunDir"
+    )
+    Write-Text (Join-Path $RunDir 'params.txt') (($params -join "`n") + "`n")
+    Write-Text (Join-Path $RunDir 'cmd.txt') (($argv -join "`n") + "`n")
+
+    $guardStream = Enter-WorkdirTransaction $lock
+    if ($null -eq $guardStream) { throw "dispatch transaction timed out for $lock" }
+    if (-not (Test-WorkdirOwner (Read-WorkdirOwner $lock) $starting)) { throw "starting owner changed in $lock" }
+    try {
+        $info = New-Object Diagnostics.ProcessStartInfo
+        $info.FileName = Join-Path $PSHOME 'powershell.exe'
+        $info.Arguments = '-NoProfile -ExecutionPolicy Bypass -File "{0}" -RunDir "{1}"' -f (Join-Path $PSScriptRoot 'run-gate.ps1'), $RunDir
+        $info.WorkingDirectory = $ExecutionContext.SessionState.Path.CurrentFileSystemLocation.Path
+        $info.UseShellExecute = $true
+        $info.WindowStyle = [Diagnostics.ProcessWindowStyle]::Minimized
+        $p = [Diagnostics.Process]::Start($info)
+        if ($null -eq $p -or $p.HasExited) { throw 'the original runner is unavailable' }
+        $runnerId = [string]$p.Id
+        $start = $p.StartTime.ToUniversalTime().ToString('o', $script:Inv)
+        if (-not (Test-OwnershipProcess $runnerId $start) -or $p.HasExited) { throw 'could not identify the original runner' }
+    } catch { throw ("the runner did not start: {0}" -f $_.Exception.Message) }
+
+    $running = @{ state = 'running'; owner_token = $starting['owner_token']; run = $RunId; run_dir = $RunDir;
+        pid = $runnerId; start = $start }
+    Write-Text (Join-Path $RunDir 'PID') "$runnerId`n"
+    $owner = @(
+        "unit=$Unit", "run_id=$RunId", "kind=$Kind", "pid=$runnerId", "pid_start=$start", "started=$(Get-UtcText)",
+        ('budget_min={0}' -f $BudgetMin.ToString($script:Inv)), "workdir=$WorkDir", "kit=$hash", "head=$head",
+        "owner_token=$($running['owner_token'])", "run_dir=$RunDir"
+    )
+    Write-WorkdirOwner $lock $running $true
+    $reserved = $running
+    Publish-Once (Join-Path $RunDir 'owner.txt') (($owner -join "`n") + "`n")
+    $reserved = $null
+} catch {
+    $message = $_.Exception.Message
+    if ($null -ne $reserved) {
+        try {
+            if ($null -eq $guardStream) { $guardStream = Enter-WorkdirTransaction $lock }
+            if ($null -eq $guardStream) { throw "cleanup transaction timed out for $lock" }
+            Remove-WorkdirOwner $lock $reserved
+        } catch {
+            $message += '; ' + $_.Exception.Message
+            $script:stopCode = 2
+        }
+    }
+    Fail $script:stopCode ("start-gate: $message")
+} finally {
+    if ($null -ne $guardStream) { $guardStream.Dispose() }
+    if ($null -ne $p) { $p.Dispose() }
+}
+Write-Output ('start-gate: started {0} ({1}): runner PID {2}, budget {3} min, run dir {4}, head {5}, kit {6}' -f $RunId, $Kind, $runnerId, $BudgetMin.ToString($script:Inv), $RunDir, $head, $hash)
 exit 0
 ```
 
@@ -1715,7 +1911,7 @@ exit 0
 # run-gate.ps1 - the detached runner that start-gate.ps1 starts in its own minimized console (docs/m0/workflow.md
 # section 7 and Appendix A). Never started by hand.
 #
-# Runs cmd.txt in the work directory of params.txt through cmd.exe, stdout and stderr into one log.txt in order,
+# After the matching receipt and lock authorize this runner, runs cmd.txt through cmd.exe into log.txt,
 # under the budget; every 5 s it records the process tree (tree.txt: pid=start) and its peak working set (peak.txt).
 # Past the budget it stops the tree by PID (a hang). Then it writes exitcode.txt, summary.tsv (stamped with the kit
 # hash) and, last, DONE, which for a -Detach run also carries head, tree (git rev-parse HEAD^{tree}) and lockfile
@@ -1726,8 +1922,10 @@ exit 0
 param([Parameter(Mandatory = $true)][string]$RunDir)
 . (Join-Path $PSScriptRoot 'kit-common.ps1')
 
-$Par = Read-KeyValues (Join-Path $RunDir 'params.txt')
-$argv = @(Read-Lines (Join-Path $RunDir 'cmd.txt') | Where-Object { $_ -ne '' })
+$RunDir = Get-AbsoluteRunPath $RunDir
+if (-not [IO.Directory]::Exists($RunDir)) { Fail 8 "run-gate: no output directory $RunDir" }
+$Par = @{}
+$expectedOwner = $null
 $log = Join-Path $RunDir 'log.txt'
 $verdict = 'VOID'
 $final = 8
@@ -1739,7 +1937,34 @@ $treeSeen = [ordered]@{}
 $tree = ''
 $lockfile = ''
 $changes = ''
+function Write-RunSummary {
+    $head = '# kit={0} run={1} unit={2} kind={3} verdict={4} exit={5} command_exit={6} peak_ws_bytes={7} finished={8}' -f `
+        $hash, $Par['run_id'], $Par['unit'], $Par['kind'], $verdict, $final, $cmdExit, $peak, $finished
+    $body = @($rows | ForEach-Object { '{0}{1}{2}{1}{3}' -f (ConvertTo-Field $_.Id), "`t", $_.Status, (ConvertTo-Field $_.Detail) })
+    Write-Text (Join-Path $RunDir 'summary.tsv') (((@($head, "id`tstatus`tdetail") + $body) -join "`n") + "`n")
+}
+function Write-RunDone {
+    $done = @("verdict=$verdict", "exit=$final", "command_exit=$cmdExit", "kit=$hash", ('head={0}' -f $Par['head']), "tree=$tree",
+        "lockfile=$lockfile", ('changes={0}' -f (ConvertTo-Field $changes)), "finished=$finished", ('note={0}' -f (ConvertTo-Field $note)))
+    Publish-Once (Join-Path $RunDir 'DONE') (($done -join "`n") + "`n")
+}
 try {
+    $Par = Read-OwnershipFields (Join-Path $RunDir 'params.txt')
+    $lock = Confirm-RunParameters $RunDir $Par
+    $admission = Enter-WorkdirTransaction $lock
+    if ($null -eq $admission) { throw "runner admission transaction timed out for $lock" }
+    try {
+        $receipt = Confirm-RunReceipt $RunDir $Par
+        $self = [Diagnostics.Process]::GetCurrentProcess()
+        try { $selfStart = $self.StartTime.ToUniversalTime().ToString('o', $script:Inv) }
+        finally { $self.Dispose() }
+        if ($receipt['pid'] -cne [string]$PID -or $receipt['start'] -cne $selfStart -or
+            $Par['kit'] -cne (Get-KitHash) -or -not (Test-WorkdirOwner (Read-WorkdirOwner $lock) $receipt)) {
+            throw "runner ownership did not match in $RunDir"
+        }
+        $expectedOwner = $receipt
+    } finally { $admission.Dispose() }
+    $argv = @(Read-Lines (Join-Path $RunDir 'cmd.txt') | Where-Object { $_ -ne '' })
     $env:CARGO_TARGET_DIR = $Par['target_dir']
     if ($Par['jobs'] -ne '') { $env:CARGO_BUILD_JOBS = $Par['jobs'] }
     if ($Par.ContainsKey('test_threads') -and $Par['test_threads'] -ne '') { $env:RUST_TEST_THREADS = $Par['test_threads'] }
@@ -1820,17 +2045,25 @@ try {
 } finally {
     $hash = Get-KitHash
     $finished = Get-UtcText
-    $head = '# kit={0} run={1} unit={2} kind={3} verdict={4} exit={5} command_exit={6} peak_ws_bytes={7} finished={8}' -f `
-        $hash, $Par['run_id'], $Par['unit'], $Par['kind'], $verdict, $final, $cmdExit, $peak, $finished
-    $body = @($rows | ForEach-Object { '{0}{1}{2}{1}{3}' -f (ConvertTo-Field $_.Id), "`t", $_.Status, (ConvertTo-Field $_.Detail) })
-    Write-Text (Join-Path $RunDir 'summary.tsv') (((@($head, "id`tstatus`tdetail") + $body) -join "`n") + "`n")
-    $done = @("verdict=$verdict", "exit=$final", "command_exit=$cmdExit", "kit=$hash", ('head={0}' -f $Par['head']), "tree=$tree",
-        "lockfile=$lockfile", ('changes={0}' -f (ConvertTo-Field $changes)), "finished=$finished", ('note={0}' -f (ConvertTo-Field $note)))
-    Publish-Once (Join-Path $RunDir 'DONE') (($done -join "`n") + "`n")
-    $lock = $Par['lock']
-    if ($lock -ne '' -and (Test-Path -LiteralPath $lock)) {
-        $held = Read-KeyValues $lock
-        if ($held.ContainsKey('pid') -and $held['pid'] -eq [string]$PID) { Remove-Item -LiteralPath $lock -Force }
+    Write-RunSummary
+    if ($null -eq $expectedOwner) {
+        Write-RunDone
+    } else {
+        try {
+            $release = Enter-WorkdirTransaction $lock
+            if ($null -eq $release) { throw "runner release transaction timed out for $lock" }
+            try {
+                Remove-WorkdirOwner $lock $expectedOwner
+                Write-RunDone
+            } finally { $release.Dispose() }
+        } catch {
+            $note = "runner release error after $verdict $final ($note): " + $_.Exception.Message
+            [Console]::Error.WriteLine($note)
+            $verdict = 'VOID'
+            $final = 8
+            Write-RunSummary
+            Write-RunDone
+        }
     }
 }
 exit $final
@@ -1903,20 +2136,26 @@ while ($true) {
 # Stops the runner, its child and every process the runner recorded in tree.txt, each only while its PID still has
 # the recorded start time (a reused PID is never touched), each with its descendants (taskkill /PID /T), never by
 # image name. Releases the run's lock, writes STOPPED and renames the run directory to <run dir>.stopped-<UTC time>.
-# Exit codes: 0 nothing of the run is alive any more; 1 a recorded process survived; 2 usage.
+# Exit codes: 0 stopped; 1 retry at the original run path (survivor or ownership error); 2 usage or receipt.
 param([Parameter(Mandatory = $true)][string]$RunDir, [Parameter(Mandatory = $true)][string]$Reason)
 . (Join-Path $PSScriptRoot 'kit-common.ps1')
 
-if (-not (Test-Path -LiteralPath $RunDir -PathType Container)) { Fail 2 "stop-gate: no run directory $RunDir" }
-$own = Read-KeyValues (Join-Path $RunDir 'owner.txt')
-$P = Read-KeyValues (Join-Path $RunDir 'params.txt')
+try {
+    $RunDir = Get-AbsoluteRunPath $RunDir
+    $params = Read-OwnershipFields (Join-Path $RunDir 'params.txt')
+    $lock = Confirm-RunParameters $RunDir $params
+    $expectedOwner = Confirm-RunReceipt $RunDir $params
+} catch { Fail 2 ("stop-gate: " + $_.Exception.Message) }
 $targets = New-Object System.Collections.ArrayList
-if ($own.ContainsKey('pid')) { [void]$targets.Add(@($own['pid'], $own['pid_start'])) }
+[void]$targets.Add(@($expectedOwner['pid'], $expectedOwner['start']))
 $child = Read-KeyValues (Join-Path $RunDir 'child.pid')
-if ($child.ContainsKey('pid')) { [void]$targets.Add(@($child['pid'], $child['start'])) }
+if (Test-OwnershipProcess $child['pid'] $child['start']) { [void]$targets.Add(@($child['pid'], $child['start'])) }
 foreach ($line in (Read-Lines (Join-Path $RunDir 'tree.txt'))) {
     $i = $line.IndexOf('=')
-    if ($i -gt 0) { [void]$targets.Add(@($line.Substring(0, $i), $line.Substring($i + 1))) }
+    if ($i -le 0) { continue }
+    $processId = $line.Substring(0, $i)
+    $start = $line.Substring($i + 1)
+    if (Test-OwnershipProcess $processId $start) { [void]$targets.Add(@($processId, $start)) }
 }
 $killed = New-Object System.Collections.ArrayList
 foreach ($t in $targets) {
@@ -1924,13 +2163,22 @@ foreach ($t in $targets) {
 }
 Start-Sleep -Seconds 2
 $alive = @($targets | Where-Object { Test-SameProcess $_[0] $_[1] } | ForEach-Object { $_[0] })
-if ($P.ContainsKey('lock') -and $P['lock'] -ne '' -and (Test-Path -LiteralPath $P['lock'])) {
-    $held = Read-KeyValues $P['lock']
-    if ($own.ContainsKey('pid') -and $held.ContainsKey('pid') -and $held['pid'] -eq $own['pid']) { Remove-Item -LiteralPath $P['lock'] -Force }
+$releaseError = ''
+if ($alive.Count -eq 0) {
+    try {
+        $release = Enter-WorkdirTransaction $lock
+        if ($null -eq $release) { throw "stop release transaction timed out for $lock" }
+        try { Remove-WorkdirOwner $lock $expectedOwner }
+        finally { $release.Dispose() }
+    } catch { $releaseError = $_.Exception.Message }
 }
 $stamp = (Get-UtcNow).ToString('yyyyMMddTHHmmssZ', $script:Inv)
 $text = @("reason=$(ConvertTo-Field $Reason)", "stopped=$(Get-UtcText)", ('killed={0}' -f (ConvertTo-Field ($killed -join ' | '))), ('alive={0}' -f ($alive -join ' ')))
+if ($releaseError -ne '') { $text += "ownership_error=$(ConvertTo-Field $releaseError)" }
 Write-Text (Join-Path $RunDir 'STOPPED') (($text -join "`n") + "`n")
+if ($alive.Count -gt 0 -or $releaseError -ne '') {
+    Fail 1 ("stop-gate: retry -RunDir {0}; alive: {1}; ownership error: {2}" -f $RunDir, ($alive -join ' '), $releaseError)
+}
 $leaf = Split-Path -Leaf $RunDir
 $newName = '{0}.stopped-{1}' -f $leaf, $stamp
 $renamed = $false
@@ -1939,7 +2187,6 @@ for ($i = 0; $i -lt 15 -and -not $renamed; $i++) {
 }
 if (-not $renamed) { [Console]::Error.WriteLine("stop-gate: could not rename $RunDir (a file is still open); STOPPED is written") }
 Write-Output ('stop-gate: {0}: killed {1} tree(s); alive: {2}; archived as {3}' -f $leaf, $killed.Count, $(if ($alive.Count) { $alive -join ' ' } else { 'none' }), $(if ($renamed) { $newName } else { '(not renamed)' }))
-if ($alive.Count -gt 0) { exit 1 }
 exit 0
 ```
 
@@ -2267,7 +2514,7 @@ exit $Code
 ```powershell
 # selftest.ps1 - red-prove every kit script (docs/m0/workflow.md section 7 and Appendix A).
 #
-#   powershell.exe -NoProfile -ExecutionPolicy Bypass -File <kit>/selftest.ps1
+#   powershell.exe -NoProfile -ExecutionPolicy Bypass -File <kit>/selftest.ps1 [-WorkdirOwnershipOnly]
 #
 # Runs each script the way an agent does (powershell.exe -File) on synthetic inputs under
 # <kit>/selftest-runs/<UTC time>/ and checks its exit code and outputs: a failing row must give a non-zero exit even
@@ -2277,6 +2524,7 @@ exit $Code
 # directories, the unit config must be checked and applied (K1-*), and the cargo wrapper must set the config's
 # environment and pass its arguments intact (K2-*). Prints one line per case and "selftest: PASS" or "selftest: FAIL". Exit codes: 0 every case behaved;
 # 1 a case misbehaved. Takes about three minutes. Never run beside a unit's gate in the same work directory.
+param([switch]$WorkdirOwnershipOnly)
 . (Join-Path $PSScriptRoot 'kit-common.ps1')
 
 $K = $PSScriptRoot
@@ -2362,6 +2610,426 @@ function Test-Verdict([string]$Case, [string]$Kind, [string[]]$Lines, [int]$Code
 }
 
 $pass = @('-- fmt: PASS (0 findings, 0.1 s)', '-- test: PASS (0 findings, 0.2 s)', 'xtask gate: PASS')
+# Workdir protocol probes only modify scripts in each synthetic fixture's private kit.
+function New-OwnershipFixture($Name) {
+    $root = Join-Path $base $Name
+    $kit = Join-Path $root 'kit'
+    [void][IO.Directory]::CreateDirectory((Join-Path $kit 'locks'))
+    foreach ($f in (Get-ChildItem -LiteralPath $K -Filter '*.ps1')) { [IO.File]::Copy($f.FullName, (Join-Path $kit $f.Name)) }
+    $barrier = Join-Path $root 'barrier.ps1'
+    Write-Text $barrier @'
+param($Ready, $Release)
+if (-not [IO.File]::Exists($Ready)) {
+    [IO.File]::WriteAllText($Ready + '.tmp', [string]$PID)
+    [IO.File]::Move($Ready + '.tmp', $Ready)
+}
+$sw = [Diagnostics.Stopwatch]::StartNew()
+while (-not [IO.File]::Exists($Release)) {
+    if ($sw.ElapsedMilliseconds -gt 30000) { throw "fixture deadline: $Release" }
+    Start-Sleep -Milliseconds 20
+}
+'@
+    $command = Join-Path $root 'command.ps1'
+    Write-Text $command @'
+param($Run)
+& (Join-Path $PSScriptRoot 'barrier.ps1') (Join-Path $Run 'command-ready') (Join-Path $Run 'command-release')
+'-- fmt: PASS (0 findings, 0.1 s)'
+'-- test: PASS (0 findings, 0.2 s)'
+'xtask gate: PASS'
+'@
+    @{ Root=$root; Kit=$kit; Barrier=$barrier; Command=$command; Release=@(); Process=@() }
+}
+function New-OwnershipRun($F, $Id, $Work = '') {
+    if ($Work -eq '') { $Work = Join-Path $F.Root "w-$Id" }
+    [void][IO.Directory]::CreateDirectory($Work)
+    $run = Join-Path $F.Root $Id
+    $key = ($Work.Replace('\', '/').TrimEnd('/').ToLowerInvariant()) -replace '[^a-z0-9]+', '_'
+    @{ Id=$Id; Work=$Work; Run=$run; Lock=(Join-Path $F.Kit "locks\$key.lock");
+       Ready=(Join-Path $run 'command-ready'); Release=(Join-Path $run 'command-release') }
+}
+function Start-OwnershipTool($F, $Path, [string[]]$Words, $Label) {
+    $out = Join-Path $F.Root "$Label.out"
+    $err = Join-Path $F.Root "$Label.err"
+    $argsText = '-NoProfile -ExecutionPolicy Bypass -File "{0}" {1}' -f $Path, (($Words | ForEach-Object { '"' + $_ + '"' }) -join ' ')
+    $proc = Start-Process -FilePath $PS -ArgumentList $argsText -WindowStyle Hidden -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
+    $null = $proc.Handle
+    $F.Process += $proc
+    @{ Process=$proc; Out=$out; Err=$err }
+}
+function Start-OwnershipJob($F, $R, $Label, $CommitFloor = '0') {
+    $command = "$PS -NoProfile -ExecutionPolicy Bypass -File $($F.Command) $($R.Run)"
+    $words = @('-RunDir',$R.Run,'-WorkDir',$R.Work,'-Unit','synthetic','-RunId',$R.Id,'-Kind','gate',
+        '-CmdLine',$command,'-BudgetMin','1','-TargetDir',$F.Root,'-DiskFloorGb','0','-RamFloorGb','0',
+        '-CommitFloorGb',$CommitFloor,'-CapsFile',$caps,'-Guard',(Join-Path $K 'guard.exe'))
+    $F.Release += $R.Release
+    Start-OwnershipTool $F (Join-Path $F.Kit 'start-gate.ps1') $words $Label
+}
+function Stop-OwnershipJob($F, $R, $Label) {
+    Start-OwnershipTool $F (Join-Path $F.Kit 'stop-gate.ps1') @('-RunDir',$R.Run,'-Reason','synthetic') $Label
+}
+function Wait-OwnershipTool($Job) {
+    if (-not $Job.Process.WaitForExit(25000)) { throw "fixture process timeout: $($Job.Out)" }
+    $Job.Process.ExitCode
+}
+function Wait-OwnershipFile($Path, $Other = '') {
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    while (-not [IO.File]::Exists($Path) -and -not [IO.File]::Exists($Other)) {
+        if ($sw.ElapsedMilliseconds -gt 15000) { throw "fixture file timeout: $Path" }
+        Start-Sleep -Milliseconds 20
+    }
+}
+function Signal-Ownership($Path) { [IO.File]::WriteAllText($Path, 'ready') }
+function Get-OwnershipProcess([int]$Id) {
+    $proc = [Diagnostics.Process]::GetProcessById($Id)
+    $null = $proc.Handle
+    $proc
+}
+function Get-OwnershipStart($Process) { $Process.StartTime.ToUniversalTime().ToString('o', $script:Inv) }
+function Complete-OwnershipJob($R, $RestartFixture = $null) {
+    Wait-OwnershipFile $R.Ready
+    $own = Read-KeyValues (Join-Path $R.Run 'owner.txt')
+    $proc = Get-OwnershipProcess ([int]$own['pid'])
+    try {
+        $held = Read-KeyValues $R.Lock
+        $agrees = ($own['pid_start'] -eq (Get-OwnershipStart $proc) -and $held['pid'] -eq $own['pid'] -and
+            $held['start'] -eq $own['pid_start'] -and $held['run'] -eq $R.Id -and
+            @(Read-Lines (Join-Path $R.Run 'PID'))[0] -eq $own['pid'])
+        Signal-Ownership $R.Release
+        Wait-OwnershipFile (Join-Path $R.Run 'DONE')
+        $done = Read-KeyValues (Join-Path $R.Run 'DONE')
+        $restarted = $true
+        if ($null -ne $RestartFixture) {
+            # Candidate handoff control: attempt the next admission at DONE, before waiting for this runner.
+            $clearedAtDone = -not [IO.File]::Exists($R.Lock)
+            $next = New-OwnershipRun $RestartFixture 'after-done' $R.Work
+            $restarted = $clearedAtDone -and (Wait-OwnershipTool (Start-OwnershipJob $RestartFixture $next 'after-done')) -eq 0 -and
+                (Complete-OwnershipJob $next)
+        }
+        if (-not $proc.WaitForExit(15000)) { throw 'fixture runner did not exit' }
+        $agrees -and $restarted -and $done['verdict'] -eq 'PASS' -and -not [IO.File]::Exists($R.Lock)
+    } finally { $proc.Dispose() }
+}
+function Add-OwnershipBarrier($F, $Script, $Anchor, $When, $Tag) {
+    $path = Join-Path $F.Kit $Script
+    $source = [IO.File]::ReadAllText($path).Replace("`r`n", "`n")
+    $i = $source.IndexOf($Anchor, [StringComparison]::Ordinal)
+    if ($i -lt 0 -or $i -ne $source.LastIndexOf($Anchor, [StringComparison]::Ordinal)) { throw "fixture anchor changed: $Anchor" }
+    $ready = Join-Path $F.Root "$Tag.ready"
+    $release = Join-Path $F.Root "$Tag.release"
+    $F.Release += $release
+    $source = $source.Replace($Anchor, "if ($When) { & '$($F.Barrier)' '$ready' '$release' }`n$Anchor")
+    [IO.File]::WriteAllText($path, $source.Replace("`n", "`r`n"), [Text.Encoding]::ASCII)
+    @{ Ready=$ready; Release=$release }
+}
+function Get-OwnershipLockText($R, $State, $Token, $ProcId, $Start) {
+    "state=$State`nowner_token=$Token`nrun=$($R.Id)`nrun_dir=$($R.Run)`npid=$ProcId`nstart=$Start`n"
+}
+function Get-OwnershipHash($F) {
+    $lines = @(Get-ChildItem -LiteralPath $F.Kit -Filter '*.ps1' | Sort-Object Name | ForEach-Object {
+        '{0}:{1}' -f $_.Name, (Get-FileHash -LiteralPath $_.FullName).Hash.ToLowerInvariant()
+    })
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes(($lines -join "`n"))) | ForEach-Object { $_.ToString('x2') }) -join '' }
+    finally { $sha.Dispose() }
+}
+function New-OwnershipReceipt($F, $R, $ProcId, $Start, [bool]$Old, $Variant = '') {
+    [void][IO.Directory]::CreateDirectory($R.Run)
+    $token = [Guid]::NewGuid().ToString('D')
+    $shared = "unit=synthetic`nrun_id=$($R.Id)`nkind=gate`nworkdir=$($R.Work)`nkit=$(Get-OwnershipHash $F)`nbudget_min=1`nhead=`n"
+    if (-not $Old) { $shared += "owner_token=$token`nrun_dir=$($R.Run)`n" }
+    Write-Text (Join-Path $R.Run 'params.txt') ($shared + "lock=$($R.Lock)`ntarget_dir=$($F.Root)`njobs=`n")
+    Write-Text (Join-Path $R.Run 'cmd.txt') "$PS`n-NoProfile`n-ExecutionPolicy`nBypass`n-File`n$($F.Command)`n$($R.Run)`n"
+    Write-Text (Join-Path $R.Run 'PID') "$ProcId`n"
+    if ($Variant -ne 'absent') {
+        $receipt = $shared + "pid=$ProcId`npid_start=$Start`n"
+        if ($Variant -eq 'mismatch') {
+            if ($Old) { $receipt = $receipt.Replace('unit=synthetic', 'unit=different') }
+            else { $receipt = $receipt.Replace($token, [Guid]::NewGuid().ToString('D')) }
+        }
+        Write-Text (Join-Path $R.Run 'owner.txt') $receipt
+    }
+    $token
+}
+function Get-OwnershipArchive($F, $R) { Get-ChildItem -LiteralPath $F.Root -Directory -Filter "$($R.Id).stopped-*" }
+function Start-OwnershipSubject($F, $Tag) {
+    $ready = Join-Path $F.Root "$Tag.ready"
+    $release = Join-Path $F.Root "$Tag.release"
+    $F.Release += $release
+    $job = Start-OwnershipTool $F $F.Barrier @($ready, $release) $Tag
+    Wait-OwnershipFile $ready
+    @{ Job=$job; Id=[string]$job.Process.Id; Start=(Get-OwnershipStart $job.Process); Release=$release }
+}
+function Finish-OwnershipFixture($F) {
+    foreach ($marker in $F.Release) {
+        if ([IO.Directory]::Exists([IO.Path]::GetDirectoryName($marker))) { Signal-Ownership $marker }
+    }
+    foreach ($proc in $F.Process) {
+        try {
+            if (-not $proc.WaitForExit(8000)) { $proc.Kill(); $null = $proc.WaitForExit(2000) }
+        } finally { $proc.Dispose() }
+    }
+}
+function Test-OwnershipStale($F, [bool]$Old) {
+    $a = New-OwnershipRun $F 'a'
+    $b = New-OwnershipRun $F 'b' $a.Work
+    Write-Text $a.Lock "state=starting`nrun=old`n"
+    [IO.File]::SetLastWriteTimeUtc($a.Lock, (Get-UtcNow).AddMinutes(-3))
+    $anchor = if ($Old) { '    $was = (Read-Lines $lock)' } else { '        $staleText = (Read-Lines $lock)' }
+    $pause = Add-OwnershipBarrier $F 'start-gate.ps1' $anchor '$RunId -eq "a"' 'stale'
+    $job = Start-OwnershipJob $F $a 'a'
+    Wait-OwnershipFile $pause.Ready
+    $code = Wait-OwnershipTool (Start-OwnershipJob $F $b 'b')
+    if ($code -eq 0) { Wait-OwnershipFile $b.Ready }
+    $absent = -not [IO.Directory]::Exists($b.Run)
+    Signal-Ownership $pause.Release
+    if ((Wait-OwnershipTool $job) -ne 0) { throw 'fixture A did not start' }
+    Wait-OwnershipFile $a.Ready
+    $owner = (Read-KeyValues $a.Lock)['run']
+    if ($code -eq 0) {
+        Signal-Ownership $a.Release
+        Signal-Ownership $b.Release
+        Wait-OwnershipFile (Join-Path $a.Run 'DONE')
+        Wait-OwnershipFile (Join-Path $b.Run 'DONE')
+    }
+    elseif ($code -eq 6 -and $absent -and $owner -eq 'a' -and (Complete-OwnershipJob $a) -and
+        (Wait-OwnershipTool (Start-OwnershipJob $F $b 'retry-b')) -eq 0 -and (Complete-OwnershipJob $b)) { return 'serialized' }
+    "B=$code absent=$absent owner=$owner"
+}
+function Test-OwnershipHandoff($F, [bool]$Old, $Order) {
+    $r = New-OwnershipRun $F 'a'
+    $entry = if ($Old) { '$Par = Read-KeyValues' } else { '    $admission = Enter-WorkdirTransaction $lock' }
+    $runner = Add-OwnershipBarrier $F 'run-gate.ps1' $entry '[IO.Path]::GetFileName($RunDir) -eq "a"' 'runner'
+    $expired = $Order -eq 'expired'
+    if (-not $Old -and $Order -eq 'runner') {
+        $blocked = Add-OwnershipBarrier $F 'kit-common.ps1' '            if ($deadline.ElapsedMilliseconds -ge 5000)' '$true' 'blocked'
+    }
+    if ($Order -ne 'publication') {
+        $anchor = if ($Old -and $expired) { '$start = Get-ProcStart $p.Id' } elseif ($Old) {
+            'Write-Text $lock ("pid={0}' } else { '        if ($null -eq $p -or $p.HasExited)' }
+        $pause = Add-OwnershipBarrier $F 'start-gate.ps1' $anchor '$RunId -eq "a"' 'starter'
+    }
+    $job = Start-OwnershipJob $F $r 'a'
+    Wait-OwnershipFile $runner.Ready
+    $proc = Get-OwnershipProcess ([int][IO.File]::ReadAllText($runner.Ready))
+    try {
+        if ($Order -eq 'publication') {
+            if ((Wait-OwnershipTool $job) -ne 0) { throw 'publication control starter failed' }
+            Signal-Ownership $runner.Release
+            $restart = if (-not $Old) { $F } else { $null }
+            if (Complete-OwnershipJob $r $restart) { return 'published before command' }
+            return 'publication control cleanup failed'
+        }
+        Wait-OwnershipFile $pause.Ready
+        Signal-Ownership $runner.Release
+        if ($Old) {
+            Wait-OwnershipFile $r.Ready
+            Signal-Ownership $r.Release
+            Wait-OwnershipFile (Join-Path $r.Run 'DONE')
+        } elseif (-not $expired) {
+            Wait-OwnershipFile $blocked.Ready $r.Ready
+            if ([IO.File]::Exists($blocked.Ready)) { Signal-Ownership $blocked.Release }
+        }
+        if ($expired -and -not $proc.WaitForExit(15000)) { throw 'exact runner did not exit' }
+        $early = [IO.File]::Exists($r.Ready)
+        Signal-Ownership $pause.Release
+        $code = Wait-OwnershipTool $job
+        if ($expired) {
+            $void = (Read-KeyValues (Join-Path $r.Run 'DONE'))['verdict'] -eq 'VOID'
+            if ($code -eq 2 -and $void -and -not $early -and -not [IO.File]::Exists($r.Lock) -and
+                -not [IO.File]::Exists((Join-Path $r.Run 'owner.txt'))) { return 'exited original refused' }
+            return "starter=$code void=$void early=$early"
+        }
+        if ($early) { return "early command, starter=$code" }
+        if ($code -ne 0) { throw "starter failed: $code" }
+        Wait-OwnershipFile $r.Ready
+        Signal-Ownership $r.Release
+        Wait-OwnershipFile (Join-Path $r.Run 'DONE')
+        if ([IO.File]::Exists($r.Lock)) { return 'owner remained at DONE' }
+        if (-not $proc.WaitForExit(15000) -or $proc.ExitCode -ne 0) { throw 'runner did not pass' }
+        'published before command'
+    } finally { $proc.Dispose() }
+}
+function Test-OwnershipCleanup($F, [bool]$Old, $Order) {
+    $a = New-OwnershipRun $F 'a'
+    $b = New-OwnershipRun $F 'b' $a.Work
+    if ($Order -eq 'successor') {
+        if ((Wait-OwnershipTool (Start-OwnershipJob $F $b 'b')) -ne 0) { throw 'fixture B failed to start' }
+        Wait-OwnershipFile $b.Ready
+        $bOwner = Read-KeyValues (Join-Path $b.Run 'owner.txt')
+        $otherStart = [DateTime]::Parse($bOwner['pid_start'], $script:Inv).ToUniversalTime().AddMinutes(-1).ToString('o', $script:Inv)
+        $null = New-OwnershipReceipt $F $a $bOwner['pid'] $otherStart $Old
+        $before = [IO.File]::ReadAllText($b.Lock)
+        $code = Wait-OwnershipTool (Stop-OwnershipJob $F $a 'stop-a')
+        $same = [IO.File]::Exists($b.Lock) -and [IO.File]::ReadAllText($b.Lock) -ceq $before
+        if ($code -ne 0 -or -not $same -or @(Get-OwnershipArchive $F $a).Count -ne 1) {
+            Signal-Ownership $b.Release
+            Wait-OwnershipFile (Join-Path $b.Run 'DONE')
+            return "stop=$code successor-preserved=$same"
+        }
+        $c = New-OwnershipRun $F 'c' $a.Work
+        $busy = (Wait-OwnershipTool (Start-OwnershipJob $F $c 'c')) -eq 6 -and -not [IO.Directory]::Exists($c.Run)
+        if ((Complete-OwnershipJob $b) -and $busy) { return 'successor preserved' }
+        return 'successor control failed'
+    }
+    $dead = Start-OwnershipSubject $F 'dead'
+    Signal-Ownership $dead.Release
+    if ((Wait-OwnershipTool $dead.Job) -ne 0) { throw 'fixture subject did not exit' }
+    if ($Order -eq 'old') {
+        if ($Old) {
+            $path = Join-Path $F.Kit 'stop-gate.ps1'
+            $src = [IO.File]::ReadAllText($path)
+            $remove = 'Remove-Item -LiteralPath $P[' + "'lock'" + '] -Force'
+            $anchor = " { $remove }"
+            if ($src.IndexOf($anchor) -lt 0 -or $src.IndexOf($anchor) -ne $src.LastIndexOf($anchor)) { throw 'stop anchor changed' }
+            [IO.File]::WriteAllText($path, $src.Replace($anchor, " {`r`n    $remove`r`n}"), [Text.Encoding]::ASCII)
+            $pause = Add-OwnershipBarrier $F 'stop-gate.ps1' "    $remove" '$true' 'cleanup'
+        } else {
+            $pause = Add-OwnershipBarrier $F 'kit-common.ps1' '        [IO.File]::Delete($Lock)' '$true' 'cleanup'
+        }
+    }
+    $token = New-OwnershipReceipt $F $a $dead.Id $dead.Start $Old
+    $before = Get-OwnershipLockText $a 'running' $token $dead.Id $dead.Start
+    Write-Text $a.Lock $before
+    if ($Order -eq 'retry') {
+        $held = [IO.File]::Open($a.Lock + '.txn', 'OpenOrCreate', 'ReadWrite', 'None')
+        try {
+            $code = Wait-OwnershipTool (Stop-OwnershipJob $F $a 'stop-fail')
+            $same = [IO.File]::Exists($a.Lock) -and [IO.File]::ReadAllText($a.Lock) -ceq $before
+            if ($code -ne 1 -or -not $same -or -not [IO.File]::Exists((Join-Path $a.Run 'STOPPED')) -or
+                @(Get-OwnershipArchive $F $a).Count -ne 0) { return "first stop=$code owner-preserved=$same" }
+            $receipt = [IO.File]::ReadAllText((Join-Path $a.Run 'owner.txt'))
+        } finally { $held.Dispose() }
+        $code = Wait-OwnershipTool (Stop-OwnershipJob $F $a 'stop-retry')
+        $arch = @(Get-OwnershipArchive $F $a)
+        if ($code -eq 0 -and $arch.Count -eq 1 -and -not [IO.File]::Exists($a.Lock) -and
+            [IO.File]::ReadAllText((Join-Path $arch[0].FullName 'owner.txt')) -ceq $receipt) { return 'retry archived' }
+        return "second stop=$code archive=$($arch.Count)"
+    }
+    $stop = Stop-OwnershipJob $F $a 'stop-a'
+    Wait-OwnershipFile $pause.Ready
+    $code = Wait-OwnershipTool (Start-OwnershipJob $F $b 'b')
+    if ($code -eq 0) { Wait-OwnershipFile $b.Ready }
+    $absent = -not [IO.Directory]::Exists($b.Run)
+    Signal-Ownership $pause.Release
+    $stopCode = Wait-OwnershipTool $stop
+    if ($stopCode -ne 0 -or @(Get-OwnershipArchive $F $a).Count -ne 1) { throw "fixture stop failed: $stopCode" }
+    if ($code -eq 0) {
+        $remained = [IO.File]::Exists($b.Lock)
+        Signal-Ownership $b.Release
+        Wait-OwnershipFile (Join-Path $b.Run 'DONE')
+        return "B=$code absent=$absent owner-remained=$remained"
+    }
+    if ($code -eq 6 -and $absent -and (Wait-OwnershipTool (Start-OwnershipJob $F $b 'retry-b')) -eq 0 -and
+        (Complete-OwnershipJob $b)) { return 'old cleanup serialized' }
+    "B=$code absent=$absent"
+}
+function Test-OwnershipBusy($F, [bool]$Old) {
+    $a = New-OwnershipRun $F 'a'
+    $b = New-OwnershipRun $F 'b' $a.Work
+    if ((Wait-OwnershipTool (Start-OwnershipJob $F $a 'a')) -ne 0) { throw 'busy control A did not start' }
+    Wait-OwnershipFile $a.Ready
+    $live = (Wait-OwnershipTool (Start-OwnershipJob $F $b 'live')) -eq 6 -and -not [IO.Directory]::Exists($b.Run)
+    $finished = Complete-OwnershipJob $a
+    Write-Text $b.Lock "state=starting`nrun=legacy`n"
+    $fresh = (Wait-OwnershipTool (Start-OwnershipJob $F $b 'fresh')) -eq 6 -and -not [IO.Directory]::Exists($b.Run)
+    $aged = $true
+    if (-not $Old) {
+        $c = New-OwnershipRun $F 'c'
+        $subject = Start-OwnershipSubject $F 'starter'
+        Write-Text $c.Lock (Get-OwnershipLockText $c 'starting' ([Guid]::NewGuid().ToString('D')) $subject.Id $subject.Start)
+        [IO.File]::SetLastWriteTimeUtc($c.Lock, (Get-UtcNow).AddMinutes(-3))
+        $aged = (Wait-OwnershipTool (Start-OwnershipJob $F $c 'aged')) -eq 6 -and -not [IO.Directory]::Exists($c.Run)
+    }
+    if ($live -and $finished -and $fresh -and $aged) { return 'busy in every leg' }
+    "live=$live finished=$finished fresh=$fresh aged=$aged"
+}
+function Test-OwnershipRetry($F, $Variant) {
+    if ($Variant -eq 'stale') {
+        foreach ($kind in @('pending','reused')) {
+            $r = New-OwnershipRun $F $kind
+            $record = "state=starting`nrun=old`n"
+            if ($kind -eq 'reused') {
+                $subject = Start-OwnershipSubject $F 'reused-pid'
+                $different = [DateTime]::Parse($subject.Start, $script:Inv).ToUniversalTime().AddMinutes(-1).ToString('o', $script:Inv)
+                $record = "pid=$($subject.Id)`nstart=$different`nrun=old`n"
+            }
+            Write-Text $r.Lock $record
+            [IO.File]::SetLastWriteTimeUtc($r.Lock, (Get-UtcNow).AddMinutes(-3))
+            if ((Wait-OwnershipTool (Start-OwnershipJob $F $r $kind)) -ne 0 -or -not (Complete-OwnershipJob $r) -or
+                @(Read-Lines ($r.Lock + '.log')).Count -ne 1) { return "$kind stale control failed" }
+        }
+        return 'both legacy owners reclaimed'
+    }
+    $r = New-OwnershipRun $F 'refused'
+    $job = Start-OwnershipJob $F $r 'refused' '1000000'
+    $code = Wait-OwnershipTool $job
+    if ($code -ne 1 -or -not ((Read-Lines $job.Out) -match 'verdict=refuse commit-low') -or
+        [IO.Directory]::Exists($r.Run) -or [IO.File]::Exists($r.Lock)) { return "refusal=$code or owner remained" }
+    if ((Wait-OwnershipTool (Start-OwnershipJob $F $r 'retry')) -eq 0 -and (Complete-OwnershipJob $r)) {
+        return 'refusal released and retried'
+    }
+    'retry failed'
+}
+function Test-OwnershipReceipt($F, [bool]$Old, [bool]$Stop) {
+    $failures = @()
+    foreach ($leg in @('absent','mismatch')) {
+        $r = New-OwnershipRun $F $leg
+        if ($Stop) {
+            $subject = Start-OwnershipSubject $F "target-$leg"
+            $null = New-OwnershipReceipt $F $r $subject.Id $subject.Start $Old $leg
+            Write-Text (Join-Path $r.Run 'child.pid') "pid=$($subject.Id)`nstart=$($subject.Start)`n"
+            $code = Wait-OwnershipTool (Stop-OwnershipJob $F $r "stop-$leg")
+            if ($code -ne 2 -or $subject.Job.Process.HasExited -or -not [IO.Directory]::Exists($r.Run) -or
+                [IO.File]::Exists((Join-Path $r.Run 'STOPPED'))) { $failures += "$leg stop=$code" }
+        } else {
+            $anchor = if ($Old) { '$Par = Read-KeyValues' } else { '    $Par = Read-OwnershipFields' }
+            $pause = Add-OwnershipBarrier $F 'run-gate.ps1' $anchor ('[IO.Path]::GetFileName($RunDir) -eq "' + $leg + '"') "runner-$leg"
+            [void][IO.Directory]::CreateDirectory($r.Run)
+            Signal-Ownership $r.Release
+            $runner = Start-OwnershipTool $F (Join-Path $F.Kit 'run-gate.ps1') @('-RunDir',$r.Run) "run-$leg"
+            Wait-OwnershipFile $pause.Ready
+            $start = Get-OwnershipStart $runner.Process
+            $id = [string]$runner.Process.Id
+            $token = New-OwnershipReceipt $F $r $id $start $Old $leg
+            $record = Get-OwnershipLockText $r 'running' $token $id $start
+            Write-Text $r.Lock $record
+            Signal-Ownership $pause.Release
+            $code = Wait-OwnershipTool $runner
+            $same = [IO.File]::Exists($r.Lock) -and [IO.File]::ReadAllText($r.Lock) -ceq $record
+            $void = (Read-KeyValues (Join-Path $r.Run 'DONE'))['verdict'] -eq 'VOID' -and
+                ((Read-Lines (Join-Path $r.Run 'summary.tsv'))[0] -match 'verdict=VOID exit=8')
+            if ($code -ne 8 -or -not $same -or -not $void -or [IO.File]::Exists($r.Ready) -or
+                [IO.File]::Exists((Join-Path $r.Run 'child.pid'))) { $failures += "$leg runner=$code owner-preserved=$same" }
+        }
+    }
+    if ($failures.Count -gt 0) { return ($failures -join ', ') }
+    'invalid receipt refused'
+}
+function Invoke-OwnershipCases([bool]$Old = $false) {
+    $cases = @(
+        @('stale-claim-serialized','serialized',{ Test-OwnershipStale $f $Old }),
+        @('handoff-runner-first','published before command',{ Test-OwnershipHandoff $f $Old 'runner' }),
+        @('handoff-publication-first','published before command',{ Test-OwnershipHandoff $f $Old 'publication' }),
+        @('cleanup-old-first','old cleanup serialized',{ Test-OwnershipCleanup $f $Old 'old' }),
+        @('cleanup-successor-first','successor preserved',{ Test-OwnershipCleanup $f $Old 'successor' }),
+        @('live-and-fresh-busy','busy in every leg',{ Test-OwnershipBusy $f $Old }),
+        @('legacy-stale-reclaimed','both legacy owners reclaimed',{ Test-OwnershipRetry $f 'stale' }),
+        @('refusal-retry','refusal released and retried',{ Test-OwnershipRetry $f 'refusal' }),
+        @('unestablished-stop-refused','invalid receipt refused',{ Test-OwnershipReceipt $f $Old $true }),
+        @('incomplete-runner-receipt-refused','invalid receipt refused',{ Test-OwnershipReceipt $f $Old $false }),
+        @('stop-failure-retry','retry archived',{ Test-OwnershipCleanup $f $Old 'retry' }),
+        @('dispatched-runner-exited','exited original refused',{ Test-OwnershipHandoff $f $Old 'expired' })
+    )
+    $index = 0
+    foreach ($case in $cases) {
+        $index++
+        $f = New-OwnershipFixture "wo$index"
+        try { $got = & $case[2] } catch { $got = "INVALID: $($_.Exception.Message)" } finally { Finish-OwnershipFixture $f }
+        Add-Result ("workdir-ownership-" + $case[0]) $case[1] $got ($case[1] -ceq $got)
+    }
+}
+
+if (-not $WorkdirOwnershipOnly) {
 $r1 = Test-Verdict 'gate-pass' 'gate' $pass 0 'PASS' 0
 Test-Verdict 'gate-fail-row-exit-0' 'gate' @('-- fmt: FAIL (1 findings, 0.1 s)', '-- test: PASS (0 findings, 0.2 s)', 'xtask gate: FAIL') 0 'FAIL' 1 | Out-Null
 Test-Verdict 'gate-pass-rows-exit-3' 'gate' $pass 3 'FAIL' 1 | Out-Null
@@ -2813,6 +3481,10 @@ $okA = ($e4.Code -eq 0 -and $args4.Count -eq 1 -and $args4[0].TrimEnd() -eq 'ARG
 $okA8 = ($e8.Code -eq 2 -and (Test-Says $e8.Out 'the cargo arguments must not contain') -and -not $e8.Out.Contains('ARGS='))
 Add-Result 'K2-args' '0, exactly ARGS=fmt -p demo -- --check; 2 for a metacharacter, cargo not run' ('{0}: {1}; {2}' -f $e4.Code, ($args4 -join ' | '), (Get-Leg 'metacharacter' $e8.Code $okA8 $e8.Out)) ($okA -and $okA8)
 Add-Result 'K2-sha' '2, names the sha' ('{0}: {1}' -f $e5.Code, (Get-Brief $e5.Out)) ($e5.Code -eq 2 -and $e5.Out.Contains('f' * 64))
+
+}
+
+Invoke-OwnershipCases
 
 $bad = @($results | Where-Object { -not $_.Ok })
 Write-Output ('selftest: {0} of {1} cases behaved; kit {2}; runs in {3}' -f ($results.Count - $bad.Count), $results.Count, (Get-KitHash), $base)
