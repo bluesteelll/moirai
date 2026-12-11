@@ -567,7 +567,6 @@ fn leases_record_their_own_hlc_and_root_session() {
     assert_eq!(s.st.leases[&2].root_session, None);
 }
 
-/// [API §9.1]: a counter assigned is E103; WR-009's role check on the created node precedes WR-011's invariants.
 #[test]
 fn append_hlc_follows_global_seq_under_wall_steps() {
     use crate::clock::EnvClock;
@@ -648,6 +647,7 @@ fn append_hlc_follows_global_seq_under_wall_steps() {
     }
 }
 
+/// [API §9.1]: a counter assigned is E103; WR-009's role check on the created node precedes WR-011's invariants.
 #[test]
 fn counters_and_the_order_of_checks() {
     let mut s = S::base();
