@@ -4,6 +4,7 @@ mod ancestry;
 mod env_clock;
 mod lex;
 mod record;
+mod result;
 mod script;
 mod value;
 
