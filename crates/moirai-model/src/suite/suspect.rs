@@ -525,3 +525,199 @@ fn affected_with_budget_equals_the_stored_affected_of_a_write() {
         );
     }
 }
+
+/// [F17 §8.2]: deleting a non-suspect target spends the budget only on its two newly suspect sources.
+#[test]
+fn suspect_budget_counts_only_membership_changes() {
+    use crate::confcmd::FileScope;
+    use crate::derived::{Row, affected_rows, affected_with_budget, suspect_changes};
+    use std::collections::BTreeMap;
+
+    #[derive(Debug, PartialEq, Eq)]
+    struct Observation {
+        budget: u32,
+        other: Vec<Nid>,
+        history: (Vec<Nid>, bool),
+        model: (Vec<Nid>, bool),
+        hints: Vec<String>,
+    }
+
+    let [target, first, second, unrelated] = [Nid(1), Nid(2), Nid(3), Nid(4)];
+    let observe = |budget: u32| {
+        let mut s = S { st: Store::new() };
+        s.ok(
+            Cmd::EnvSlots(EnvSlots {
+                hold: vec!["claude:s1".into()],
+                ..Default::default()
+            }),
+            Ctx::default(),
+        );
+        s.ok(
+            Cmd::Init {
+                seed: 142,
+                params: vec![],
+                default_branch: None,
+                tree: None,
+            },
+            Ctx::default(),
+        );
+        let mut ctx = Ctx {
+            agent: Some("orch".into()),
+            ..Default::default()
+        };
+        ctx.env.insert("CLAUDECODE".into(), "1".into());
+        ctx.env.insert("CLAUDE_CODE_SESSION_ID".into(), "s1".into());
+        s.ok(
+            Cmd::Claim {
+                ids: vec![],
+                next: false,
+                scope: None,
+                role: Some("orchestrator".into()),
+                agent: None,
+                ttl: None,
+                start: false,
+                run: None,
+                session: true,
+            },
+            ctx,
+        );
+        s.ok(
+            Cmd::ConfigSet {
+                key: "store.suspect-budget".into(),
+                value: budget.to_string(),
+                scope: FileScope::Store,
+            },
+            Ctx::default(),
+        );
+        assert_eq!(s.st.cfg.suspect_budget, budget, "configured P23");
+        let cite_target = |source: &str| Stmt::Link {
+            src: Target::Var(source.into()),
+            kind: "derived_from".into(),
+            dst: Target::Var("target".into()),
+            pinned: None,
+        };
+        let parent_seq = s
+            .ok(
+                tx(vec![
+                    task("target", "target"),
+                    node("first", "note", &[("title", t("first"))]),
+                    node("second", "note", &[("title", t("second"))]),
+                    node("unrelated", "note", &[("title", t("unrelated"))]),
+                    cite_target("first"),
+                    cite_target("second"),
+                ]),
+                fresh("main"),
+            )
+            .commit
+            .expect("fixture creation commits");
+        let parent = s.st.dag.state_at(Some(parent_seq), &s.st.alloc);
+        assert_eq!(status(&s, "main", target), "open", "fixture target status");
+        assert!(
+            crate::derived::unblocked(&crate::derived::Index::new(&parent), target),
+            "fixture target is unblocked"
+        );
+        for n in [target, first, second, unrelated] {
+            assert!(live(&s, "main", n), "fixture node {n} is live");
+            assert!(!suspect(&s, "main", n), "fixture node {n} is unsuspicious");
+        }
+        for n in [first, second] {
+            assert_eq!(edge(&s, "main", n, "derived_from", target), Some(None));
+        }
+
+        let reply = s.ok(tx(vec![delete(target)]), fresh("main"));
+        assert_eq!(
+            reply.outcome,
+            Outcome::Ok,
+            "P23={budget}: deletion succeeds"
+        );
+        assert_eq!(reply.exit, 0, "P23={budget}: deletion exit");
+        let deletion_seq = reply.commit.expect("the deletion commits");
+        assert!(
+            deletion_seq > parent_seq,
+            "the deletion creates a new commit"
+        );
+        assert_eq!(tip(&s, "main"), Some(deletion_seq));
+        assert!(!live(&s, "main", target), "the target ceased to be live");
+        for n in [first, second] {
+            assert!(live(&s, "main", n), "source {n} survives");
+            assert!(suspect(&s, "main", n), "source {n} becomes suspect");
+            assert_eq!(
+                edge(&s, "main", n, "derived_from", target),
+                Some(None),
+                "source {n} retains the edge to the tombstone"
+            );
+        }
+        assert!(live(&s, "main", unrelated), "unrelated note survives");
+        assert!(
+            !suspect(&s, "main", unrelated),
+            "unrelated note stays unsuspicious"
+        );
+
+        let history = s.ok(
+            Cmd::History {
+                ref_: Some("main".into()),
+                since_seq: parent_seq,
+            },
+            fresh("main"),
+        );
+        let Data::History(commits, _) = history.data else {
+            panic!("expected typed History");
+        };
+        let commit = commits
+            .into_iter()
+            .find(|c| c.seq == deletion_seq)
+            .expect("History contains the exact deletion");
+        assert_eq!(commit.parents, [parent_seq], "deletion's first parent");
+        let child = s.st.dag.state_at(Some(deletion_seq), &s.st.alloc);
+        Observation {
+            budget,
+            other: reply.other,
+            history: (commit.affected, commit.affected_complete),
+            model: affected_with_budget(&parent, &child, budget),
+            hints: reply
+                .hints
+                .into_iter()
+                .filter_map(|(class, text)| (class == "SuspectBudget").then_some(text))
+                .collect(),
+        }
+    };
+
+    let member = Row {
+        suspect: true,
+        ..Row::default()
+    };
+    let parent_only = BTreeMap::from([(first, member.clone())]);
+    let child_only = BTreeMap::from([(second, member)]);
+    let empty = BTreeMap::new();
+    assert_eq!(suspect_changes(&parent_only, &empty), 1, "member removed");
+    assert_eq!(suspect_changes(&empty, &child_only), 1, "member added");
+    assert_eq!(suspect_changes(&parent_only, &child_only), 2);
+    assert_eq!(
+        affected_rows(&parent_only, &child_only, 1),
+        (vec![first, second], false),
+        "both live-row presence changes contribute to A"
+    );
+
+    assert_eq!(
+        [observe(2), observe(1)],
+        [
+            Observation {
+                budget: 2,
+                other: vec![target, first, second],
+                history: (vec![target, first, second], true),
+                model: (vec![target, first, second], true),
+                hints: vec![],
+            },
+            Observation {
+                budget: 1,
+                other: vec![target],
+                history: (vec![target], false),
+                model: (vec![target], false),
+                hints: vec![
+                    "suspect changed on 2 nodes, above store.suspect-budget (1); affected is incomplete and past views recompute derived state".into(),
+                ],
+            },
+        ],
+        "P23 equality and excess outcomes after passing setup, deletion, and true-member controls"
+    );
+}
