@@ -1,6 +1,6 @@
 # fixtures/gt10/supersedes.cases (WP-22 gt10/, R-FIX). Format: fixtures/gt10/INDEX.md §2.
 # Synthetic store (seed 106): old #1, dst_new #2, src_new #3, all notes.
-
+#
 %% case i6-base
 %% from -
 %% source [F08 §9.5]; [RULES/status-machines] ST-011; [API §11.1]
@@ -28,7 +28,7 @@ lane/i6-src $old status active ST-011
 lane/i6-src edge:$dst_new:supersedes:$old exists no
 lane/i6-src edge:$src_new:supersedes:$old exists no
 %% end
-
+#
 %% case i6-link
 %% from i6-base
 %% source [F13 §3.2] I6 EP-W4; [API §9.2] link; [RULES/status-machines] DR-006, TR-023
@@ -47,7 +47,7 @@ lane/i6-dst $dst_new status active
 lane/i6-dst $src_new status active
 lane/i6-src $old status active
 %% end
-
+#
 %% case i6-second-active
 %% from i6-link
 %% source [F13 §3.2] I6 EP-W4; [F08 §8.4.6] card 2, [F08 §8.6] rule 5; [API §9.1]; [LQ/errors §5.5] E405
@@ -67,7 +67,7 @@ lane/i6-dst $old status superseded I6
 lane/i6-dst $dst_new status active
 lane/i6-dst $src_new status active
 %% end
-
+#
 %% case i6-diverged
 %% from i6-link
 %% source [F13 §3.2] I6 EP-W4; [API §9.2] link
@@ -89,7 +89,7 @@ lane/i6-src edge:$dst_new:supersedes:$old exists no I6
 lane/i6-src $old status superseded I6
 lane/i6-src $src_new status active
 %% end
-
+#
 %% case i6-fork
 %% from i6-diverged
 %% source [F13 §5] V06; [RULES/merge-table] VA-006, CM-005; [F12 §6.2-6.3, 6.6]; [API §11.7]
@@ -115,7 +115,7 @@ lane/i6-dst $src_new conflicted yes V06
 lane/i6-dst $dst_new conflicted no V06
 lane/i6-dst $old conflicted no V06
 %% end
-
+#
 %% case i6-fork-strict
 %% from i6-diverged
 %% source [F13 §5] V06; [F12 §6.2-6.3, 9.1-9.2]; [API §11.7]
@@ -142,7 +142,7 @@ merge/lane/i6-dst/from/lane/i6-src $src_new conflict.edge:supersedes:$old Supers
 merge/lane/i6-dst/from/lane/i6-src $src_new conflicted yes V06
 merge/lane/i6-dst/from/lane/i6-src $dst_new conflicted no V06
 %% end
-
+#
 %% case i6-archive
 %% from i6-diverged
 %% source [RULES/status-machines] TR-025; [F08 §8.4.6] card 2; [API §9.2] set
@@ -159,7 +159,7 @@ lane/i6-dst $old status superseded I6
 lane/i6-dst edge:$dst_new:supersedes:$old exists yes I6
 lane/i6-dst edge:$src_new:supersedes:$old exists no I6
 %% end
-
+#
 %% case i6-inactive
 %% from i6-archive
 %% source [F08 §8.4.6] card 2; [F13 §3.2] I6 and [F13 §5] V06; [API §11.7]
