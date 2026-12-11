@@ -30,7 +30,7 @@ never here ([PLAN §3.2] WP-22).
 | `supersedes.cases` | 8 | I6 on ordinary writes and two diverged work lanes. One link changes the target status in the same commit, a second active superseder is refused, `SupersedeFork` lands or stages under strict mode, and an archived superseder can coexist with an active one. |
 | `precedence.cases` | 13 | Three ordinary precedence refusals and three adjacent controls, including a move out and back, plus the staged and landed X1 merge pair. Four setup cases and the return-move checkpoint record the input and transition states. |
 | `affected-budget.cases` | 3 | Deleting one task with two direct historical sources at and one above the suspect budget. Checks positive affected membership, the commit completeness flags, and the suspect state of both sources and an unrelated control. The over-budget case also checks the `SuspectBudget` hint. |
-| `finding-review.cases` | 12 | Seven I13 finding-to-fixed outcomes and five setup cases. The guards exercise two review roles, equality of the verdict creator and addresses writer, each missing edge, a tester verdict, and a correctness control. |
+| `finding-review.cases` | 19 | Thirteen I13 finding-to-fixed outcomes and six setup cases. Covers role and actor requirements, missing and retained historical edges, measurement and correctness controls, and a live eligible pair among other witnesses. |
 
 `.gitattributes` gives `fixtures/** -text`: every byte of these files is kept as written.
 
@@ -227,7 +227,7 @@ Each file builds its store in its first case; the header comments of each file l
 | `supersedes.cases` | seed 106: the original note and two revisions, one per work lane | `main`, `lane/i6-dst`, `lane/i6-src`, and `merge/lane/i6-dst/from/lane/i6-src` for the strict case |
 | `precedence.cases` | seeds 91, 92 and 93 for the descendant, deep inheritance and move streams, and seed 90 for the X1 merge pair | `main`, plus `lane/dst`, `lane/src` and the scoped staging ref in the X1 stream |
 | `affected-budget.cases` | seed 142: one open task, two notes derived from it, and one unrelated note | `main` |
-| `finding-review.cases` | seed 42: two holders, one task, one verdict and one confirmed finding per endpoint | `main` |
+| `finding-review.cases` | seed 42: two holders, one finding per endpoint, and the task, verdict or measurement sources needed for that endpoint, with multiple live sources in the witness-selection case | `main` |
 
 The design numbers cannot be the store's numbers: they are not in allocation order ([AR §7.6] gives `#9` to a question
 created after `#93`, finding F-9), and reaching `#203` would need filler nodes that no expectation concerns.
@@ -338,6 +338,14 @@ architecture-critic verdict and a distinct addresses writer (`complexity-archite
 The guard refuses the verdict creator as the addresses writer, absence of either edge, and a tester
 verdict (`perf-same-creator-refuses`, `complexity-lacks-verifies-refuses`, `perf-missing-addresses-refuses`,
 `perf-wrong-verdict-role-refuses`). `correctness-no-edges-lands` is the unguarded control.
+
+The live-witness cases add a successful preview before either source is deleted
+(`i13-perf-live-pair-before-delete`). The retained historical edge from a deleted verdict or task
+fails the guard even with the other source live (`perf-retained-verifies-dead-verdict-refuses`,
+`perf-retained-addresses-dead-task-refuses`). A live measurement alone cannot supply the review verdict
+(`perf-measurement-only-verifies-refuses`). The alternate finding-kind and reviewer-role combinations
+land (`perf-architecture-critic-lands`, `complexity-code-reviewer-lands`), as does an eligible pair
+with additional live same-actor and measurement witnesses (`perf-multiple-witnesses-eligible-pair-lands`).
 
 ## 5. Labels and numbers
 
