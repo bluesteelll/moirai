@@ -6,7 +6,7 @@
 use super::*;
 use crate::api::{Data, Outcome};
 use crate::history::MergeData;
-use crate::state::{Aspect, KState, KVal, Key};
+use crate::state::{Aspect, Conflict, KState, KVal, Key};
 use crate::tx::Take;
 use crate::value::Value;
 
@@ -79,6 +79,189 @@ fn two_tasks() -> S {
     s.ok(tx(vec![task("a", "task a"), task("b", "task b")]), orch());
     s.ok(branch("x", "main"), orch());
     s
+}
+
+fn status_value(status: &str) -> KVal {
+    KVal::Status {
+        status: status.into(),
+        resolution: "none".into(),
+    }
+}
+
+fn plain_status(status: &str) -> KState {
+    KState::Plain(Some(status_value(status)))
+}
+
+fn write_finding_status(s: &mut S, lane: &str, status: &str) -> u64 {
+    let before = tip(s, lane);
+    let r = s.run(tx(vec![set(1, &[("status", t(status))])]), fresh_on(lane));
+    assert_eq!(r.outcome, Outcome::Ok, "{lane} to {status}: {:?}", r.error);
+    let after = tip(s, lane).expect("status write advanced the lane");
+    assert_ne!(before, Some(after));
+    assert_eq!(r.commit, Some(after));
+    after
+}
+
+fn finding_on_merge_lanes() -> (S, u64, u64) {
+    let mut s = S::base();
+    s.ok(
+        tx(vec![node(
+            "f",
+            "finding",
+            &[
+                ("title", t("merge finding")),
+                ("failure_scenario", t("synthetic")),
+                ("f_kind", t("correctness")),
+            ],
+        )]),
+        orch(),
+    );
+    let base = tip(&s, "main").unwrap();
+    let st = state(&s, "main");
+    let finding = &st.nodes[&Nid(1)];
+    assert_eq!(finding.status, "open");
+    assert_eq!(finding.resolution, "none");
+    assert_eq!(
+        st.kstate(&Key::Node(Nid(1), Aspect::Status)),
+        KState::ABSENT
+    );
+    for lane in ["lane/ours", "lane/theirs"] {
+        s.ok(branch(lane, "main"), orch());
+        assert_eq!(tip(&s, lane), Some(base));
+    }
+    let ours = write_finding_status(&mut s, "lane/ours", "confirmed");
+    assert_eq!(
+        state(&s, "lane/ours").kstate(&Key::Node(Nid(1), Aspect::Status)),
+        plain_status("confirmed")
+    );
+    (s, base, ours)
+}
+
+fn ordinary_merge(src: &str, into: &str) -> Cmd {
+    Cmd::Merge {
+        src: src.into(),
+        into: Some(into.into()),
+        policy: None,
+        strict: Some(false),
+        base: None,
+        message: String::new(),
+    }
+}
+
+fn assert_ordinary_status_merge(s: &S, r: &Reply, base: u64, ours: u64, theirs: u64, before: u64) {
+    assert_eq!((r.outcome, r.exit), (Outcome::Ok, 0), "{:?}", r.error);
+    let d = data(r);
+    assert_eq!(d.outcome, "landed");
+    assert_eq!(d.src, "lane/theirs");
+    assert_eq!(d.into, "lane/ours");
+    assert!(d.sync.is_none());
+    assert_eq!(d.lca, vec![base]);
+    assert!(!d.virtual_base);
+    assert!(d.violations.is_empty());
+    assert!(d.staging_ref.is_none());
+
+    let merged = r.rev_new.expect("ordinary merge landed");
+    assert_eq!(r.rev, Some(ours));
+    assert_eq!(r.commit, Some(merged));
+    assert_eq!(tip(s, "lane/ours"), Some(merged));
+    assert_eq!(tip(s, "lane/theirs"), Some(theirs));
+    assert_eq!(tip(s, "main"), Some(base));
+    assert_eq!(s.st.commit_seq, before + 1);
+    assert_eq!(merged, s.st.commit_seq);
+    let commit = &s.st.dag.commits[&merged];
+    assert_eq!(commit.kind, "merge");
+    assert_eq!(commit.stmt_origin, "merge");
+    assert_eq!(commit.parents, vec![ours, theirs]);
+    assert!(commit.violations.is_empty());
+    assert!(commit.resolves.is_empty());
+    assert!(commit.sync_base.is_none());
+    assert!(commit.stage.is_none());
+    assert_eq!(
+        field(s, "lane/ours", 1, "title"),
+        KState::Plain(Some(KVal::Value(Value::Text("merge finding".into()))))
+    );
+    assert!(
+        !commit
+            .changeset
+            .contains_key(&Key::Node(Nid(1), Aspect::Field("title".into())))
+    );
+}
+
+#[test]
+fn an_ordinary_merge_joins_comparable_forward_statuses() {
+    let (mut s, base, ours) = finding_on_merge_lanes();
+    let key = Key::Node(Nid(1), Aspect::Status);
+    write_finding_status(&mut s, "lane/theirs", "confirmed");
+    let theirs = write_finding_status(&mut s, "lane/theirs", "fixed");
+    assert_eq!(state(&s, "lane/theirs").kstate(&key), plain_status("fixed"));
+
+    let before = s.st.commit_seq;
+    let r = s.run(ordinary_merge("lane/theirs", "lane/ours"), fresh_on("main"));
+    assert_eq!(
+        data(&r).conflicts,
+        Vec::<(String, String)>::new(),
+        "MR-024: comparable forward statuses must land without conflicts"
+    );
+    assert_ordinary_status_merge(&s, &r, base, ours, theirs, before);
+    let commit = &s.st.dag.commits[&r.commit.unwrap()];
+    assert_eq!(commit.changeset.len(), 1);
+    assert_eq!(
+        commit.changeset[&key],
+        (plain_status("confirmed"), plain_status("fixed"))
+    );
+    let st = state(&s, "lane/ours");
+    assert_eq!(st.kstate(&key), plain_status("fixed"));
+    let finding = &st.nodes[&Nid(1)];
+    assert_eq!(finding.status, "fixed");
+    assert_eq!(finding.resolution, "none");
+    assert!(finding.conflicts.is_empty());
+}
+
+#[test]
+fn an_ordinary_merge_lands_a_status_fork_for_incomparable_forward_statuses() {
+    let (mut s, base, ours) = finding_on_merge_lanes();
+    let key = Key::Node(Nid(1), Aspect::Status);
+    let theirs = write_finding_status(&mut s, "lane/theirs", "refuted");
+    assert_eq!(
+        state(&s, "lane/theirs").kstate(&key),
+        plain_status("refuted")
+    );
+
+    let before = s.st.commit_seq;
+    let r = s.run(ordinary_merge("lane/theirs", "lane/ours"), fresh_on("main"));
+    assert_eq!(
+        data(&r).conflicts,
+        vec![("#1.status".to_string(), "StatusFork".to_string())]
+    );
+    let conflict = Conflict {
+        class: "StatusFork".into(),
+        base: None,
+        ours: Some(status_value("confirmed")),
+        theirs: Some(status_value("refuted")),
+        prov: None,
+        images: [None, None, None],
+    };
+    let expected = KState::Conflict(Box::new(conflict.clone()));
+    let st =
+        s.st.dag
+            .state_at(Some(r.rev_new.expect("status fork landed")), &s.st.alloc);
+    assert_eq!(
+        st.kstate(&key),
+        expected,
+        "MR-025: StatusFork must preserve merge-side orientation"
+    );
+    assert_ordinary_status_merge(&s, &r, base, ours, theirs, before);
+    let commit = &s.st.dag.commits[&r.commit.unwrap()];
+    assert_eq!(commit.changeset.len(), 1);
+    assert_eq!(
+        commit.changeset[&key],
+        (plain_status("confirmed"), expected)
+    );
+    let finding = &st.nodes[&Nid(1)];
+    assert_eq!(finding.status, "confirmed");
+    assert_eq!(finding.resolution, "none");
+    assert_eq!(finding.conflicts.len(), 1);
+    assert_eq!(finding.conflicts[&Aspect::Status], conflict);
 }
 
 #[test]
