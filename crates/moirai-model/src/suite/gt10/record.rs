@@ -9,6 +9,13 @@ pub(super) struct Record<'a> {
 }
 
 #[derive(Debug, PartialEq, Eq)]
+pub(super) struct Statement<'a> {
+    pub(super) scanned: &'a ScannedLine<'a>,
+    pub(super) operation: Cell<'a>,
+    pub(super) fields: Vec<Field<'a>>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
 pub(super) enum Kind<'a> {
     Numbered {
         ordinal: Cell<'a>,
@@ -98,6 +105,7 @@ pub(super) struct Diagnostic {
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Issue {
     OutsideEntryPoint,
+    OutsideStatementAdmission,
     InvalidOrdinal,
     MissingCommand,
     InvalidCommand,
@@ -125,11 +133,15 @@ impl Diagnostic {
     }
 }
 
-pub(super) fn parse<'a>(scanned: &'a ScannedLine<'a>) -> Result<Record<'a>, Diagnostic> {
-    let mut cells = scanned.tokens.iter().map(|token| Cell {
+fn cells<'a>(scanned: &'a ScannedLine<'a>) -> impl Iterator<Item = Cell<'a>> {
+    scanned.tokens.iter().map(|token| Cell {
         raw: &scanned.text[token.span.clone()],
         token,
-    });
+    })
+}
+
+pub(super) fn parse<'a>(scanned: &'a ScannedLine<'a>) -> Result<Record<'a>, Diagnostic> {
+    let mut cells = cells(scanned);
     let head = cells.next().expect("a successful scan contains a token");
     if head.token.column() != 1 {
         return Err(Diagnostic::at(scanned, head, Issue::OutsideEntryPoint));
@@ -140,6 +152,50 @@ pub(super) fn parse<'a>(scanned: &'a ScannedLine<'a>) -> Result<Record<'a>, Diag
         parse_numbered(scanned, head, cells)?
     };
     Ok(Record { scanned, kind })
+}
+
+pub(super) fn parse_statement<'a>(
+    scanned: &'a ScannedLine<'a>,
+) -> Result<Statement<'a>, Diagnostic> {
+    let mut cells = cells(scanned).peekable();
+    let operation = cells.next().expect("a successful scan contains a token");
+    if operation.token.column() != 3 {
+        return Err(Diagnostic::at(scanned, operation, Issue::OutsideEntryPoint));
+    }
+
+    let outside = |cell| Diagnostic::at(scanned, cell, Issue::OutsideStatementAdmission);
+    if !is_canonical_name(operation.raw) || cells.peek().is_none() {
+        return Err(outside(operation));
+    }
+
+    let mut fields: Vec<Field<'_>> = Vec::new();
+    for cell in cells {
+        let (key, value) = cell.assignment().ok_or_else(|| outside(cell))?;
+        if !is_canonical_name(key)
+            || key == "op"
+            || value.is_empty()
+            || fields.iter().any(|field| field.key == key)
+        {
+            return Err(outside(cell));
+        }
+        fields.push(Field {
+            cell,
+            kind: FieldKind::Argument,
+            key,
+            value,
+        });
+    }
+    Ok(Statement {
+        scanned,
+        operation,
+        fields,
+    })
+}
+
+fn is_canonical_name(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    bytes.next().is_some_and(|byte| byte.is_ascii_lowercase())
+        && bytes.all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
 }
 
 fn parse_numbered<'a>(
@@ -204,10 +260,7 @@ fn parse_capture<'a>(
     let label = cells
         .next()
         .ok_or_else(|| Diagnostic::at(scanned, arrow, Issue::MissingCaptureLabel))?;
-    let mut bytes = label.raw.bytes();
-    if !bytes.next().is_some_and(|byte| byte.is_ascii_lowercase())
-        || !bytes.all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
-    {
+    if !is_canonical_name(label.raw) {
         return Err(Diagnostic::at(scanned, label, Issue::InvalidCaptureLabel));
     }
     if let Some(extra) = cells.next() {
