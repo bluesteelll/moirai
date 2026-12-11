@@ -1,5 +1,5 @@
 # I17' ordinary task-lease liveness and heartbeat.
-# Synthetic stream: one task and no run or worktree bindings.
+# Synthetic stream: $task is #1. No run or worktree bindings.
 #
 %% case i17p-live
 %% from -
