@@ -3575,6 +3575,7 @@ impl<'a> Cand<'a> {
     /// only by its holder (LE-011). An expired lease that another claim of its task superseded has ended (LE-012), so
     /// its renewal is E407 like that of any ended lease.
     // spec: [API §10.2]
+    // spec: [F13 §3.4] I17′
     // rule: LE-011
     pub fn heartbeat(&mut self, id: u64) -> Res<()> {
         let env = self.cx.env;

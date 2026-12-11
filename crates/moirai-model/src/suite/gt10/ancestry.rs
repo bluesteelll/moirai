@@ -1,5 +1,7 @@
 //! Admission of explicit continuations within an ordered selection of framed files.
 
+mod ordinal;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{CaseFrame, Directive, Frames, Kind, Payload, is_case_id};
