@@ -32,6 +32,7 @@ never here ([PLAN §3.2] WP-22).
 | `affected-budget.cases` | 3 | Deleting one task with two direct historical sources at and one above the suspect budget. Checks positive affected membership, the commit completeness flags, and the suspect state of both sources and an unrelated control. The over-budget case also checks the `SuspectBudget` hint. |
 | `finding-review.cases` | 30 | Nineteen I13 finding-to-fixed outcomes and eleven setup cases. Covers role and actor requirements, missing and retained historical edges, live sources with unlinked witness edges, measurement and correctness controls, a live eligible pair among other witnesses, and artifact-only addresses with mixed verdicts. |
 | `branch-key-replay.cases` | 9 | Four explicit-key Tx outcomes across refs: an unabsorbed retry and a changed-payload retry are refused; an absorbed retry replays with the source live or deleted. Five setup and checkpoint cases establish the write, ref selection, merge and deletion. |
+| `idempotency-default.cases` | 13 | Three ordinary default-key Tx outcomes. After absorption, the same command executes fresh on a different branch name. A recreated same-name ref refuses the retry without absorption and replays the original result with absorption. Ten setup and checkpoint cases establish the write, ref selection, merge, deletion, sentinel and forks. |
 
 `.gitattributes` gives `fixtures/** -text`: every byte of these files is kept as written.
 
@@ -324,6 +325,13 @@ The V05 case where RS-007 leaves a cycle with no repairable key remains open.
 refuses a changed-payload retry after absorption. `i14p-explicit-absorbed-live` and `i14p-explicit-absorbed-deleted`
 replay the original result after absorption with the source live and after its deletion.
 Independent typed Store API checks passed for all four endpoints. Raw GT10 execution remains unverified.
+
+[F13 §3.4] I14′ has partial fixture evidence for [API §7.2] and §7.4 rows 1, 3 and 5 in `idempotency-default.cases`.
+`i14pd-default-other-name-new` executes the same payload fresh on `main` after absorption.
+`i14pd-default-recreated-unabsorbed` refuses with E408 after recreation from a historical fork that lacks the
+original commit. `i14pd-default-recreated-absorbed` replays after recreation from the absorbing `main` tip.
+Independent typed Store API checks passed for all three endpoints. Changing the historical fork to `main`
+made the refusal assertion fail on a replay. Raw GT10 execution remains unverified.
 
 [F13 §3.2 and §5] I6 (`supersedes.cases` `i6-base` → `i6-link`, `i6-second-active`, `i6-diverged`, `i6-fork`,
 `i6-fork-strict`, `i6-archive` → `i6-inactive`). The ordinary link updates its target's status in the same commit,
