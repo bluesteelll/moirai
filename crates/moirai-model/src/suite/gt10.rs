@@ -1,6 +1,7 @@
 //! In-memory framing for GT10 cases. Directive values and block contents stay opaque.
 
 mod ancestry;
+mod claim;
 mod env_clock;
 mod envslots;
 mod init;
