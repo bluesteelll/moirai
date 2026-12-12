@@ -367,6 +367,108 @@ fn a_value_conflict_lands_and_strict_stages_until_continue() {
     ids_verify(&s);
 }
 
+/// F13 I41′: two source refs can stage into the same unchanged destination tip.
+#[test]
+fn i41_staged_merges_are_isolated_by_source() {
+    let mut s = S::base();
+    s.ok(tx(vec![task("a", "task a")]), orch());
+    for lane in ["x", "y"] {
+        s.ok(branch(lane, "main"), orch());
+    }
+    let dst = "lane/x";
+    let [m, y, x] = [("main", 1), ("lane/y", 4), (dst, 3)].map(|(r, priority)| {
+        s.ok(
+            tx(vec![set(1, &[("priority", P::Int(priority))])]),
+            fresh_on(r),
+        )
+        .commit
+        .expect("the priority edit commits")
+    });
+    assert!(m != y && m != x && y != x);
+
+    let main_ref = "merge/lane/x/from/main";
+    let y_ref = "merge/lane/x/from/lane/y";
+    let [main_stage, y_stage] = [("main", main_ref, m, "P1"), ("lane/y", y_ref, y, "P4")].map(
+        |(src, stage, source_tip, priority)| {
+            let r = s.run(strict_merge(src, dst), fresh_on(dst));
+            assert_eq!(
+                (r.outcome, r.exit),
+                (Outcome::Staged, 6),
+                "{src}: {:?}",
+                r.error
+            );
+            let d = data(&r);
+            assert_eq!(d.staging_ref.as_deref(), Some(stage));
+            assert_eq!(
+                d.conflicts,
+                vec![("#1.priority".to_string(), "FieldEdit".to_string())]
+            );
+            let staged = r.commit.expect("the merge created a staging commit");
+            assert_eq!(tip(&s, stage), Some(staged));
+            assert_eq!(tip(&s, dst), Some(x));
+            let commit = &s.st.dag.commits[&staged];
+            assert_eq!(commit.kind, "merge");
+            assert_eq!(commit.parents, [x, source_tip]);
+            let KState::Conflict(conflict) = field(&s, stage, 1, "priority") else {
+                panic!("{stage} must hold a priority conflict");
+            };
+            assert_eq!(conflict.class, "FieldEdit");
+            assert_eq!(conflict.ours, Some(KVal::Value(Value::Enum("P3".into()))));
+            assert_eq!(
+                conflict.theirs,
+                Some(KVal::Value(Value::Enum(priority.into())))
+            );
+            staged
+        },
+    );
+    assert_eq!(
+        tip(&s, main_ref),
+        Some(main_stage),
+        "staging from lane/y preserves the original main-source stage tip"
+    );
+    assert_eq!(tip(&s, y_ref), Some(y_stage));
+    assert_ne!(main_stage, y_stage);
+    assert_ne!(
+        field(&s, main_ref, 1, "priority"),
+        field(&s, y_ref, 1, "priority"),
+        "the two live stages hold different conflicts"
+    );
+
+    let live_tips = [
+        ("main", m),
+        ("lane/y", y),
+        (dst, x),
+        (main_ref, main_stage),
+        (y_ref, y_stage),
+    ];
+    for (src, stage) in [("main", main_ref), ("lane/y", y_ref)] {
+        let r = s.refused(strict_merge(src, dst), fresh_on(dst), "staging_exists");
+        assert_eq!(r.exit, 6);
+        assert_eq!(
+            r.error.unwrap().keys,
+            [("staging_ref".into(), stage.into())]
+        );
+        for (reference, before) in live_tips {
+            assert_eq!(
+                tip(&s, reference),
+                Some(before),
+                "retry from {src} moved {reference}"
+            );
+        }
+    }
+
+    s.ok(resolve("#1.priority", Take::Theirs), fresh_on(y_ref));
+    let r = s.run(continue_("lane/y", dst), fresh_on(dst));
+    assert_eq!((r.outcome, r.exit), (Outcome::Ok, 0), "{:?}", r.error);
+    assert_eq!(data(&r).outcome, "landed");
+    let landed = r.commit.expect("the resolved lane/y merge landed");
+    assert_eq!(tip(&s, dst), Some(landed));
+    assert_eq!(field(&s, dst, 1, "priority"), prio("P4"));
+    assert!(s.st.dag.live(y_ref).is_none(), "the lane/y stage closes");
+    assert_eq!(tip(&s, main_ref), Some(main_stage));
+    ids_verify(&s);
+}
+
 #[test]
 fn merge_abort_drops_the_staging_ref() {
     let mut s = two_tasks();
