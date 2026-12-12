@@ -933,6 +933,134 @@ fn a_review_guard_reads_edges_the_block_adds() {
     assert_eq!(st.nodes[&Nid(1)].status, "fixed");
 }
 
+/// GD-005 (I13): the writer of committed `addresses` evidence must differ from the review verdict's creator.
+#[test]
+fn a_finding_cannot_be_fixed_by_its_own_reviewer() {
+    use crate::state::{EdgeKey, State};
+    use crate::status::History;
+
+    let finding = Nid(1);
+    let task_id = Nid(2);
+    let verdict_id = Nid(4);
+    let addresses = EdgeKey {
+        kind: "addresses".into(),
+        dst: finding,
+        disc: None,
+    };
+    let verifies = EdgeKey {
+        kind: "verifies".into(),
+        ..addresses.clone()
+    };
+    let assert_live_evidence = |st: &State| {
+        assert!(!st.live(task_id).unwrap().out[&addresses].flagged);
+        assert!(!st.live(verdict_id).unwrap().out[&verifies].flagged);
+    };
+
+    for (reviewer, same_actor) in [("orch", true), ("rev", false)] {
+        let mut s = S::base();
+        s.ok(
+            tx(vec![
+                node(
+                    "f",
+                    "finding",
+                    &[
+                        ("title", t("slow")),
+                        ("failure_scenario", t("x")),
+                        ("f_kind", t("perf")),
+                    ],
+                ),
+                task("t", "fix it"),
+            ]),
+            orch(),
+        );
+        s.ok(tx(vec![set(1, &[("status", t("confirmed"))])]), orch());
+        s.ok(
+            Cmd::RunOpen {
+                name: "r1".into(),
+                fields: vec![],
+            },
+            orch(),
+        );
+        let claim = s.ok(
+            Cmd::Claim {
+                ids: vec![],
+                next: false,
+                scope: None,
+                role: Some("code-reviewer".into()),
+                agent: Some(reviewer.into()),
+                ttl: Some(t("run")),
+                start: false,
+                run: Some("r1".into()),
+                session: false,
+            },
+            orch(),
+        );
+        let lease = claim.yields[0].rows[0]
+            .iter()
+            .find(|(key, _)| key == "lease")
+            .expect("the code reviewer claim grants a lease")
+            .1
+            .clone();
+        s.ok(
+            tx(vec![node(
+                "v",
+                "verdict",
+                &[
+                    ("title", t("review")),
+                    ("role", t("code-reviewer")),
+                    ("outcome", t("pass")),
+                ],
+            )]),
+            Ctx {
+                lease: Some(lease),
+                ..orch()
+            },
+        );
+        let evidence = s.ok(
+            tx(vec![link(4, "verifies", 1), link(2, "addresses", 1)]),
+            orch(),
+        );
+        let before_tip = s.st.dag.live("main").unwrap().tip;
+        assert!(before_tip.is_some());
+        assert_eq!(before_tip, evidence.rev_new);
+        let before = s.st.dag.state_at(before_tip, &s.st.alloc);
+        assert_eq!(before.live(finding).unwrap().status, "confirmed");
+        assert_live_evidence(&before);
+        let verdict = before.live(verdict_id).unwrap();
+        assert_eq!(verdict.kind, "verdict");
+        assert_eq!(verdict.text("role"), Some("code-reviewer"));
+        assert_eq!(verdict.creator.actor, reviewer);
+        assert_eq!(
+            s.st.dag
+                .history(before_tip)
+                .edge_actor(task_id, &addresses)
+                .as_deref(),
+            Some("orch")
+        );
+
+        let fix = tx(vec![set(1, &[("status", t("fixed"))])]);
+        let (expected_tip, expected_status) = if same_actor {
+            let refused = s.refused(fix, orch(), "E404");
+            assert_eq!(refused.exit, 6);
+            assert_eq!(refused.rev_new, None);
+            let error = refused.error.unwrap();
+            assert_eq!(error.get("statement"), Some(&Kv::Int(1)));
+            assert_eq!(error.get("written"), Some(&Kv::Bool(false)));
+            (before_tip, "confirmed")
+        } else {
+            let fixed = s.ok(fix, orch());
+            assert_eq!(fixed.outcome, Outcome::Ok);
+            assert!(fixed.rev_new > before_tip);
+            (fixed.rev_new, "fixed")
+        };
+        let after_tip = s.st.dag.live("main").unwrap().tip;
+        assert_eq!(after_tip, expected_tip);
+        let after = s.st.dag.state_at(after_tip, &s.st.alloc);
+        assert_eq!(after.live(finding).unwrap().status, expected_status);
+        assert_live_evidence(&after);
+    }
+}
+
 /// [LQ/std §7.2] `tx.remember`: a verdict's `DERIVED_FROM` edges go to the findings it is about.
 #[test]
 fn remember_writes_a_verdicts_derived_from_edges() {
