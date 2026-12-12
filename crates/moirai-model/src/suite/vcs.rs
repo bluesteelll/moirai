@@ -4138,6 +4138,189 @@ fn a_merged_create_deleted_retains_the_original_creator() {
     ids_verify(&s);
 }
 
+/// [F08 §4], WT-004 and WS-007/WS-008: after merge, a finding's creator role controls who can withdraw it.
+#[test]
+fn a_merged_findings_creator_role_controls_withdrawal() {
+    use crate::err::Kv;
+    use crate::state::Creator;
+
+    let mut s = S::base();
+    s.ok(
+        Cmd::RunOpen {
+            name: "r1".into(),
+            fields: vec![],
+        },
+        fresh_on("main"),
+    );
+    let main_parent = tip(&s, "main").unwrap();
+    s.ok(branch("x", "main"), fresh_on("main"));
+    assert_eq!(tip(&s, "lane/x"), Some(main_parent));
+
+    let claim = |s: &mut S, branch: &str, holder: &str, role: &str| {
+        let reply = s.ok(
+            Cmd::Claim {
+                ids: vec![],
+                next: false,
+                scope: None,
+                role: Some(role.into()),
+                agent: Some(holder.into()),
+                ttl: Some(t("run")),
+                start: false,
+                run: Some("r1".into()),
+                session: false,
+            },
+            fresh_on(branch),
+        );
+        let [grant] = reply.yields[0].rows.as_slice() else {
+            panic!("expected one run lease grant for {role}");
+        };
+        let value = |key| grant.iter().find(|(k, _)| k == key).unwrap().1.as_str();
+        assert_eq!((value("branch"), value("run")), (branch, "r1"));
+        assert_eq!((value("holder"), value("role")), (holder, role));
+        let ctx = Ctx {
+            branch: Some(branch.into()),
+            lease: Some(value("lease").into()),
+            no_dedupe: true,
+            ..Ctx::default()
+        };
+        let caller = s.st.resolve(&ctx, false).unwrap();
+        assert_eq!(caller.lease, crate::tx::parse_lease(value("lease")));
+        assert_eq!(
+            (
+                caller.branch.as_str(),
+                caller.actor.as_str(),
+                caller.role.as_str()
+            ),
+            (branch, holder, role)
+        );
+        assert_eq!(caller.actor_src, "lease");
+        assert!(caller.label.is_none());
+        ctx
+    };
+    let reviewer = claim(&mut s, "lane/x", "review-author", "code-reviewer");
+    let created = s.ok(
+        tx(vec![node(
+            "f",
+            "finding",
+            &[
+                ("title", t("review finding")),
+                ("failure_scenario", t("synthetic")),
+                ("f_kind", t("perf")),
+            ],
+        )]),
+        reviewer,
+    );
+    let creation = created.commit.expect("the finding was committed");
+    assert_eq!(tip(&s, "lane/x"), Some(creation));
+    let [finding] = created.statements[0].targets.as_slice() else {
+        panic!("CREATE must return exactly one finding");
+    };
+    let finding = *finding;
+    let creator = Creator {
+        actor: "review-author".into(),
+        role: "code-reviewer".into(),
+    };
+    let capture = &s.st.dag.commits[&creation];
+    assert_eq!(
+        (&capture.actor, &capture.role),
+        (&creator.actor, &creator.role)
+    );
+    let source = state(&s, "lane/x");
+    let uid = source.live(finding).unwrap().uid;
+    let allocation = (uid, creator.clone(), "lane/x".into(), creation);
+    let assert_finding = |s: &S, branch, status| {
+        let view = state(s, branch);
+        let node = view.live(finding).expect("the finding is live");
+        assert_eq!(node.uid, uid);
+        assert_eq!(node.creator, creator);
+        assert_eq!(
+            (node.status.as_str(), node.resolution.as_str()),
+            (status, "none")
+        );
+        assert_eq!(s.st.alloc.rows[&finding], allocation);
+    };
+    assert_finding(&s, "lane/x", "open");
+    assert_eq!(tip(&s, "main"), Some(main_parent));
+    assert!(!state(&s, "main").nodes.contains_key(&finding));
+
+    let merged = s.ok(merge("lane/x", "main"), fresh_on("main"));
+    assert_eq!(merged.outcome, Outcome::Ok);
+    assert_eq!(data(&merged).outcome, "landed");
+    let landed = merged.commit.expect("the merge was committed");
+    assert_eq!(tip(&s, "main"), Some(landed));
+    let commit = &s.st.dag.commits[&landed];
+    assert_eq!(commit.kind, "merge");
+    assert_eq!(commit.parents, [main_parent, creation]);
+    assert_eq!(
+        (commit.actor.as_str(), commit.role.as_str()),
+        ("orch", "orchestrator")
+    );
+    assert_eq!(
+        commit.changeset.get(&Key::Node(finding, Aspect::Existence)),
+        Some(&(
+            KState::ABSENT,
+            KState::Plain(Some(KVal::Live("finding".into())))
+        ))
+    );
+    assert_finding(&s, "main", "open");
+
+    let critic = claim(&mut s, "main", "review-author", "architecture-critic");
+    let peer = claim(&mut s, "main", "peer-reviewer", "code-reviewer");
+    let rules = crate::rules::rules().table("role-status");
+    for role in ["architecture-critic", "code-reviewer"] {
+        assert!(
+            rules.rows.iter().any(|r| {
+                r.tok("role") == role
+                    && r.tok("kind") == "finding"
+                    && r.tok("scope") == "own-role"
+                    && r.toks("from").contains(&"open")
+                    && r.tok("to") == "withdrawn"
+                    && r.tok("via") == "set"
+            }),
+            "{role} has an own-role withdrawal row"
+        );
+    }
+    let withdraw = tx(vec![set(finding.0, &[("status", t("withdrawn"))])]);
+    let refused = s.run(withdraw.clone(), critic);
+    assert_eq!(
+        (refused.outcome, refused.exit),
+        (Outcome::Refused, 6),
+        "same actor with a different role must receive the E406 role-status refusal"
+    );
+    let error = refused.error.unwrap();
+    assert_eq!((error.code.as_str(), error.exit), ("E406", 6));
+    assert_eq!(error.get("statement"), Some(&Kv::Int(1)));
+    assert_eq!(error.get("written"), Some(&Kv::Bool(false)));
+    assert!(
+        error.detail.contains(
+            "no role-status row lets architecture-critic finding open -> withdrawn via set-status"
+        ),
+        "{error:?}"
+    );
+    assert_eq!(refused.rev_new, None);
+    assert_eq!(tip(&s, "main"), Some(landed));
+    assert_finding(&s, "main", "open");
+
+    let accepted = s.ok(withdraw, peer);
+    assert_eq!(accepted.outcome, Outcome::Ok);
+    let withdrawn = accepted.commit.expect("the withdrawal was committed");
+    assert_eq!(
+        (accepted.rev, accepted.rev_new),
+        (Some(landed), Some(withdrawn))
+    );
+    assert_eq!(tip(&s, "main"), Some(withdrawn));
+    let commit = &s.st.dag.commits[&withdrawn];
+    assert_eq!(commit.kind, "ordinary");
+    assert_eq!(commit.parents, [landed]);
+    assert_eq!(
+        (commit.actor.as_str(), commit.role.as_str()),
+        ("peer-reviewer", "code-reviewer")
+    );
+    assert_finding(&s, "main", "withdrawn");
+    assert_finding(&s, "lane/x", "open");
+    ids_verify(&s);
+}
+
 /// [F06 §4.4.16]; [F12 §9.4] step 1 (spec sync 2b, S2B-F-1, S2B-M-3): a `--policy resurrect` merge records the override
 /// in its `stage` group, and `merge --continue` recomputes with it, whatever dst's configuration says by then. lane/x
 /// edits #1 and puts #2 under #3; main deletes #1 and puts #3 under #2. `merge main --into lane/x --policy resurrect`

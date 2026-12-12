@@ -3167,12 +3167,13 @@ fn a_re_keyed_uids_created_is_the_re_keying_merge_on_the_chain() {
     );
 }
 
-/// R-52 SF-7 ([RULES/link-merge-rules] RK-005; [F06 §7.4]; [F08 §4] `CREATOR`): a merge keeps a `Create`'s original
-/// creator, so a re-keyed uid′ takes U's creator on S, not the merge caller's. `orch2` registers `docs/f.md` (U) on
-/// `lane/x`; `lane/y` registers it, removes it and registers it again; the orchestrator merges `lane/y` into `lane/x`,
-/// which re-keys U to uid′ (RK-004). uid′'s allocation row and its node name `orch2`.
+/// [RULES/link-merge-rules] RK-004/RK-005 and [F08 §4]: re-keying a registered artifact keeps its original creator.
+/// A developer registers U on `lane/x`. On `lane/y` the orchestrator registers U, removes it and registers its
+/// successor. The orchestrator's merge re-keys `lane/x`'s U to uid′, which keeps the developer as its creator.
 #[test]
 fn a_re_keyed_uid_keeps_its_predecessors_creator() {
+    use crate::state::Creator;
+
     let mut s = bound();
     s.ok(env_tree(vec![w("docs/f.md", "eff\n")]), Ctx::default());
     for l in ["x", "y"] {
@@ -3186,24 +3187,87 @@ fn a_re_keyed_uid_keeps_its_predecessors_creator() {
         );
     }
     bind_lane(&mut s, "x", false);
-    let other = second_orchestrator(&mut s);
-    s.ok(
+    let grant = s.ok(
+        Cmd::Claim {
+            ids: vec![Target::Id(Nid(2))],
+            next: false,
+            scope: None,
+            role: Some("developer".into()),
+            agent: Some("file-author".into()),
+            ttl: None,
+            start: false,
+            run: None,
+            session: false,
+        },
+        on_lane("x"),
+    );
+    let developer = Ctx {
+        branch: Some("lane/x".into()),
+        lease: Some(row(&grant, "lease").into()),
+        tree: Some(TREE.into()),
+        no_dedupe: true,
+        ..Ctx::default()
+    };
+    let caller = s.st.resolve(&developer, false).unwrap();
+    assert_eq!(
+        (
+            caller.branch.as_str(),
+            caller.actor.as_str(),
+            caller.role.as_str()
+        ),
+        ("lane/x", "file-author", "developer")
+    );
+    let tree =
+        s.st.tree_ctx(&caller, &developer)
+            .expect("the capture tree exists");
+    assert!(
+        tree.writer,
+        "the developer captures in the lane's writer tree"
+    );
+    let registered = s.ok(
         Cmd::FileAdd {
             paths: vec!["docs/f.md".into()],
-            kind: None,
+            kind: Some("impl".into()),
             root: None,
         },
-        Ctx {
-            branch: Some("lane/x".into()),
-            no_dedupe: true,
-            ..other
-        },
+        developer,
     );
-    let u_creator = state_of(&s, "lane/x").nodes[&Nid(5)].creator.clone();
-    assert_eq!(u_creator.actor, "orch2");
-    assert_eq!(s.st.alloc.rows[&Nid(5)].1, u_creator);
+    assert_eq!(registered.outcome, Outcome::Ok);
+    let Data::FileAdd(files) = &registered.data else {
+        panic!("expected a FileAdd result");
+    };
+    let [(path, predecessor, true)] = files.as_slice() else {
+        panic!("FileAdd must create one predecessor: {files:?}");
+    };
+    assert_eq!(
+        (path.root.as_str(), path.text.as_str()),
+        ("project", "docs/f.md")
+    );
+    let predecessor = *predecessor;
+    assert_eq!(predecessor, Nid(5));
+    let created = registered
+        .commit
+        .expect("FileAdd committed the predecessor");
+    assert_eq!(registered.rev_new, Some(created));
+    assert_eq!(s.st.dag.live("lane/x").unwrap().tip, Some(created));
+    let capture = &s.st.dag.commits[&created];
+    let creator = Creator {
+        actor: "file-author".into(),
+        role: "developer".into(),
+    };
+    assert_eq!(
+        (&capture.actor, &capture.role),
+        (&creator.actor, &creator.role)
+    );
+    let source = state_of(&s, "lane/x");
+    let original = source.live(predecessor).unwrap();
+    assert_eq!(original.text("artifact_kind"), Some("impl"));
+    assert_eq!(original.creator, creator);
+    let original_alloc = (original.uid, creator.clone(), "lane/x".into(), created);
+    assert_eq!(s.st.alloc.rows[&predecessor], original_alloc);
+
     bind_lane(&mut s, "y", true);
-    assert_eq!(add_on(&mut s, "y", &["docs/f.md"]), vec![Nid(5)]);
+    assert_eq!(add_on(&mut s, "y", &["docs/f.md"]), vec![predecessor]);
     s.ok(
         Cmd::FileRm {
             paths: vec!["docs/f.md".into()],
@@ -3217,15 +3281,39 @@ fn a_re_keyed_uid_keeps_its_predecessors_creator() {
     );
     s.ok(env_tree(vec![w("docs/f.md", "new eff\n")]), Ctx::default());
     assert_eq!(add_on(&mut s, "y", &["docs/f.md"]), vec![Nid(6)]);
+    let source_tip = s.st.dag.live("lane/y").unwrap().tip.unwrap();
+    let uid = past_successor_uid(&s);
+    assert_ne!(uid, original.uid);
+    assert!(!s.st.alloc.uidx.contains_key(&uid));
+    let successor = Nid(s.st.next_id);
     let d = merge_lanes(&mut s, "y", "x");
     assert_eq!(d.outcome, "landed");
-    let n2 = s.st.alloc.uidx[&past_successor_uid(&s)];
-    assert_eq!(s.st.alloc.rows[&n2].1, u_creator, "the allocation row");
+    let landed = s.st.dag.live("lane/x").unwrap().tip.unwrap();
+    let commit = &s.st.dag.commits[&landed];
+    assert_eq!(commit.kind, "merge");
+    assert_eq!(commit.parents, [created, source_tip]);
     assert_eq!(
-        state_of(&s, "lane/x").nodes[&n2].creator,
-        u_creator,
-        "the node"
+        (commit.actor.as_str(), commit.role.as_str()),
+        ("orch", "orchestrator")
     );
+    assert_eq!(s.st.alloc.rows[&predecessor], original_alloc);
+    assert_eq!(s.st.alloc.uidx[&uid], successor);
+    assert_eq!(s.st.alloc.uids[&successor], uid);
+    let allocation = &s.st.alloc.rows[&successor];
+    assert_eq!(allocation.1.role, creator.role, "fresh ALLOC creator role");
+    assert_eq!(*allocation, (uid, creator.clone(), "lane/x".into(), landed));
+    let cached = state_of(&s, "lane/x");
+    let folded = s.st.dag.state_from_scratch(Some(landed), &s.st.alloc);
+    for (view, label) in [(&*cached, "cached"), (&folded, "folded")] {
+        let node = view.live(successor).expect("the re-keyed artifact is live");
+        assert_eq!(node.uid, uid, "{label} successor uid");
+        assert_eq!(node.creator, creator, "{label} successor creator");
+        assert_eq!(
+            node.fields.get("origin_pred"),
+            Some(&Value::Ref(Nid(6))),
+            "{label} successor origin"
+        );
+    }
 }
 
 /// `FileRm`'s mention test ([API §12.4] `impact.mentions`) reads a dropped body as no text ([F06 §8.1] DB-6; [F08
