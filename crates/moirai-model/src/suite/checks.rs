@@ -107,6 +107,128 @@ fn derived_rows_cache_matches_current_tip_after_child_finishes() {
 }
 
 #[test]
+fn i5_subtree_move_rederives_descendant_blockers() {
+    use crate::api::{SnapNode, Snapshot};
+
+    fn read_main(s: &mut S) -> Box<Snapshot> {
+        let reply = s.ok(
+            Cmd::State {
+                ref_: Some("main".into()),
+                at: None,
+                parts: None,
+            },
+            Ctx::default(),
+        );
+        let Data::State(snapshot) = reply.data else {
+            panic!("expected a State snapshot");
+        };
+        snapshot
+    }
+
+    fn observed(snapshot: &Snapshot, id: u32) -> &SnapNode {
+        snapshot.nodes.iter().find(|n| n.id == Nid(id)).unwrap()
+    }
+
+    let mut s = S::base();
+    let (parent, child_id, subtree, descendant) = (1, 2, 3, 4);
+    s.ok(
+        tx(vec![
+            task("p", "Parent"),
+            child("c", "Remaining child", Target::Var("p".into())),
+            child("b", "Moved subtree", Target::Var("p".into())),
+            child("x", "Descendant", Target::Var("b".into())),
+        ]),
+        orch(),
+    );
+    // X is inside P's subtree, so X blocks P without an inherited edge to C.
+    s.ok(
+        tx(vec![
+            link(descendant, "blocks", parent),
+            link(child_id, "blocks", descendant),
+        ]),
+        orch(),
+    );
+    let before = read_main(&mut s);
+    let p_before = observed(&before, parent);
+    let c_before = observed(&before, child_id);
+    let b_before = observed(&before, subtree);
+    let x_before = observed(&before, descendant);
+    assert_eq!(
+        (
+            c_before.node.parent,
+            b_before.node.parent,
+            x_before.node.parent
+        ),
+        (Some(Nid(parent)), Some(Nid(parent)), Some(Nid(subtree)))
+    );
+    let blocks = |node: &SnapNode, dst| {
+        node.node
+            .out
+            .keys()
+            .any(|k| k.kind == "blocks" && k.dst == Nid(dst))
+    };
+    assert!(blocks(x_before, parent));
+    assert!(blocks(c_before, descendant));
+    assert_eq!(p_before.derived.as_ref().unwrap().open_blockers_exo, 0);
+    assert!(!c_before.derived.as_ref().unwrap().blocked);
+
+    let move_to_root = || {
+        tx(vec![Stmt::Move {
+            target: Target::Id(Nid(subtree)),
+            under: None,
+            position: None,
+        }])
+    };
+    // Moving B out makes X block C by inheritance, while C still blocks X.
+    let refusal = s.refused(move_to_root(), orch(), "E405");
+    assert!(
+        refusal
+            .error
+            .unwrap()
+            .detail
+            .contains("precedence graph (I5′)"),
+        "expected the precedence cycle refusal"
+    );
+    assert_eq!(
+        read_main(&mut s),
+        before,
+        "refused subtree move preserves the observed tip, hierarchy and links"
+    );
+
+    let unlink = s.ok(
+        tx(vec![Stmt::Unlink {
+            src: Target::Id(Nid(child_id)),
+            kind: "blocks".into(),
+            dst: Target::Id(Nid(descendant)),
+        }]),
+        orch(),
+    );
+    let moved = s.ok(move_to_root(), orch());
+    let after = read_main(&mut s);
+    let p_after = observed(&after, parent);
+    let c_after = observed(&after, child_id);
+    let b_after = observed(&after, subtree);
+    let x_after = observed(&after, descendant);
+    assert!(after.commit > unlink.commit);
+    assert_eq!(after.commit, moved.commit);
+    assert_eq!(
+        (
+            c_after.node.parent,
+            b_after.node.parent,
+            x_after.node.parent
+        ),
+        (Some(Nid(parent)), None, Some(Nid(subtree))),
+        "the committed move keeps X under B"
+    );
+    assert_eq!(x_after.node.out, x_before.node.out);
+    assert!(!blocks(c_after, descendant));
+    assert_eq!(p_after.derived.as_ref().unwrap().open_blockers_exo, 1);
+    let c_derived = c_after.derived.as_ref().unwrap();
+    assert_eq!(c_derived.open_blockers, 0);
+    assert!(c_derived.blocked, "C inherits X's blocker after the move");
+}
+
+#[test]
 fn if_tip_refuses_a_moved_tip() {
     let mut s = S::base();
     base_block(&mut s);
