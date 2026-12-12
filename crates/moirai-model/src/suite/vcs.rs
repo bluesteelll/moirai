@@ -481,6 +481,7 @@ fn sync_lands_mains_window_as_a_sync_commit() {
     assert_eq!(c.kind, "sync");
     assert_eq!(c.parents, [lane_tip, main_tip]);
     assert_eq!(c.sync_base, Some(main_tip));
+    assert_eq!(tip(&s, "main"), Some(main_tip), "live main tip after sync");
     assert_eq!(field(&s, "lane/x", 2, "priority"), prio("P0"));
     assert_eq!(field(&s, "lane/x", 1, "priority"), prio("P4"));
 
