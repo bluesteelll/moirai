@@ -1,0 +1,50 @@
+# Seed 131. Binding: n=#1.
+%% case i31-rvb-different
+%% from -
+%% source [F12 §5.4] RVB-4; [F12 §5.8]; [RULES/merge-table] MR-002, MR-009, FC-004; [API §9.2, §11.7]
+%% note Reciprocal merges resolved to their respective destination values leave two incomparable LCAs.
+%% note The extra source edit fixes LCA order by generation. The final landed conflict depends on both LCA values.
+%% script
+1 EnvSlots hold=[claude:s1]
+2 Init seed=131 params=["query.safelist.model.unknown=off"]
+3 Claim @agent=orch @env.CLAUDECODE="1" @env.CLAUDE_CODE_SESSION_ID="s1" role=orchestrator session=true
+4 Tx @lease=L-1 message="Create the common note"
+  create as=n kind=note fields={title="Root"}
+5 BranchCreate @lease=L-1 name=lane/rvb-dst from=main
+6 BranchCreate @lease=L-1 name=lane/rvb-src from=main
+7 Tx @lease=L-1 @branch=lane/rvb-dst message="Set the destination LCA title"
+  set target=$n fields={title="Left"}
+8 Tx @lease=L-1 @branch=lane/rvb-src message="Set the intermediate source title"
+  set target=$n fields={title="Interim"}
+9 Tx @lease=L-1 @branch=lane/rvb-src message="Set the source LCA title"
+  set target=$n fields={title="Right"}
+10 BranchCreate @lease=L-1 name=lane/rvb-l1 from=lane/rvb-dst
+11 Merge @lease=L-1 src=lane/rvb-src into=lane/rvb-dst strict=false
+12 Merge @lease=L-1 src=lane/rvb-l1 into=lane/rvb-src strict=false
+13 Tx @lease=L-1 @branch=lane/rvb-dst message="Resolve to the destination title"
+  resolve key=$n.title take=ours
+14 Tx @lease=L-1 @branch=lane/rvb-src message="Resolve to the source title"
+  resolve key=$n.title take=ours
+15 BranchCreate @lease=L-1 name=lane/rvb-dst-resolved from=lane/rvb-dst
+16 Merge @lease=L-1 src=lane/rvb-src into=lane/rvb-dst strict=false
+%% result
+exit 0
+outcome landed
+lca [c@7,c@9]
+virtual-base yes
+conflict $n.title FieldEdit
+violations none
+%% expect
+* c@11 kind merge
+* c@12 kind merge
+* c@16 kind merge
+* ref:merge/lane/rvb-dst/from/lane/rvb-src exists no
+main $n title "Root"
+lane/rvb-l1 $n title "Left"
+lane/rvb-dst-resolved $n title "Left"
+lane/rvb-dst-resolved $n conflicted no
+lane/rvb-src $n title "Right"
+lane/rvb-src $n conflicted no
+lane/rvb-dst $n conflict.title FieldEdit
+lane/rvb-dst $n conflicted yes
+%% end
