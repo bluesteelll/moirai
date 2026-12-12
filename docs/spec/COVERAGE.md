@@ -335,7 +335,7 @@ Decisions (a)-(c) as restated there govern ([F16 §4]); (g), (h) and (i) are add
 | F13-I31′ | One base rule for several LCAs: the recursive virtual base | [F13 §3.5] I31′: the statement, its enforcement points, model function and gates | | `vcs::Bases::base` |
 | F13-I34′ | `revert` and `cherry-pick` stage on `NotFound` and record a `DATA` mismatch as a `FieldEdit` conflict value | [F13 §3.5] I34′: the statement, its enforcement points, model function and gates | | |
 | F13-I37′ | At merge, `parent` moves and implied I5′ edges come before any precedence check, in the validator order | [F13 §3.5] I37′: the statement, its enforcement points, model function and gates; [F13 §5] the validator order V01–V13 | | |
-| F13-I41′ | Staging refs exist per `(dst, src)` pair, and a staged pair never blocks another | [F13 §3.5] I41′: the statement, its enforcement points, model function and gates | | |
+| F13-I41′ | Staging refs exist per `(dst, src)` pair, and a staged pair never blocks another | [F13 §3.5] I41′: the statement, its enforcement points, model function and gates | | `merge::i41p_staging_per_pair` |
 | F13-I18′ | As-of output carries no derived fields unless recomputed; runtime state at a past view is E302 | [F13 §3.6] I18′: the statement, its enforcement points, model function and gates | | |
 | F13-I42′ | A commit's `affected` list is complete, or `affected_complete` = 0 beyond the `suspect` budget | [F13 §3.6] I42′: the statement, its enforcement points, model function and gates | | `derived::affected_with_budget` |
 | F13-I43′ | A commit's `append_hlc` is non-decreasing in `seq` order | [F13 §3.6] I43′: the statement, its enforcement points, model function and gates | | |
