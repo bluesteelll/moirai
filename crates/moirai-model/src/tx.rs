@@ -1420,11 +1420,9 @@ impl<'a> Cand<'a> {
         }
     }
 
-    /// Resolves a target to a live node of the view (not_found: "node is not live on the ref"; E111 for an id never
-    /// allocated).
-    // rule: GR-005
-    pub fn resolve(&self, t: &Target) -> Res<Nid> {
-        let n = match t {
+    /// Resolves a target's identity for guards that check liveness in their own order.
+    fn resolve_identity(&self, t: &Target) -> Res<Nid> {
+        Ok(match t {
             Target::Id(n) => {
                 if n.0 == 0 || n.0 >= self.next_id {
                     return Err(Refusal::lq("E111", format!("{n} was never allocated")));
@@ -1446,7 +1444,14 @@ impl<'a> Cand<'a> {
                 .vars
                 .get(v)
                 .ok_or_else(|| Refusal::lq("E108", format!("${v} is not a created node")))?,
-        };
+        })
+    }
+
+    /// Resolves a target to a live node of the view (not_found: "node is not live on the ref"; E111 for an id never
+    /// allocated).
+    // rule: GR-005
+    pub fn resolve(&self, t: &Target) -> Res<Nid> {
+        let n = self.resolve_identity(t)?;
         if self.st.live(n).is_none() {
             return Err(Refusal::new(
                 "not_found",
@@ -2429,7 +2434,7 @@ impl<'a> Cand<'a> {
     ) -> Res<()> {
         self.cx.rights.statement(self.stmt, "node-delete")?;
         let n = self.resolve(target)?;
-        let y = replaced_by.map(|t| self.resolve(t)).transpose()?;
+        let y = replaced_by.map(|t| self.resolve_identity(t)).transpose()?;
         let opts = DeleteOpts {
             replaced_by: y,
             cascade: policy == Some("cascade"),
@@ -2475,7 +2480,7 @@ impl<'a> Cand<'a> {
                 ),
             )
         };
-        let plan = delete::plan(
+        let plan = delete::plan_with_statement(
             &self.st,
             self.cx.view.token(),
             n,
@@ -2483,6 +2488,7 @@ impl<'a> Cand<'a> {
             // The policy data `edges.<kind>.on-src-deleted` of the view ([CFG §10.13]).
             &EdgePolicies::of(&self.st.schema),
             &lease_check,
+            Some(self.lq_stmt()),
         )?;
         if release {
             let ids: Vec<u64> = self
