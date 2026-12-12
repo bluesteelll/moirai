@@ -160,7 +160,9 @@ impl<V: Vfs, T: Tap> Toy<V, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bugs::Bugs;
     use crate::config::Config;
+    use crate::format::{COMMIT_DETACHED, CommitRec, kind};
     use crate::ops::{CommitOp, RuntimeOp};
     use crate::state::MAIN;
     use crate::testing::{open, sim_store};
@@ -198,6 +200,147 @@ mod tests {
         // Both slots carry it (a durable publish, [F16] P-13).
         let other = t2.other_slot().unwrap_or_else(|| panic!("two valid slots"));
         assert_eq!(other.boot_id, s.boot_id);
+    }
+
+    #[test]
+    fn boot_recovery_moves_main_to_the_surviving_commit() {
+        let c = Config::test_profile();
+        let (world, process, _) = sim_store(&c, 44);
+        let mut writer = open(&process, &c);
+        assert!(writer.bugs() == Bugs::NONE);
+        let anchor = writer.run(&commit(1)).unwrap();
+        let state = writer.read().unwrap();
+        let main_id = state.ref_id(MAIN).expect("ordinary MAIN ref");
+        assert_eq!(state.refs[&main_id].tip, 1, "ordinary commit moves MAIN");
+        assert_eq!(state.commits[&1].ref_id, main_id);
+        assert!(!state.commits[&1].parked);
+
+        // Flush the anchor's HEAD. The following commit flushes its log group before publishing HEAD.
+        writer.set_quiet(false).unwrap();
+        let (anchor_slot, anchor_index) = writer.read_head().unwrap();
+        assert_eq!(anchor_slot.durable_lsn, anchor.end);
+        assert_eq!(anchor_slot.committed_lsn, anchor.end);
+        let candidate = writer.run(&commit(2)).unwrap();
+        assert_eq!(candidate.start, anchor.end);
+        assert!(candidate.end > candidate.start);
+        drop(writer);
+        world.crash(&CrashPlan::baseline()).unwrap();
+
+        // Observe the published view and the durable tail of the same crash image before boot recovery.
+        let process = world.process_with("observe", None, Some(false));
+        let mut observer = open(&process, &c);
+        assert!(observer.bugs() == Bugs::NONE);
+        assert!(matches!(observer.boot(), BootIdentity::Unknown(_)));
+        let (old_slot, old_index) = observer.read_head().unwrap();
+        assert_eq!(old_index, anchor_index);
+        assert_eq!(old_slot.slot_seq, anchor_slot.slot_seq);
+        assert_eq!(old_slot.boot_id, anchor_slot.boot_id);
+        assert_ne!(old_slot.boot_id, world.boot().1.0);
+        assert_eq!(old_slot.epoch, anchor_slot.epoch);
+        assert_eq!(old_slot.durable_lsn, anchor_slot.durable_lsn);
+        assert_eq!(old_slot.committed_lsn, anchor_slot.committed_lsn);
+
+        let state = observer.read().unwrap();
+        let observed_main_id = state.ref_id(MAIN).expect("published MAIN ref");
+        assert_eq!(observed_main_id, main_id);
+        let observed_tip = state.refs[&observed_main_id].tip;
+        assert_eq!(observed_tip, 1, "published MAIN still points to the anchor");
+        assert_eq!(state.commits[&observed_tip].ref_id, observed_main_id);
+        assert!(!state.commits[&observed_tip].parked);
+        assert!(!state.commits.contains_key(&2));
+        let view = observer.view().expect("published replay view");
+        assert_eq!(view.slot_seq, old_slot.slot_seq);
+        assert_eq!(view.l0, old_slot.committed_lsn);
+
+        let ctx = ScanCtx::of(&old_slot);
+        let chain = observer
+            .chain_at(&ctx, old_slot.committed_lsn, old_slot.durable_lsn)
+            .unwrap();
+        let scan = observer
+            .scan(&ctx, old_slot.committed_lsn, chain, None)
+            .unwrap();
+        let [group] = scan.groups.as_slice() else {
+            panic!(
+                "expected one surviving tail group, found {}",
+                scan.groups.len()
+            );
+        };
+        assert!(group.durable());
+        assert_eq!(group.start, old_slot.committed_lsn);
+        assert_eq!(group.start, candidate.start);
+        assert_eq!(group.end, candidate.end);
+        assert!(group.end > old_slot.committed_lsn);
+        assert_eq!(group.chain_in, candidate.chain_in);
+        assert_eq!(group.chain_out, candidate.chain_out);
+        assert_eq!(scan.end, group.end);
+        assert!(
+            matches!(scan.stop, Stop::Invalid(_, end) | Stop::NoExtent(end) if end == group.end),
+            "expected a normal stop after the surviving group, got {:?}",
+            scan.stop
+        );
+        assert!(!group.recs.iter().any(|r| r.kind == kind::REF_UPDATE));
+        let mut commits = group.recs.iter().filter(|r| r.kind == kind::COMMIT);
+        let record = commits.next().expect("surviving COMMIT");
+        assert!(
+            commits.next().is_none(),
+            "expected only one surviving COMMIT"
+        );
+        let decoded = CommitRec::decode(record.payload().unwrap()).unwrap();
+        assert_eq!(decoded.op, 2);
+        assert_eq!(decoded.ref_id, observed_main_id);
+        assert_eq!(decoded.flags & COMMIT_DETACHED, 0);
+        assert_eq!(
+            decoded.ref_old, observed_tip,
+            "surviving COMMIT matches the published MAIN tip"
+        );
+
+        let (same_slot, same_index) = observer.read_head().unwrap();
+        assert_eq!(same_index, old_index);
+        assert_eq!(same_slot.slot_seq, old_slot.slot_seq);
+        assert_eq!(same_slot.boot_id, old_slot.boot_id);
+        assert_eq!(same_slot.epoch, old_slot.epoch);
+        assert_eq!(same_slot.durable_lsn, old_slot.durable_lsn);
+        assert_eq!(same_slot.committed_lsn, old_slot.committed_lsn);
+        drop(observer);
+
+        let process = world.process_with("after", None, Some(true));
+        let mut recovered = open(&process, &c);
+        assert!(recovered.bugs() == Bugs::NONE);
+        let BootIdentity::Known(boot) = recovered.boot() else {
+            panic!("expected a known boot for recovery");
+        };
+        assert_eq!(boot, world.boot().1);
+        assert_ne!(boot.0, old_slot.boot_id);
+        let slot = recovered.head_for_read().unwrap();
+        assert_eq!(
+            slot.boot_id, boot.0,
+            "boot recovery must publish the new boot"
+        );
+        assert_eq!(
+            slot.durable_lsn, group.end,
+            "recovery must publish the durable tail"
+        );
+        assert_eq!(
+            slot.committed_lsn, group.end,
+            "recovery must publish the committed tail"
+        );
+
+        let state = recovered.read().unwrap();
+        let row = state
+            .commits
+            .get(&decoded.op)
+            .expect("replayed surviving COMMIT");
+        assert_eq!(row.lsn, record.lsn);
+        assert_eq!(row.ref_id, decoded.ref_id);
+        assert!(
+            !row.parked,
+            "matching CAS keeps the surviving commit unparked"
+        );
+        assert_eq!(state.ref_id(MAIN), Some(observed_main_id));
+        assert_eq!(
+            state.refs[&observed_main_id].tip, decoded.op,
+            "boot recovery must make the surviving commit reachable from MAIN"
+        );
     }
 
     /// [F16] P-60: a boot-change recovery that refuses leaves the handle unbooted. Here another process holds the flush
