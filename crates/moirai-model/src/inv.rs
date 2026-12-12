@@ -10,6 +10,7 @@ use crate::schema::{Card, EdgeClass, Elem, Props, Ty};
 use crate::state::{EdgeKey, State};
 use crate::value::{Nid, Value};
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 
 /// I1: a `#N` is unique and never reused, and a uid is unique: the allocation is a bijection between the allocated
 /// `#N`s (1 … `next_id` − 1, holes excepted) and their uids.
@@ -333,9 +334,51 @@ pub fn i6_supersedes(st: &State) -> Result<(), String> {
     Ok(())
 }
 
+/// The first V07 failure, with edge evidence when I7 can identify a duplicate target.
+pub(crate) enum CardinalityFailure {
+    MultipleDuplicateTargets { source: Nid, has_self_edge: bool },
+    NoncanonicalDuplicateTarget { source: Nid, target: Nid },
+    Other(String),
+}
+
+impl CardinalityFailure {
+    /// The offending edge for the deferred I7 write refusal.
+    pub(crate) fn duplicate_witness(&self) -> Option<(Nid, Nid)> {
+        match *self {
+            Self::NoncanonicalDuplicateTarget { source, target } => Some((source, target)),
+            Self::MultipleDuplicateTargets {
+                source,
+                has_self_edge: true,
+            } => Some((source, source)),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for CardinalityFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::MultipleDuplicateTargets { source, .. } => {
+                write!(f, "{source} is a duplicate of more than one node")
+            }
+            Self::NoncanonicalDuplicateTarget { source, target } => {
+                write!(
+                    f,
+                    "{source} duplicates {target}, which is itself a duplicate"
+                )
+            }
+            Self::Other(detail) => f.write_str(detail),
+        }
+    }
+}
+
 /// I7: the target of `duplicate_of` is canonical (the chain has length 1).
 // spec: [F13 §3.2] I7
 pub fn i7_duplicate_canonical(st: &State) -> Result<(), String> {
+    check_duplicate_canonical(st).map_err(|failure| failure.to_string())
+}
+
+fn check_duplicate_canonical(st: &State) -> Result<(), CardinalityFailure> {
     for (n, x) in &st.nodes {
         if !x.live() {
             continue;
@@ -347,14 +390,20 @@ pub fn i7_duplicate_canonical(st: &State) -> Result<(), String> {
             .map(|k| k.dst)
             .collect();
         if outs.len() > 1 {
-            return Err(format!("{n} is a duplicate of more than one node"));
+            return Err(CardinalityFailure::MultipleDuplicateTargets {
+                source: *n,
+                has_self_edge: outs.contains(n),
+            });
         }
         for d in outs {
             if st
                 .live(d)
                 .is_some_and(|y| y.out.keys().any(|k| k.kind == "duplicate_of"))
             {
-                return Err(format!("{n} duplicates {d}, which is itself a duplicate"));
+                return Err(CardinalityFailure::NoncanonicalDuplicateTarget {
+                    source: *n,
+                    target: d,
+                });
             }
         }
     }
@@ -365,7 +414,11 @@ pub fn i7_duplicate_canonical(st: &State) -> Result<(), String> {
 /// `max-1-per-src` (`runs_in`), `max-1-active-per-dst` (`answers`).
 // spec: [F13 §5] V07
 pub fn cardinalities(st: &State) -> Result<(), String> {
-    i7_duplicate_canonical(st)?;
+    check_cardinalities(st).map_err(|failure| failure.to_string())
+}
+
+pub(crate) fn check_cardinalities(st: &State) -> Result<(), CardinalityFailure> {
+    check_duplicate_canonical(st)?;
     let mut per_dst: BTreeMap<(String, Nid), usize> = BTreeMap::new();
     for (n, x) in &st.nodes {
         if !x.live() {
@@ -381,17 +434,20 @@ pub fn cardinalities(st: &State) -> Result<(), String> {
                     let c = per_src.entry(&k.kind).or_default();
                     *c += 1;
                     if *c > 1 {
-                        return Err(format!("{n} has more than one {} edge", k.kind));
+                        return Err(CardinalityFailure::Other(format!(
+                            "{n} has more than one {} edge",
+                            k.kind
+                        )));
                     }
                 }
                 Card::Max1ActivePerDst if k.kind != "supersedes" && active(st, *n) => {
                     let c = per_dst.entry((k.kind.clone(), k.dst)).or_default();
                     *c += 1;
                     if *c > 1 {
-                        return Err(format!(
+                        return Err(CardinalityFailure::Other(format!(
                             "{} has more than one active {} in-edge",
                             k.dst, k.kind
-                        ));
+                        )));
                     }
                 }
                 _ => {}

@@ -3912,10 +3912,18 @@ impl<'a> Cand<'a> {
         {
             return Err(e405(format!("SupersedeFork: {w} (I6)")));
         }
-        if let Err(w) = crate::inv::cardinalities(&self.st)
-            && !had(&|st| crate::inv::cardinalities(st).is_err())
+        if let Err(failure) = crate::inv::check_cardinalities(&self.st)
+            && !had(&|st| crate::inv::check_cardinalities(st).is_err())
         {
-            return Err(e405(format!("Cardinality: {w}")));
+            if let Some((source, target)) = failure.duplicate_witness() {
+                let index = self.last_lq_stmt();
+                return Err(e405(format!(
+                    "statement {index}: canonical duplicate target (I7) would be violated"
+                ))
+                .line(format!("{source} -[:duplicate_of]-> {target}"))
+                .line("nothing was written"));
+            }
+            return Err(e405(format!("Cardinality: {failure}")));
         }
         if let Err(w) = crate::inv::i11_schema_conformance(&self.st)
             && !had(&|st| crate::inv::i11_schema_conformance(st).is_err())
