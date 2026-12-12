@@ -3661,6 +3661,165 @@ fn delete(n: u32) -> Cmd {
     }])
 }
 
+/// [F06 §7.4]; [F08 §4]: a destination that first takes a verdict as a tombstone keeps the original creator,
+/// just like the live verdict created beside it. The deletion and merge have a different actor and role.
+#[test]
+fn a_merged_create_deleted_retains_the_original_creator() {
+    use crate::state::{Creator, State};
+
+    let mut s = S::base();
+    s.ok(
+        Cmd::RunOpen {
+            name: "r1".into(),
+            fields: vec![],
+        },
+        fresh_on("main"),
+    );
+    let main_parent = tip(&s, "main").unwrap();
+    s.ok(branch("x", "main"), fresh_on("main"));
+    assert_eq!(tip(&s, "lane/x"), Some(main_parent));
+
+    let claim = s.ok(
+        Cmd::Claim {
+            ids: vec![],
+            next: false,
+            scope: None,
+            role: Some("code-reviewer".into()),
+            agent: Some("review-author".into()),
+            ttl: Some(t("run")),
+            start: false,
+            run: Some("r1".into()),
+            session: false,
+        },
+        fresh_on("lane/x"),
+    );
+    let lease = claim.yields[0].rows[0]
+        .iter()
+        .find(|(key, _)| key == "lease")
+        .expect("the code reviewer claim grants a lease")
+        .1
+        .clone();
+    let verdict = |name, title| {
+        node(
+            name,
+            "verdict",
+            &[
+                ("title", t(title)),
+                ("role", t("code-reviewer")),
+                ("outcome", t("pass")),
+            ],
+        )
+    };
+    let created = s.ok(
+        tx(vec![
+            verdict("deleted", "verdict to delete"),
+            verdict("live", "verdict to keep"),
+        ]),
+        Ctx {
+            lease: Some(lease),
+            ..fresh_on("lane/x")
+        },
+    );
+    let creation = created.commit.expect("the verdicts were committed");
+    assert_eq!(tip(&s, "lane/x"), Some(creation));
+    let creator = Creator {
+        actor: "review-author".into(),
+        role: "code-reviewer".into(),
+    };
+    let create = &s.st.dag.commits[&creation];
+    assert_eq!(
+        (&create.actor, &create.role),
+        (&creator.actor, &creator.role)
+    );
+
+    let deleted = created.statements[0].targets[0];
+    let live = created.statements[1].targets[0];
+    let created_state = state(&s, "lane/x");
+    let deleted_uid = created_state.live(deleted).unwrap().uid;
+    let live_uid = created_state.live(live).unwrap().uid;
+    assert_ne!(deleted_uid, live_uid);
+    for (n, uid) in [(deleted, deleted_uid), (live, live_uid)] {
+        assert_eq!(created_state.nodes[&n].creator, creator);
+        let (allocated_uid, allocated_creator, ..) = &s.st.alloc.rows[&n];
+        assert_eq!((allocated_uid, allocated_creator), (&uid, &creator));
+    }
+
+    let deletion = s
+        .ok(delete(deleted.0), fresh_on("lane/x"))
+        .commit
+        .expect("the verdict deletion was committed");
+    assert_eq!(tip(&s, "lane/x"), Some(deletion));
+    let delete_commit = &s.st.dag.commits[&deletion];
+    assert_eq!(delete_commit.parents, [creation]);
+    assert_eq!(
+        (delete_commit.actor.as_str(), delete_commit.role.as_str()),
+        ("orch", "orchestrator")
+    );
+    assert_eq!(tip(&s, "main"), Some(main_parent));
+    let main_state = state(&s, "main");
+    assert!(!main_state.nodes.contains_key(&deleted));
+    assert!(!main_state.nodes.contains_key(&live));
+
+    let deleted_state = KState::Plain(Some(KVal::Deleted {
+        kind: "verdict".into(),
+        reason: Some("gone".into()),
+        replaced_by: None,
+    }));
+    let live_state = KState::Plain(Some(KVal::Live("verdict".into())));
+    let verdicts = [
+        ("live sibling", live, live_uid, live_state),
+        ("tombstone", deleted, deleted_uid, deleted_state),
+    ];
+    let assert_verdicts = |view: &State, view_name: &str| {
+        for (verdict_name, n, uid, existence) in &verdicts {
+            let node = &view.nodes[n];
+            assert_eq!(
+                view.kstate(&Key::Node(*n, Aspect::Existence)),
+                *existence,
+                "{view_name} {verdict_name} existence"
+            );
+            assert_eq!(node.uid, *uid, "{view_name} {verdict_name} uid");
+            assert_eq!(node.creator, creator, "{view_name} {verdict_name} creator");
+        }
+    };
+    assert_verdicts(&state(&s, "lane/x"), "source");
+
+    let merged = s.run(merge("lane/x", "main"), fresh_on("main"));
+    assert_eq!(merged.outcome, Outcome::Ok, "{:?}", merged.error);
+    let merge_data = data(&merged);
+    assert_eq!(merge_data.outcome, "landed");
+    assert!(merge_data.conflicts.is_empty());
+    assert!(merge_data.violations.is_empty());
+    let landed = merged.commit.expect("the merge was committed");
+    assert_eq!(tip(&s, "main"), Some(landed));
+    assert_eq!(tip(&s, "lane/x"), Some(deletion));
+    let commit = &s.st.dag.commits[&landed];
+    assert_eq!(commit.kind, "merge");
+    assert_eq!(commit.parents, [main_parent, deletion]);
+    assert_eq!(
+        (commit.actor.as_str(), commit.role.as_str()),
+        ("orch", "orchestrator")
+    );
+    for (verdict_name, n, uid, existence) in &verdicts {
+        let key = Key::Node(*n, Aspect::Existence);
+        assert_eq!(
+            commit.changeset.get(&key),
+            Some(&(KState::ABSENT, existence.clone()))
+        );
+        let (allocated_uid, allocated_creator, ..) = &s.st.alloc.rows[n];
+        assert_eq!(*allocated_uid, *uid, "allocated {verdict_name} uid");
+        assert_eq!(
+            *allocated_creator, creator,
+            "allocated {verdict_name} creator"
+        );
+    }
+
+    let folded = s.st.dag.state_from_scratch(Some(landed), &s.st.alloc);
+    assert_verdicts(&folded, "first-parent fold");
+    assert_verdicts(&state(&s, "main"), "landed cached");
+    ids_verify(&s);
+}
+
 /// [F06 §4.4.16]; [F12 §9.4] step 1 (spec sync 2b, S2B-F-1, S2B-M-3): a `--policy resurrect` merge records the override
 /// in its `stage` group, and `merge --continue` recomputes with it, whatever dst's configuration says by then. lane/x
 /// edits #1 and puts #2 under #3; main deletes #1 and puts #3 under #2. `merge main --into lane/x --policy resurrect`
