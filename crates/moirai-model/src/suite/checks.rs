@@ -1177,3 +1177,68 @@ fn a_project_kind_reaches_any_status() {
         orch(),
     );
 }
+
+/// A native schema write preserves the fixed core row and a held project enum key on the same view.
+#[test]
+fn i11_schema_preserves_core_and_held_project_enum_keys() {
+    use crate::schema::{EnumItem, Item};
+
+    let mut s = S::base();
+    let schema = |name: &str, rank| Cmd::Schema {
+        items: vec![Item::Enum(EnumItem {
+            kind: None,
+            field: "priority".into(),
+            name: name.into(),
+            rank,
+            side: false,
+            done: false,
+            covers: vec![],
+            retired: false,
+        })],
+        message: String::new(),
+    };
+    let fresh = || Ctx {
+        no_dedupe: true,
+        ..orch()
+    };
+    let main_tip = |s: &S| s.st.dag.live("main").expect("main branch").tip;
+    let priority_rank = |s: &S, name| {
+        s.st.dag
+            .state_at(main_tip(s), &s.st.alloc)
+            .schema
+            .value("task", "priority", name)
+            .map(|entry| entry.rank)
+    };
+
+    let core_tip = main_tip(&s);
+    assert_eq!(priority_rank(&s, "P2"), Some(2), "F08 v1 priority ordinal");
+    let core_refusal = s.refused(schema("P2", 12), fresh(), "E405");
+    assert_eq!(
+        core_refusal.error.unwrap().detail,
+        "schema weakening: schema:enum:*.priority.P2 is held already"
+    );
+    assert_eq!(main_tip(&s), core_tip, "tip after core enum refusal");
+    assert_eq!(
+        priority_rank(&s, "P2"),
+        Some(2),
+        "core priority rank after refusal"
+    );
+
+    let addition = s.ok(schema("project-extra", 40), fresh());
+    let project_tip = main_tip(&s);
+    assert_ne!(project_tip, core_tip, "project enum advances the tip");
+    assert_eq!(addition.commit, project_tip, "project enum commit is live");
+    assert_eq!(priority_rank(&s, "project-extra"), Some(40));
+    let project_refusal = s.refused(schema("project-extra", 41), fresh(), "E405");
+    assert_eq!(
+        project_refusal.error.unwrap().detail,
+        "schema weakening: schema:enum:*.priority.project-extra is held already"
+    );
+    assert_eq!(main_tip(&s), project_tip, "tip after project enum refusal");
+    assert_eq!(
+        priority_rank(&s, "project-extra"),
+        Some(40),
+        "held project priority rank after refusal"
+    );
+    assert_eq!(priority_rank(&s, "P2"), Some(2));
+}
