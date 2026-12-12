@@ -37,6 +37,80 @@ fn keyed(k: &str) -> Ctx {
 }
 
 #[test]
+fn i36_runtime_state_is_separate_from_canonical_task_state() {
+    use crate::canon::{self, CVal};
+    use crate::state::{Alloc, Aspect};
+    use crate::value::Value;
+
+    let mut s = S::base();
+    let task_id = Nid(1);
+    s.ok(tx(vec![task("task", "Draft")]), orch());
+
+    let tip = |store: &Store| store.dag.live("main").unwrap().tip;
+    let canonical = |store: &Store, rev| {
+        let state = store.dag.state_at(rev, &store.alloc);
+        canon::canonical_state(&state, &|id| store.alloc.uid(id))
+    };
+    let before_tip = tip(&s.st);
+    let before_state = s.st.snapshot("main", before_tip);
+    let before_claim = canonical(&s.st, before_tip);
+    let runtime_before = s.st.runtime();
+    assert!(
+        runtime_before
+            .leases
+            .iter()
+            .all(|row| row.lease.task != Some(task_id))
+    );
+
+    let claim = s.ok(
+        Cmd::Claim {
+            ids: vec![Target::Id(task_id)],
+            next: false,
+            scope: None,
+            role: None,
+            agent: Some("orch".into()),
+            ttl: None,
+            start: false,
+            run: None,
+            session: false,
+        },
+        orch(),
+    );
+    assert_eq!(claim.outcome, Outcome::Ok);
+    let runtime_after = s.st.runtime();
+    assert!(
+        runtime_after.leases.iter().any(|row| {
+            row.lease.task == Some(task_id)
+                && row.lease.branch == "main"
+                && row.lease.holder == "orch"
+                && row.live.is_live()
+        }),
+        "task lease appears in runtime after claim"
+    );
+
+    let after_tip = tip(&s.st);
+    let after_claim = canonical(&s.st, after_tip);
+    assert_eq!(claim.rev_new, None, "claim creates no durable revision");
+    assert_eq!(s.st.snapshot("main", after_tip), before_state);
+    assert_eq!(after_claim, before_claim);
+    assert!(canon::entries(&before_claim, &after_claim).is_empty());
+
+    let update = s.ok(tx(vec![set(task_id.0, &[("title", t("Revised"))])]), orch());
+    let titled_tip = tip(&s.st);
+    assert_ne!(titled_tip, after_tip);
+    assert_eq!(update.rev_new, titled_tip);
+    let uid = |id| s.st.alloc.uid(id);
+    let title_key = canon::node_ckey(uid(task_id), &Aspect::Field("title".into()), &uid, false);
+    let title = |text: &str| CVal::Plain(canon::cv(Some(&Value::Text(text.into())), &uid));
+    let expected = canon::entry(&title_key, Some(&title("Draft")), Some(&title("Revised")));
+    assert_eq!(
+        canon::entries(&after_claim, &canonical(&s.st, titled_tip)),
+        vec![expected],
+        "title update produces exactly one canonical title entry"
+    );
+}
+
+#[test]
 fn schema_retries_replay_and_other_items_mismatch() {
     let mut s = S::base();
     let cmd = |it: Item| Cmd::Schema {
