@@ -1,6 +1,8 @@
 //! In-memory framing for GT10 cases. Directive values and block contents stay opaque.
 
 mod ancestry;
+mod bootstrap_facts;
+mod claim;
 mod env_clock;
 mod envslots;
 mod init;
@@ -8,6 +10,7 @@ mod lex;
 mod record;
 mod result;
 mod script;
+mod tx_create;
 mod value;
 
 use std::collections::BTreeSet;

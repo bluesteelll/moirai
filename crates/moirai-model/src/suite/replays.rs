@@ -291,6 +291,82 @@ fn a_retry_after_its_lease_ended_replays_before_the_lease_check() {
     );
 }
 
+/// [F13 §3.3] I10: an ordinary native commit carries Git provenance from the caller's registered worktree.
+#[test]
+fn i10_native_tx_keeps_git_provenance_of_its_resolved_worktree() {
+    use crate::links::{EnvGitCommit, EnvHead};
+    use crate::r4::tree::TreeOp;
+    use crate::value::Algo;
+
+    const STORE_REF: &str = "main";
+    const WORKTREE: &str = "C:/work/i10-provenance";
+    const HEAD_DIGEST: &[u8] = b"0123456789abcdefghijklmnopqrstuv";
+    const HEAD_OID: &str =
+        "sha256:303132333435363738396162636465666768696a6b6c6d6e6f70717273747576";
+    const GIT_REF: &str = "refs/heads/git-topic";
+
+    let mut s = S::base();
+    s.ok(
+        Cmd::EnvTree {
+            tree: r"c:\work\i10-provenance".into(),
+            volume: Some("C".into()),
+            caps: None,
+            ops: vec![TreeOp::Mkdir {
+                path: "src".into(),
+                case_sensitive: None,
+            }],
+        },
+        Ctx::default(),
+    );
+    s.ok(
+        Cmd::EnvGit {
+            repo: "i10-provenance".into(),
+            algo: Some(Algo::Sha256),
+            commits: vec![EnvGitCommit {
+                id: HEAD_OID.into(),
+                parents: vec![],
+                committer_time: 1_790_000_000,
+                author_time: 1_790_000_000,
+                tree: Default::default(),
+            }],
+            refs: vec![(GIT_REF.into(), Some(HEAD_OID.into()))],
+            heads: vec![(WORKTREE.into(), EnvHead::Ref(GIT_REF.into()))],
+        },
+        Ctx::default(),
+    );
+
+    let ref_id = s.st.dag.live(STORE_REF).unwrap().id;
+    let next_seq = s.st.commit_seq + 1;
+    let reply = s.ok(
+        tx(vec![task("git", "Record Git provenance")]),
+        Ctx {
+            tree: Some(format!("{WORKTREE}/src")),
+            ..orch_on(STORE_REF)
+        },
+    );
+    let seq = reply.commit.expect("the transaction returned its commit");
+    assert_eq!(reply.outcome, Outcome::Ok);
+    assert_eq!((seq, reply.rev_new), (next_seq, Some(next_seq)));
+    assert_eq!(reply.branch.as_deref(), Some(STORE_REF));
+    assert_eq!(s.st.dag.live(STORE_REF).unwrap().tip, Some(seq));
+
+    let landed = &s.st.dag.commits[&seq];
+    assert_eq!(landed.kind, "ordinary");
+    assert_eq!(landed.ref_id, ref_id);
+    let git = landed
+        .git
+        .as_ref()
+        .expect("the commit carries Git provenance");
+    assert_eq!(git.algo, Algo::Sha256, "I10 Git object format");
+    assert_eq!(
+        git.head.as_deref(),
+        Some(HEAD_DIGEST),
+        "I10 Git HEAD digest"
+    );
+    assert_eq!(git.worktree, WORKTREE, "I10 canonical Git worktree root");
+    assert_eq!(git.branch, "git-topic", "I10 short Git branch");
+}
+
 /// [F13 §3.3] I10: the written ref owns the net row, and a keyed retry still names its original commit.
 #[test]
 fn i10_keyed_tx_lands_one_net_changeset_on_its_ref() {

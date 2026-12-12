@@ -1,7 +1,8 @@
 # fixtures/gt10/node40-branches.cases: the "node 40" table of [AR §5d.3] across branches (WP-22 gt10/, R-FIX).
 # Format: fixtures/gt10/INDEX.md §2. Every case continues the store c0 of node40.cases (labels and numbers there):
 #   n9 #1, n12 #2, n40 #3, n41 #4, n52 #5, n203 #6, n17 #7, n77 #8 on main, lane/x and lane/y (forked at c0 = c@5).
-# Nodes created here: n205 #9 (c8a), n80 #9 (c14a). Leases: L-1 (orchestrator), L-2 (dev#2, c9p).
+# Nodes created here: lane_x_note #9 and lane_y_note #10 (c5-i1-sibling-allocation), plus n205 #9 (c8a)
+# and n80 #9 (c14a) in separate continuations. Leases: L-1 (orchestrator), L-2 (dev#2, c9p).
 # Worked rows restated: NC-009 to NC-021, NX-042 to NX-084 of [RULES/delete-policy-matrix] §11.
 #
 %% case c5
@@ -32,6 +33,32 @@ main edge:$n40:blocks:$n12 exists yes
 lane/y $n40 excluded yes NX-048
 * marker:deleted:$n40:lane/x holders [lane/x] ME-001
 * marker:deleted:$n40:lane/x active_on [lane/y,main] MF-006
+%% end
+#
+%% case c5-i1-sibling-allocation
+%% from c5
+%% source [F13 §3.1] I1, I35′; [API] DT-4, §9.6, §14.1; [50 §3.4, §3.9]
+%% note Each unmerged lane creates a note after lane/x deletes #3. The final query reads both notes by literal id.
+%% script
+9 Tx @lease=L-1 @branch=lane/x message="Record a note on lane X"
+  create as=lane_x_note kind=note fields={title="Reader registry lane X note"}
+10 Tx @lease=L-1 @branch=lane/y message="Record a note on lane Y"
+  create as=lane_y_note kind=note fields={title="Reader registry lane Y note"}
+11 Query @lease=L-1 mode=run ids=true lq="USE lane/x MATCH (n:note {id: #9}) WHERE n.title = 'Reader registry lane X note' RETURN n UNION ALL USE lane/y MATCH (n:note {id: #10}) WHERE n.title = 'Reader registry lane Y note' RETURN n"
+%% result
+exit 0
+ids [$lane_x_note,$lane_y_note]
+%% expect
+lane/x $lane_x_note exists yes
+lane/x $lane_x_note title "Reader registry lane X note"
+lane/y $lane_x_note exists no
+lane/y $lane_x_note deleted no
+lane/y $lane_y_note exists yes
+lane/y $lane_y_note title "Reader registry lane Y note"
+lane/x $lane_y_note exists no
+lane/x $lane_y_note deleted no
+lane/x $n40 deleted yes
+lane/y $n40 exists yes
 %% end
 #
 %% case c6
