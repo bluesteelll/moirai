@@ -408,12 +408,53 @@ fn merge_abort_drops_the_staging_ref() {
 
 #[test]
 fn sync_lands_mains_window_as_a_sync_commit() {
+    use crate::canon;
+    use crate::state::Alloc;
+
     let mut s = two_tasks();
-    s.ok(tx(vec![set(2, &[("priority", P::Int(0))])]), orch());
-    s.ok(
+    let main_edit = s.ok(tx(vec![set(2, &[("priority", P::Int(0))])]), orch());
+    let lane_edit = s.ok(
         tx(vec![set(1, &[("priority", P::Int(4))])]),
         orch_on("lane/x"),
     );
+    let lane_tip = tip(&s, "lane/x").unwrap();
+    let main_tip = tip(&s, "main").unwrap();
+    assert_eq!(lane_tip, lane_edit.commit.unwrap());
+    assert_eq!(main_tip, main_edit.commit.unwrap());
+    assert_ne!(lane_tip, main_tip);
+    let lane_id = s.st.dag.commits[&lane_tip].id;
+    let main_id = s.st.dag.commits[&main_tip].id;
+    assert_ne!(lane_id, main_id);
+
+    let lane_state = s.st.dag.state_at(Some(lane_tip), &s.st.alloc);
+    let main_state = s.st.dag.state_at(Some(main_tip), &s.st.alloc);
+    let task_1_uid = s.st.alloc.uid(Nid(1));
+    let task_2_uid = s.st.alloc.uid(Nid(2));
+    assert_ne!(task_1_uid, task_2_uid);
+    let priority = Aspect::Field("priority".into());
+    for (parent, state, nid, uid, stored) in [
+        ("lane/x", &lane_state, Nid(1), task_1_uid, prio("P4")),
+        ("lane/x", &lane_state, Nid(2), task_2_uid, KState::ABSENT),
+        ("main", &main_state, Nid(1), task_1_uid, KState::ABSENT),
+        ("main", &main_state, Nid(2), task_2_uid, prio("P0")),
+    ] {
+        let node = state.live(nid).expect("each parent holds both live tasks");
+        assert_eq!(node.kind, "task", "{parent} {nid} kind");
+        assert_eq!(node.uid, uid, "{parent} {nid} uid");
+        assert_eq!(
+            node.kstate(&state.schema, &priority),
+            stored,
+            "{parent} {nid} stored priority"
+        );
+        if stored == KState::ABSENT {
+            assert_eq!(
+                node.field(&state.schema, "priority"),
+                Some(Value::Enum("P2".into())),
+                "{parent} {nid} effective priority"
+            );
+        }
+    }
+
     let preview = s.st.sync_preview("lane/x").unwrap();
     assert_eq!(
         (preview.conflicts, preview.violations, preview.keys),
@@ -438,9 +479,58 @@ fn sync_lands_mains_window_as_a_sync_commit() {
     );
     let c = &s.st.dag.commits[&r.commit.unwrap()];
     assert_eq!(c.kind, "sync");
-    assert_eq!(c.sync_base, tip(&s, "main"));
+    assert_eq!(c.parents, [lane_tip, main_tip]);
+    assert_eq!(c.sync_base, Some(main_tip));
+    assert_eq!(tip(&s, "main"), Some(main_tip), "live main tip after sync");
     assert_eq!(field(&s, "lane/x", 2, "priority"), prio("P0"));
     assert_eq!(field(&s, "lane/x", 1, "priority"), prio("P4"));
+
+    // F07 §§6–7 and 10: the lane-to-sync delta sets the second task's priority.
+    let mut expected_entry = vec![1];
+    expected_entry.extend_from_slice(&task_2_uid.0);
+    expected_entry.extend_from_slice(b"\x04\x08\0\0\0priority\0\x06\x02\0\0\0P0");
+
+    let landed = s.st.dag.state_at(Some(c.seq), &s.st.alloc);
+    let uid = |nid| s.st.alloc.uid(nid);
+    let before = canon::canonical_state(&lane_state, &uid);
+    let after = canon::canonical_state(&landed, &uid);
+    assert_eq!(
+        canon::entries(&before, &after).as_slice(),
+        std::slice::from_ref(&expected_entry),
+        "lane-to-sync canonical entries"
+    );
+
+    let mut digest_input = b"\x13\0\0\0klotho-changeset-v1".to_vec();
+    digest_input.extend_from_slice(&expected_entry);
+    digest_input.extend_from_slice(&1u64.to_le_bytes());
+    let expected_digest = blake3::hash(&digest_input);
+    assert_eq!(c.digest, *expected_digest.as_bytes(), "stored sync digest");
+
+    // F07 §§3.1 and 12.1: frame the raw metadata and the captured parent IDs in lane/main order.
+    let mut expected_c = b"\x10\0\0\0klotho-commit-v1\x04\0\0\0sync\x02\0\0\0".to_vec();
+    expected_c.extend_from_slice(&lane_id);
+    expected_c.extend_from_slice(&main_id);
+    expected_c.extend_from_slice(&c.hlc.to_le_bytes());
+    for text in [&c.actor, &c.role, &c.session] {
+        let len = u32::try_from(text.len()).unwrap();
+        expected_c.extend_from_slice(&len.to_le_bytes());
+        expected_c.extend_from_slice(text.as_bytes());
+    }
+    expected_c.extend_from_slice(&[0; 24]); // Five empty Git fields and the empty message.
+    expected_c.extend_from_slice(&1u32.to_le_bytes()); // Schema version.
+    expected_c.extend_from_slice(&[0; 12]); // Empty origin and foreign provenance.
+    expected_c.extend_from_slice(expected_digest.as_bytes());
+    assert_eq!(
+        canon::commit_input(&s.st.dag.header(c), &c.digest),
+        expected_c,
+        "complete sync canonical input"
+    );
+    assert_eq!(
+        c.id,
+        *blake3::hash(&expected_c).as_bytes(),
+        "stored sync commit ID"
+    );
+
     s.refused(
         Cmd::Sync {
             lane: Some("main".into()),
