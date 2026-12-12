@@ -31,6 +31,82 @@ fn base_block(s: &mut S) {
 }
 
 #[test]
+fn derived_rows_cache_matches_current_tip_after_child_finishes() {
+    let mut s = S::base();
+    s.ok(
+        tx(vec![
+            task("parent", "Parent"),
+            child("child", "Child", Target::Var("parent".into())),
+        ]),
+        orch(),
+    );
+    let parent = Nid(1);
+    let child = Nid(2);
+    let claim = s.ok(
+        Cmd::Claim {
+            ids: vec![Target::Id(child)],
+            next: false,
+            scope: None,
+            role: None,
+            agent: None,
+            ttl: None,
+            start: false,
+            run: None,
+            session: false,
+        },
+        orch(),
+    );
+    let lease = claim.yields[0].rows[0]
+        .iter()
+        .find(|(key, _)| key == "lease")
+        .expect("the child claim grants a lease")
+        .1
+        .clone();
+
+    let before_tip = s.st.dag.live("main").unwrap().tip.unwrap();
+    let before =
+        s.st.rows
+            .get(&before_tip)
+            .expect("cached rows before completion");
+    let parent_before = &before[&parent];
+    assert_eq!(parent_before.children_total, 1);
+    assert_eq!(parent_before.children_done, 0);
+    assert!(!parent_before.ready_to_close);
+
+    let completion = s.ok(
+        Cmd::Complete {
+            id: Target::Id(child),
+            outcome: "done".into(),
+            summary: "Finished the child task".into(),
+            evidence: vec![],
+            move_lease: None,
+        },
+        Ctx {
+            lease: Some(lease),
+            ..Default::default()
+        },
+    );
+    let tip = s.st.dag.live("main").unwrap().tip.unwrap();
+    assert!(tip > before_tip);
+    assert_eq!(completion.commit, Some(tip));
+
+    let cached =
+        s.st.rows
+            .get(&tip)
+            .expect("cached rows at the new tip")
+            .as_ref();
+    let parent_after = &cached[&parent];
+    assert_eq!(
+        parent_after.children_done, 1,
+        "completed children at the new tip"
+    );
+    assert!(parent_after.ready_to_close);
+
+    let state = s.st.dag.state_at(Some(tip), &s.st.alloc);
+    assert_eq!(cached, &crate::derived::recompute_all(&state));
+}
+
+#[test]
 fn if_tip_refuses_a_moved_tip() {
     let mut s = S::base();
     base_block(&mut s);
