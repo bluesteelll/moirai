@@ -1199,7 +1199,9 @@ fn a_review_guard_reads_edges_the_block_adds() {
 /// GD-005 (I13): the writer of committed `addresses` evidence must differ from the review verdict's creator.
 #[test]
 fn a_finding_cannot_be_fixed_by_its_own_reviewer() {
-    use crate::state::{EdgeKey, State};
+    use crate::clock::EnvSlots;
+    use crate::dag::ViewHistory;
+    use crate::state::State;
     use crate::status::History;
 
     let finding = Nid(1);
@@ -1214,12 +1216,28 @@ fn a_finding_cannot_be_fixed_by_its_own_reviewer() {
         kind: "verifies".into(),
         ..addresses.clone()
     };
-    let assert_live_evidence = |st: &State| {
-        assert!(!st.live(task_id).unwrap().out[&addresses].flagged);
-        assert!(!st.live(verdict_id).unwrap().out[&verifies].flagged);
+    let edge_writer = "edge-writer";
+    let assert_evidence = |st: &State, history: ViewHistory<'_>, reviewer, same_actor| {
+        let task = st.live(task_id).unwrap();
+        let verdict = st.live(verdict_id).unwrap();
+        assert_eq!(st.live(finding).unwrap().creator.actor, "orch");
+        assert_eq!(task.creator.actor, "orch");
+        assert!(!task.out[&addresses].flagged);
+        assert!(!verdict.out[&verifies].flagged);
+        assert_eq!(verdict.kind, "verdict");
+        assert_eq!(verdict.text("role"), Some("code-reviewer"));
+        assert_eq!(verdict.creator.actor, reviewer);
+        assert_eq!(verdict.creator.role, "code-reviewer");
+        let addresses_actor = history.edge_actor(task_id, &addresses).unwrap();
+        assert_eq!(addresses_actor, edge_writer);
+        assert_eq!(
+            history.edge_actor(verdict_id, &verifies).as_deref(),
+            Some(edge_writer)
+        );
+        assert_eq!(addresses_actor == verdict.creator.actor, same_actor);
     };
 
-    for (reviewer, same_actor) in [("orch", true), ("rev", false)] {
+    for (reviewer, same_actor) in [(edge_writer, true), ("rev", false)] {
         let mut s = S::base();
         s.ok(
             tx(vec![
@@ -1279,27 +1297,57 @@ fn a_finding_cannot_be_fixed_by_its_own_reviewer() {
                 ..orch()
             },
         );
+        s.ok(
+            Cmd::EnvSlots(EnvSlots {
+                hold: vec!["claude:s2".into()],
+                ..Default::default()
+            }),
+            Ctx::default(),
+        );
+        let mut edge_session = Ctx {
+            agent: Some(edge_writer.into()),
+            ..Default::default()
+        };
+        edge_session.env.insert("CLAUDECODE".into(), "1".into());
+        edge_session
+            .env
+            .insert("CLAUDE_CODE_SESSION_ID".into(), "s2".into());
+        let claim = s.ok(
+            Cmd::Claim {
+                ids: vec![],
+                next: false,
+                scope: None,
+                role: Some("orchestrator".into()),
+                agent: None,
+                ttl: None,
+                start: false,
+                run: None,
+                session: true,
+            },
+            edge_session,
+        );
+        let lease = claim.yields[0].rows[0]
+            .iter()
+            .find(|(key, _)| key == "lease")
+            .expect("the second orchestrator claim grants a lease")
+            .1
+            .clone();
         let evidence = s.ok(
             tx(vec![link(4, "verifies", 1), link(2, "addresses", 1)]),
-            orch(),
+            Ctx {
+                lease: Some(lease),
+                ..orch()
+            },
         );
         let before_tip = s.st.dag.live("main").unwrap().tip;
-        assert!(before_tip.is_some());
         assert_eq!(before_tip, evidence.rev_new);
+        let commit = &s.st.dag.commits[&before_tip.unwrap()];
+        assert_eq!(commit.actor, edge_writer);
+        assert_eq!(commit.actor_src, "lease");
+        assert_eq!(commit.role, "orchestrator");
         let before = s.st.dag.state_at(before_tip, &s.st.alloc);
         assert_eq!(before.live(finding).unwrap().status, "confirmed");
-        assert_live_evidence(&before);
-        let verdict = before.live(verdict_id).unwrap();
-        assert_eq!(verdict.kind, "verdict");
-        assert_eq!(verdict.text("role"), Some("code-reviewer"));
-        assert_eq!(verdict.creator.actor, reviewer);
-        assert_eq!(
-            s.st.dag
-                .history(before_tip)
-                .edge_actor(task_id, &addresses)
-                .as_deref(),
-            Some("orch")
-        );
+        assert_evidence(&before, s.st.dag.history(before_tip), reviewer, same_actor);
 
         let fix = tx(vec![set(1, &[("status", t("fixed"))])]);
         let (expected_tip, expected_status) = if same_actor {
@@ -1314,13 +1362,17 @@ fn a_finding_cannot_be_fixed_by_its_own_reviewer() {
             let fixed = s.ok(fix, orch());
             assert_eq!(fixed.outcome, Outcome::Ok);
             assert!(fixed.rev_new > before_tip);
+            let commit = &s.st.dag.commits[&fixed.rev_new.unwrap()];
+            assert_eq!(commit.actor, "orch");
+            assert_eq!(commit.actor_src, "lease");
+            assert_eq!(commit.role, "orchestrator");
             (fixed.rev_new, "fixed")
         };
         let after_tip = s.st.dag.live("main").unwrap().tip;
         assert_eq!(after_tip, expected_tip);
         let after = s.st.dag.state_at(after_tip, &s.st.alloc);
         assert_eq!(after.live(finding).unwrap().status, expected_status);
-        assert_live_evidence(&after);
+        assert_evidence(&after, s.st.dag.history(after_tip), reviewer, same_actor);
     }
 }
 
