@@ -779,6 +779,168 @@ fn revert_and_cherry_pick_apply_a_commit_three_ways() {
     ids_verify(&s);
 }
 
+/// [F06 §7.4]; [F08 §4]: a live cherry-pick keeps the creator of a source-only node at its existing allocation.
+#[test]
+fn a_live_cherry_pick_preserves_the_original_creators_actor_and_role() {
+    use crate::state::{Creator, State};
+
+    let mut s = S::base();
+    let fork = s
+        .ok(tx(vec![task("ready", "ready task")]), orch())
+        .commit
+        .unwrap();
+    s.ok(branch("x", "main"), orch());
+
+    let control = Nid(s.st.next_id);
+    let destination = s
+        .ok(
+            tx(vec![node(
+                "control",
+                "note",
+                &[("title", t("destination control"))],
+            )]),
+            Ctx {
+                agent: Some("control-author".into()),
+                ..Ctx::default()
+            },
+        )
+        .commit
+        .unwrap();
+    let control_uid = state(&s, "main").live(control).unwrap().uid;
+    let control_creator = Creator {
+        actor: "control-author".into(),
+        role: String::new(),
+    };
+
+    let claim = s.ok(
+        Cmd::Claim {
+            ids: vec![Target::Id(Nid(1))],
+            next: false,
+            scope: None,
+            role: Some("developer".into()),
+            agent: Some("lane-author".into()),
+            ttl: Some(t("10m")),
+            start: false,
+            run: None,
+            session: false,
+        },
+        orch_on("lane/x"),
+    );
+    let [grant] = claim.yields[0].rows.as_slice() else {
+        panic!("expected one task lease grant");
+    };
+    let grant_value = |key| grant.iter().find(|(k, _)| k == key).unwrap().1.as_str();
+    assert_eq!(grant_value("task"), "#1");
+    assert_eq!(grant_value("branch"), "lane/x");
+    assert_eq!(grant_value("holder"), "lane-author");
+    assert_eq!(grant_value("role"), "developer");
+
+    let imported = Nid(s.st.next_id);
+    let origin = s
+        .ok(
+            tx(vec![node("picked", "note", &[("title", t("lane note"))])]),
+            Ctx {
+                lease: Some(grant_value("lease").into()),
+                ..Ctx::default()
+            },
+        )
+        .commit
+        .unwrap();
+    let source = state(&s, "lane/x");
+    let uid = source.live(imported).unwrap().uid;
+    let creator = Creator {
+        actor: "lane-author".into(),
+        role: "developer".into(),
+    };
+    let allocation = (uid, creator.clone(), "lane/x".into(), origin);
+    let existence = Key::Node(imported, Aspect::Existence);
+    let create = (
+        KState::ABSENT,
+        KState::Plain(Some(KVal::Live("note".into()))),
+    );
+    let origin_commit = &s.st.dag.commits[&origin];
+    assert_eq!(origin_commit.parents, [fork]);
+    assert_eq!(
+        (&origin_commit.actor, &origin_commit.role),
+        (&creator.actor, &creator.role)
+    );
+    assert_eq!(origin_commit.changeset.get(&existence), Some(&create));
+    assert!(
+        !s.st
+            .dag
+            .state_at(Some(fork), &s.st.alloc)
+            .nodes
+            .contains_key(&imported)
+    );
+    assert!(!state(&s, "main").nodes.contains_key(&imported));
+    assert!(!source.nodes.contains_key(&control));
+    assert_eq!(s.st.alloc.rows[&imported], allocation);
+    assert_eq!(s.st.alloc.uids[&imported], uid);
+    assert_eq!(s.st.alloc.uidx[&uid], imported);
+    let next_id = s.st.next_id;
+
+    let pick = s.run(
+        Cmd::CherryPick {
+            commit: format!("s{origin}"),
+            onto: Some("main".into()),
+            message: String::new(),
+        },
+        fresh_on("main"),
+    );
+    assert_eq!(pick.outcome, Outcome::Ok, "{:?}", pick.error);
+    let picked = pick.commit.expect("the cherry-pick committed");
+    assert_eq!(pick.branch.as_deref(), Some("main"));
+    assert_eq!((pick.rev, pick.rev_new), (Some(destination), Some(picked)));
+    assert_eq!(tip(&s, "main"), Some(picked));
+    assert_eq!(tip(&s, "lane/x"), Some(origin));
+    let pick_data = data(&pick);
+    assert_eq!(pick_data.outcome, "landed");
+    assert_eq!(pick_data.origin, Some(origin));
+    assert!(pick_data.conflicts.is_empty());
+    assert!(pick_data.violations.is_empty());
+    assert!(pick_data.staging_ref.is_none());
+
+    let commit = &s.st.dag.commits[&picked];
+    assert_eq!((commit.kind, commit.origin), ("cherry-pick", Some(origin)));
+    assert_eq!(commit.parents, [destination]);
+    assert_eq!(
+        (commit.actor.as_str(), commit.role.as_str()),
+        ("orch", "orchestrator")
+    );
+    assert_eq!(commit.changeset.get(&existence), Some(&create));
+    assert_eq!(s.st.next_id, next_id);
+    assert_eq!(s.st.alloc.rows[&imported], allocation);
+    assert_eq!(s.st.alloc.uids[&imported], uid);
+    assert_eq!(s.st.alloc.uidx[&uid], imported);
+
+    let assert_note = |view: &State, (n, uid, title, creator), label| {
+        let note = view.live(n).unwrap();
+        assert_eq!(
+            (note.uid, note.kind.as_str(), note.text("title")),
+            (uid, "note", Some(title)),
+            "{label}"
+        );
+        assert_eq!(&note.creator, creator, "{label} creator");
+    };
+    let source = state(&s, "lane/x");
+    let lane_note = (imported, uid, "lane note", &creator);
+    let control_note = (
+        control,
+        control_uid,
+        "destination control",
+        &control_creator,
+    );
+    assert_note(&source, lane_note, "source note");
+    assert!(!source.nodes.contains_key(&control));
+    let cached = state(&s, "main");
+    let folded = s.st.dag.state_from_scratch(Some(picked), &s.st.alloc);
+    assert_note(&cached, control_note, "cached control");
+    assert_note(&folded, control_note, "folded control");
+    assert_note(&folded, lane_note, "folded picked note");
+    ids_verify(&s);
+    assert_note(&cached, lane_note, "cached picked note");
+}
+
 /// Every merge-family reply lists its merge's hints ([F19 §12.3]; [API §11.7], §11.9, §11.10): V13's `Duplicate` of
 /// two task nodes with one title under #1, which a side brought in, shows on a `sync`, on the step-0 sync of a merge
 /// into `main` (its `sync.hints`) and on the merge itself, and on a cherry-pick.
