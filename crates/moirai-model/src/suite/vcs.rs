@@ -4373,6 +4373,100 @@ fn a_flagged_edge_takes_repoint_or_drop_only() {
     ids_verify(&s);
 }
 
+/// The store-side premise of [F13] I39′: the tombstone retains a flagged structural edge and an unchanged historical
+/// edge. Both remain visible in reverse adjacency. The `blocks` flag gives its destination `has_dangling`.
+#[test]
+fn i39_tombstone_retains_flagged_and_historical_out_edges() {
+    use crate::derived::{Index, has_dangling};
+    use crate::state::EdgeKey;
+
+    let mut s = S::base();
+    s.ok(
+        tx(vec![
+            task("source", "source task"),
+            task("blocked", "blocked task"),
+            node("note", "note", &[("title", t("cited note"))]),
+        ]),
+        fresh_on("main"),
+    );
+    let (src, blocked, cited) = (Nid(1), Nid(2), Nid(3));
+    s.ok(
+        tx(vec![
+            link(1, "blocks", 2),
+            Stmt::Link {
+                src: Target::Id(src),
+                kind: "cites".into(),
+                dst: Target::Id(cited),
+                pinned: Some("main".into()),
+            },
+        ]),
+        fresh_on("main"),
+    );
+    let before_tip = tip(&s, "main").expect("links committed");
+    let before = state(&s, "main");
+    let before_out = &before.live(src).expect("source starts live").out;
+    let blocks = EdgeKey {
+        kind: "blocks".into(),
+        dst: blocked,
+        disc: None,
+    };
+    let cites = EdgeKey {
+        kind: "cites".into(),
+        dst: cited,
+        disc: None,
+    };
+    let mut flagged_blocks = before_out[&blocks].clone();
+    let original_cites = &before_out[&cites];
+    assert!(!flagged_blocks.flagged && !original_cites.flagged);
+    assert!(
+        original_cites.pinned.is_some(),
+        "citation starts with a pin"
+    );
+    flagged_blocks.flagged = true;
+
+    let deletion = s.ok(delete(1), fresh_on("main"));
+    assert_eq!(deletion.outcome, Outcome::Ok);
+    let deletion_commit = deletion.commit.expect("delete committed");
+    assert_ne!(deletion_commit, before_tip);
+    assert_eq!(tip(&s, "main"), Some(deletion_commit));
+
+    let after = state(&s, "main");
+    let source = &after.nodes[&src];
+    assert!(!source.live(), "source is a tombstone");
+    let (blocks_key, blocks_props) = source
+        .out
+        .get_key_value(&blocks)
+        .expect("retained blocks out-edge");
+    let (cites_key, cites_props) = source
+        .out
+        .get_key_value(&cites)
+        .expect("retained cites out-edge");
+    assert_eq!(source.out.len(), 2);
+    assert_eq!(blocks_props, &flagged_blocks);
+    assert_eq!(cites_props, original_cites);
+
+    let ix = Index::new(&after);
+    for (key, props) in [(blocks_key, blocks_props), (cites_key, cites_props)] {
+        assert!(
+            after.live(key.dst).is_some(),
+            "{} destination stays live",
+            key.kind
+        );
+        assert_eq!(
+            ix.inn.get(&key.dst).map(Vec::as_slice),
+            Some([(src, key, props)].as_slice()),
+            "{} reverse adjacency matches the retained out-edge",
+            key.kind
+        );
+        assert_eq!(
+            has_dangling(&ix, key.dst),
+            props.flagged,
+            "{} destination",
+            key.kind
+        );
+    }
+}
+
 /// One lane commit of [`a_lane_merged_into_an_unmoved_main_takes_its_hierarchy`]: a move of #n (1–5) under #p (`None`:
 /// to the root), or a priority edit of #n, a commit with no hierarchy entry.
 #[derive(Clone, Debug)]
