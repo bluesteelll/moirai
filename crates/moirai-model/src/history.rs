@@ -648,6 +648,7 @@ impl Store {
     /// landed `#N`s in their keys, descriptions and `suggested` statements ([`Store::landing_map`]).
     // rule: PR-011, PR-012, RE-001, RE-002, RE-003, RE-004, RE-005, RE-006, RE-007, RE-008, RE-009, RE-010, RE-011
     // rule: RE-012, RE-013, RE-014, RE-015, LF-007, FL-010, CP-012
+    // spec: [F08 §4] A fresh allocation for a re-keyed node inherits its creator from the candidate.
     fn land(
         &mut self,
         caller: &Caller,

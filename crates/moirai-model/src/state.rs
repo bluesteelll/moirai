@@ -570,6 +570,7 @@ impl State {
 
     /// Folds a net changeset into this state: `apply(a, diff(a, b)) = b` ([AR §4.6] "Net changeset = state diff").
     /// Nodes that become present are created first, keys set next, nodes that become absent removed last.
+    // spec: [F08 §4] Materialization takes the creator from ALLOC and preserves it on existing nodes.
     pub fn apply(&mut self, cs: &Changeset, alloc: &dyn Alloc) {
         // Schema items first: a node's defaults depend on them.
         for (k, (_, after)) in cs.iter().filter(|(k, _)| matches!(k, Key::Schema(_))) {

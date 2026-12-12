@@ -597,6 +597,162 @@ fn merge_abort_drops_the_staging_ref() {
     s.ok(merge("main", "lane/x"), orch());
 }
 
+/// [F08 §4]: an ordinary edit and a live sync preserve the creator of a source-only note.
+#[test]
+fn an_edited_note_keeps_its_creator_when_synced_from_main() {
+    use crate::state::{Creator, State};
+
+    let mut s = two_tasks();
+    let fork = tip(&s, "lane/x").unwrap();
+    assert_eq!(tip(&s, "main"), Some(fork));
+    let claim = s.ok(
+        Cmd::Claim {
+            ids: vec![Target::Id(Nid(1))],
+            next: false,
+            scope: None,
+            role: Some("developer".into()),
+            agent: Some("main-author".into()),
+            ttl: Some(t("10m")),
+            start: false,
+            run: None,
+            session: false,
+        },
+        fresh_on("main"),
+    );
+    let [grant] = claim.yields[0].rows.as_slice() else {
+        panic!("expected one task lease grant");
+    };
+    let grant_value = |key| grant.iter().find(|(k, _)| k == key).unwrap().1.as_str();
+    assert_eq!(grant_value("task"), "#1");
+    assert_eq!(grant_value("branch"), "main");
+    assert_eq!(grant_value("holder"), "main-author");
+    assert_eq!(grant_value("role"), "developer");
+
+    let create = s.ok(
+        tx(vec![node("source", "note", &[("title", t("source note"))])]),
+        Ctx {
+            lease: Some(grant_value("lease").into()),
+            ..Ctx::default()
+        },
+    );
+    let [note] = create.statements[0].targets.as_slice() else {
+        panic!("CREATE must return exactly one note");
+    };
+    let note = *note;
+    let created = create.commit.expect("the note was created");
+    assert_eq!(create.branch.as_deref(), Some("main"));
+    assert_eq!((create.rev, create.rev_new), (Some(fork), Some(created)));
+    assert_eq!(tip(&s, "main"), Some(created));
+    assert_eq!(tip(&s, "lane/x"), Some(fork));
+    assert!(!state(&s, "lane/x").nodes.contains_key(&note));
+
+    let creator = Creator {
+        actor: "main-author".into(),
+        role: "developer".into(),
+    };
+    let existence = Key::Node(note, Aspect::Existence);
+    let title = Key::Node(note, Aspect::Field("title".into()));
+    let live_note = KState::Plain(Some(KVal::Live("note".into())));
+    let source_title = KState::Plain(Some(KVal::Value(Value::Text("source note".into()))));
+    let edited_title = KState::Plain(Some(KVal::Value(Value::Text("edited note".into()))));
+    let creation = &s.st.dag.commits[&created];
+    assert_eq!(creation.parents, [fork]);
+    assert_eq!(
+        (&creation.actor, &creation.role),
+        (&creator.actor, &creator.role)
+    );
+    assert_eq!(
+        creation.changeset.get(&existence),
+        Some(&(KState::ABSENT, live_note.clone()))
+    );
+
+    let source = state(&s, "main");
+    let uid = source.live(note).unwrap().uid;
+    let allocation = (uid, creator.clone(), "main".into(), created);
+    let next_id = s.st.next_id;
+    let assert_allocation = |s: &S| {
+        assert_eq!(s.st.next_id, next_id);
+        assert_eq!(s.st.alloc.rows[&note], allocation);
+        assert_eq!(s.st.alloc.uids[&note], uid);
+        assert_eq!(s.st.alloc.uidx[&uid], note);
+    };
+    let assert_note = |view: &State, title, label| {
+        let node = view.live(note).expect("the note is live");
+        assert_eq!(
+            (node.uid, node.kind.as_str(), node.text("title")),
+            (uid, "note", Some(title)),
+            "{label}"
+        );
+        assert_eq!(node.creator, creator, "{label} creator");
+    };
+    assert_allocation(&s);
+    assert_note(&source, "source note", "cached main CREATE");
+
+    let edit = s.ok(
+        tx(vec![set(note.0, &[("title", t("edited note"))])]),
+        fresh_on("main"),
+    );
+    let edited = edit.commit.expect("the ordinary title SET committed");
+    assert_eq!(edit.branch.as_deref(), Some("main"));
+    assert_eq!((edit.rev, edit.rev_new), (Some(created), Some(edited)));
+    assert_eq!(tip(&s, "main"), Some(edited));
+    assert_eq!(tip(&s, "lane/x"), Some(fork));
+    let edit_commit = &s.st.dag.commits[&edited];
+    assert_eq!(edit_commit.kind, "ordinary");
+    assert_eq!(edit_commit.parents, [created]);
+    assert_eq!(
+        (edit_commit.actor.as_str(), edit_commit.role.as_str()),
+        ("orch", "orchestrator")
+    );
+    assert_eq!(
+        edit_commit.changeset.get(&title),
+        Some(&(source_title, edited_title.clone()))
+    );
+    assert!(!edit_commit.changeset.contains_key(&existence));
+    assert_allocation(&s);
+    let folded_edit = s.st.dag.state_from_scratch(Some(edited), &s.st.alloc);
+    assert_note(&folded_edit, "edited note", "folded main edit");
+    assert_note(&state(&s, "main"), "edited note", "cached main edit");
+
+    let reply = s.ok(sync("lane/x"), fresh_on("lane/x"));
+    assert_eq!(reply.outcome, Outcome::Ok);
+    let synced = reply.commit.expect("the live sync committed");
+    assert_eq!(reply.branch.as_deref(), Some("lane/x"));
+    assert_eq!((reply.rev, reply.rev_new), (Some(fork), Some(synced)));
+    assert_eq!(tip(&s, "main"), Some(edited));
+    assert_eq!(tip(&s, "lane/x"), Some(synced));
+    let sync_data = data(&reply);
+    assert_eq!(
+        (sync_data.src.as_str(), sync_data.into.as_str()),
+        ("main", "lane/x")
+    );
+    assert_eq!(sync_data.outcome, "landed");
+    assert!(sync_data.conflicts.is_empty());
+    assert!(sync_data.violations.is_empty());
+    assert!(sync_data.staging_ref.is_none());
+    let sync_commit = &s.st.dag.commits[&synced];
+    assert_eq!(sync_commit.kind, "sync");
+    assert_eq!(sync_commit.parents, [fork, edited]);
+    assert_eq!(sync_commit.sync_base, Some(edited));
+    assert_eq!(
+        (sync_commit.actor.as_str(), sync_commit.role.as_str()),
+        ("orch", "orchestrator")
+    );
+    assert_eq!(
+        sync_commit.changeset.get(&existence),
+        Some(&(KState::ABSENT, live_note))
+    );
+    assert_eq!(
+        sync_commit.changeset.get(&title),
+        Some(&(KState::ABSENT, edited_title))
+    );
+    assert_allocation(&s);
+    let folded_sync = s.st.dag.state_from_scratch(Some(synced), &s.st.alloc);
+    assert_note(&folded_sync, "edited note", "folded lane sync");
+    assert_note(&state(&s, "lane/x"), "edited note", "cached lane sync");
+    ids_verify(&s);
+}
+
 #[test]
 fn sync_lands_mains_window_as_a_sync_commit() {
     use crate::canon;

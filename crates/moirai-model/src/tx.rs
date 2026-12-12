@@ -1761,6 +1761,7 @@ impl<'a> Cand<'a> {
     }
 
     /// `create` ([API §9.2]): a new node with its fields, parent and position, edges and body.
+    // spec: [F08 §4] A local CREATE records the resolved actor and presented lease role on the node and allocation.
     #[allow(clippy::too_many_arguments)]
     pub fn create(
         &mut self,
