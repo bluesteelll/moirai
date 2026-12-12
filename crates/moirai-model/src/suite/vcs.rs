@@ -469,6 +469,95 @@ fn i41_staged_merges_are_isolated_by_source() {
     ids_verify(&s);
 }
 
+/// F13 I41′: a lane sync proceeds while only another source has staged into the lane.
+#[test]
+fn i41_sync_ignores_same_destination_other_source_stage() {
+    let mut s = two_tasks();
+    s.ok(branch("y", "main"), orch());
+
+    let dst = "lane/x";
+    let src = "lane/y";
+    let y_ref = "merge/lane/x/from/lane/y";
+    let main_ref = "merge/lane/x/from/main";
+    let [x, y] = [(dst, 3), (src, 4)].map(|(lane, priority)| {
+        s.ok(
+            tx(vec![set(1, &[("priority", P::Int(priority))])]),
+            fresh_on(lane),
+        )
+        .commit
+        .expect("the priority edit commits")
+    });
+
+    let staged = s.run(strict_merge(src, dst), fresh_on(dst));
+    assert_eq!(
+        (staged.outcome, staged.exit),
+        (Outcome::Staged, 6),
+        "{:?}",
+        staged.error
+    );
+    let d = data(&staged);
+    assert_eq!(d.outcome, "staged");
+    assert_eq!(d.staging_ref.as_deref(), Some(y_ref));
+    assert_eq!(
+        d.conflicts,
+        vec![("#1.priority".to_string(), "FieldEdit".to_string())]
+    );
+    let y_stage = staged.commit.expect("the strict merge staged");
+    assert_eq!(tip(&s, y_ref), Some(y_stage));
+    assert_eq!(s.st.dag.commits[&y_stage].parents, [x, y]);
+    assert_eq!(tip(&s, dst), Some(x));
+    let staged_priority = field(&s, y_ref, 1, "priority");
+    let KState::Conflict(conflict) = &staged_priority else {
+        panic!("{y_ref} must hold the priority conflict");
+    };
+    assert_eq!(conflict.class, "FieldEdit");
+    assert_eq!(conflict.ours, Some(KVal::Value(Value::Enum("P3".into()))));
+    assert_eq!(conflict.theirs, Some(KVal::Value(Value::Enum("P4".into()))));
+
+    let main = s
+        .ok(
+            tx(vec![set(2, &[("priority", P::Int(0))])]),
+            fresh_on("main"),
+        )
+        .commit
+        .expect("the main priority edit commits");
+    assert_eq!(field(&s, dst, 2, "priority"), KState::ABSENT);
+    assert!(s.st.dag.live(main_ref).is_none());
+    let source_tips = [("main", Some(main)), (src, Some(y))];
+    for (reference, before) in source_tips {
+        assert_eq!(tip(&s, reference), before);
+    }
+
+    let synced = s.run(
+        Cmd::Sync {
+            lane: Some(dst.into()),
+            check: false,
+        },
+        fresh_on(dst),
+    );
+    assert_eq!(
+        (synced.outcome, synced.exit),
+        (Outcome::Ok, 0),
+        "sync of {dst}: {:?}",
+        synced.error
+    );
+    assert_eq!(data(&synced).outcome, "landed");
+    let landed = synced.commit.expect("sync landed a commit");
+    assert_eq!(tip(&s, dst), Some(landed));
+    let commit = &s.st.dag.commits[&landed];
+    assert_eq!(commit.kind, "sync");
+    assert_eq!(commit.parents, [x, main]);
+    assert_eq!(field(&s, dst, 1, "priority"), prio("P3"));
+    assert_eq!(field(&s, dst, 2, "priority"), prio("P0"));
+    assert_eq!(tip(&s, y_ref), Some(y_stage), "sync preserves {y_ref}");
+    assert_eq!(field(&s, y_ref, 1, "priority"), staged_priority);
+    assert!(s.st.dag.live(main_ref).is_none());
+    for (reference, before) in source_tips {
+        assert_eq!(tip(&s, reference), before, "sync preserves {reference}");
+    }
+    ids_verify(&s);
+}
+
 #[test]
 fn merge_abort_drops_the_staging_ref() {
     let mut s = two_tasks();
