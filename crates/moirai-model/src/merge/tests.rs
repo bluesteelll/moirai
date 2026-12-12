@@ -1442,3 +1442,189 @@ fn a_dropped_body_held_as_text_counts_by_its_hash() {
         );
     }
 }
+
+#[test]
+fn i41p_staging_per_pair_rejects_misdirected_refusal() {
+    use crate::api::{Cmd, Ctx, Data, Outcome};
+    use crate::lq::ctx::Value as P;
+    use crate::suite::{S, orch_on, set, task, tx};
+    use crate::tx::{Stmt, Target};
+
+    let mut s = S::base();
+    let x = "lane/x";
+    let y = "lane/y";
+    let fresh_on = |branch| Ctx {
+        no_dedupe: true,
+        ..orch_on(branch)
+    };
+    let strict_merge = |src: &str, dst: &str| Cmd::Merge {
+        src: src.into(),
+        into: Some(dst.into()),
+        policy: None,
+        strict: Some(true),
+        base: None,
+        message: String::new(),
+    };
+    let sync_x = || Cmd::Sync {
+        lane: Some(x.into()),
+        check: false,
+    };
+    let move_under = |node, parent| Stmt::Move {
+        target: Target::Id(Nid(node)),
+        under: Some(Target::Id(Nid(parent))),
+        position: None,
+    };
+    s.ok(
+        tx(vec![
+            task("a", "task a"),
+            task("b", "task b"),
+            task("c", "task c"),
+        ]),
+        fresh_on("main"),
+    );
+    s.ok(
+        tx(vec![set(1, &[("priority", P::Int(2))])]),
+        fresh_on("main"),
+    );
+    for lane in ["x", "y"] {
+        s.ok(
+            Cmd::BranchCreate {
+                name: lane.into(),
+                from: Some("main".into()),
+                kind: None,
+            },
+            fresh_on("main"),
+        );
+    }
+    let mut step0 = S { st: s.st.clone() };
+    s.ok(
+        tx(vec![set(1, &[("priority", P::Int(3))]), move_under(2, 3)]),
+        fresh_on(x),
+    );
+    s.ok(tx(vec![set(1, &[("priority", P::Int(4))])]), fresh_on(y));
+    s.ok(tx(vec![move_under(3, 2)]), fresh_on("main"));
+
+    let merge_y = I41pAttempt::Merge { dst: x, src: y };
+    let sync = I41pAttempt::Sync { lane: x };
+    let merge_main = I41pAttempt::Merge {
+        dst: "main",
+        src: x,
+    };
+    let y_stage = "merge/lane/x/from/lane/y";
+    let main_stage = "merge/lane/x/from/main";
+
+    let mut stage = |cmd, attempt, name| {
+        let before = s.st.dag.clone();
+        let reply = s.run(cmd, fresh_on(x));
+        assert_eq!(
+            (reply.outcome, reply.exit),
+            (Outcome::Staged, 6),
+            "{:?}",
+            reply.error
+        );
+        let Data::Merge(data) = &reply.data else {
+            panic!("expected typed staging data");
+        };
+        assert_eq!(data.staging_ref.as_deref(), Some(name));
+        let commit = reply.commit.expect("a new staged commit");
+        assert_eq!(
+            s.st.dag.live(name).expect("a new staging ref").tip,
+            Some(commit)
+        );
+        i41p_staging_per_pair(&before, &s.st.dag, attempt, &reply).unwrap();
+        commit
+    };
+    let y_commit = stage(strict_merge(y, x), merge_y, y_stage);
+    let main_commit = stage(sync_x(), sync, main_stage);
+    assert_ne!(y_commit, main_commit);
+    assert_eq!(s.st.dag.live(y_stage).unwrap().tip, Some(y_commit));
+
+    let before = s.st.dag.clone();
+    let mut retry = |cmd, ctx, attempt, name| {
+        let reply = s.refused(cmd, ctx, "staging_exists");
+        assert_eq!(reply.exit, 6);
+        assert_eq!(
+            reply.error.as_ref().unwrap().get_str("staging_ref"),
+            Some(name)
+        );
+        i41p_staging_per_pair(&before, &s.st.dag, attempt, &reply).unwrap();
+        reply
+    };
+    let y_refusal = retry(strict_merge(y, x), fresh_on(x), merge_y, y_stage);
+    retry(sync_x(), fresh_on(x), sync, main_stage);
+    retry(
+        strict_merge(x, "main"),
+        fresh_on("main"),
+        merge_main,
+        main_stage,
+    );
+
+    assert_eq!(
+        i41p_staging_per_pair(&before, &s.st.dag, sync, &y_refusal),
+        Err("staging_exists names the wrong pair".into()),
+        "a genuine refusal for another source must fail the pair check"
+    );
+
+    let base = step0.st.dag.live("main").unwrap().tip.unwrap();
+    let priority = |task, value| tx(vec![set(task, &[("priority", P::Int(value))])]);
+    step0.ok(priority(1, 1), fresh_on("main"));
+    let historical = step0
+        .ok(sync_x(), fresh_on(x))
+        .commit
+        .expect("the earlier sync landed");
+    step0.ok(priority(1, 3), fresh_on(x));
+    step0.ok(priority(2, 4), fresh_on("main"));
+
+    // The automatic base gives a clean step 0. The forced older base makes the outer merge stage.
+    let before = step0.st.dag.clone();
+    let reply = step0.run(
+        Cmd::Merge {
+            src: x.into(),
+            into: Some("main".into()),
+            policy: None,
+            strict: Some(true),
+            base: Some(format!("s{base}")),
+            message: String::new(),
+        },
+        fresh_on("main"),
+    );
+    assert_eq!(reply.outcome, Outcome::Staged, "{:?}", reply.error);
+    let Data::Merge(data) = &reply.data else {
+        panic!("expected typed staging data after step 0");
+    };
+    assert_eq!(data.staging_ref.as_deref(), Some("merge/main/from/lane/x"));
+    let landed = data.sync.as_ref().expect("step 0 ran");
+    assert_eq!(landed.outcome, "landed");
+    let fresh = landed.commit.expect("step 0 landed");
+    assert_eq!(step0.st.dag.live(x).unwrap().tip, Some(fresh));
+    assert!(!before.commits.contains_key(&fresh));
+    i41p_staging_per_pair(&before, &step0.st.dag, merge_main, &reply).unwrap();
+
+    // Make the outer stage and the reply agree with a rewind to the earlier sync.
+    let mut rewound = step0.st.dag.clone();
+    rewound.live_mut(x).unwrap().tip = Some(historical);
+    rewound.commits.remove(&fresh).unwrap();
+    let outer = rewound.commits.get_mut(&reply.commit.unwrap()).unwrap();
+    outer.parents[1] = historical;
+    let mut rewound_reply = reply.clone();
+    let Data::Merge(data) = &mut rewound_reply.data else {
+        unreachable!("cloned the merge reply");
+    };
+    data.sync.as_mut().unwrap().commit = Some(historical);
+    assert_eq!(
+        i41p_staging_per_pair(&before, &rewound, merge_main, &rewound_reply),
+        Err("merge staged after step 0 without a landed sync".into()),
+        "a prior sync cannot be the landed step 0 of this attempt"
+    );
+
+    let mut missing_sync = reply;
+    let Data::Merge(data) = &mut missing_sync.data else {
+        unreachable!("already checked the merge reply");
+    };
+    data.sync = None;
+    assert_eq!(
+        i41p_staging_per_pair(&before, &step0.st.dag, merge_main, &missing_sync),
+        Err("merge staged after step 0 without a landed sync".into()),
+        "a fresh source tip needs a matching landed step 0 in the reply"
+    );
+}
