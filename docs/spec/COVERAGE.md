@@ -333,7 +333,7 @@ Decisions (a)-(c) as restated there govern ([F16 §4]); (g), (h) and (i) are add
 | F13-I36′ | Claims, markers and lease state are never versioned or exported | [F13 §3.4] I36′: the statement, its enforcement points, model function and gates | | |
 | F13-I25′ | A key untouched on one side since the LCA never conflicts | [F13 §3.5] I25′: the statement, its enforcement points, model function and gates | | |
 | F13-I31′ | One base rule for several LCAs: the recursive virtual base | [F13 §3.5] I31′: the statement, its enforcement points, model function and gates | | `vcs::Bases::base` |
-| F13-I34′ | `revert` and `cherry-pick` stage on `NotFound` and record a `DATA` mismatch as a `FieldEdit` conflict value | [F13 §3.5] I34′: the statement, its enforcement points, model function and gates | | |
+| F13-I34′ | `revert` and `cherry-pick` stage on `NotFound` and record a `DATA` mismatch as a `FieldEdit` conflict value | [F13 §3.5] I34′: the statement, its enforcement points, model function and gates | | `vcs::i34p_revert_cherry_pick` |
 | F13-I37′ | At merge, `parent` moves and implied I5′ edges come before any precedence check, in the validator order | [F13 §3.5] I37′: the statement, its enforcement points, model function and gates; [F13 §5] the validator order V01–V13 | | |
 | F13-I41′ | Staging refs exist per `(dst, src)` pair, and a staged pair never blocks another | [F13 §3.5] I41′: the statement, its enforcement points, model function and gates | | `merge::i41p_staging_per_pair` |
 | F13-I18′ | As-of output carries no derived fields unless recomputed; runtime state at a past view is E302 | [F13 §3.6] I18′: the statement, its enforcement points, model function and gates | | |
