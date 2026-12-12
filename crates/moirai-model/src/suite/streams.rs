@@ -1335,6 +1335,56 @@ fn answer_is_the_owners() {
 }
 
 #[test]
+fn question_answer_requires_both_evidence_and_text() {
+    let mut s = S::base();
+    s.ok(
+        tx(vec![
+            node("q", "question", &[("title", t("Which codec?"))]),
+            node("n", "note", &[("title", t("Codec measurements"))]),
+        ]),
+        orch(),
+    );
+    let main_tip = |s: &S| s.st.dag.live("main").unwrap().tip;
+    let base_tip = main_tip(&s);
+    let question = Nid(1);
+    let note = Nid(2);
+    let edge = crate::state::EdgeKey {
+        kind: "answers".into(),
+        dst: question,
+        disc: None,
+    };
+    let answer = || set(1, &[("answer", t("LZ4"))]);
+    let evidence = || link(2, "answers", 1);
+    let done = || set(1, &[("done", P::Bool(true))]);
+
+    let r = s.refused(tx(vec![answer(), done()]), orch(), "E404");
+    assert_eq!(r.exit, 6);
+    assert_eq!(r.error.unwrap().detail, "#1 has no answers edge");
+    assert_eq!(main_tip(&s), base_tip);
+    let st = s.st.dag.state_at(main_tip(&s), &s.st.alloc);
+    assert_eq!(st.nodes[&question].status, "open");
+    assert!(!st.nodes[&question].fields.contains_key("answer"));
+
+    let r = s.refused(tx(vec![evidence(), done()]), orch(), "E404");
+    assert_eq!(r.exit, 6);
+    assert_eq!(r.error.unwrap().detail, "#1 has no answer");
+    assert_eq!(main_tip(&s), base_tip);
+    let st = s.st.dag.state_at(main_tip(&s), &s.st.alloc);
+    assert_eq!(st.nodes[&question].status, "open");
+    assert!(!st.nodes[&note].out.contains_key(&edge));
+
+    let r = s.ok(tx(vec![evidence(), answer(), done()]), orch());
+    let tip = main_tip(&s);
+    assert_eq!((r.outcome, r.exit), (Outcome::Ok, 0));
+    assert_eq!((r.rev, r.commit, r.rev_new), (base_tip, tip, tip));
+    assert_ne!(tip, base_tip);
+    let st = s.st.dag.state_at(tip, &s.st.alloc);
+    assert_eq!(st.nodes[&question].status, "answered");
+    assert_eq!(st.nodes[&question].text("answer"), Some("LZ4"));
+    assert!(st.nodes[&note].out.contains_key(&edge));
+}
+
+#[test]
 fn mcp_writes_follow_the_mcp_write_rows() {
     let mut s = S::base();
     base_tx(&mut s);
