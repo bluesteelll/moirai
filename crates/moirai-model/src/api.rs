@@ -5010,6 +5010,347 @@ fn target_text(t: &Target) -> String {
 mod tests {
     use super::*;
 
+    const DUPLICATE: &str = "duplicate_of";
+    const REPOINT_REASON: &str = "obsolete duplicate target";
+
+    fn duplicate_repoint_fixture() -> (crate::suite::S, [Nid; 4]) {
+        use crate::suite::{S, link, node, orch, t, tx};
+
+        let mut s = S::base();
+        let create = s.ok(
+            tx([("a", "A"), ("b", "B"), ("c", "original C"), ("d", "D")]
+                .into_iter()
+                .map(|(name, title)| node(name, "note", &[("title", t(title))]))
+                .collect()),
+            orch(),
+        );
+        let ids: [Nid; 4] = create
+            .statements
+            .iter()
+            .map(|stmt| stmt.targets[0])
+            .collect::<Vec<_>>()
+            .try_into()
+            .expect("four allocated notes");
+        let [a, b, _, _] = ids;
+        s.ok(tx(vec![link(a.0, DUPLICATE, b.0)]), orch());
+        (s, ids)
+    }
+
+    fn replace_duplicate_target(deleted: Nid, replacement: Nid) -> Stmt {
+        Stmt::Delete {
+            target: Target::Id(deleted),
+            policy: None,
+            replaced_by: Some(Target::Id(replacement)),
+            release: false,
+            reason: Some(REPOINT_REASON.into()),
+        }
+    }
+
+    fn unlink_duplicate(src: Nid, dst: Nid) -> Stmt {
+        Stmt::Unlink {
+            src: Target::Id(src),
+            kind: DUPLICATE.into(),
+            dst: Target::Id(dst),
+        }
+    }
+
+    fn duplicate_key(dst: Nid) -> crate::state::EdgeKey {
+        crate::state::EdgeKey {
+            kind: DUPLICATE.into(),
+            dst,
+            disc: None,
+        }
+    }
+
+    fn repoint_ctx(key: &str) -> Ctx {
+        Ctx {
+            key: Some(key.into()),
+            ..crate::suite::orch()
+        }
+    }
+
+    fn repoint_tip(store: &Store) -> Option<u64> {
+        store.dag.live("main").expect("main ref").tip
+    }
+
+    fn repoint_state(store: &Store) -> Rc<State> {
+        store.dag.state_at(repoint_tip(store), &store.alloc)
+    }
+
+    fn assert_repoint_rollback(before: &Store, after: &Store, a: Nid, b: Nid) {
+        let tip = repoint_tip(after);
+        assert_eq!(tip, repoint_tip(before), "work tip");
+        assert_eq!(after.snapshot("main", tip), before.snapshot("main", tip));
+        assert_eq!(after.dag.commits, before.dag.commits, "commit history");
+        assert_eq!(
+            after.runtime(),
+            before.runtime(),
+            "runtime including markers"
+        );
+        assert_eq!(after.feed.rows, before.feed.rows, "entire change feed");
+        assert_eq!(
+            after.idem.entries, before.idem.entries,
+            "all idempotency entries"
+        );
+
+        let state = repoint_state(after);
+        assert!(
+            state.nodes[&b].tomb.is_none(),
+            "no deletion provenance for B"
+        );
+        assert_eq!(
+            state.nodes[&a].out,
+            BTreeMap::from([(
+                duplicate_key(b),
+                repoint_state(before).nodes[&a].out[&duplicate_key(b)].clone()
+            )]),
+            "the original duplicate edge and its properties"
+        );
+    }
+
+    fn assert_i7_repoint_envelope(reply: &Reply, index: i64) -> &Refusal {
+        assert_eq!(reply.outcome, Outcome::Refused, "{reply:?}");
+        assert_eq!(reply.exit, 6);
+        let error = reply.error.as_ref().expect("refusal");
+        assert_eq!(error.code, "E405");
+        assert_eq!(error.exit, 6);
+        assert_eq!(error.help_text(), None);
+        assert_eq!(
+            error.keys,
+            [
+                ("statement".into(), Kv::Int(index)),
+                ("written".into(), Kv::Bool(false)),
+            ]
+        );
+        error
+    }
+
+    fn assert_i7_repoint_diagnostic(error: &Refusal, index: i64, src: Nid, dst: Nid) {
+        let message =
+            format!("statement {index}: canonical duplicate target (I7) would be violated");
+        let lines = [
+            format!("{src} -[:duplicate_of]-> {dst}"),
+            "nothing was written".into(),
+        ];
+        assert_eq!(
+            (error.detail.as_str(), error.lines()),
+            (message.as_str(), lines.as_slice())
+        );
+    }
+
+    fn assert_repoint_commit(
+        store: &Store,
+        reply: &Reply,
+        parent: Option<u64>,
+        history_len: usize,
+    ) {
+        assert_eq!(reply.outcome, Outcome::Ok, "{:?}", reply.error);
+        assert_eq!(reply.rev, parent);
+        let committed = reply.commit.expect("the block adds a commit");
+        assert_eq!(repoint_tip(store), Some(committed));
+        assert_eq!(store.dag.commits.len(), history_len + 1);
+        assert_eq!(store.dag.commits[&committed].parents, vec![parent.unwrap()]);
+        assert_eq!(store.dag.commits[&committed].changeset, reply.diff);
+    }
+
+    fn assert_repoint_tombstone(state: &State, deleted: Nid, replacement: Nid) {
+        let tomb = state.nodes[&deleted].tomb.as_ref().expect("deleted node");
+        assert_eq!(tomb.replaced_by, Some(replacement));
+        assert_eq!(tomb.reason.as_deref(), Some(REPOINT_REASON));
+    }
+
+    fn repoint_edge_changes(reply: &Reply) -> Changeset {
+        use crate::state::Aspect;
+
+        reply
+            .diff
+            .iter()
+            .filter(|(key, _)| matches!(key, Key::Node(_, Aspect::Edge(_))))
+            .map(|(key, change)| (key.clone(), change.clone()))
+            .collect()
+    }
+
+    #[test]
+    fn duplicate_repoint_to_self_refuses_the_whole_block() {
+        use crate::suite::{set, t, tx};
+        use crate::value::Value;
+
+        let cases = [false, true].map(|with_edit| {
+            let (mut s, [a, b, c, _]) = duplicate_repoint_fixture();
+            let before = s.st.clone();
+            let mut stmts = vec![replace_duplicate_target(b, a)];
+            if with_edit {
+                stmts.push(set(c.0, &[("title", t("changed in refused block"))]));
+            }
+            let reply = s.run(tx(stmts), repoint_ctx("self-repoint-rollback"));
+            (before, s.st, [a, b, c], reply)
+        });
+        assert_eq!(
+            cases.each_ref().map(|(_, _, _, reply)| &reply.outcome),
+            [&Outcome::Refused, &Outcome::Refused],
+            "both blocks must refuse"
+        );
+        for (index, (before, after, [a, b, c], reply)) in (1..=2).zip(&cases) {
+            assert_i7_repoint_envelope(reply, index);
+            assert_repoint_rollback(before, after, *a, *b);
+            assert_eq!(
+                repoint_state(after).nodes[c].fields["title"],
+                Value::Text("original C".into())
+            );
+        }
+        for (index, (_, _, [a, _, _], reply)) in (1..=2).zip(cases) {
+            assert_i7_repoint_diagnostic(reply.error.as_ref().unwrap(), index, a, a);
+        }
+    }
+
+    #[test]
+    fn duplicate_repoint_to_self_reports_witness_with_two_out_edges() {
+        use crate::suite::{link, tx};
+
+        let (mut s, [a, b, c, _]) = duplicate_repoint_fixture();
+        let before = s.st.clone();
+        let reply = s.run(
+            tx(vec![
+                link(a.0, DUPLICATE, c.0),
+                replace_duplicate_target(b, a),
+            ]),
+            repoint_ctx("self-repoint-two-out"),
+        );
+        assert_eq!(reply.outcome, Outcome::Refused, "{reply:?}");
+        assert_repoint_rollback(&before, &s.st, a, b);
+        assert_i7_repoint_diagnostic(assert_i7_repoint_envelope(&reply, 2), 2, a, a);
+    }
+
+    #[test]
+    fn duplicate_repoint_self_edge_can_be_removed_before_v07() {
+        use crate::state::Aspect;
+        use crate::suite::{orch, tx};
+
+        let (mut s, [a, b, _, _]) = duplicate_repoint_fixture();
+        let parent = repoint_tip(&s.st);
+        let history_len = s.st.dag.commits.len();
+        let old_props = repoint_state(&s.st).nodes[&a].out[&duplicate_key(b)].clone();
+        let reply = s.run(
+            tx(vec![replace_duplicate_target(b, a), unlink_duplicate(a, a)]),
+            orch(),
+        );
+        assert_repoint_commit(&s.st, &reply, parent, history_len);
+
+        let state = repoint_state(&s.st);
+        assert_repoint_tombstone(&state, b, a);
+        assert!(state.live(a).expect("A remains live").out.is_empty());
+        assert_eq!(
+            repoint_edge_changes(&reply),
+            Changeset::from([(
+                Key::Node(a, Aspect::Edge(duplicate_key(b))),
+                (KState::Plain(Some(KVal::Edge(old_props))), KState::ABSENT),
+            )])
+        );
+    }
+
+    #[test]
+    fn duplicate_repoint_keeps_immediate_refusals_first() {
+        use crate::suite::tx;
+
+        let (mut s, [a, b, c, d]) = duplicate_repoint_fixture();
+        let before = s.st.clone();
+        for (replacement, code, statement, key) in [
+            (a, "E401", 2, "self-repoint-missing-edge"),
+            (b, "E409", 1, "self-repoint-deleted-replacement"),
+        ] {
+            let reply = s.run(
+                tx(vec![
+                    replace_duplicate_target(b, replacement),
+                    unlink_duplicate(c, d),
+                ]),
+                repoint_ctx(key),
+            );
+            assert_eq!(reply.outcome, Outcome::Refused, "{reply:?}");
+            let error = reply.error.expect("immediate refusal");
+            assert_eq!(error.code, code);
+            assert_eq!(error.get("statement"), Some(&Kv::Int(statement)));
+            if code == "E409" {
+                assert_eq!(
+                    error.detail,
+                    format!("replacement {b} is in the deleted set")
+                );
+            }
+            assert_repoint_rollback(&before, &s.st, a, b);
+        }
+    }
+
+    #[test]
+    fn duplicate_repoint_preserves_valid_distinct_and_convergent_targets() {
+        use crate::state::Aspect;
+        use crate::suite::{link, node, orch, t, tx};
+
+        for convergent in [false, true] {
+            let (mut s, [a, b, c, d]) = duplicate_repoint_fixture();
+            let mut retained_source = None;
+            let mut sources = vec![a];
+            if convergent {
+                let added = s.ok(tx(vec![node("e", "note", &[("title", t("E"))])]), orch());
+                let e = added.statements[0].targets[0];
+                s.ok(
+                    tx(vec![link(d.0, DUPLICATE, b.0), link(e.0, DUPLICATE, c.0)]),
+                    orch(),
+                );
+                retained_source = Some(e);
+                sources.push(d);
+            }
+            let parent = repoint_tip(&s.st);
+            let history_len = s.st.dag.commits.len();
+            let before = repoint_state(&s.st);
+            let reply = s.run(tx(vec![replace_duplicate_target(b, c)]), orch());
+            assert_repoint_commit(&s.st, &reply, parent, history_len);
+
+            let after = repoint_state(&s.st);
+            let mut edge_changes = Changeset::new();
+            for src in sources {
+                let props = before.nodes[&src].out[&duplicate_key(b)].clone();
+                assert_eq!(
+                    after.live(src).expect("duplicate source remains live").out,
+                    BTreeMap::from([(duplicate_key(c), props.clone())])
+                );
+                let value = KState::Plain(Some(KVal::Edge(props)));
+                edge_changes.insert(
+                    Key::Node(src, Aspect::Edge(duplicate_key(b))),
+                    (value.clone(), KState::ABSENT),
+                );
+                edge_changes.insert(
+                    Key::Node(src, Aspect::Edge(duplicate_key(c))),
+                    (KState::ABSENT, value),
+                );
+            }
+            assert_eq!(repoint_edge_changes(&reply), edge_changes);
+            assert!(after.live(c).expect("canonical replacement").out.is_empty());
+            if let Some(e) = retained_source {
+                assert_eq!(after.nodes[&e].out, before.nodes[&e].out);
+            }
+            assert_repoint_tombstone(&after, b, c);
+        }
+    }
+
+    #[test]
+    fn duplicate_repoint_to_distinct_noncanonical_target_refuses() {
+        use crate::suite::{link, orch, tx};
+
+        let (mut s, [a, b, c, d]) = duplicate_repoint_fixture();
+        s.ok(tx(vec![link(c.0, DUPLICATE, d.0)]), orch());
+        let before = s.st.clone();
+        let reply = s.run(
+            tx(vec![replace_duplicate_target(b, c)]),
+            repoint_ctx("distinct-noncanonical-repoint"),
+        );
+        assert_eq!(reply.outcome, Outcome::Refused, "{reply:?}");
+        assert_repoint_rollback(&before, &s.st, a, b);
+        assert_eq!(
+            repoint_state(&s.st).nodes[&c].out,
+            repoint_state(&before).nodes[&c].out
+        );
+        assert_i7_repoint_diagnostic(assert_i7_repoint_envelope(&reply, 1), 1, a, c);
+    }
+
     #[test]
     fn payloads_are_over_the_arguments_as_given() {
         let with = |from: Option<&str>| {
