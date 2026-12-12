@@ -620,6 +620,155 @@ mod tests {
         assert_eq!(d.ahead_behind(Some(4), Some(1)), (3, 0));
     }
 
+    /// VBC-5 ([F12 §5.7]): changing the local enumeration of three LCAs preserves the virtual base and merge result.
+    #[test]
+    fn vbc_5_three_lca_enumerations_keep_base_and_result() {
+        use crate::state::{self, Conflict, Creator, Node};
+        use crate::value::Value;
+
+        const TASK: Nid = Nid(1);
+        const TASK_UID: Uid = Uid(1u128.to_be_bytes());
+
+        struct TaskAlloc;
+        impl Alloc for TaskAlloc {
+            fn uid(&self, n: Nid) -> Uid {
+                assert_eq!(n, TASK);
+                TASK_UID
+            }
+
+            fn creator(&self, _: Nid) -> Creator {
+                Creator {
+                    actor: "a".into(),
+                    role: "orchestrator".into(),
+                }
+            }
+        }
+        let alloc = TaskAlloc;
+        let uid = |n| alloc.uid(n);
+        let nid = |u| (u == TASK_UID).then_some(TASK);
+        let priority = Aspect::Field("priority".into());
+        let field_conflict = |ours: &str, theirs: &str| {
+            let side = |value: &str| Some(KVal::Value(Value::Enum(value.into())));
+            Conflict {
+                class: "FieldEdit".into(),
+                base: side("P1"),
+                ours: side(ours),
+                theirs: side(theirs),
+                prov: None,
+                images: [None, None, None],
+            }
+        };
+        let task = |title: &str, value: &str, conflict: Option<Conflict>| {
+            let mut st = State::default();
+            let mut node = Node::new(TASK_UID, "task", &st.schema, alloc.creator(TASK));
+            node.set_field(&st.schema, "title", Some(Value::Text(title.into())));
+            node.set_field(&st.schema, "priority", Some(Value::Enum(value.into())));
+            if let Some(conflict) = conflict {
+                node.conflicts.insert(priority.clone(), conflict);
+            }
+            st.nodes.insert(TASK, node);
+            st
+        };
+        let empty = State::default();
+        let root = task("initial title", "P1", None);
+        let a = task("initial title", "P0", None);
+        let b = task("initial title", "P4", None);
+        let c = task("retitled task", "P1", None);
+        let ours = task("retitled task", "P0", None);
+        let theirs = task("retitled task", "P4", None);
+        let ma = task("retitled task", "P0", Some(field_conflict("P0", "P4")));
+        let mb = task("retitled task", "P4", Some(field_conflict("P4", "P0")));
+
+        // The labels are the repeated bytes of the synthetic commit IDs.
+        const R: u8 = 0x01;
+        const A: u8 = 0x30;
+        const B: u8 = 0x10;
+        const C: u8 = 0x20;
+        const A0: u8 = 0x40;
+        const B0: u8 = 0x50;
+        const MA: u8 = 0x60;
+        const MB: u8 = 0x70;
+        const O: u8 = 0x80;
+        const T: u8 = 0x90;
+        let history = BTreeMap::from([
+            (R, (1, "ordinary", &[] as &[u8], &root)),
+            (A, (2, "ordinary", &[R], &a)),
+            (B, (2, "ordinary", &[R], &b)),
+            (C, (2, "ordinary", &[R], &c)),
+            (A0, (3, "merge", &[A, C], &ours)),
+            (B0, (3, "merge", &[B, C], &theirs)),
+            (MA, (4, "merge", &[A0, B], &ma)),
+            (MB, (4, "merge", &[B0, A], &mb)),
+            // Each tip resolves its first parent's conflict to that parent's ours value.
+            (O, (5, "ordinary", &[MA], &ours)),
+            (T, (5, "ordinary", &[MB], &theirs)),
+        ]);
+        let cx = Ctx {
+            op: Op::Merge,
+            dst_main: false,
+            dst_plan: false,
+            policy: None,
+            auto: &BTreeMap::new(),
+            uid: &uid,
+            nid: &nid,
+            origin: None,
+            strict: false,
+            dropped: &merge::NO_DROPPED,
+        };
+        for (middle, expected_lcas) in [
+            ([A, B, C], [3, 4, 2]),
+            ([A, C, B], [4, 3, 2]),
+            ([B, A, C], [2, 4, 3]),
+            ([B, C, A], [2, 3, 4]),
+            ([C, A, B], [4, 2, 3]),
+            ([C, B, A], [3, 2, 4]),
+        ] {
+            let [first, second, third] = middle;
+            let order = [R, first, second, third, A0, B0, MA, MB, O, T];
+            let seq: BTreeMap<_, _> = order.into_iter().zip(1u64..).collect();
+            let mut dag = Dag::default();
+            for id in order {
+                let (generation, kind, parents, after) = history[&id];
+                let before = parents.first().map_or(&empty, |id| history[id].3);
+                let mut commit = Commit::new(
+                    seq[&id],
+                    0,
+                    seq[&id],
+                    kind,
+                    parents.iter().map(|id| seq[id]).collect(),
+                    generation << 16,
+                    state::diff(before, after),
+                );
+                commit.id = [id; 32];
+                commit.append_hlc = seq[&id] << 16;
+                dag.insert(commit);
+            }
+
+            let leg = format!("LCAs at local seq 2, 3, 4 with ID bytes {middle:02x?}");
+            let dst = Some(9);
+            let src = Some(10);
+            let base = Bases::new(&dag, &alloc, &uid, &nid).base(dst, src, None);
+            assert_eq!(base.lcas, expected_lcas, "LCA order for {leg}");
+            assert!(base.virtual_base, "expected a virtual base for {leg}");
+            // B, C, A yields the same conflict orientation as MB.
+            assert_eq!(*base.st, mb, "virtual base state for {leg}");
+            let dst = dag.state_at(dst, &alloc);
+            let src = dag.state_at(src, &alloc);
+            assert_eq!(*dst, ours, "destination tip state for {leg}");
+            assert_eq!(*src, theirs, "source tip state for {leg}");
+
+            // The real destination resolved to P0, giving the opposite orientation from the base.
+            let merged = merge::merge(&base.st, &dst, &src, &cx, &mut Fresh::default());
+            assert_eq!(merged.st, ma, "final merge state for {leg}");
+            assert_eq!(
+                merged.conflicts,
+                [(Key::Node(TASK, priority.clone()), "FieldEdit".into())],
+                "final merge conflicts for {leg}"
+            );
+            assert_eq!(merged.violations, [], "final merge violations for {leg}");
+        }
+    }
+
     /// VBC-8 ([F12 §5.7]): two unrelated roots have no LCA, and their base is the empty state with no ancestors.
     #[test]
     fn vbc_8_unrelated_roots_have_the_empty_base() {
