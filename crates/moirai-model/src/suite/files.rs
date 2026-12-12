@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::api::{Data, Door};
+use crate::err::{Kv, Refusal};
 use crate::links::{EnvGitCommit, EnvHead, IntentState};
 use crate::r4::tree::TreeOp;
 use crate::state::{Aspect, KState, KVal, Key};
@@ -565,6 +566,147 @@ fn file_add_registers_and_reports_existing_nodes() {
         Some("dir")
     );
     s.refused(add(&["docs/none.md"]), in_tree(), "not_found");
+}
+
+fn delete_replacement_fixture() -> (S, Nid, Nid, Nid) {
+    let mut s = bound();
+    bind(&mut s);
+    s.ok(
+        Cmd::FileAdd {
+            paths: vec!["docs/notes.md".into()],
+            kind: None,
+            root: None,
+        },
+        in_tree(),
+    );
+    let root = s.st.alloc.uidx[&crate::r4::uid::uid_root("project")];
+    let created = s.ok(
+        tx(vec![
+            node("target", "note", &[("title", t("Delete target"))]),
+            node("replacement", "note", &[("title", t("Replacement"))]),
+        ]),
+        in_tree(),
+    );
+    let target = created.statements[0].targets[0];
+    let replacement = created.statements[1].targets[0];
+    assert!(s.st.alloc.uids.contains_key(&target));
+    assert!(s.st.alloc.uids.contains_key(&replacement));
+    let state = tip_state(&s);
+    let area = state.live(root).unwrap();
+    assert_eq!(area.kind, "area");
+    assert!(area.fields.contains_key("root"));
+    assert!(state.live(target).is_some());
+    assert!(state.live(replacement).is_some());
+    (s, root, target, replacement)
+}
+
+fn delete_node(target: Nid, replacement: Option<Nid>) -> Cmd {
+    tx(vec![Stmt::Delete {
+        target: Target::Id(target),
+        policy: None,
+        replaced_by: replacement.map(Target::Id),
+        release: false,
+        reason: None,
+    }])
+}
+
+fn tombstone_replacement(s: &mut S, replacement: Nid) {
+    let uid = s.st.alloc.uids[&replacement];
+    let reply = s.ok(delete_node(replacement, None), in_tree());
+    assert_eq!(reply.outcome, Outcome::Ok);
+    assert!(reply.commit.is_some());
+    assert_eq!(s.st.alloc.uids.get(&replacement), Some(&uid));
+    assert_eq!(s.st.alloc.uidx.get(&uid), Some(&replacement));
+    assert!(tip_state(s).nodes[&replacement].tomb.is_some());
+}
+
+fn refused_delete(s: &mut S, target: Nid, replacement: Nid, code: &str, exit: u8) -> Refusal {
+    let before = written(s);
+    let graph = tip_state(s);
+    let reply = s.run(delete_node(target, Some(replacement)), in_tree());
+    assert_eq!(reply.outcome, Outcome::Refused);
+    let error = reply.error.unwrap();
+    assert_eq!((error.code.as_str(), error.exit), (code, exit), "{error:?}");
+    assert_eq!(reply.exit, exit);
+    assert_eq!((reply.commit, reply.rev_new), (None, None));
+    assert_eq!(written(s), before);
+    assert_eq!(tip_state(s), graph);
+    error
+}
+
+fn assert_delete_e409(error: Refusal, message: &str, help: Option<&str>) {
+    assert_eq!(
+        error.keys,
+        vec![
+            ("statement".into(), Kv::Int(1)),
+            ("written".into(), Kv::Bool(false)),
+        ]
+    );
+    assert_eq!(error.detail, message);
+    let more = error.more.unwrap();
+    assert_eq!(more.lines, ["nothing was written"]);
+    assert_eq!(more.help.as_deref(), help);
+}
+
+#[test]
+fn delete_root_refusal_precedes_replacement_liveness() {
+    let (mut s, root, _, replacement) = delete_replacement_fixture();
+    tombstone_replacement(&mut s, replacement);
+    let area = tip_state(&s);
+    assert!(area.live(root).unwrap().fields.contains_key("root"));
+
+    let error = refused_delete(&mut s, root, replacement, "E409", 6);
+    assert_delete_e409(
+        error,
+        &format!("statement 1: DELETE {root} refused: {root} is a root node"),
+        None,
+    );
+}
+
+#[test]
+fn delete_rejects_non_live_replacement_after_prior_guards() {
+    let (mut s, _, target, replacement) = delete_replacement_fixture();
+    tombstone_replacement(&mut s, replacement);
+
+    let error = refused_delete(&mut s, target, replacement, "E409", 6);
+    assert_delete_e409(
+        error,
+        &format!("statement 1: DELETE {target} refused: replacement {replacement} is not live"),
+        Some("name a live replacement outside the deleted set that every re-pointed edge accepts"),
+    );
+    let state = tip_state(&s);
+    assert!(state.live(target).is_some());
+    assert!(state.nodes[&replacement].tomb.is_some());
+
+    let error = refused_delete(&mut s, replacement, target, "not_found", 3);
+    assert_eq!(
+        error.keys,
+        vec![
+            ("what".into(), Kv::Str("node".into())),
+            ("value".into(), Kv::Str(replacement.to_string())),
+        ]
+    );
+}
+
+#[test]
+fn delete_with_live_replacement_records_tombstone() {
+    let (mut s, _, target, replacement) = delete_replacement_fixture();
+    let before_tip = s.st.dag.live("main").and_then(|r| r.tip);
+    let before_seq = s.st.commit_seq;
+    let reply = s.ok(delete_node(target, Some(replacement)), in_tree());
+
+    assert_eq!(reply.outcome, Outcome::Ok);
+    assert_eq!(reply.rev, before_tip);
+    assert_eq!(s.st.commit_seq, before_seq + 1);
+    let new_tip = Some(s.st.commit_seq);
+    assert_eq!((reply.commit, reply.rev_new), (new_tip, new_tip));
+    assert_eq!(s.st.dag.live("main").and_then(|r| r.tip), new_tip);
+    let state = tip_state(&s);
+    assert!(state.live(replacement).is_some());
+    assert_eq!(
+        state.nodes[&target].tomb.as_ref().unwrap().replaced_by,
+        Some(replacement)
+    );
 }
 
 /// `LinkFile` ([API §12.3]; [F20 §6.1]): the interim scanner rule refuses the symbol form (`anchor_spec`,

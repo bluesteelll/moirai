@@ -260,6 +260,19 @@ pub fn plan(
     pol: &EdgePolicies,
     leased: &dyn Fn(&[Nid]) -> Option<Refusal>,
 ) -> Res<Plan> {
+    plan_with_statement(st, view, target, opts, pol, leased, None)
+}
+
+/// Runs the ordered delete guards with an optional LQ statement index for the refusal text.
+pub(crate) fn plan_with_statement(
+    st: &State,
+    view: &str,
+    target: Nid,
+    opts: &DeleteOpts,
+    pol: &EdgePolicies,
+    leased: &dyn Fn(&[Nid]) -> Option<Refusal>,
+    statement: Option<usize>,
+) -> Res<Plan> {
     if view != "work" && view != "plan" {
         return Err(Refusal::lq(
             "E305",
@@ -283,10 +296,13 @@ pub fn plan(
         })
         .min()
     {
-        return Err(Refusal::lq(
-            "E409",
-            format!("DELETE {target} refused: {r} is a root node"),
-        ));
+        let detail = format!("DELETE {target} refused: {r} is a root node");
+        return Err(match statement {
+            Some(i) => {
+                Refusal::lq("E409", format!("statement {i}: {detail}")).line("nothing was written")
+            }
+            None => Refusal::lq("E409", detail),
+        });
     }
     if let Some(e) = leased(&set) {
         return Err(e);
@@ -323,7 +339,16 @@ pub fn plan(
             }
         };
         if st.live(y).is_none() {
-            return Err(Refusal::lq("E409", format!("replacement {y} is not live")));
+            let detail = format!("replacement {y} is not live");
+            return Err(match statement {
+                Some(i) => {
+                    let message = format!("statement {i}: DELETE {target} refused: {detail}");
+                    Refusal::lq("E409", message)
+                        .line("nothing was written")
+                        .help("name a live replacement outside the deleted set that every re-pointed edge accepts")
+                }
+                None => Refusal::lq("E409", detail),
+            });
         }
         if set.contains(&y) {
             return Err(Refusal::lq(
