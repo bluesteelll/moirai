@@ -13,7 +13,9 @@
 //! canonical form ([`cval`]) — a tombstone holds only its existence, its title and its retained out-edges, a derived title
 //! is no key — and two values are equal when their canonical bytes are.
 
+use crate::api::{Data, Outcome, Reply};
 use crate::canon;
+use crate::dag::{Dag, Ref, RefKind, check_branch_name};
 use crate::rules::{Row, rules};
 use crate::schema::{Schema, Shape, UidDerivation};
 use crate::state::{Aspect, Conflict, EdgeKey, Image, KState, KVal, Key, Node, Side, State};
@@ -2227,6 +2229,173 @@ impl Node {
         };
         self.put_value(schema, a, plain);
     }
+}
+
+/// Resolved operands of a fresh, authorized, non-preview staging attempt.
+/// The caller establishes ordinary command eligibility, including the absence of a source
+/// conflict refusal before step 0 of a merge into `main`, independently of the reply.
+#[derive(Clone, Copy, Debug)]
+pub enum I41pAttempt<'a> {
+    /// A merge from `src` into `dst`.
+    Merge {
+        /// Full destination ref name.
+        dst: &'a str,
+        /// Full source ref name.
+        src: &'a str,
+    },
+    /// A sync from `main` into `lane`.
+    Sync {
+        /// Full lane ref name.
+        lane: &'a str,
+    },
+}
+
+type StagePair<'a> = (&'a str, &'a str);
+
+fn live_stages(dag: &Dag) -> Result<BTreeMap<StagePair<'_>, &Ref>, String> {
+    let mut stages = BTreeMap::new();
+    for row in dag.live_refs() {
+        let name = row.name.strip_prefix("merge/");
+        if name.is_some() != (row.kind == RefKind::Merge) {
+            return Err(format!("invalid staging namespace for {}", row.name));
+        }
+        let Some(name) = name else { continue };
+        let Some((dst, src)) = name.split_once("/from/") else {
+            return Err(format!("invalid staging pair in {}", row.name));
+        };
+        if check_branch_name(dst).is_err() || src.split('/').any(|s| s.is_empty() || s == "from") {
+            return Err(format!("invalid staging pair in {}", row.name));
+        }
+        if stages.insert((dst, src), row).is_some() {
+            return Err(format!("duplicate live staging pair in {}", row.name));
+        }
+    }
+    Ok(stages)
+}
+
+/// Check staging names, pair isolation and reply attribution against two DAG observations.
+// spec: [F13 §3.5] I41′
+pub fn i41p_staging_per_pair(
+    before: &Dag,
+    after: &Dag,
+    attempt: I41pAttempt<'_>,
+    reply: &Reply,
+) -> Result<(), String> {
+    let old = live_stages(before)?;
+    let new = live_stages(after)?;
+    let (dst, src, kind) = match attempt {
+        I41pAttempt::Merge { dst, src } => (dst, src, "merge"),
+        I41pAttempt::Sync { lane } => (lane, "main", "sync"),
+    };
+    let destination = before.live(dst).ok_or("missing attempt destination")?;
+    let source = before.live(src).ok_or("missing attempt source")?;
+    let primary = (dst, src);
+    let step0 = (dst == "main"
+        && matches!(source.kind, RefKind::Work | RefKind::Plan)
+        && source
+            .tip
+            .is_some_and(|t| !before.ancestors(destination.tip).contains(&t))
+        && destination
+            .tip
+            .is_some_and(|t| !before.ancestors(source.tip).contains(&t)))
+    .then_some((src, "main"));
+
+    let collision = old
+        .get(&primary)
+        .or_else(|| step0.and_then(|pair| old.get(&pair)));
+    let refusal = reply
+        .error
+        .as_ref()
+        .filter(|error| error.code == "staging_exists");
+    if let Some(row) = collision {
+        let Some(refusal) = refusal else {
+            return Err(format!("expected staging_exists for {}", row.name));
+        };
+        if reply.outcome != Outcome::Refused || reply.exit != 6 || refusal.exit != 6 {
+            return Err("invalid staging_exists refusal".into());
+        }
+        if refusal.get_str("staging_ref") != Some(row.name.as_str()) {
+            return Err("staging_exists names the wrong pair".into());
+        }
+        return if before.refs == after.refs && before.commits == after.commits {
+            Ok(())
+        } else {
+            Err("staging_exists changed refs or commits".into())
+        };
+    }
+    if refusal.is_some() {
+        return Err("staging_exists without an open eligible pair".into());
+    }
+    for (pair, row) in &old {
+        if new.get(pair) != Some(row) {
+            return Err(format!("changed an existing staging ref {}", row.name));
+        }
+    }
+
+    let mut added = new.iter().filter(|(pair, _)| !old.contains_key(*pair));
+    if reply.outcome != Outcome::Staged {
+        return if added.next().is_none() {
+            Ok(())
+        } else {
+            Err("created a live stage without a staged reply".into())
+        };
+    }
+    let Some((&pair, &stage)) = added.next() else {
+        return Err("staged reply without a new live stage".into());
+    };
+    if added.next().is_some() || before.refs.contains_key(&stage.id) {
+        return Err("staged reply must have one fresh staging ref".into());
+    }
+    let Data::Merge(data) = &reply.data else {
+        return Err("staged reply is missing merge data".into());
+    };
+    let seq = reply.commit.ok_or("staged reply is missing its commit")?;
+    if data.staging_ref.as_deref() != Some(stage.name.as_str()) || stage.tip != Some(seq) {
+        return Err("staged reply does not identify the new staging ref and tip".into());
+    }
+
+    let (stage_dst, src_tip, kind) = if Some(pair) == step0 {
+        if !data
+            .sync
+            .as_ref()
+            .is_some_and(|sync| sync.outcome == "staged" && sync.commit == Some(seq))
+        {
+            return Err("staged step 0 is missing its sync commit in the reply".into());
+        }
+        (source, destination.tip, "sync")
+    } else if pair == primary {
+        let src_tip = if step0.is_some() {
+            let sync_tip = after.live(src).and_then(|row| row.tip);
+            if sync_tip == source.tip
+                || !sync_tip
+                    .and_then(|tip| after.commits.get(&tip))
+                    .is_some_and(|c| c.kind == "sync" && c.ref_id == source.id)
+            {
+                return Err("merge staged after step 0 without a landed sync".into());
+            }
+            sync_tip
+        } else {
+            source.tip
+        };
+        (destination, src_tip, kind)
+    } else {
+        return Err("new stage belongs to a different pair".into());
+    };
+    let parents = [stage_dst.tip, src_tip].into_iter().flatten();
+    let commit = after.commits.get(&seq).ok_or("missing staged commit")?;
+    if before.commits.contains_key(&seq)
+        || commit.seq != seq
+        || commit.ref_id != stage.id
+        || commit.kind != kind
+        || !commit.parents.iter().copied().eq(parents)
+        || stage.fork != stage_dst.tip
+        || after
+            .live(pair.0)
+            .is_none_or(|row| row.tip != stage_dst.tip)
+    {
+        return Err("new stage does not hold the expected commit for its pair".into());
+    }
+    Ok(())
 }
 
 #[cfg(test)]
