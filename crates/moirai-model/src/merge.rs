@@ -2366,10 +2366,19 @@ pub fn i41p_staging_per_pair(
     } else if pair == primary {
         let src_tip = if step0.is_some() {
             let sync_tip = after.live(src).and_then(|row| row.tip);
+            let landed = sync_tip.is_some_and(|tip| {
+                !before.commits.contains_key(&tip)
+                    && after
+                        .commits
+                        .get(&tip)
+                        .is_some_and(|c| c.kind == "sync" && c.ref_id == source.id)
+            });
             if sync_tip == source.tip
-                || !sync_tip
-                    .and_then(|tip| after.commits.get(&tip))
-                    .is_some_and(|c| c.kind == "sync" && c.ref_id == source.id)
+                || !landed
+                || !data
+                    .sync
+                    .as_ref()
+                    .is_some_and(|sync| sync.outcome == "landed" && sync.commit == sync_tip)
             {
                 return Err("merge staged after step 0 without a landed sync".into());
             }
