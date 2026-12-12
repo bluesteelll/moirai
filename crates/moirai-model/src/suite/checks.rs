@@ -4,11 +4,13 @@
 //! invariant checks (WR-009 to WR-011) and the context resolution's warnings (CX-7).
 
 use super::*;
-use crate::api::{Data, Door, Meta, normalize_message};
+use crate::api::{Data, Door, Meta, SnapNode, Snapshot, normalize_message};
 use crate::dag::{Ref, RefKind};
 use crate::err::Kv;
 use crate::lq::ctx::Value as P;
-use crate::value::blake3_128;
+use crate::markers::MKind;
+use crate::state::{Aspect, EdgeKey, EdgeProps, KState, KVal, Key, Tomb};
+use crate::value::{Value, blake3_128};
 
 fn code(r: &Reply) -> Option<&str> {
     r.error.as_ref().map(|e| e.code.as_str())
@@ -226,6 +228,267 @@ fn i5_subtree_move_rederives_descendant_blockers() {
     let c_derived = c_after.derived.as_ref().unwrap();
     assert_eq!(c_derived.open_blockers, 0);
     assert!(c_derived.blocked, "C inherits X's blocker after the move");
+}
+
+const REPOINT_REASON: &str = "replace blocker";
+
+fn repoint_blockers(existing_key: bool) -> S {
+    let mut s = S::base();
+    s.ok(
+        tx(vec![task("a", "A"), task("b", "B"), task("c", "C")]),
+        orch(),
+    );
+    let mut links = vec![link(1, "blocks", 2)];
+    if existing_key {
+        links.push(link(3, "blocks", 2));
+    }
+    s.ok(tx(links), orch());
+    s
+}
+
+fn delete_with_replacement(target: u32, replacement: u32) -> Stmt {
+    Stmt::Delete {
+        target: Target::Id(Nid(target)),
+        policy: None,
+        replaced_by: Some(Target::Id(Nid(replacement))),
+        release: false,
+        reason: Some(REPOINT_REASON.into()),
+    }
+}
+
+fn repoint_snapshot(s: &mut S) -> Box<Snapshot> {
+    let Data::State(snapshot) = s
+        .ok(
+            Cmd::State {
+                ref_: Some("main".into()),
+                at: None,
+                parts: None,
+            },
+            Ctx::default(),
+        )
+        .data
+    else {
+        panic!("expected a State snapshot");
+    };
+    snapshot
+}
+
+fn repoint_node(snapshot: &Snapshot, id: u32) -> &SnapNode {
+    snapshot
+        .nodes
+        .iter()
+        .find(|node| node.id == Nid(id))
+        .unwrap()
+}
+
+fn blocks_key(dst: u32) -> EdgeKey {
+    EdgeKey {
+        kind: "blocks".into(),
+        dst: Nid(dst),
+        disc: None,
+    }
+}
+
+fn assert_repoint_cycle_refuses_whole_tx(deleted: u32, survivor: u32) {
+    use crate::api::MarkerSnap;
+
+    fn markers(s: &mut S) -> Vec<MarkerSnap> {
+        let Data::Runtime(runtime) = s.ok(Cmd::Runtime, Ctx::default()).data else {
+            panic!("expected a Runtime snapshot");
+        };
+        runtime.markers
+    }
+
+    let mut s = repoint_blockers(false);
+    let before = repoint_snapshot(&mut s);
+    let sequence = s.st.commit_seq;
+    let markers_before = markers(&mut s);
+    let feed_before = s.st.feed.rows.clone();
+    let a = repoint_node(&before, 1);
+    let b = repoint_node(&before, 2);
+    let c = repoint_node(&before, 3);
+    assert!(a.node.live() && b.node.live());
+    assert_eq!(a.node.out, [(blocks_key(2), EdgeProps::default())].into());
+    assert!(b.node.out.is_empty() && c.node.out.is_empty());
+    let b_row = b.derived.as_ref().unwrap();
+    assert_eq!(b_row.open_blockers, 1);
+    assert!(!b_row.unblocked);
+    assert_eq!(c.node.fields.get("title"), Some(&Value::Text("C".into())));
+    assert!(!c.derived.as_ref().unwrap().is_blocker);
+
+    let refusal = s.refused(
+        tx(vec![
+            set(3, &[("title", t("Edited C"))]),
+            delete_with_replacement(deleted, survivor),
+        ]),
+        orch(),
+        "E405",
+    );
+    assert_eq!(refusal.exit, 6);
+    let error = refusal.error.unwrap();
+    let survivor = Nid(survivor);
+    assert_eq!(
+        error.detail,
+        format!("Cycle: {survivor} blocks {survivor} closes a cycle of the precedence graph (I5′)")
+    );
+    assert_eq!(error.get("statement"), Some(&Kv::Int(2)));
+    assert_eq!(error.get("written"), Some(&Kv::Bool(false)));
+    assert_eq!((refusal.commit, refusal.rev_new), (None, None));
+    assert!(refusal.diff.is_empty());
+    assert!(refusal.ready.is_empty());
+    assert!(refusal.other.is_empty());
+    assert!(refusal.markers.is_empty());
+    assert_eq!(repoint_snapshot(&mut s), before);
+    assert_eq!(s.st.commit_seq, sequence);
+    assert_eq!(markers(&mut s), markers_before);
+    assert_eq!(s.st.feed.rows, feed_before);
+}
+
+#[test]
+fn delete_repoint_source_cycle_refuses_whole_tx() {
+    assert_repoint_cycle_refuses_whole_tx(1, 2);
+}
+
+#[test]
+fn delete_repoint_destination_cycle_refuses_whole_tx() {
+    assert_repoint_cycle_refuses_whole_tx(2, 1);
+}
+
+fn assert_repoint_commit(
+    s: &S,
+    before: &Snapshot,
+    after: &Snapshot,
+    reply: &Reply,
+    replacement: u32,
+) -> u64 {
+    let commit = before.commit.unwrap() + 1;
+    assert_eq!(reply.outcome, Outcome::Ok);
+    assert_eq!(reply.commit, Some(commit));
+    assert_eq!(reply.rev_new, Some(commit));
+    assert_eq!(after.commit, Some(commit));
+    assert_eq!(s.st.commit_seq, commit);
+    assert_eq!(
+        repoint_node(after, 1).node.tomb,
+        Some(Tomb {
+            reason: Some(REPOINT_REASON.into()),
+            replaced_by: Some(Nid(replacement)),
+        })
+    );
+    let [marker] = reply.markers.as_slice() else {
+        panic!("expected one deleted marker: {:?}", reply.markers);
+    };
+    assert_eq!(
+        (marker.kind, marker.id, marker.ref_.as_str(), marker.commit),
+        (MKind::Deleted, Nid(1), "main", commit)
+    );
+    let folded = s.st.dag.state_from_scratch(Some(commit), &s.st.alloc);
+    assert_eq!(folded.nodes.len(), after.nodes.len());
+    for node in &after.nodes {
+        assert_eq!(folded.nodes[&node.id].tomb, node.node.tomb);
+        assert_eq!(folded.nodes[&node.id].out, node.node.out);
+    }
+    commit
+}
+
+fn assert_repoint_edge_changes(s: &S, reply: &Reply, commit: u64, added: bool) {
+    let edge = KState::Plain(Some(KVal::Edge(EdgeProps::default())));
+    let mut expected = vec![(
+        Key::Node(Nid(1), Aspect::Edge(blocks_key(2))),
+        (edge.clone(), KState::ABSENT),
+    )];
+    let mut feed_expected = vec![(Some(Nid(1)), "-", "BLOCKS")];
+    if added {
+        expected.push((
+            Key::Node(Nid(3), Aspect::Edge(blocks_key(2))),
+            (KState::ABSENT, edge),
+        ));
+        feed_expected.push((Some(Nid(3)), "+", "BLOCKS"));
+    }
+    let edge_diff: Vec<_> = reply
+        .diff
+        .iter()
+        .filter(|(key, _)| matches!(key, Key::Node(_, Aspect::Edge(_))))
+        .map(|(key, values)| (key.clone(), values.clone()))
+        .collect();
+    assert_eq!(edge_diff, expected);
+    let edge_feed: Vec<_> =
+        s.st.feed
+            .rows
+            .iter()
+            .filter(|row| row.commit == Some(commit) && row.aspect == "edge")
+            .map(|row| (row.node, row.op.as_str(), row.name.as_str()))
+            .collect();
+    assert_eq!(edge_feed, feed_expected);
+}
+
+#[test]
+fn delete_repoint_blocker_preserves_distinct_and_existing_keys() {
+    for existing_key in [false, true] {
+        let mut s = repoint_blockers(existing_key);
+        let before = repoint_snapshot(&mut s);
+        let reply = s.ok(
+            tx(vec![
+                set(3, &[("title", t("Edited C"))]),
+                delete_with_replacement(1, 3),
+            ]),
+            orch(),
+        );
+        let after = repoint_snapshot(&mut s);
+        let commit = assert_repoint_commit(&s, &before, &after, &reply, 3);
+        let a = repoint_node(&after, 1);
+        let b = repoint_node(&after, 2);
+        let c = repoint_node(&after, 3);
+        assert!(a.node.out.is_empty() && b.node.out.is_empty());
+        assert_eq!(c.node.out, [(blocks_key(2), EdgeProps::default())].into());
+        let b_before = repoint_node(&before, 2).derived.as_ref().unwrap();
+        let b_after = b.derived.as_ref().unwrap();
+        assert_eq!(b_after.open_blockers, 1);
+        assert!(b_after.blocked && !b_after.unblocked);
+        assert_eq!(
+            c.node.fields.get("title"),
+            Some(&Value::Text("Edited C".into()))
+        );
+        assert!(c.derived.as_ref().unwrap().is_blocker);
+        if existing_key {
+            assert_eq!(b_before.open_blockers, 2);
+        } else {
+            assert_eq!(b_after, b_before);
+            assert!(
+                !repoint_node(&before, 3)
+                    .derived
+                    .as_ref()
+                    .unwrap()
+                    .is_blocker
+            );
+            assert!(s.st.dag.commits[&commit].affected.contains(&Nid(3)));
+            assert!(reply.other.contains(&Nid(3)));
+        }
+        assert_repoint_edge_changes(&s, &reply, commit, !existing_key);
+    }
+}
+
+#[test]
+fn delete_repoint_cycle_can_be_removed_before_deferred_check() {
+    let mut s = repoint_blockers(false);
+    let before = repoint_snapshot(&mut s);
+    let reply = s.ok(
+        tx(vec![
+            delete_with_replacement(1, 2),
+            Stmt::Unlink {
+                src: Target::Id(Nid(2)),
+                kind: "blocks".into(),
+                dst: Target::Id(Nid(2)),
+            },
+        ]),
+        orch(),
+    );
+    let after = repoint_snapshot(&mut s);
+    let commit = assert_repoint_commit(&s, &before, &after, &reply, 2);
+    assert!(after.nodes.iter().all(|node| node.node.out.is_empty()));
+    let b = repoint_node(&after, 2).derived.as_ref().unwrap();
+    assert_eq!(b.open_blockers, 0);
+    assert!(b.unblocked);
+    assert_repoint_edge_changes(&s, &reply, commit, false);
 }
 
 #[test]
