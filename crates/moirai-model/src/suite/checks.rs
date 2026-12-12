@@ -1017,6 +1017,170 @@ fn a_staging_ref_takes_only_resolve() {
     );
 }
 
+/// [F13] I41′: two concurrent staging refs coexist with a clean sync of a third lane.
+#[test]
+fn i41_staged_syncs_are_isolated_by_lane() {
+    const X_STAGE: &str = "merge/lane/x/from/main";
+    const Y_STAGE: &str = "merge/lane/y/from/main";
+
+    let live_tip = |s: &S, name: &str| {
+        s.st.dag
+            .live(name)
+            .and_then(|r| r.tip)
+            .unwrap_or_else(|| panic!("{name} must have a live tip"))
+    };
+    let lane_tips = |s: &S| ["main", "lane/x", "lane/y", "lane/z"].map(|lane| live_tip(s, lane));
+    let fresh_on = |lane| Ctx {
+        no_dedupe: true,
+        ..orch_on(lane)
+    };
+    let move_under = |node, parent| Stmt::Move {
+        target: Target::Id(Nid(node)),
+        under: Some(Target::Id(Nid(parent))),
+        position: None,
+    };
+    let sync = |lane: &str| Cmd::Sync {
+        lane: Some(lane.into()),
+        check: false,
+    };
+
+    let mut s = S::base();
+    s.ok(
+        tx(vec![
+            task("a", "Task A"),
+            task("b", "Task B"),
+            task("c", "Task C"),
+            task("d", "Task D"),
+        ]),
+        orch(),
+    );
+    let fork = live_tip(&s, "main");
+    for name in ["x", "y", "z"] {
+        s.ok(
+            Cmd::BranchCreate {
+                name: name.into(),
+                from: Some("main".into()),
+                kind: None,
+            },
+            orch(),
+        );
+    }
+    assert_eq!(lane_tips(&s), [fork; 4]);
+
+    // Each work lane and main has a forest. Combining the opposing edges
+    // produces separate hierarchy cycles for x and y.
+    s.ok(tx(vec![move_under(2, 1)]), fresh_on("lane/x"));
+    s.ok(tx(vec![move_under(4, 3)]), fresh_on("lane/y"));
+    s.ok(
+        tx(vec![move_under(1, 2), move_under(3, 4)]),
+        fresh_on("main"),
+    );
+    s.ok(
+        tx(vec![set(1, &[("priority", P::Int(4))])]),
+        fresh_on("lane/z"),
+    );
+    let before = lane_tips(&s);
+    let [main_tip, x_tip, y_tip, z_tip] = before;
+    assert_ne!(main_tip, fork);
+    assert_ne!(z_tip, fork);
+    assert_ne!(z_tip, main_tip);
+
+    let pairs = [
+        ("lane/x", X_STAGE, "#1.parent"),
+        ("lane/y", Y_STAGE, "#3.parent"),
+    ];
+    let [x_stage_tip, y_stage_tip] = pairs.map(|(lane, name, key)| {
+        let reply = s.run(sync(lane), fresh_on(lane));
+        assert_eq!(reply.outcome, Outcome::Staged, "{lane}: {:?}", reply.error);
+        let Data::Merge(data) = reply.data else {
+            panic!("{lane} must return staged sync data");
+        };
+        assert_eq!(
+            (data.outcome, data.src.as_str(), data.into.as_str()),
+            ("staged", "main", lane)
+        );
+        assert_eq!(data.staging_ref.as_deref(), Some(name));
+        assert!(data.conflicts.is_empty(), "{lane}: {:?}", data.conflicts);
+        assert_eq!(data.violations.len(), 1, "{lane}: {:?}", data.violations);
+        let violation = &data.violations[0];
+        assert_eq!(
+            (violation.key.as_str(), violation.class.as_str()),
+            (key, "HierarchyCycle"),
+        );
+
+        let staging = s.st.dag.live(name).expect("a live staging ref");
+        assert_eq!(staging.kind, RefKind::Merge, "{name}");
+        let tip = staging.tip.expect("a staged commit");
+        assert_eq!(reply.commit, Some(tip), "{name}: staged reply commit");
+        assert_eq!(s.st.dag.commits[&tip].kind, "sync", "{name}");
+        assert_eq!(
+            lane_tips(&s),
+            before,
+            "{lane}: staging moved an original tip"
+        );
+        tip
+    });
+    assert_ne!(x_stage_tip, y_stage_tip);
+    assert_eq!(
+        live_tip(&s, X_STAGE),
+        x_stage_tip,
+        "staging y must preserve x's staging tip"
+    );
+
+    for (lane, name, _) in pairs {
+        let reply = s.refused(sync(lane), fresh_on(lane), "staging_exists");
+        assert_eq!(
+            reply.error.unwrap().get("staging_ref"),
+            Some(&Kv::Str(name.into())),
+            "{lane}: a retry must name its own staging ref"
+        );
+        assert_eq!(
+            lane_tips(&s),
+            before,
+            "{lane}: refusal moved an original tip"
+        );
+        assert_eq!(
+            live_tip(&s, X_STAGE),
+            x_stage_tip,
+            "{lane}: x after refusal"
+        );
+        assert_eq!(
+            live_tip(&s, Y_STAGE),
+            y_stage_tip,
+            "{lane}: y after refusal"
+        );
+    }
+
+    let reply = s.run(sync("lane/z"), fresh_on("lane/z"));
+    assert_eq!(reply.outcome, Outcome::Ok, "{:?}", reply.error);
+    let Data::Merge(data) = reply.data else {
+        panic!("lane/z must return landed sync data");
+    };
+    assert_eq!(
+        (data.outcome, data.src.as_str(), data.into.as_str()),
+        ("landed", "main", "lane/z"),
+    );
+    assert!(
+        data.conflicts.is_empty() && data.violations.is_empty(),
+        "{data:?}"
+    );
+    assert!(data.staging_ref.is_none(), "{data:?}");
+    let z_landed = live_tip(&s, "lane/z");
+    assert_ne!(z_landed, z_tip);
+    assert_eq!(
+        reply.commit,
+        Some(z_landed),
+        "landed z reply must name the live z tip"
+    );
+    let commit = &s.st.dag.commits[&z_landed];
+    assert_eq!(commit.kind, "sync");
+    assert_eq!(commit.sync_base, Some(main_tip));
+    assert!(s.st.dag.live("merge/lane/z/from/main").is_none());
+    assert_eq!(lane_tips(&s), [main_tip, x_tip, y_tip, z_landed]);
+    assert_eq!(live_tip(&s, X_STAGE), x_stage_tip, "x after z sync");
+    assert_eq!(live_tip(&s, Y_STAGE), y_stage_tip, "y after z sync");
+}
+
 /// CX-7: two harnesses' variables give no session identity and a warning only when the detection step decides the
 /// client; family-W results carry the warning.
 #[test]
