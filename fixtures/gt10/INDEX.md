@@ -34,6 +34,7 @@ never here ([PLAN §3.2] WP-22).
 | `branch-key-replay.cases` | 9 | Four explicit-key Tx outcomes across refs: an unabsorbed retry and a changed-payload retry are refused; an absorbed retry replays with the source live or deleted. Five setup and checkpoint cases establish the write, ref selection, merge and deletion. |
 | `idempotency-default.cases` | 13 | Three ordinary default-key Tx outcomes. After absorption, the same command executes fresh on a different branch name. A recreated same-name ref refuses the retry without absorption and replays the original result with absorption. Ten setup and checkpoint cases establish the write, ref selection, merge, deletion, sentinel and forks. |
 | `lease-renewal.cases` | 6 | Ordinary task-lease Claim, expiry, a same-id Heartbeat renewal, a fresh Claim that ends the expired lease, and paired Heartbeats on the ended and current ids. |
+| `recursive-virtual-base.cases` | 1 | RVB-4 result and class for different resolutions over a conflict-valued virtual base. Execution, emitted LCA order, stored sides and full I31′ coverage await independent verification. |
 
 `.gitattributes` gives `fixtures/** -text`: every byte of these files is kept as written.
 
@@ -233,6 +234,7 @@ Each file builds its store in its first case; the header comments of each file l
 | `precedence.cases` | seeds 91, 92 and 93 for the descendant, deep inheritance and move streams, and seed 90 for the X1 merge pair | `main`, plus `lane/dst`, `lane/src` and the scoped staging ref in the X1 stream |
 | `affected-budget.cases` | seed 142: one open task, two notes derived from it, and one unrelated note | `main` |
 | `finding-review.cases` | seed 42: two holders, one finding per endpoint, and the task, verdict, measurement or artifact sources needed for that endpoint. The artifact stream registers its only file on the simulated Git tree `C:/synthetic/u105-proof`, bound to `main`. | `main` |
+| `recursive-virtual-base.cases` | seed 131: one note with different title resolutions after reciprocal merges | `main`, `lane/rvb-dst`, `lane/rvb-src`, `lane/rvb-l1`, `lane/rvb-dst-resolved` |
 
 The design numbers cannot be the store's numbers: they are not in allocation order ([AR §7.6] gives `#9` to a question
 created after `#93`, finding F-9), and reaching `#203` would need filler nodes that no expectation concerns.
