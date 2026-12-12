@@ -1754,6 +1754,7 @@ impl Engine<'_, '_> {
     }
 
     /// Builds the candidate state ([RULES/merge-table] PR-009).
+    // spec: [F08 §4] Candidate assembly preserves the creator of the selected node or prototype.
     fn assemble(
         &mut self,
         modes: &BTreeMap<Nid, Mode>,
