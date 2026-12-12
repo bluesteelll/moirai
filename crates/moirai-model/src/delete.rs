@@ -423,7 +423,8 @@ pub fn apply(st: &mut State, p: &Plan, opts: &DeleteOpts) -> Effects {
                     x.out.remove(&key);
                 }
                 let (s, d) = if src_deleted { (y, m.dst) } else { (m.src, y) };
-                if s != d
+                // DP-008: keep a self-repoint of `blocks` for deferred I5′ validation.
+                if (s != d || m.kind == "blocks")
                     && let Some(x) = st.nodes.get_mut(&s)
                 {
                     x.out.insert(
