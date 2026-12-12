@@ -5,10 +5,10 @@
 //! difference.
 
 use crate::canon::{self, Header};
-use crate::dag::{Commit, Dag, Ref};
+use crate::dag::{Commit, Dag, Ref, RefKind};
 use crate::err::{Refusal, Res};
 use crate::merge::{self, Ctx, Fresh, MoveKey, Op};
-use crate::state::{Alloc, Aspect, Changeset, KVal, Key, State, touched};
+use crate::state::{Alloc, Aspect, Changeset, KState, KVal, Key, State, touched};
 use crate::value::{Nid, Uid, hex};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
@@ -577,10 +577,329 @@ fn unreachable_suffix() -> ! {
     panic!("a flattened revision has no suffix at its base")
 }
 
+/// The independently expected keyed consequence of a revert or cherry-pick.
+pub enum I34pCase<'a> {
+    /// A target live at the selected base is missing on the destination.
+    NotFound {
+        /// The source-changed key.
+        key: &'a Key,
+    },
+    /// A before-image mismatch governed by a rule that produces a FieldEdit.
+    FieldEdit {
+        /// The source-changed key.
+        key: &'a Key,
+        /// The key's state on the original destination.
+        old: &'a KState,
+        /// The expected plain side from the selected base, if present.
+        base: Option<&'a KVal>,
+        /// The expected plain side from the original destination, if present.
+        ours: Option<&'a KVal>,
+        /// The expected plain side from the operation's source, if present.
+        theirs: Option<&'a KVal>,
+        /// The command also has an independently identified reason to stage.
+        staged_for_structural_violation: bool,
+    },
+}
+
+/// Check one expected consequence of a completed top-level revert or cherry-pick.
+// spec: [F13 §3.5] I34′
+pub fn i34p_revert_cherry_pick(
+    after: &Dag,
+    before_dst: &Ref,
+    op: Op,
+    origin: u64,
+    written: u64,
+    expected: I34pCase<'_>,
+) -> bool {
+    let kind = match op {
+        Op::Revert => "revert",
+        Op::CherryPick => "cherry-pick",
+        _ => return false,
+    };
+    let (Some(source), Some(dst), Some(commit)) = (
+        after.commits.get(&origin),
+        after.live(&before_dst.name),
+        after.commits.get(&written),
+    ) else {
+        return false;
+    };
+    if dst.id != before_dst.id
+        || Some(written) == before_dst.tip
+        || commit.kind != kind
+        || commit.origin != Some(origin)
+        || commit.parents.as_slice() != before_dst.tip.as_slice()
+    {
+        return false;
+    }
+
+    let staged = || {
+        let name = crate::history::staging_name(&dst.name, &format!("c{}", hex(&source.id)));
+        dst.tip == before_dst.tip
+            && after.live(&name).is_some_and(|stage| {
+                stage.kind == RefKind::Merge
+                    && stage.fork == before_dst.tip
+                    && stage.tip == Some(written)
+                    && commit.ref_id == stage.id
+                    && commit.ref_seq == 1
+            })
+    };
+
+    match expected {
+        I34pCase::NotFound { key } => {
+            staged()
+                && commit.violations.iter().any(|violation| {
+                    violation.class == "NotFound" && violation.key.as_ref() == Some(key)
+                })
+        }
+        I34pCase::FieldEdit {
+            key,
+            old,
+            base,
+            ours,
+            theirs,
+            staged_for_structural_violation,
+        } => {
+            let placed = if staged_for_structural_violation {
+                staged() && !commit.violations.is_empty()
+            } else {
+                dst.tip == Some(written) && commit.ref_id == dst.id && commit.violations.is_empty()
+            };
+            placed
+                && matches!(
+                    commit.changeset.get(key),
+                    Some((actual_old, KState::Conflict(actual)))
+                        if actual_old == old
+                            && actual.class == "FieldEdit"
+                            && actual.base.as_ref() == base
+                            && actual.ours.as_ref() == ours
+                            && actual.theirs.as_ref() == theirs
+                )
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dag::{MoveReason, RefKind, RefMove};
+    use crate::dag::{MoveReason, RefMove};
+
+    #[test]
+    fn i34p_revert_cherry_pick_checks_typed_results() {
+        use crate::api::Cmd;
+        use crate::lq::ctx::Value as P;
+        use crate::suite::{S, orch, orch_on, set, task, tx};
+        use crate::tx::{Stmt, Target};
+        use crate::value::Value;
+
+        fn setup() -> S {
+            let mut s = S::base();
+            s.ok(tx(vec![task("a", "task a"), task("b", "task b")]), orch());
+            s.ok(
+                Cmd::BranchCreate {
+                    name: "x".into(),
+                    from: Some("main".into()),
+                    kind: None,
+                },
+                orch(),
+            );
+            s
+        }
+
+        fn apply(s: &mut S, op: Op, origin: u64) -> (Ref, u64) {
+            let before = s.st.dag.live("main").unwrap().clone();
+            let commit = format!("s{origin}");
+            let onto = Some("main".into());
+            let command = match op {
+                Op::Revert => Cmd::Revert {
+                    commit,
+                    onto,
+                    mainline: None,
+                    message: String::new(),
+                },
+                Op::CherryPick => Cmd::CherryPick {
+                    commit,
+                    onto,
+                    message: String::new(),
+                },
+                _ => unreachable!(),
+            };
+            let reply = s.run(command, orch());
+            let written = reply
+                .commit
+                .unwrap_or_else(|| panic!("{op:?} did not write a commit: {:?}", reply.error));
+            (before, written)
+        }
+
+        let priority = |n| Key::Node(Nid(n), Aspect::Field("priority".into()));
+        let set_priority = |n, p| set(n, &[("priority", P::Int(p))]);
+        let value = |p: &str| KVal::Value(Value::Enum(p.into()));
+        let (p0, p1, p3) = (value("P0"), value("P1"), value("P3"));
+        let key = priority(1);
+        let old_p1 = KState::Plain(Some(p1.clone()));
+        let old_p3 = KState::Plain(Some(p3.clone()));
+
+        let mut s = setup();
+        let origin = s
+            .ok(tx(vec![set_priority(1, 3)]), orch_on("lane/x"))
+            .commit
+            .unwrap();
+        s.ok(tx(vec![set_priority(1, 1)]), orch());
+        let op = Op::CherryPick;
+        let (before, written) = apply(&mut s, op, origin);
+        let after = &s.st.dag;
+        let expected = || I34pCase::FieldEdit {
+            key: &key,
+            old: &old_p1,
+            base: None,
+            ours: Some(&p1),
+            theirs: Some(&p3),
+            staged_for_structural_violation: false,
+        };
+        assert!(i34p_revert_cherry_pick(
+            after,
+            &before,
+            op,
+            origin,
+            written,
+            expected()
+        ));
+        let dst_tip = after.live("main").unwrap().tip;
+        let KState::Conflict(conflict) = after.state_at(dst_tip, &s.st.alloc).kstate(&key) else {
+            panic!("the cherry-picked priority must materialise as a conflict");
+        };
+        assert_eq!(conflict.class, "FieldEdit");
+        assert_eq!(
+            (
+                conflict.base.as_ref(),
+                conflict.ours.as_ref(),
+                conflict.theirs.as_ref()
+            ),
+            (None, Some(&p1), Some(&p3))
+        );
+
+        let mut plain = after.clone();
+        let commit = plain.commits.get_mut(&written).unwrap();
+        commit.changeset.get_mut(&key).unwrap().1 = old_p1.clone();
+        assert!(
+            !i34p_revert_cherry_pick(&plain, &before, op, origin, written, expected()),
+            "a plain value cannot satisfy the DATA observation"
+        );
+
+        let mut swapped = after.clone();
+        let commit = swapped.commits.get_mut(&written).unwrap();
+        let KState::Conflict(conflict) = &mut commit.changeset.get_mut(&key).unwrap().1 else {
+            panic!("expected the stored cherry-pick conflict");
+        };
+        std::mem::swap(&mut conflict.ours, &mut conflict.theirs);
+        assert!(
+            !i34p_revert_cherry_pick(&swapped, &before, op, origin, written, expected()),
+            "reversed sides cannot satisfy the DATA observation"
+        );
+
+        let mut s = setup();
+        s.ok(tx(vec![set_priority(1, 1)]), orch());
+        let origin = s.ok(tx(vec![set_priority(1, 0)]), orch()).commit.unwrap();
+        s.ok(tx(vec![set_priority(1, 3)]), orch());
+        let op = Op::Revert;
+        let (before, written) = apply(&mut s, op, origin);
+        assert!(i34p_revert_cherry_pick(
+            &s.st.dag,
+            &before,
+            op,
+            origin,
+            written,
+            I34pCase::FieldEdit {
+                key: &key,
+                old: &old_p3,
+                base: Some(&p0),
+                ours: Some(&p3),
+                theirs: Some(&p1),
+                staged_for_structural_violation: false,
+            },
+        ));
+
+        let other_key = priority(2);
+        for (op, mixed) in [
+            (Op::Revert, false),
+            (Op::CherryPick, false),
+            (Op::CherryPick, true),
+        ] {
+            let mut s = setup();
+            let (source, edits) = match (op, mixed) {
+                (Op::Revert, _) => (orch(), vec![set_priority(1, 0)]),
+                (_, false) => (orch_on("lane/x"), vec![set_priority(1, 0)]),
+                (_, true) => (
+                    orch_on("lane/x"),
+                    vec![set_priority(1, 0), set_priority(2, 3)],
+                ),
+            };
+            let origin = s.ok(tx(edits), source).commit.unwrap();
+            let mut destination_edits = vec![Stmt::Delete {
+                target: Target::Id(Nid(1)),
+                policy: None,
+                replaced_by: None,
+                release: false,
+                reason: Some("gone".into()),
+            }];
+            if mixed {
+                destination_edits.push(set_priority(2, 1));
+            }
+            s.ok(tx(destination_edits), orch());
+            let (before, written) = apply(&mut s, op, origin);
+            let after = &s.st.dag;
+            let name = format!("merge/main/from/c{}", hex(&after.commits[&origin].id));
+            assert_eq!(after.live(&name).unwrap().tip, Some(written));
+
+            let expected = || I34pCase::NotFound { key: &key };
+            assert!(i34p_revert_cherry_pick(
+                after,
+                &before,
+                op,
+                origin,
+                written,
+                expected()
+            ));
+            if mixed {
+                assert!(i34p_revert_cherry_pick(
+                    after,
+                    &before,
+                    op,
+                    origin,
+                    written,
+                    I34pCase::FieldEdit {
+                        key: &other_key,
+                        old: &old_p1,
+                        base: None,
+                        ours: Some(&p1),
+                        theirs: Some(&p3),
+                        staged_for_structural_violation: true,
+                    },
+                ));
+            }
+
+            let mut advanced = after.clone();
+            advanced.live_mut("main").unwrap().tip = Some(written);
+            assert!(
+                !i34p_revert_cherry_pick(&advanced, &before, op, origin, written, expected()),
+                "a staged NotFound must leave the destination tip unchanged"
+            );
+
+            let mut wrong_key = after.clone();
+            let commit = wrong_key.commits.get_mut(&written).unwrap();
+            let violation = commit
+                .violations
+                .iter_mut()
+                .find(|violation| {
+                    violation.class == "NotFound" && violation.key == Some(key.clone())
+                })
+                .unwrap();
+            violation.key = Some(other_key.clone());
+            assert!(
+                !i34p_revert_cherry_pick(&wrong_key, &before, op, origin, written, expected()),
+                "NotFound on another key cannot satisfy the observation"
+            );
+        }
+    }
 
     fn commit(dag: &mut Dag, seq: u64, parents: Vec<u64>) {
         let mut c = Commit::new(
