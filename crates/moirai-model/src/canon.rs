@@ -1229,6 +1229,32 @@ pub fn commit_id(h: &Header, digest: &[u8; 32]) -> [u8; 32] {
     b3_256(&commit_input(h, digest))
 }
 
+#[cfg(test)]
+thread_local! {
+    static I38P_ENDPOINT_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Reconstructs the ordered entries, changeset digest, input C and native ID from typed I38′ inputs.
+///
+/// Supply the canonical first-parent state (empty at a root), the complete current state, and
+/// a header with the normalized message and resolved stated parent IDs in order. For sync,
+/// the first-parent state is the lane state and the current state is the full landed result.
+// spec: [F13 §3.7] I38′
+pub fn i38p_gate0(
+    header: &Header,
+    first_parent: &Cs,
+    current: &Cs,
+) -> (Vec<Vec<u8>>, [u8; 32], Vec<u8>, [u8; 32]) {
+    #[cfg(test)]
+    I38P_ENDPOINT_CALLS.set(I38P_ENDPOINT_CALLS.get() + 1);
+
+    let entries = entries(first_parent, current);
+    let digest = digest_of(&entries);
+    let c = commit_input(header, &digest);
+    let id = b3_256(&c);
+    (entries, digest, c, id)
+}
+
 /// The deterministic `hlc` of a foreign or import-checkpoint commit ([F06 §4.4.4]):
 /// `max((T × 1000) << 16, max over its parents of (p.hlc + 1))`; `None` (an `ImageParse` violation) when T is negative,
 /// `T × 1000` is 2^48 or more, or a parent term overflows.
