@@ -87,6 +87,13 @@ path = "src/bin/m6-hist.rs"
 test = false
 bench = false
 
+# Measurement 6's synthetic sealed-body image size comparison (docs/m0/PLAN.md WP-54).
+[[bin]]
+name = "m6-body"
+path = "src/bin/m6-body.rs"
+test = false
+bench = false
+
 # Measurement 10's driver: full-tail replay at the candidate checkpoint thresholds and the open floor
 # (docs/m0/PLAN.md §3.2 WP-53d; docs/spec/measurement-protocol.md §9.7).
 [[bin]]
