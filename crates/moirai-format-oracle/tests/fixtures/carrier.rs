@@ -414,10 +414,16 @@ fn check(c: &Case, cases: &Cases) -> Result<(), String> {
     check_digest_parts(block, n, &c.changeset_digest)?;
     // Items 1–9 from the carriers ([F14 §12.1]).
     let mut parents = Vec::new();
-    for (_, p) in &c.parents {
+    for (index, (oid, p)) in c.parents.iter().enumerate() {
         let pc = cases
             .get(p)
             .ok_or_else(|| format!("git-parent names no case {p}"))?;
+        if pc.git_commit != *oid {
+            return Err(format!(
+                "git-parent row {} OID does not match the git-commit of {p}",
+                index + 1
+            ));
+        }
         parents.push(ParentInfo {
             id: pc.commit_id,
             commit: pc.trailer,
@@ -526,7 +532,30 @@ const KNOWN: &[&str] = &[];
 /// Every carrier case.
 #[test]
 fn carrier_cases() {
-    let cases = Cases::load();
+    let mut cases = Cases::load();
+    let sync = cases.get("sync").expect("sync carrier case");
+    let [(first_oid, _), (second_oid, second_name)] = sync.parents.as_slice() else {
+        panic!("sync must have two Git parents");
+    };
+    assert_ne!(first_oid, second_oid, "sync must have distinct Git parents");
+    let second_name = second_name.clone();
+    let second_index = cases
+        .list
+        .iter()
+        .position(|c| c.name == second_name)
+        .expect("sync's second parent case");
+    assert_eq!(&cases.list[second_index].git_commit, second_oid);
+    let first_oid = *first_oid;
+
+    // Keep the named case and its reconstruction inputs, but give it the other row's OID.
+    let original = std::mem::replace(&mut cases.list[second_index].git_commit, first_oid);
+    let result = check(cases.get("sync").expect("sync carrier case"), &cases);
+    cases.list[second_index].git_commit = original;
+    assert_eq!(
+        result.expect_err("sync accepted the wrong Git OID for its second named parent"),
+        format!("git-parent row 2 OID does not match the git-commit of {second_name}")
+    );
+
     assert_eq!(
         cases.list.len(),
         49,
