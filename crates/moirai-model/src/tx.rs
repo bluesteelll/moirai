@@ -5,6 +5,7 @@
 //! validators in I37′ order ([F13 §5]). The net changeset is the diff of the candidate against the view
 //! ([AR §4.6]); a refusal writes nothing.
 
+use crate::body::norm_text;
 use crate::clock::{Env, after, due_for_renewal};
 use crate::coord::{self, Oracle};
 use crate::dag::{Dag, RefKind};
@@ -924,11 +925,6 @@ fn iso_seconds(s: &str) -> Option<i64> {
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     let days = era * 146_097 + doe - 719_468;
     Some(days * 86_400 + hh * 3600 + mm * 60 + ss)
-}
-
-/// Normalises a text value: CR LF and lone CR become LF ([F08 §5.3]).
-fn norm_text(s: &str) -> String {
-    s.replace("\r\n", "\n").replace('\r', "\n")
 }
 
 fn bad(field: &str, shape: &str, got: &str) -> Refusal {
@@ -1984,7 +1980,9 @@ impl<'a> Cand<'a> {
 
     fn set_body(&mut self, n: Nid, b: Option<&str>) -> Res<()> {
         self.cx.rights.field(self.stmt, &self.scopes(), n, "body")?;
-        let b = b.map(norm_text).filter(|s| !s.is_empty());
+        let b = b
+            .map(crate::body::i40p_normalise_at_write)
+            .filter(|s| !s.is_empty());
         if b.as_ref().is_some_and(|s| s.len() > 65_536) {
             return Err(bad("body", "at most 65536 bytes", "more"));
         }
