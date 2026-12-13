@@ -623,7 +623,8 @@ mod tests {
         );
         assert_one(&run(f), "I14′: idempotency key 0xb");
 
-        // A facts-off checkpoint supplies the real MAIN tip to the reader but no CAS evidence to the checker.
+        // A facts-off checkpoint supplies a MAIN tip but no raw CAS evidence to the checker.
+        // Keep the observed tip at 77 so inferring a suffix tip of 21 or 20 would falsely report I27′.
         let mut partial = facts_off_main();
         let c1 = commit(20, 77, Vec::new(), 0);
         let c2 = commit(21, 20, Vec::new(), c1.hlc);
@@ -639,7 +640,6 @@ mod tests {
             },
             receipt_fact(450, 42, 21, 0),
         ];
-        partial.refs.get_mut(&0).unwrap().tip = 21;
         let findings = verify(&partial);
         assert!(
             findings
@@ -660,7 +660,6 @@ mod tests {
                 rec: CommitRec { op: 20, ..c2 },
             },
         ];
-        partial.refs.get_mut(&0).unwrap().tip = 20;
         let findings = verify(&partial);
         assert!(
             findings

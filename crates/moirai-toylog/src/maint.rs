@@ -643,11 +643,13 @@ impl<V: Vfs, T: Tap> Toy<V, T> {
         if upto == ctx.epoch_lsn {
             return Ok(self.fresh_state());
         }
-        let SealedFiles { hists, .. } = self.sealed_files()?;
-        self.hist = hists
-            .into_iter()
-            .filter(|(n, _)| *n < slot.active_log)
-            .collect();
+        if ctx.extent(ctx.epoch_lsn) < slot.active_log {
+            let SealedFiles { hists, .. } = self.sealed_files()?;
+            self.hist = hists
+                .into_iter()
+                .filter(|(n, _)| *n < slot.active_log)
+                .collect();
+        }
         let rebuilt = self.rebuild(&ctx, upto);
         self.hist.clear();
         let (state, chain) = rebuilt?;
@@ -723,7 +725,7 @@ mod tests {
     use crate::store::{hist_name, seg_name};
     use crate::testing::{open, sim_store};
     use moirai_vfs::StoreFs;
-    use moirai_vfs_sim::SimVfs;
+    use moirai_vfs_sim::{CallKind, EventKind, SimVfs, SimWorld};
 
     fn commit(op: u64) -> Op {
         Op::Commit(CommitOp {
@@ -869,6 +871,7 @@ mod tests {
     struct ReceiptCheckpoint {
         config: Config,
         process: SimVfs,
+        world: SimWorld,
         retired: u32,
         first_receipt: IdemRow,
         token: u64,
@@ -880,7 +883,7 @@ mod tests {
             delete_grace_ms: 0,
             ..Config::test_profile()
         };
-        let (_world, process, _) = sim_store(&c, 37);
+        let (world, process, _) = sim_store(&c, 37);
         let mut writer = open(&process, &c);
         let batch = |op| {
             Op::Runtime(RuntimeOp {
@@ -922,6 +925,7 @@ mod tests {
         ReceiptCheckpoint {
             config: c,
             process,
+            world,
             retired,
             first_receipt,
             token: claim.result,
@@ -977,6 +981,15 @@ mod tests {
             ),
             (3, 2, setup.token)
         );
+        publish_legacy_state(&mut writer, &slot, &state)
+    }
+
+    fn publish_legacy_state(
+        writer: &mut Toy<SimVfs>,
+        slot: &Slot,
+        state: &State,
+    ) -> (SegRef, Vec<u8>) {
+        let upto = slot.durable_lsn;
         let mut body = state.snapshot(upto);
         body[..8].copy_from_slice(b"TOYSEG03");
         let file_no = slot.counters.next_file_no.max(state.counters.next_file_no);
@@ -991,16 +1004,22 @@ mod tests {
             upto_lsn: upto,
             digest,
         };
+        let released: Vec<_> = slot
+            .segments
+            .iter()
+            .map(|s| (family::SEG_BASE, s.file_no))
+            .collect();
+        let ckflags = CK_SET_CHANGE | if released.is_empty() { 0 } else { CK_RELEASED };
         writer
             .run(&Op::Checkpoint(CheckpointRec {
-                ckflags: CK_SET_CHANGE | CK_RELEASED,
+                ckflags,
                 append_hlc: 0,
                 next_file_no: file_no + 1,
                 upto_lsn: upto,
-                active_log: active,
+                active_log: slot.active_log,
                 segments: vec![seg],
                 retirements: Vec::new(),
-                released: vec![(family::SEG_BASE, slot.segments[0].file_no)],
+                released,
             }))
             .unwrap();
         writer
@@ -1022,6 +1041,95 @@ mod tests {
             .unwrap();
         assert!(writer.read_file(name.as_rel_path()).is_none());
         assert!(writer.read_file(log_name(1).as_rel_path()).is_none());
+    }
+
+    fn listed_history_since(world: &SimWorld, from: u64) -> bool {
+        world
+            .trace_from(from)
+            .iter()
+            .any(|e| e.kind == EventKind::Return && e.a == CallKind::ListDir as u64)
+    }
+
+    #[test]
+    fn a_legacy_checkpoint_in_the_active_log_needs_no_history_listing() {
+        let c = Config::test_profile();
+        let (world, process, _) = sim_store(&c, 38);
+        let mut writer = open(&process, &c);
+        let op = keyed_commit(1, 10, None);
+        let first = writer.run(&op).unwrap();
+        let state = writer.read().unwrap().clone();
+        let receipt = &state.idem[&10];
+        assert!(!first.replayed);
+        assert_eq!(receipt.result, first.result);
+        assert!((first.start..first.end).contains(&receipt.lsn));
+        let slot = writer.head_for_read().unwrap();
+        let (legacy, _) = publish_legacy_state(&mut writer, &slot, &state);
+        let published = writer.head_for_read().unwrap();
+        assert_eq!(published.boot_id, world.boot().1.0);
+        assert_eq!(published.segments, [legacy]);
+        assert_eq!(published.active_log, 1);
+        assert_eq!(published.checkpoint_lsn, first.end);
+        assert_eq!(legacy.upto_lsn, first.end);
+        let ctx = ScanCtx::of(&published);
+        assert_eq!(ctx.extent(ctx.epoch_lsn), published.active_log);
+        assert_eq!(
+            ctx.extent(legacy.upto_lsn - TRAILER as u64),
+            published.active_log
+        );
+        assert_eq!(
+            writer
+                .chain_at(&ctx, legacy.upto_lsn, published.durable_lsn)
+                .unwrap(),
+            first.chain_out
+        );
+        let bytes = writer
+            .read_file(seg_name(legacy.file_no).as_rel_path())
+            .unwrap();
+        let body = sealed_body(
+            &bytes,
+            family::SEG_BASE,
+            legacy.file_no,
+            Some(legacy.digest),
+        )
+        .unwrap();
+        assert_eq!(&body[..8], b"TOYSEG03");
+        assert_eq!(
+            u64::from_le_bytes(body[8..16].try_into().unwrap()),
+            legacy.upto_lsn
+        );
+
+        let mut reader = open(&process, &c);
+        let read_start = world.trace().len() as u64;
+        assert_eq!(&reader.read().unwrap().idem[&10], receipt);
+        let read_listed = listed_history_since(&world, read_start);
+
+        let mut retry = open(&process, &c);
+        let run_start = world.trace().len() as u64;
+        let done = retry.run(&op).unwrap();
+        let retry_listed = listed_history_since(&world, run_start);
+        assert_eq!((done.replayed, done.result), (true, first.result));
+        assert_eq!(
+            retry.head_for_read().unwrap().committed_lsn,
+            published.committed_lsn
+        );
+
+        let retired = receipt_checkpoint();
+        publish_legacy(&retired);
+        let mut retired_reader = open(&retired.process, &retired.config);
+        let retired_start = retired.world.trace().len() as u64;
+        assert_eq!(
+            retired_reader.read().unwrap().idem[&10],
+            retired.first_receipt
+        );
+        assert!(
+            listed_history_since(&retired.world, retired_start),
+            "retired prefix uses its sealed history"
+        );
+        assert_eq!(
+            [read_listed, retry_listed],
+            [false, false],
+            "fresh read and retry of an active-only v03 base must not call ListDir"
+        );
     }
 
     #[test]
