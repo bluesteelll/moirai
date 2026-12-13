@@ -265,6 +265,271 @@ fn an_ordinary_merge_lands_a_status_fork_for_incomparable_forward_statuses() {
 }
 
 #[test]
+fn i25p_mixed_unique_lca_merge_keeps_one_sided_keys_clean() {
+    use crate::merge::{self, Ctx as MergeCtx, Op};
+    use crate::state::{Alloc, State};
+    use crate::vcs::Bases;
+
+    let mut s = S::base();
+    s.ok(
+        tx(vec![
+            task("a", "task a"),
+            task("b", "task b"),
+            task("c", "task c"),
+            task("d", "task d"),
+        ]),
+        fresh_on("main"),
+    );
+    let base = s
+        .ok(
+            tx(vec![
+                set(1, &[("priority", P::Int(3))]),
+                set(3, &[("priority", P::Int(3))]),
+                set(4, &[("priority", P::Int(3))]),
+            ]),
+            fresh_on("main"),
+        )
+        .commit
+        .unwrap();
+    for lane in ["lane/x", "lane/y"] {
+        s.ok(branch(lane, "main"), fresh_on("main"));
+        assert_eq!(tip(&s, lane), Some(base));
+    }
+
+    let priority = Aspect::Field("priority".into());
+    let fourth_priority = |st: &State| merge::cval(st, Nid(4), &priority);
+    let base_priority = fourth_priority(&state(&s, "main"));
+    assert_eq!(base_priority, prio("P3"));
+    let x1 = s
+        .ok(
+            tx(vec![
+                set(3, &[("priority", P::Int(0))]),
+                set(4, &[("priority", P::Int(1))]),
+            ]),
+            fresh_on("lane/x"),
+        )
+        .commit
+        .unwrap();
+    assert_eq!(tip(&s, "lane/x"), Some(x1));
+    let away_priority = fourth_priority(&state(&s, "lane/x"));
+    assert_eq!(away_priority, prio("P1"));
+    assert_ne!(away_priority, base_priority);
+
+    let x2 = s
+        .ok(
+            tx(vec![set(4, &[("priority", P::Int(3))])]),
+            fresh_on("lane/x"),
+        )
+        .commit
+        .unwrap();
+    assert_ne!(x1, x2);
+    assert_eq!(tip(&s, "lane/x"), Some(x2));
+    assert_eq!(s.st.dag.commits[&x2].parents.first(), Some(&x1));
+    assert_eq!(fourth_priority(&state(&s, "lane/x")), base_priority);
+
+    let y = s
+        .ok(
+            tx(vec![
+                set(2, &[("estimate", P::Int(7))]),
+                set(3, &[("priority", P::Int(4))]),
+                set(4, &[("priority", P::Int(4))]),
+            ]),
+            fresh_on("lane/y"),
+        )
+        .commit
+        .unwrap();
+    let main = s
+        .ok(
+            tx(vec![set(1, &[("priority", P::Int(1))])]),
+            fresh_on("main"),
+        )
+        .commit
+        .unwrap();
+    let reply = s.run(sync("lane/x"), fresh_on("lane/x"));
+    assert_eq!(
+        (reply.outcome, reply.exit),
+        (Outcome::Ok, 0),
+        "{:?}",
+        reply.error
+    );
+    let d = data(&reply);
+    assert_eq!(d.outcome, "landed");
+    assert_eq!(d.lca, vec![base]);
+    assert!(!d.virtual_base);
+    assert!(d.conflicts.is_empty());
+    assert!(d.violations.is_empty());
+    assert!(d.staging_ref.is_none());
+    let synced = reply.commit.unwrap();
+    let sync_commit = &s.st.dag.commits[&synced];
+    assert_eq!(sync_commit.kind, "sync");
+    assert_eq!(sync_commit.parents, vec![x2, main]);
+    assert_eq!(tip(&s, "lane/x"), Some(synced));
+    assert_eq!(tip(&s, "lane/y"), Some(y));
+    assert_eq!(tip(&s, "main"), Some(main));
+
+    let x_anc = s.st.dag.ancestors(Some(synced));
+    let y_anc = s.st.dag.ancestors(Some(y));
+    assert_ne!(synced, base);
+    assert_ne!(y, base);
+    assert!(!x_anc.contains(&y));
+    assert!(!y_anc.contains(&synced));
+    assert!(x_anc.contains(&main));
+    assert!(!y_anc.contains(&main));
+
+    let estimate = Aspect::Field("estimate".into());
+    let seven = KState::Plain(Some(KVal::Value(Value::Int(7))));
+    let values = |st: &State| {
+        [
+            merge::cval(st, Nid(1), &priority),
+            merge::cval(st, Nid(2), &estimate),
+            merge::cval(st, Nid(3), &priority),
+            fourth_priority(st),
+        ]
+    };
+    let expected_x = [prio("P1"), KState::ABSENT, prio("P0"), prio("P3")];
+    let expected_y = [prio("P3"), seven.clone(), prio("P4"), prio("P4")];
+    for (dst, src, dst_tip, src_tip, dst_values, src_values, ours, theirs) in [
+        (
+            "lane/x",
+            "lane/y",
+            synced,
+            y,
+            &expected_x,
+            &expected_y,
+            "P0",
+            "P4",
+        ),
+        (
+            "lane/y",
+            "lane/x",
+            y,
+            synced,
+            &expected_y,
+            &expected_x,
+            "P4",
+            "P0",
+        ),
+    ] {
+        let mut copy = S { st: s.st.clone() };
+        let priority_value = |p: &str| Some(KVal::Value(Value::Enum(p.into())));
+        let expected = [
+            prio("P1"),
+            seven.clone(),
+            KState::Conflict(Box::new(Conflict {
+                class: "FieldEdit".into(),
+                base: priority_value("P3"),
+                ours: priority_value(ours),
+                theirs: priority_value(theirs),
+                prov: None,
+                images: [None, None, None],
+            })),
+            prio("P4"),
+        ];
+        {
+            // Observe the actual typed decision before validators add any records.
+            let (dag, alloc) = (&copy.st.dag, &copy.st.alloc);
+            let uid = |n| alloc.uid(n);
+            let nid = |u| alloc.nid(u);
+            let mut bases = Bases::new(dag, alloc, &uid, &nid);
+            bases.dropped = &copy.st.dropped;
+            let selected = bases.base(Some(dst_tip), Some(src_tip), None);
+            assert_eq!(selected.lcas, vec![base], "{src} into {dst}");
+            assert!(!selected.virtual_base);
+            let o = dag.state_at(Some(dst_tip), alloc);
+            let t = dag.state_at(Some(src_tip), alloc);
+            assert_eq!(
+                values(&selected.st),
+                [prio("P3"), KState::ABSENT, prio("P3"), prio("P3")],
+                "{src} into {dst}: base values"
+            );
+            assert_eq!(&values(&o), dst_values, "{dst}: destination values");
+            assert_eq!(&values(&t), src_values, "{src}: source values");
+            assert!(
+                [&selected.st, &o, &t]
+                    .iter()
+                    .all(|st| st.live(Nid(2)).is_some())
+            );
+
+            let origin = |side, n, live, v: &Option<KVal>| {
+                let seq = if side == 1 { dst_tip } else { src_tip };
+                dag.origin_among(&[seq], n, live, v, alloc)
+            };
+            let auto = crate::policy::merge_policies(&o.schema);
+            let cx = MergeCtx {
+                op: Op::Merge,
+                dst_main: false,
+                dst_plan: false,
+                policy: None,
+                auto: &auto,
+                uid: &uid,
+                nid: &nid,
+                origin: Some(&origin),
+                strict: false,
+                dropped: &copy.st.dropped,
+            };
+            let mut fresh = bases.fresh.clone();
+            let pending = merge::typed(&selected.st, &o, &t, &cx, &mut fresh);
+            let genuine = (Key::Node(Nid(3), priority.clone()), "FieldEdit".into());
+            assert!(
+                pending.m.conflicts.contains(&genuine),
+                "{src} into {dst}: missing genuine #3.priority FieldEdit in {:?}",
+                pending.m.conflicts
+            );
+            assert_eq!(
+                pending.m.conflicts,
+                vec![genuine],
+                "{src} into {dst}: raw typed conflicts"
+            );
+            assert!(pending.m.violations.is_empty());
+            assert!(pending.skipped.is_empty());
+            assert_eq!(
+                values(&pending.m.st),
+                expected,
+                "{src} into {dst}: typed values"
+            );
+        }
+
+        let reply = copy.run(ordinary_merge(src, dst), fresh_on(dst));
+        assert_eq!(
+            (reply.outcome, reply.exit),
+            (Outcome::Ok, 0),
+            "{:?}",
+            reply.error
+        );
+        let d = data(&reply);
+        assert_eq!((d.src.as_str(), d.into.as_str()), (src, dst));
+        assert_eq!(d.outcome, "landed");
+        assert_eq!(d.lca, vec![base]);
+        assert!(!d.virtual_base);
+        assert!(d.sync.is_none());
+        assert!(d.violations.is_empty());
+        assert!(d.staging_ref.is_none());
+        assert!(
+            copy.st
+                .dag
+                .live(&crate::history::staging_name(dst, src))
+                .is_none()
+        );
+        assert_eq!(
+            d.conflicts,
+            vec![("#3.priority".into(), "FieldEdit".into())]
+        );
+        let landed = reply.commit.unwrap();
+        assert_eq!(reply.rev_new, Some(landed));
+        assert_eq!(tip(&copy, dst), Some(landed));
+        assert_eq!(tip(&copy, src), Some(src_tip));
+        assert_eq!(tip(&copy, "main"), Some(main));
+        assert_eq!(copy.st.dag.commits[&landed].parents, vec![dst_tip, src_tip]);
+        assert_eq!(
+            values(&state(&copy, dst)),
+            expected,
+            "{src} into {dst}: landed values"
+        );
+        ids_verify(&copy);
+    }
+}
+
+#[test]
 fn a_merge_into_main_syncs_first_and_lands_two_parents() {
     let mut s = two_tasks();
     s.ok(
