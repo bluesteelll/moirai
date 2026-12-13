@@ -1121,6 +1121,68 @@ fn query(s: &mut S, text: &str) -> Vec<Vec<crate::lq::eval::V>> {
     }
 }
 
+/// [F13 §3.7] I40′; [F08 §5.3]: the typed write stores canonical body bytes, and LQ reads that text.
+#[test]
+fn i40p_write_normalises_body_and_lq_reads_stored_bytes() {
+    use crate::body::i40p_write_calls;
+    use crate::lq::eval::V;
+
+    let mut s = S::base();
+    s.ok(tx(vec![task("a", "task a")]), on(None));
+    let cases = [
+        (
+            "CRLF and significant bytes",
+            "e\u{301}  \r\n---\r\nnext\0\r\n\r\n",
+            "e\u{301}  \n---\nnext\0\n\n",
+            "7d533e9568d6f43212ab2e0e3bc221e6",
+        ),
+        (
+            "lone CR without final LF",
+            "left\rright",
+            "left\nright",
+            "d0ad103f980cf82df37c835a83ecdfce",
+        ),
+    ];
+    let mut route_deltas = [0; 2];
+    for ((case, supplied, expected, hash), route_delta) in cases.into_iter().zip(&mut route_deltas)
+    {
+        let before_tip = s.st.dag.live("main").unwrap().tip;
+        let before_calls = i40p_write_calls();
+        let reply = s.run(tx(vec![set_body(1, supplied)]), on(None));
+        *route_delta = i40p_write_calls() - before_calls;
+
+        assert_eq!(
+            reply.outcome,
+            Outcome::Ok,
+            "{case} write: {:?}",
+            reply.error
+        );
+        let tip = s.st.dag.live("main").unwrap().tip;
+        assert!(tip > before_tip, "{case}: main tip did not advance");
+        assert_eq!(reply.commit, tip, "{case}: published commit");
+
+        let state = tip_state(&s, "main");
+        let body = state.nodes[&Nid(1)].body.as_ref();
+        let Some(body @ Body::Text(text)) = body else {
+            panic!("{case}: expected stored text, got {body:?}");
+        };
+        assert_eq!(
+            text.as_bytes(),
+            expected.as_bytes(),
+            "{case}: stored bytes (write route delta {route_delta})"
+        );
+        assert_eq!(hex(&body_hash(body)), hash, "{case}: stored body hash");
+
+        let rows = query(&mut s, "MATCH (n:task) RETURN n.id, n.body ORDER BY n.id");
+        assert_eq!(
+            rows,
+            vec![vec![V::Node(Nid(1)), V::text(expected)]],
+            "{case}: typed query row"
+        );
+    }
+    assert_eq!(route_deltas, [1, 1], "I40′ typed body write route deltas");
+}
+
 /// [F06 §8.1] DB-6; [API §8.7] "Effect": LQ reads a dropped body as `absent`; another node's body still reads as its
 /// text.
 #[test]
