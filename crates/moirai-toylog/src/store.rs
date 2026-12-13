@@ -19,7 +19,7 @@ use crate::format::{
 };
 use crate::head::{Choice, HEAD_LEN, Slot, choose};
 use crate::lock::{ProcLocks, ToyLocks};
-use crate::state::{Group, Malformed, State};
+use crate::state::{Group, LEGACY_SNAP_MAGIC, Malformed, SNAP_MAGIC, State};
 use crate::tap::{NoTap, Note, StoreFile, Tap};
 
 /// Why an operation of the toy failed. Every variant is an exit 7 of [F19 §10.2] unless it says otherwise; a durability
@@ -1109,12 +1109,27 @@ impl<V: Vfs, T: Tap> Toy<V, T> {
             Some(seg.digest),
         )
         .ok_or_else(|| damaged("it does not match its record (sealed_size)"))?;
-        let (st, upto) = State::from_snapshot(body, self.cfg.facts)
-            .map_err(|_| damaged("its snapshot is malformed"))?;
+        let legacy = body.starts_with(LEGACY_SNAP_MAGIC);
+        if !legacy && !body.starts_with(SNAP_MAGIC) {
+            return Err(damaged("its snapshot is malformed"));
+        }
+        let upto =
+            u64_at(body, SNAP_MAGIC.len()).ok_or_else(|| damaged("its snapshot is malformed"))?;
         if upto != seg.upto_lsn {
             return Err(damaged("it folds another bound than its record"));
         }
-        Ok((st, upto))
+        if !(s.epoch_lsn..=s.durable_lsn).contains(&upto) {
+            return Err(damaged("its bound lies outside the durable epoch"));
+        }
+        if legacy {
+            let state = self.rebuild_legacy_base(s, upto).map_err(|e| {
+                ToyError::Corrupt(format!(
+                    "legacy idempotency prefix could not be validated: {e}"
+                ))
+            })?;
+            return Ok((state, upto));
+        }
+        State::from_snapshot(body, self.cfg.facts).map_err(|_| damaged("its snapshot is malformed"))
     }
 
     /// Brings the view up to the newest slot's `committed_lsn` and returns that slot ([F16] P-56–P-59): readers take no

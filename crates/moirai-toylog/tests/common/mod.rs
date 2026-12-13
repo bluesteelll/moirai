@@ -776,7 +776,7 @@ impl Runner<'_> {
                             EffectKey::new(EffectKind::Other(ORPH), *ref_name),
                             Some(*op),
                         ),
-                        (EffectKey::new(EffectKind::Idempotency, *op), Some(*op)),
+                        (EffectKey::new(EffectKind::Idempotency, *op), None),
                     ],
                 );
                 let c = CommitOp {

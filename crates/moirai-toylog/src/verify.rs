@@ -8,7 +8,7 @@
 //! segment snapshots.
 //!
 //! - I1 (one uid per `#N`, one `#N` per uid);
-//! - I14′ (an idempotent retry appends once: one commit per keyed operation, one `Idem` record per key);
+//! - I14′ (one commit per keyed operation and one eligible `Idem` record per key);
 //! - I27′ with [F05 §10.3] and [F16] P-69, P-70 (a commit implies its own ref move, CAS-checked in log order, whatever
 //!   flag its record carries, and a commit whose CAS failed is parked, never moved: every ref's replayed tip is the tip
 //!   this CAS rule gives over the facts). The toy's `RefUpdate` reason 6 ([`crate::format::REASON_MOVE`]), which only
@@ -39,7 +39,7 @@ use crate::format::{
     CK_SET_CHANGE, COMMIT_IMPORTED, LEASE_CLAIM, LEASE_RELEASE, REASON_CREATE, REASON_DELETE,
     REASON_PARK,
 };
-use crate::state::{Fact, State};
+use crate::state::{Fact, IDEM_NO_COMMIT, State};
 
 /// `Lease.reason` 2, `complete`: a release into `settled` by the commit that completes the task ([F05 §9.4]).
 const RELEASE_COMPLETE: u8 = 2;
@@ -113,19 +113,13 @@ pub fn verify(state: &State) -> Vec<String> {
     // I1: #N ↔ uid.
     let mut by_n: BTreeMap<u32, u64> = BTreeMap::new();
     let mut by_uid: BTreeMap<u64, u32> = BTreeMap::new();
-    // I14′: one commit per keyed op, one Idem record per key. An operation is keyed when an `Idem` record names it
-    // ([F05 §9.6]); an unkeyed one (the recovering writer's probe) may commit twice, since P-47 re-runs it after an
-    // identity check that a read error failed while its first group was already durable.
-    let keyed: BTreeSet<u64> = state
-        .facts
-        .iter()
-        .filter_map(|f| match f {
-            Fact::Idem { op, .. } if *op != 0 => Some(*op),
-            _ => None,
-        })
-        .collect();
-    let mut ops: BTreeSet<u64> = BTreeSet::new();
-    let mut keys: BTreeSet<u64> = BTreeSet::new();
+    // I14′: a commit-backed eligible receipt makes its op keyed. An unkeyed operation can commit twice
+    // when P-47 reruns it after an identity-check read error.
+    let mut keyed = BTreeSet::new();
+    let mut ops = BTreeSet::new();
+    let mut repeated_ops = Vec::new();
+    let mut keys = BTreeSet::new();
+    let mut ineligible_owners = BTreeSet::new();
     // I27′: the ref tips by the CAS rule; the refs as their records describe them.
     let mut tips: BTreeMap<u32, u64> = BTreeMap::new();
     let mut created: BTreeSet<u32> = BTreeSet::new();
@@ -163,11 +157,8 @@ pub fn verify(state: &State) -> Vec<String> {
                     by_n.entry(n).or_insert(uid);
                     by_uid.entry(uid).or_insert(n);
                 }
-                if !ops.insert(rec.op) && keyed.contains(&rec.op) {
-                    out.push(format!(
-                        "I14′: the operation {:#x} is committed twice (a retry appended again); commit at {lsn}",
-                        rec.op
-                    ));
+                if !ops.insert(rec.op) {
+                    repeated_ops.push((rec.op, *lsn));
                 }
                 if rec.flags & COMMIT_IMPORTED != 0 {
                     let want = hlc_next(rec.wall_ms as i64, h_seq);
@@ -191,9 +182,17 @@ pub fn verify(state: &State) -> Vec<String> {
                 h_commit = h_commit.max(rec.hlc);
                 // P-69: adopting the commit implies its ref move, CAS-checked against the tips in log order ([F05
                 // §10.3]); no flag of the record suspends it (the toy's flags bit 1 exists only in P-69's seeded bug).
-                if created.contains(&rec.ref_id)
-                    && tips.get(&rec.ref_id).copied().unwrap_or(0) == rec.ref_old
-                {
+                let known_ref = created.contains(&rec.ref_id);
+                let cas_matches =
+                    known_ref && tips.get(&rec.ref_id).copied().unwrap_or(0) == rec.ref_old;
+                // With suffix-only facts the preceding tip can be unknown. Only an import or a
+                // proved CAS failure excludes a receipt from duplicate counting.
+                if rec.flags & COMMIT_IMPORTED != 0 || (known_ref && !cas_matches) {
+                    ineligible_owners.insert(rec.op);
+                } else {
+                    ineligible_owners.remove(&rec.op);
+                }
+                if cas_matches {
                     tips.insert(rec.ref_id, rec.op);
                 }
                 if let Some(g) = &mut group {
@@ -317,7 +316,18 @@ pub fn verify(state: &State) -> Vec<String> {
                     ..GroupFacts::default()
                 });
             }
-            Fact::Idem { lsn, key, .. } => {
+            Fact::Idem {
+                lsn,
+                key,
+                op,
+                iflags,
+            } => {
+                if iflags & IDEM_NO_COMMIT == 0 {
+                    if ineligible_owners.contains(op) {
+                        continue;
+                    }
+                    keyed.insert(*op);
+                }
                 if !keys.insert(*key) {
                     out.push(format!(
                         "I14′: idempotency key {key:#x} is recorded twice (at {lsn}); a duplicate commit"
@@ -352,6 +362,13 @@ pub fn verify(state: &State) -> Vec<String> {
     }
     if let Some(g) = group {
         g.check(&mut out);
+    }
+    for (op, lsn) in repeated_ops {
+        if keyed.contains(&op) {
+            out.push(format!(
+                "I14′: the operation {op:#x} is committed twice (a retry appended again); commit at {lsn}"
+            ));
+        }
     }
     // P-81: a fork that starts from a pinned checkpoint set has its `Pin` (in the fork's own group).
     for (id, r) in &refs {
@@ -390,7 +407,7 @@ mod tests {
         CheckpointRec, CommitRec, LeaseRec, PinRec, REASON_MOVE, RefEntry, RefTableRec,
         RefUpdateRec, SegRef, family,
     };
-    use crate::state::RefRow;
+    use crate::state::{MAIN, RefRow};
 
     const WALL: u64 = 1_790_000_000_000;
 
@@ -509,6 +526,7 @@ mod tests {
                 lsn: 470,
                 key: 11,
                 op: 11,
+                iflags: 0,
             },
             Fact::Checkpoint { lsn: 480, rec: ck },
             create(1, fork_hlc),
@@ -579,6 +597,9 @@ mod tests {
         if let Fact::Commit { rec, .. } = &mut f[2] {
             rec.op = 11;
         }
+        if let Fact::Commit { rec, .. } = &mut f[3] {
+            rec.ref_old = 11;
+        }
         let v = run(f);
         assert!(
             v.iter().any(|m| m.starts_with("I14′: the operation 0xb")),
@@ -597,9 +618,210 @@ mod tests {
                 lsn: 475,
                 key: 11,
                 op: 11,
+                iflags: 0,
             },
         );
         assert_one(&run(f), "I14′: idempotency key 0xb");
+
+        // A facts-off checkpoint supplies a MAIN tip but no raw CAS evidence to the checker.
+        // Keep the observed tip at 77 so inferring a suffix tip of 21 or 20 would falsely report I27′.
+        let mut partial = facts_off_main();
+        let c1 = commit(20, 77, Vec::new(), 0);
+        let c2 = commit(21, 20, Vec::new(), c1.hlc);
+        partial.facts = vec![
+            Fact::Commit {
+                lsn: 300,
+                rec: c1.clone(),
+            },
+            receipt_fact(350, 42, 20, 0),
+            Fact::Commit {
+                lsn: 400,
+                rec: c2.clone(),
+            },
+            receipt_fact(450, 42, 21, 0),
+        ];
+        let findings = verify(&partial);
+        assert!(
+            findings
+                .iter()
+                .any(|m| m.starts_with("I14′: idempotency key 0x2a")),
+            "{findings:?}"
+        );
+        assert!(
+            findings.iter().all(|m| !m.starts_with("I27′")),
+            "{findings:?}"
+        );
+
+        partial.facts = vec![
+            Fact::Commit { lsn: 300, rec: c1 },
+            receipt_fact(350, 42, 20, 0),
+            Fact::Commit {
+                lsn: 400,
+                rec: CommitRec { op: 20, ..c2 },
+            },
+        ];
+        let findings = verify(&partial);
+        assert!(
+            findings
+                .iter()
+                .any(|m| m.starts_with("I14′: the operation 0x14")),
+            "{findings:?}"
+        );
+        assert!(
+            findings.iter().all(|m| !m.starts_with("I27′")),
+            "{findings:?}"
+        );
+    }
+
+    fn facts_off_main() -> State {
+        let mut base = State::new();
+        base.refs.insert(
+            0,
+            RefRow {
+                name: MAIN,
+                tip: 77,
+                rkind: 1,
+                ..RefRow::default()
+            },
+        );
+        base.names.insert(MAIN, 0);
+        let (partial, upto) = State::from_snapshot(&base.snapshot(256), true).unwrap();
+        assert_eq!(upto, 256);
+        assert_eq!(partial.ref_id(MAIN), Some(0));
+        assert_eq!(partial.refs[&0].tip, 77);
+        assert!(
+            partial.facts.is_empty(),
+            "MAIN has no independent base CAS facts"
+        );
+        partial
+    }
+
+    fn receipt_fact(lsn: u64, key: u64, op: u64, iflags: u8) -> Fact {
+        Fact::Idem {
+            lsn,
+            key,
+            op,
+            iflags,
+        }
+    }
+
+    #[test]
+    fn i14_counts_only_eligible_idem_receipts() {
+        let mut excluded = Vec::new();
+        for (op, imported) in [(12, true), (12, false), (0, true), (0, false)] {
+            let begin = hlc_next(WALL as i64, 0);
+            let anchor = commit(10, 0, Vec::new(), begin);
+            let mut ineligible = commit(op, if imported { 10 } else { 99 }, Vec::new(), anchor.hlc);
+            ineligible.flags = if imported { COMMIT_IMPORTED } else { 0 };
+            let local = commit(
+                11,
+                if imported { op } else { 10 },
+                Vec::new(),
+                ineligible.hlc,
+            );
+            excluded.extend(
+                run(vec![
+                    create(0, begin),
+                    table(0, 1, 0),
+                    Fact::Commit {
+                        lsn: 300,
+                        rec: anchor,
+                    },
+                    Fact::Commit {
+                        lsn: 400,
+                        rec: ineligible,
+                    },
+                    receipt_fact(450, 42, op, 0),
+                    Fact::Commit {
+                        lsn: 500,
+                        rec: local,
+                    },
+                    receipt_fact(550, 42, 11, 0),
+                ])
+                .into_iter()
+                .filter(|m| m.starts_with("I14′")),
+            );
+        }
+        let mut partial = facts_off_main();
+        let mut import = commit(12, 77, Vec::new(), 0);
+        import.flags = COMMIT_IMPORTED;
+        let local = commit(11, 12, Vec::new(), import.hlc);
+        partial.facts = vec![
+            Fact::Commit {
+                lsn: 300,
+                rec: import,
+            },
+            receipt_fact(350, 42, 12, 0),
+            Fact::Commit {
+                lsn: 400,
+                rec: local,
+            },
+            receipt_fact(450, 42, 11, 0),
+        ];
+        excluded.extend(
+            verify(&partial)
+                .into_iter()
+                .filter(|m| m.starts_with("I14′")),
+        );
+        assert!(
+            excluded.is_empty(),
+            "ineligible raw receipts must not duplicate keys: {excluded:?}"
+        );
+
+        for imported in [false, true] {
+            let begin = hlc_next(WALL as i64, 0);
+            let mut first = commit(0, if imported { 0 } else { 99 }, Vec::new(), begin);
+            first.flags = if imported { COMMIT_IMPORTED } else { 0 };
+            let second = commit(0, 0, Vec::new(), first.hlc);
+            let findings = run(vec![
+                create(0, begin),
+                Fact::Commit {
+                    lsn: 300,
+                    rec: first,
+                },
+                receipt_fact(350, 42, 0, 2),
+                Fact::Commit {
+                    lsn: 400,
+                    rec: second,
+                },
+                receipt_fact(450, 42, 0, 2),
+            ]);
+            assert!(
+                findings
+                    .iter()
+                    .any(|m| m.starts_with("I14′: idempotency key 0x2a")),
+                "{findings:?}"
+            );
+            assert!(
+                findings
+                    .iter()
+                    .all(|m| !m.starts_with("I14′: the operation ")),
+                "{findings:?}"
+            );
+        }
+
+        // A later ineligible occurrence of the same op cannot reclassify the preceding eligible receipt.
+        let begin = hlc_next(WALL as i64, 0);
+        let first = commit(0, 0, Vec::new(), begin);
+        let later = commit(0, 99, Vec::new(), first.hlc);
+        let findings = run(vec![
+            create(0, begin),
+            Fact::Commit {
+                lsn: 300,
+                rec: first,
+            },
+            receipt_fact(350, 42, 0, 0),
+            Fact::Commit {
+                lsn: 400,
+                rec: later,
+            },
+        ]);
+        assert!(
+            findings
+                .iter()
+                .any(|m| m.starts_with("I14′: the operation 0x0")),
+            "{findings:?}"
+        );
     }
 
     #[test]

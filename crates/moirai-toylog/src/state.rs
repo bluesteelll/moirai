@@ -213,7 +213,7 @@ pub enum Fact {
         /// The record.
         rec: CheckpointRec,
     },
-    /// An `Idem` record's key and recorded op.
+    /// An `Idem` record's raw key, operation and flags.
     Idem {
         /// Its lsn.
         lsn: u64,
@@ -221,6 +221,8 @@ pub enum Fact {
         key: u64,
         /// The recorded op.
         op: u64,
+        /// The wire flags, including bit 1 (`no_commit`).
+        iflags: u8,
     },
     /// A `Pin`.
     Pin {
@@ -273,7 +275,7 @@ pub struct State {
     pub leases: BTreeMap<u64, LeaseRow>,
     /// The live lease of each task uid.
     pub lease_of: BTreeMap<u64, u64>,
-    /// Idempotency records by key.
+    /// Receipts eligible for local idempotency lookup, by key.
     pub idem: BTreeMap<u64, IdemRow>,
     /// Fork pins by ref id.
     pub pins: BTreeMap<u32, PinRow>,
@@ -354,6 +356,7 @@ fn facts_of(lsn: u64, d: &Dec, out: &mut Vec<Fact>) {
                 lsn,
                 key: v.key,
                 op: v.op,
+                iflags: v.iflags,
             });
         }
         Dec::Pin(v) => out.push(Fact::Pin {
@@ -557,6 +560,7 @@ impl State {
         // string), so that a malformed payload leaves the state untouched.
         let mut decoded: Vec<(u64, SymDefs, Dec)> = Vec::with_capacity(g.recs.len());
         let mut next_sym = self.symbols.len();
+        let mut imported = BTreeSet::new();
         for r in &g.recs {
             if adopted && bugs.on(Bug::P65T11SkipNonCommitRecord) && r.kind != kind::COMMIT {
                 continue;
@@ -575,6 +579,11 @@ impl State {
                     return Err(bad(Short));
                 }
             }
+            if let Dec::Commit(v) = &d
+                && v.flags & COMMIT_IMPORTED != 0
+            {
+                imported.insert(v.op);
+            }
             decoded.push((r.lsn, defs, d));
         }
         // Pass 2: apply in place.
@@ -589,7 +598,7 @@ impl State {
             if self.keep_facts {
                 facts_of(lsn, &d, &mut self.facts);
             }
-            self.put(lsn, d, &mut undo);
+            self.put(lsn, d, &imported, &mut undo);
         }
         // The group's bounds go before its records' facts, and only for a group that has some (a lazy or an
         // extent-head group adds none), so the facts grow with the semantic records alone.
@@ -626,7 +635,7 @@ impl State {
         }
     }
 
-    fn put(&mut self, lsn: u64, d: Dec, undo: &mut Option<&mut Undo>) {
+    fn put(&mut self, lsn: u64, d: Dec, imported: &BTreeSet<u64>, undo: &mut Option<&mut Undo>) {
         match d {
             Dec::Commit(v) => {
                 let c = &mut self.counters;
@@ -802,6 +811,13 @@ impl State {
             }
             Dec::Idem(v) => {
                 self.counters.hlc_seq = self.counters.hlc_seq.max(v.append_hlc);
+                // The writer puts a commit before its receipt, so the CAS has already marked any parked owner.
+                if v.iflags & IDEM_NO_COMMIT == 0
+                    && (imported.contains(&v.op)
+                        || self.commits.get(&v.op).is_some_and(|c| c.parked))
+                {
+                    return;
+                }
                 log(undo, || Step::Idem(v.key, self.idem.get(&v.key).cloned()));
                 self.idem.insert(
                     v.key,
@@ -1195,8 +1211,13 @@ impl State {
     }
 }
 
-/// The toy's segment snapshot magic.
-pub const SNAP_MAGIC: &[u8; 8] = b"TOYSEG03";
+/// IDEM flag bit 1 (`no_commit`, [F05 §9.6]).
+pub(crate) const IDEM_NO_COMMIT: u8 = 2;
+
+/// The toy's current segment snapshot magic.
+pub const SNAP_MAGIC: &[u8; 8] = b"TOYSEG04";
+/// The toy's legacy segment marker, which requires replay from raw log bytes.
+pub(crate) const LEGACY_SNAP_MAGIC: &[u8; 8] = b"TOYSEG03";
 
 fn encode_fact(f: &Fact, w: &mut Writer) {
     match f {
@@ -1215,8 +1236,13 @@ fn encode_fact(f: &Fact, w: &mut Writer) {
         Fact::Checkpoint { lsn, rec } => {
             w.u8(5).u64(*lsn).vbytes(&rec.encode());
         }
-        Fact::Idem { lsn, key, op } => {
-            w.u8(6).u64(*lsn).u64(*key).u64(*op);
+        Fact::Idem {
+            lsn,
+            key,
+            op,
+            iflags,
+        } => {
+            w.u8(6).u64(*lsn).u64(*key).u64(*op).u8(*iflags);
         }
         Fact::Pin { lsn, rec } => {
             w.u8(7).u64(*lsn).vbytes(&rec.encode());
@@ -1261,6 +1287,7 @@ fn decode_fact(r: &mut Reader<'_>) -> Result<Fact, Short> {
             lsn,
             key: r.u64()?,
             op: r.u64()?,
+            iflags: r.u8()?,
         },
         7 => Fact::Pin {
             lsn,
@@ -1453,6 +1480,92 @@ mod tests {
         assert!(s.commits[&11].parked);
         assert_eq!(s.orphans[&0], 11);
         assert_eq!(s.unparked[&11], 0);
+    }
+
+    fn receipt(op: u64, key: u64, iflags: u8, hlc: u64, result: u64, lsn: u64) -> RecView {
+        rec(
+            kind::IDEM,
+            IdemRec {
+                key,
+                iflags,
+                op,
+                append_hlc: hlc,
+                result,
+                ..IdemRec::default()
+            }
+            .encode(),
+            lsn,
+        )
+    }
+
+    #[test]
+    fn ineligible_idem_cannot_replace_an_eligible_key() {
+        let mut state = State::new().keeping_facts(true);
+        state.apply(&main_group(), Bugs::NONE, false).unwrap();
+        let mut first = commit(10, 1, 0, Vec::new(), 300);
+        first.recs.push(receipt(10, 42, 0, 100, 10, 350));
+        state.apply(&first, Bugs::NONE, false).unwrap();
+        assert_eq!((state.idem[&42].result, state.idem[&42].lsn), (10, 350));
+        let baseline = state.clone();
+        let mut observed = Vec::new();
+        for (op, ref_old, flags, parked) in [(12, 10, COMMIT_IMPORTED, false), (0, 99, 0, true)] {
+            let bad = CommitRec {
+                op,
+                seq: 2,
+                ref_id: 0,
+                ref_old,
+                flags,
+                ..CommitRec::default()
+            };
+            let g = group(vec![
+                rec(kind::COMMIT, bad.encode(), 400),
+                receipt(op, 42, 0, 200, op, 450),
+            ]);
+            let mut undo = Undo::default();
+            state.apply_logged(&g, Bugs::NONE, true, &mut undo).unwrap();
+            assert_eq!(state.commits[&op].parked, parked);
+            assert_eq!(state.refs[&0].tip, if parked { 10 } else { op });
+            assert_eq!(state.unparked.get(&op), parked.then_some(&0));
+            assert_eq!(state.counters.hlc_seq, 200);
+            assert!(state.facts.contains(&Fact::Semantic { lsn: 450, hlc: 200 }));
+            assert!(state.facts.contains(&Fact::Idem {
+                lsn: 450,
+                key: 42,
+                op,
+                iflags: 0
+            }));
+            observed.push((state.idem[&42].result, state.idem[&42].lsn));
+
+            if op == 0 {
+                state
+                    .apply_logged(
+                        &group(vec![receipt(0, 43, 2, 201, 99, 460)]),
+                        Bugs::NONE,
+                        true,
+                        &mut undo,
+                    )
+                    .unwrap();
+                assert_eq!((state.idem[&43].result, state.idem[&43].lsn), (99, 460));
+                assert_eq!(state.counters.hlc_seq, 201);
+                assert!(state.facts.contains(&Fact::Idem {
+                    lsn: 460,
+                    key: 43,
+                    op: 0,
+                    iflags: IDEM_NO_COMMIT
+                }));
+            }
+            state.undo(undo);
+            assert_eq!(state, baseline);
+        }
+        let mut zero = commit(0, 2, 10, Vec::new(), 500);
+        zero.recs.push(receipt(0, 44, 0, 202, 0, 550));
+        state.apply(&zero, Bugs::NONE, false).unwrap();
+        assert_eq!((state.idem[&44].result, state.idem[&44].lsn), (0, 550));
+        assert_eq!(
+            observed,
+            [(10, 350), (10, 350)],
+            "ineligible IDEM overwrote an eligible receipt"
+        );
     }
 
     #[test]
@@ -1687,10 +1800,22 @@ mod tests {
         assert_eq!(s.retired[&1], 4);
         s.runtime.insert(4, 5);
         s.symbols.push("s1".to_owned());
+        s.apply(
+            &group(vec![receipt(0, 50, IDEM_NO_COMMIT, 100, 8, 500)]),
+            Bugs::NONE,
+            false,
+        )
+        .unwrap();
         let b = s.snapshot(777);
         let (t, upto) = State::from_snapshot(&b, true).unwrap();
         assert_eq!(upto, 777);
         assert_eq!(t, s);
+        assert!(t.facts.contains(&Fact::Idem {
+            lsn: 500,
+            key: 50,
+            op: 0,
+            iflags: IDEM_NO_COMMIT
+        }));
         assert!(State::from_snapshot(&b[..b.len() - 1], true).is_err());
     }
 
