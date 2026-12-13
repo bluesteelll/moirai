@@ -14,8 +14,8 @@ slotA:
   00 00 00 00 11 00 00 00 00 00 00 00 11 00 00 00
   05 00 00 00 03 00 00 00 00 00 00 00 01 00 00 00
   01 00 00 00 0a 00 00 00 01 55 41 00 00 00 00 00
-  00 0d 8c 22 12 f9 04 53 ed a8 cc 0d 6b 31 04 c9
-  46 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+  00 35 15 5b 09 b6 1c b9 12 f3 4d cc b7 72 00 5d
+  4f 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
   00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
   00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
   00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
@@ -115,7 +115,7 @@ slotA:
   00*512                                    # zero
   # piece 7: bytes [3584, 4096) from the old version
   00*496                                    # zero
-  98 28 23 55 09 c8 e1 5c aa f1 8b ef dc 38 26 a5  # copied checksum from the old slot, mismatched after the torn write ([F04 §7] check 2)
+  e9 e9 3c 9f e7 26 8e 2a 0b 56 f2 a0 19 bd 7d 8a  # copied checksum from the old slot, mismatched after the torn write ([F04 §7] check 2)
 # HeadSlot `slotB`: TORN (the second write, torn): 512-byte pieces [0, 5] from the new write (slot_seq 43), the others from the old content (slot_seq 41)
 slotB:
   # piece 0: bytes [0, 512) from the new version
@@ -126,8 +126,8 @@ slotB:
   00 00 00 00 11 00 00 00 00 00 00 00 11 00 00 00
   05 00 00 00 03 00 00 00 00 00 00 00 01 00 00 00
   01 00 00 00 0a 00 00 00 01 55 41 00 00 00 00 00
-  00 0d 8c 22 12 f9 04 53 ed a8 cc 0d 6b 31 04 c9
-  46 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+  00 35 15 5b 09 b6 1c b9 12 f3 4d cc b7 72 00 5d
+  4f 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
   00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
   00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
   00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
@@ -227,4 +227,4 @@ slotB:
   00*512                                    # zero
   # piece 7: bytes [3584, 4096) from the old version
   00*496                                    # zero
-  8e 15 df 12 9d 02 06 b0 4b c3 b2 9f 1d 11 fa 94  # copied checksum from the old slot, mismatched after the torn write ([F04 §7] check 2)
+  23 64 36 66 e9 dd 15 23 76 36 36 fa cb 72 57 c3  # copied checksum from the old slot, mismatched after the torn write ([F04 §7] check 2)

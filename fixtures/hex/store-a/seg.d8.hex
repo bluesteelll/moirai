@@ -645,7 +645,7 @@ s_0102:
     {u64 0}                                 # from_lsn
     {u64 9328}                              # upto_lsn
     {u64 2812}                              # total_len
-    9f bf dd 27 9a 7b d5 9b c4 31 86 a5 d2 24 76 3a  # digest16
+    97 e0 c9 fc f6 0b 79 bc b5 2d 3b 7b 05 9a 51 1d  # digest16
   # row 1
     06                                      # file.family
     {u32 0}                                 # file.ref_id
