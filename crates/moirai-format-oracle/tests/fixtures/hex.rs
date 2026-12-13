@@ -85,6 +85,9 @@ fn names(n: &[&str]) -> Vec<String> {
     n.iter().map(|s| (*s).to_owned()).collect()
 }
 
+pub(super) const NC9_HEAD: &str = "decode-only/nc9-revert/HEAD.bin";
+pub(super) const NC9_LOG: &str = "decode-only/nc9-revert/log.1.bin";
+
 /// Every `.bin` of `fixtures/hex`, with its expectation from its first comment block and `fixtures/hex/INDEX.md` §3.
 fn table() -> Vec<(&'static str, Expect)> {
     let mut t = vec![
@@ -149,6 +152,8 @@ fn table() -> Vec<(&'static str, Expect)> {
             "decode-only/journal-cursor/log.1.bin",
             Log("decode-only/journal-cursor/HEAD.bin", &[], Zero, NO_TAIL),
         ),
+        (NC9_HEAD, Head(Sel::Some)),
+        (NC9_LOG, Log(NC9_HEAD, &[], Zero, NO_TAIL)),
         (
             "fragments/anchors/records.bin",
             Fragment(Fragment::AnchorRecords),
@@ -320,7 +325,7 @@ fn stem(path: &str) -> &str {
 
 /// [F04 §5.12]: every valid `seq_ring` entry (s, lsn) whose lsn the scan covers names the `Commit` record with `seq` s
 /// there; the ring is log-derived (§6), so a `HEAD` and the log it folds agree.
-fn seq_ring_names_commits(slot: &HeadSlot, s: &Scan) -> Result<(), String> {
+pub(super) fn seq_ring_names_commits(slot: &HeadSlot, s: &Scan) -> Result<(), String> {
     let Some(start) = s.groups.first().map(|g| g.lsn) else {
         return Ok(());
     };
@@ -374,7 +379,7 @@ fn extents(path: &str, more: &[&str]) -> Result<Extents, String> {
 type Extents = Vec<(u32, Vec<u8>)>;
 
 /// The scan of a store's log with the slot its `HEAD` selects, and the extents scanned.
-fn scan_of(
+pub(super) fn scan_of(
     head: &str,
     path: &str,
     more: &[&str],
