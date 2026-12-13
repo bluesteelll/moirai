@@ -7703,6 +7703,122 @@ fn run_cache_op(s: &mut S, op: &CacheOp) -> Result<(), String> {
     Ok(())
 }
 
+// spec: [F13 §3.3] I9
+#[test]
+fn i9_landed_merge_recomputes_derived_rows_from_both_parents() {
+    use crate::dag::RefKind;
+    use crate::derived::recompute_all;
+    use crate::state::EdgeKey;
+
+    let dst = "lane/dst";
+    let src = "lane/src";
+    let mut s = S::base();
+    let base = s
+        .ok(
+            tx(vec![
+                task("parent", "Parent"),
+                task("child", "Child"),
+                task("blocker", "Blocker"),
+                task("control", "Untouched task"),
+            ]),
+            fresh_on("main"),
+        )
+        .commit
+        .expect("the common base creates four tasks");
+    let (parent, child, blocker, control) = (Nid(1), Nid(2), Nid(3), Nid(4));
+    let control_row = s.st.rows[&base][&control].clone();
+    for lane in [dst, src] {
+        s.ok(branch(lane, "main"), fresh_on("main"));
+        let branch = s.st.dag.live(lane).expect("ordinary work lane");
+        assert_eq!(branch.kind, RefKind::Work);
+        assert_eq!(branch.tip, Some(base));
+    }
+
+    let dst_tip = s
+        .ok(mv(child.0, Some(parent.0)), fresh_on(dst))
+        .commit
+        .expect("the destination lands the move");
+    let src_tip = s
+        .ok(tx(vec![link(blocker.0, "blocks", parent.0)]), fresh_on(src))
+        .commit
+        .expect("the source lands the block");
+    let blocks_parent = EdgeKey {
+        kind: "blocks".into(),
+        dst: parent,
+        disc: None,
+    };
+    for (lane, seq, child_parent, depth, blockers) in [
+        (dst, dst_tip, Some(parent), 1, 0),
+        (src, src_tip, None, 0, 1),
+    ] {
+        assert_eq!(tip(&s, lane), Some(seq));
+        assert_eq!(s.st.dag.commits[&seq].parents.as_slice(), &[base]);
+        let st = state(&s, lane);
+        assert_eq!(st.nodes[&child].parent, child_parent, "{lane}");
+        assert_eq!(
+            st.nodes[&blocker].out.contains_key(&blocks_parent),
+            blockers == 1,
+            "{lane}"
+        );
+        let rows = &s.st.rows[&seq];
+        assert_eq!(
+            rows[&parent].children_total,
+            u32::from(child_parent.is_some()),
+            "{lane}"
+        );
+        assert_eq!(rows[&parent].open_blockers, blockers, "{lane}");
+        assert_eq!(rows[&parent].open_blockers_exo, blockers, "{lane}");
+        assert_eq!(rows[&child].depth, depth, "{lane}");
+        assert_eq!(rows[&child].open_blockers, 0, "{lane}");
+        assert!(!rows[&child].blocked && rows[&child].unblocked, "{lane}");
+        assert_eq!(rows[&control], control_row, "{lane}");
+    }
+    let src_rows = s.st.rows[&src_tip].clone();
+
+    let reply = s.ok(ordinary_merge(src, dst), fresh_on(dst));
+    let merged = reply.commit.expect("the merge lands a new commit");
+    // Observe the eager entry before any view lookup can fill it.
+    let cached = s.st.rows.get(&merged).expect("eager rows at the merge tip");
+    let result = data(&reply);
+    assert_eq!(result.outcome, "landed");
+    assert!(result.staging_ref.is_none() && result.sync.is_none());
+    assert!(result.conflicts.is_empty() && result.violations.is_empty());
+    assert_eq!(result.lca, vec![base]);
+    assert_eq!(tip(&s, dst), Some(merged));
+    assert_eq!(tip(&s, src), Some(src_tip));
+    assert_eq!(tip(&s, "main"), Some(base));
+    let commit = &s.st.dag.commits[&merged];
+    assert_eq!(commit.kind, "merge");
+    assert_eq!(commit.parents.as_slice(), &[dst_tip, src_tip]);
+
+    let replayed = s.st.dag.state_from_scratch(Some(merged), &s.st.alloc);
+    let replayed_child = replayed.live(child).expect("the child remains live");
+    assert_eq!(replayed_child.parent, Some(parent));
+    assert_eq!(replayed_child.status, "open");
+    assert!(replayed.nodes[&blocker].out.contains_key(&blocks_parent));
+    assert!(replayed.nodes.values().all(|node| {
+        node.parent != Some(child)
+            && !node
+                .out
+                .keys()
+                .any(|edge| edge.kind == "blocks" && edge.dst == child)
+    }));
+    assert_eq!(cached[&control], control_row);
+    assert_eq!(s.st.rows[&src_tip], src_rows);
+
+    assert!(
+        cached[&child].blocked,
+        "merged child inherits the open block on its parent"
+    );
+    assert!(!cached[&child].unblocked);
+    assert_eq!(cached[&child].depth, 1);
+    assert_eq!(cached[&child].open_blockers, 0);
+    assert_eq!(cached[&parent].children_total, 1);
+    assert_eq!(cached[&parent].open_blockers, 1);
+    assert_eq!(cached[&parent].open_blockers_exo, 1);
+    assert_eq!(cached.as_ref(), &recompute_all(&replayed));
+}
+
 /// The cached state of every commit equals the fold of the net changesets along its first-parent chain
 /// ([`states_verify`]; [AR §4.6] "Net changeset = state diff"; [60 §4.2] `state_at`), over random histories of moves,
 /// title edits, deletes, existence resolutions, `merge.policy.<kind>` writes, syncs, cross-lane merges and merges into
