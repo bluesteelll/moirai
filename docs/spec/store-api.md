@@ -1432,8 +1432,12 @@ replay gives `[]` and null (§7.5).
 - **LP-1 (fencing).** The presented lease's current token is checked (I17′); a stale token is E407, exit 5.
 - **LP-2 (renewal by use).** A write that presents a TTL lease due for renewal renews it: a `Lazy` heartbeat record of cause 2
   in the command's group ([AR §6.2], [90 §4.4]). A read never writes one (I-F5).
-- **LP-3 (first write).** The first `set` of the leased task that presents its lease while the task is `open` or `reopened`
-  also moves the task to `in_progress` in the same commit ([RULES/status-machines] DR-004).
+- **LP-3 (first write).** The first `set` under the presented task lease also moves the task from `open` or `reopened`
+  to `in_progress` in the same commit ([RULES/status-machines] DR-004). Evaluate this rule against the candidate at that
+  operation. The task must have an eligible source status, and the presented lease must still be live for that same task,
+  pass LP-1 fencing, and authorize the `set` under the existing per-op policy. An earlier `Release` in the same `TX`
+  ends that authority. A later `set` that depends on the ended lease follows the existing refusals. A later `set` with
+  an independent session grant follows the ordinary per-op checks without the automatic transition from the ended lease.
 - **LP-4 (`files_owned`).** A `set` of `files_owned` under the lease re-captures it: a `Lease` record of event 3, mask bit 0.
 - **LP-5 (run names).** A run is named by the title of a live `run` node on the resolved branch; `run` arguments resolve by it
   (`not_found`, `what` = `run`, exit 3, when none; open point 15). `Claim` resolves `run` on the claimer's branch (CX-2);
