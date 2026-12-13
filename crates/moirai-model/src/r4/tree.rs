@@ -178,7 +178,7 @@ pub struct SimFile {
     pub added_ns: i64,
     /// Attribute names (`cloud-only`, `read-only`, `clone`, …).
     pub attrs: BTreeSet<String>,
-    /// Reads fail with access denied.
+    /// Stat and content reads fail with access denied.
     pub denied: bool,
 }
 
@@ -224,6 +224,8 @@ pub struct Tree {
     dir_paths: BTreeMap<u64, String>,
     /// File ids whose Linux frontier search was supplied as incomplete for this tree.
     linux_id_frontier_exhausted: BTreeSet<FileId>,
+    /// Object ids whose content is unreadable from this tree.
+    content_unreadable: BTreeSet<u64>,
 }
 
 /// A file identity ([F11 §12.1]; [F20 §5.3]): kind, volume and id; kind 0 equals nothing.
@@ -416,6 +418,7 @@ impl Tree {
             names: BTreeMap::new(),
             dir_paths: BTreeMap::new(),
             linux_id_frontier_exhausted: BTreeSet::new(),
+            content_unreadable: BTreeSet::new(),
         };
         t.add_dir(
             String::new(),
@@ -1060,6 +1063,26 @@ impl Tree {
         }))
     }
 
+    /// Supplies or clears a content-read failure for the file at its exact on-disk path.
+    /// The failure follows the file's id within this tree and leaves stat metadata available.
+    // spec: [F20 §2.4]; [F20 §4.8]
+    pub fn set_content_unreadable(
+        &mut self,
+        disk_path: &str,
+        unreadable: bool,
+    ) -> Result<(), OpError> {
+        let f = self
+            .files
+            .get(disk_path)
+            .ok_or_else(|| OpError::NotFound(disk_path.to_string()))?;
+        if unreadable {
+            self.content_unreadable.insert(f.id);
+        } else {
+            self.content_unreadable.remove(&f.id);
+        }
+        Ok(())
+    }
+
     /// The bytes of a file at its exact on-disk path, or why they are unavailable (a detail code of [F18 §4.6]:
     /// 54 cloud-only, 59 unreadable).
     pub fn read(&self, disk_path: &str) -> Result<&[u8], u8> {
@@ -1069,6 +1092,9 @@ impl Tree {
         }
         if self.caps.cloud && f.attrs.contains("cloud-only") {
             return Err(54);
+        }
+        if self.content_unreadable.contains(&f.id) {
+            return Err(59);
         }
         Ok(&f.bytes)
     }
@@ -1190,6 +1216,51 @@ mod tests {
             bytes: b.as_bytes().to_vec(),
             btime_ns: None,
         }
+    }
+
+    #[test]
+    fn content_read_denial_preserves_cloud_only_precedence() {
+        let mut f = fs();
+        let r = "C:/work/repo";
+        let path = "src/a.rs";
+        f.apply(r, &w(path, "body"), 10).unwrap();
+        f.apply(
+            r,
+            &TreeOp::Attrs {
+                path: path.into(),
+                set: vec!["cloud-only".into()],
+                clear: Vec::new(),
+            },
+            20,
+        )
+        .unwrap();
+        let t = f.trees.get_mut(r).unwrap();
+        assert_eq!(
+            t.set_content_unreadable("src/absent.rs", true),
+            Err(OpError::NotFound("src/absent.rs".into()))
+        );
+        assert_eq!(t.stat("src/absent.rs"), StatOut::Absent);
+        assert!(matches!(t.stat(path), StatOut::Present(_)));
+        assert_eq!(t.read(path), Err(54), "cloud-only without a denial");
+        t.set_content_unreadable(path, true).unwrap();
+        assert_eq!(t.read(path), Err(54), "cloud-only with a denial");
+
+        f.apply(
+            r,
+            &TreeOp::Attrs {
+                path: path.into(),
+                set: Vec::new(),
+                clear: vec!["cloud-only".into()],
+            },
+            30,
+        )
+        .unwrap();
+        let t = f.trees.get_mut(r).unwrap();
+        assert!(matches!(t.stat(path), StatOut::Present(_)));
+        let denied = t.read(path).map(<[u8]>::to_vec);
+        t.set_content_unreadable(path, false).unwrap();
+        assert_eq!(t.read(path), Ok(b"body".as_slice()));
+        assert_eq!(denied, Err(59), "content denial after clearing cloud-only");
     }
 
     #[test]
