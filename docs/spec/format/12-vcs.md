@@ -797,8 +797,13 @@ land as values ([RULES/link-merge-rules] LV rows).
   Inside one store a `ckey` ([F06 §6.1]) names exactly one canonical key, so a merge may work on either form; results
   compare by the canonical key.
 - The keys a merge decides are every key whose value is not the same in B, O and T, plus the keys the validators and the
-  re-key read ([RULES/merge-table] PR-007, PR-008). A key equal in b, o and t keeps its value, a hierarchy key included:
-  it is never `threeway-skipped` ([RULES/merge-table] RS-007, CS-013).
+  re-key read ([RULES/merge-table] PR-007, PR-008). At typed selection (EP-MG, [F13 §3.5] I25′), a key whose
+  canonical b, o and t values are equal after re-key keeps its value. This includes hierarchy keys through cycle
+  repair. RS-007 never marks such a hierarchy key as `threeway-skipped` ([RULES/merge-table] RS-007, CS-013).
+  Deferred validators (EP-WD, [F13 §5]) can still report on a key equal in all three. If at least two eligible file
+  nodes with distinct uids claim the same root and exact path bytes in the candidate, V08 emits a `PathClaim` on each
+  member's observation composite, including any member whose composite is equal in b, o and t
+  ([RULES/link-merge-rules] PC-001, PC-002).
 - The six observation fields of an `artifact` are one key; `status` and `resolution` are one key; `parent` and `order` are
   one key ([F06 §6.1]).
 
