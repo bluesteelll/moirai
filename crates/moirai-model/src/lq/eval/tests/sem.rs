@@ -433,6 +433,86 @@ fn i18p_asof_output() {
     );
 }
 
+/// [F13 §3.3] I11 and [F08 §8.1]: a stored field uses the effective schema of the selected commit.
+#[test]
+fn i11_historical_query_uses_each_commit_effective_schema() {
+    use crate::schema::{FieldItem, Item, Shape, Storage, Ty as FieldTy};
+
+    let mut s = S::base();
+    let before = s
+        .ok(tx(vec![task("task", "Schema view")]), orch())
+        .commit
+        .expect("the task was committed");
+    let after = s
+        .ok(
+            Cmd::Schema {
+                items: vec![Item::Field(FieldItem {
+                    kind: Some("task".into()),
+                    name: "i11_probe".into(),
+                    ty: FieldTy::Int,
+                    class: "scalar",
+                    storage: Storage::Field,
+                    decl: 0,
+                    optional: false,
+                    default: Some(crate::value::Value::Int(7)),
+                    range: None,
+                    one_line: false,
+                    ascii: false,
+                    shape: Shape::Plain,
+                    index: "none",
+                    coerce: "none",
+                    retired: false,
+                })],
+                message: String::new(),
+            },
+            orch(),
+        )
+        .commit
+        .expect("the schema item was committed");
+    assert_ne!(before, after);
+    assert_eq!(s.st.dag.live("main").unwrap().tip, Some(after));
+    let before_state = s.st.dag.state_at(Some(before), &s.st.alloc);
+    let after_state = s.st.dag.state_at(Some(after), &s.st.alloc);
+    let before_task = before_state
+        .live(Nid(1))
+        .expect("live task before schema edit");
+    let after_task = after_state
+        .live(Nid(1))
+        .expect("live task after schema edit");
+    assert_eq!(before_task.uid, after_task.uid);
+    assert!(!before_task.fields.contains_key("i11_probe"));
+    assert!(!after_task.fields.contains_key("i11_probe"));
+
+    let projection = "MATCH (t:task) WHERE t.id = #1 RETURN t.id AS id, t.i11_probe AS probe";
+    let old = rows(&mut s.st, &format!("USE s{before} {projection}"));
+    let new = rows(&mut s.st, &format!("USE s{after} {projection}"));
+    for (output, seq) in [(&old, before), (&new, after)] {
+        assert_eq!(output.views.len(), 1);
+        assert_eq!(output.views[0].kind, ViewKind::AsOf);
+        assert_eq!(output.views[0].commit, Some(seq));
+        assert_eq!(col_nodes(output, 0), [1]);
+    }
+
+    // Selecting the default view also selects the schema used for binding.
+    s.refused(
+        Cmd::Query {
+            input: QueryInput::Lq(projection.into()),
+            params: Params::new(),
+            at: Some(format!("s{before}")),
+            mode: Mode::Run,
+            strict_gql: false,
+            ablations: Ablations::default(),
+        },
+        orch(),
+        "E101",
+    );
+    assert_eq!(
+        [old.rows, new.rows],
+        [vec![vec![n(1), V::Absent]], vec![vec![n(1), V::Int(7)]]],
+        "field projection before and after the schema declaration"
+    );
+}
+
 fn topo_positions(out: &QueryOut, last: u32) -> BTreeMap<u32, i64> {
     assert_eq!(out.rows.len(), last as usize, "live rows: {:?}", out.rows);
     (1..=last)
