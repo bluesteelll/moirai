@@ -90,7 +90,7 @@ exit 0
 outcome landed
 conflicts none
 %% expect
-main $kt status open
+main $kt status reopened
 main $kt counter.reopen_count 1
 lane/b $kt counter.reopen_count 1
 %% end
@@ -106,7 +106,7 @@ outcome landed
 sync.outcome landed
 conflicts none
 %% expect
-main $kt status open
+main $kt status reopened
 main $kt counter.reopen_count 2 MR-026
 lane/b $kt counter.reopen_count 2
 %% end

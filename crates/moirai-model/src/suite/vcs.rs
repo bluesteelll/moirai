@@ -9136,3 +9136,118 @@ fn a_revert_of_a_delete_under_a_parent_moved_to_depth_12_stages_depth_exceeded()
     assert_eq!(violations(data(&r)), vec![("#14.parent", "DepthExceeded")]);
     ids_verify(&s);
 }
+#[test]
+fn i8_reopen_history_carries_recorded_effects_without_new_ancestors() {
+    let mut s = S::base();
+    let close = |id| set(id, &[("done", P::Bool(true))]);
+    let move_child = || Stmt::Move {
+        target: Target::Id(Nid(2)),
+        under: Some(Target::Id(Nid(3))),
+        position: Some(Position::Last),
+    };
+    s.ok(
+        tx(vec![
+            task("p", "Former parent"),
+            child("c", "Child", Target::Var("p".into())),
+            task("q", "New parent"),
+        ]),
+        fresh_on("main"),
+    );
+    s.ok(tx(vec![close(2), close(1), close(3)]), fresh_on("main"));
+    let base = tip(&s, "main");
+    for lane in ["lane/event", "lane/pick"] {
+        s.ok(branch(lane, "main"), fresh_on("main"));
+    }
+    let event = s.ok(
+        tx(vec![Stmt::Reopen {
+            target: Target::Id(Nid(2)),
+            reason: "Reopen the original child".into(),
+        }]),
+        fresh_on("lane/event"),
+    );
+    let event_seq = event.commit.unwrap();
+
+    let assert_recorded = |st: &crate::state::State, parent| {
+        let count = |n| st.kstate(&Key::Node(Nid(n), Aspect::Counter("reopen_count".into())));
+        for n in [1, 2] {
+            let node = &st.nodes[&Nid(n)];
+            assert_eq!(
+                (node.status.as_str(), node.resolution.as_str()),
+                ("reopened", "none")
+            );
+            assert_eq!(
+                count(n),
+                KState::Plain(Some(KVal::Value(Value::Counter(1))))
+            );
+        }
+        let q = &st.nodes[&Nid(3)];
+        assert_eq!(
+            (q.status.as_str(), q.resolution.as_str()),
+            ("done", "completed")
+        );
+        assert_eq!(count(3), KState::ABSENT);
+        assert_eq!(st.nodes[&Nid(2)].parent, Some(parent));
+    };
+    assert_recorded(&s.st.dag.state_at(Some(event_seq), &s.st.alloc), Nid(1));
+    for dst in ["main", "lane/pick"] {
+        s.ok(tx(vec![move_child()]), fresh_on(dst));
+        let applied = if dst == "main" {
+            s.ok(ordinary_merge("lane/event", dst), fresh_on(dst))
+        } else {
+            s.ok(
+                Cmd::CherryPick {
+                    commit: format!("s{event_seq}"),
+                    onto: Some(dst.into()),
+                    message: String::new(),
+                },
+                fresh_on(dst),
+            )
+        };
+        assert_recorded(&state(&s, dst), Nid(3));
+        assert_recorded(&s.st.dag.state_at(applied.commit, &s.st.alloc), Nid(3));
+        assert!(applied.markers.iter().all(|m| m.id != Nid(3)));
+        assert!(
+            !applied
+                .diff
+                .keys()
+                .any(|k| matches!(k, Key::Node(Nid(3), Aspect::Status | Aspect::Counter(_))))
+        );
+    }
+    let before = s.st.dag.state_at(base, &s.st.alloc);
+    assert_eq!(before.nodes[&Nid(1)].status, "done");
+    assert_eq!(before.nodes[&Nid(2)].parent, Some(Nid(1)));
+
+    // Only the implicitly reopened parent closes later.
+    if state(&s, "lane/event").nodes[&Nid(2)].parent != Some(Nid(3)) {
+        s.ok(tx(vec![move_child()]), fresh_on("lane/event"));
+    }
+    let parent_close = s
+        .ok(tx(vec![close(1)]), fresh_on("lane/event"))
+        .commit
+        .unwrap();
+    let runtime = s.st.runtime();
+    let feed = s.st.feed.rows.clone();
+    let e = s
+        .refused(
+            Cmd::Revert {
+                commit: format!("s{event_seq}"),
+                onto: Some("lane/event".into()),
+                mainline: None,
+                message: String::new(),
+            },
+            fresh_on("lane/event"),
+            "revert_refused",
+        )
+        .error
+        .unwrap();
+    assert_eq!(e.get_str("case"), Some("dependents"));
+    assert_eq!(
+        e.get("dependents"),
+        Some(&crate::err::Kv::List(vec![crate::err::Kv::Commit(
+            parent_close
+        )]))
+    );
+    assert_eq!(s.st.runtime(), runtime);
+    assert_eq!(s.st.feed.rows, feed);
+    ids_verify(&s);
+}

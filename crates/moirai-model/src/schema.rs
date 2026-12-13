@@ -2875,7 +2875,7 @@ mod tests {
         let s = Schema::default();
         assert_eq!(s.initial_status("task").as_deref(), Some("open"));
         assert_eq!(s.initial_status("artifact").as_deref(), Some("present"));
-        assert_eq!(s.values("task", "status").len(), 6);
+        assert_eq!(s.values("task", "status").len(), 7);
         assert!(s.value("task", "status", "cancelled").unwrap().done);
         assert!(s.value("task", "status", "cancelled").unwrap().side);
         assert_eq!(
@@ -2897,6 +2897,54 @@ mod tests {
                 .is_none()
         );
         assert!(!s.field("finding", "failure_scenario").unwrap().optional);
+    }
+
+    #[test]
+    fn i8_reopened_core_rank_and_local_enum_collision() {
+        let schema = Schema::default();
+        let values = schema.values("task", "status");
+        let facts: Vec<_> = values
+            .iter()
+            .map(|v| (v.name.as_str(), v.rank, v.done, v.side))
+            .collect();
+        assert_eq!(
+            facts,
+            [
+                ("open", 0, false, false),
+                ("in_progress", 1, false, false),
+                ("done", 2, true, false),
+                ("deferred", 3, false, true),
+                ("cancelled", 4, true, true),
+                ("frozen", 5, false, true),
+                ("reopened", 6, false, false),
+            ]
+        );
+        let mut legacy = crate::state::Node::new(
+            crate::value::Uid([1; 16]),
+            "task",
+            &schema,
+            crate::state::Creator::default(),
+        );
+        legacy.set_field(&schema, "reopen_count", Some(Value::Counter(1)));
+        assert_eq!(schema.initial_status("task").as_deref(), Some("open"));
+        assert_eq!(
+            legacy.field(&schema, "status"),
+            Some(Value::Enum("open".into()))
+        );
+        assert_eq!(legacy.get(&schema, &crate::state::Aspect::Status), None);
+
+        let shadow = Item::Enum(EnumItem {
+            kind: Some("task".into()),
+            field: "status".into(),
+            name: "reopened".into(),
+            rank: 7,
+            side: false,
+            done: false,
+            covers: Vec::new(),
+            retired: false,
+        });
+        assert!(schema.items.is_empty());
+        assert_eq!(schema.check_item(&shadow).unwrap_err().code, "E405");
     }
 
     /// Every core field's merge class equals its `field-class` row ([RULES/merge-table] §8: "a model test checks that

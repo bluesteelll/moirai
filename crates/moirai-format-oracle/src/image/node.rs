@@ -3534,6 +3534,73 @@ conflict status class=StatusFork base=in_progress ours=done/completed theirs=can
         assert_eq!(nf.conflicts.len(), 3);
     }
 
+    #[test]
+    fn reopened_task_image_round_trip() {
+        use crate::image::{Parsed, Place, check_file};
+
+        let schema = Schema::core();
+        let image = b"klotho-node 1\n\
+uid: 018f3c2e7a117b3c9d5e4c2f1a0b9e77\n\
+kind: task\n\
+title: t\n\
+status: reopened\n\
+created: cc4e084fb20d5ba50ba22ca5874d846c8ccda0ca92161fac5ae87e00eb07440df\n\
+updated: cc4e084fb20d5ba50ba22ca5874d846c8ccda0ca92161fac5ae87e00eb07440df\n";
+        let checked = check_file(image, Place::default(), &schema).unwrap();
+        let Parsed::Node(node) = &checked.parsed else {
+            panic!("expected a node image");
+        };
+        assert_eq!(node.kind, "task");
+        assert_eq!(node.status, Some(("reopened".to_owned(), None)));
+        assert!(checked.canonical);
+        assert_eq!(checked.encoded, image);
+        let reparsed = check_file(&checked.encoded, Place::default(), &schema).unwrap();
+        assert_eq!(reparsed.parsed, checked.parsed);
+
+        let task = &schema.kinds["task"];
+        assert_eq!(
+            task.statuses,
+            [
+                "open",
+                "in_progress",
+                "done",
+                "deferred",
+                "cancelled",
+                "frozen",
+                "reopened"
+            ]
+        );
+        assert_eq!(task.initial, "open");
+        let resolution = &schema.common["resolution"].values;
+        assert_eq!(resolution[0], "none");
+        assert_eq!(resolution[6], "rework");
+    }
+
+    #[test]
+    fn reopened_status_is_refused_for_question() {
+        use crate::image::{Place, check_file};
+
+        let schema = Schema::core();
+        let image = "klotho-node 1\n\
+uid: 018f3c2e7a117b3c9d5e4c2f1a0b9e51\n\
+kind: question\n\
+title: t\n\
+status: open\n\
+created: cc4e084fb20d5ba50ba22ca5874d846c8ccda0ca92161fac5ae87e00eb07440df\n\
+updated: cc4e084fb20d5ba50ba22ca5874d846c8ccda0ca92161fac5ae87e00eb07440df\n";
+        let control = check_file(image.as_bytes(), Place::default(), &schema).unwrap();
+        assert!(control.canonical);
+        let image = image.replace("status: open\n", "status: reopened\n");
+        let error = check_file(image.as_bytes(), Place::default(), &schema)
+            .expect_err("reopened must be refused for question");
+        assert_eq!(error.rule, Some(Rule::UnknownName));
+        assert!(
+            error
+                .reason
+                .contains("unknown status \"reopened\" for kind question")
+        );
+    }
+
     /// [F14 §9.1] superset inputs parse to the canonical file; §9.2 negatives are refused.
     #[test]
     fn superset_and_negatives() {

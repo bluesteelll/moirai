@@ -112,7 +112,9 @@ pub fn transition(kind: &str, from: &str, to: &str, door: Door) -> Res<&'static 
         .collect();
     Err(Refusal::lq(
         "E404",
-        if other.is_empty() {
+        if kind == "task" && from == "done" && to == "open" && door == Door::SetStatus {
+            "task: no transition done -> open; reopen moves done -> reopened".into()
+        } else if other.is_empty() {
             format!("{kind}: no transition {from} -> {to}")
         } else {
             format!("{kind}: {from} -> {to} goes through {}", other.join(", "))
@@ -457,7 +459,11 @@ pub fn create_path(kind: &str, initial: &str, to: &str) -> Option<Vec<&'static R
                 .iter()
                 .filter(|r| r.tok("kind") == kind && r.tok("from") == s)
             {
-                let d = r.tok("to").to_string();
+                let d = r.tok("to");
+                if kind == "task" && d == "reopened" {
+                    continue;
+                }
+                let d = d.to_string();
                 let mut p = path.clone();
                 p.push(r);
                 if d == to {
@@ -617,7 +623,20 @@ mod tests {
         );
         let e = transition("task", "done", "open", Door::SetStatus).unwrap_err();
         assert_eq!(e.code, "E404");
-        assert!(e.detail.contains("reopen"), "{e}");
+        assert_eq!(
+            e.detail,
+            "task: no transition done -> open; reopen moves done -> reopened"
+        );
+        assert_eq!(
+            transition("task", "done", "reopened", Door::Reopen)
+                .unwrap()
+                .id,
+            "TR-015"
+        );
+        assert_eq!(
+            guards("task", "reopened", "done"),
+            guards("task", "open", "done")
+        );
         assert_eq!(
             guards("task", "open", "done"),
             vec!["no-unfinished-child", "not-gated"]

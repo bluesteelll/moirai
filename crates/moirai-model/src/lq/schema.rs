@@ -648,6 +648,7 @@ const STATUSES: [&[&str]; 13] = [
         "!deferred",
         "!cancelled",
         "!frozen",
+        "reopened",
     ],
     &["draft", "current", "!superseded", "!archived"],
     &["active", "!superseded", "!retracted", "!archived"],
@@ -1352,7 +1353,23 @@ mod tests {
         let task = s.kind("Task").unwrap();
         assert_eq!(s.field(task, "status").unwrap().decl, 3);
         assert_eq!(s.field(task, "reopen_count").unwrap().ty, FieldTy::Counter);
-        assert_eq!(s.enum_values(Some(task), "status").len(), 6);
+        let statuses = s.enum_values(Some(task), "status");
+        let facts: Vec<_> = statuses
+            .iter()
+            .map(|v| (v.name.as_str(), v.rank, v.side))
+            .collect();
+        assert_eq!(
+            facts,
+            [
+                ("open", 0, false),
+                ("in_progress", 1, false),
+                ("done", 2, false),
+                ("deferred", 3, true),
+                ("cancelled", 4, true),
+                ("frozen", 5, true),
+                ("reopened", 6, false),
+            ]
+        );
         assert_eq!(s.enum_values(Some(task), "priority").len(), 5);
         let at = s.edge_name("at").unwrap();
         assert!(s.edges[at.edge].anchor);

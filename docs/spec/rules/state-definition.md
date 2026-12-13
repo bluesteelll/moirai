@@ -91,7 +91,7 @@ model implements one function per clause and tags it with the row id.
 | row | predicate | clause | basis | source | note |
 |---|---|---|---|---|---|
 | PD-001 | unblocked | kind-task | design | [AR §3.5]; [50 §3.8] | - |
-| PD-002 | unblocked | status-open | design | [AR §3.5]; [50 §3.8] | - |
+| PD-002 | unblocked | status-open | design | [AR §3.5]; [50 §3.8] | The exact task status is `open` or `reopened`. |
 | PD-003 | unblocked | not-deleted | design | [AR §3.5] | [50 §3.8] omits it because patterns never bind deleted nodes ([50 §3.6]); the same set. |
 | PD-004 | unblocked | not-conflicted | design | [AR §3.5]; [50 §3.8] | `conflicted`: an unresolved conflict value on the node on this branch. |
 | PD-005 | unblocked | not-container | design | [AR §3.5]; [50 §3.8] | PD-022. |
@@ -240,7 +240,7 @@ or not a fold ran, so fold timing, a class-I choice, reaches no record, HLC valu
 | ME-001 | commit-lands | new-origin-here | settled-or-deleted | design | [AR §4.5] step 4; [72 M4] fix 2 | v1 in S and o1 = this commit: a new marker with holders {X}. Covers every door (`door-coverage`). |
 | ME-002 | commit-lands | new-origin-active | holders | proposed | [AR §5a.7] step 7; [OP-2] | v1 in S, o1 older and its marker active: X joins its holders. The typical merge into `main` or `sync`. |
 | ME-003 | commit-lands | new-origin-inactive | settled-or-deleted | proposed | [72 M4] fix 2 "the landing commit does"; [OP-2] | v1 in S, o1 older and its marker inactive or never written (for example an origin on a staging or import ref): the marker is written, or re-emitted, with holders {X}. |
-| ME-004 | commit-lands | old-hold-ends | holders-or-cleared | proposed | [AR §4.5] step 4 "`cleared` scoped to `(#N, ref_id)`"; [72 M4] fix 2; [OP-3]; [OP-5] | v0 in S and (v1, o1) ≠ (v0, o0): X leaves o0's holders (`holders`); if none remain, `cleared` is written for the marker key (`#N`, ref(o0), o0) instead. Any exit from S counts, not only `→ open` and `Undelete`. |
+| ME-004 | commit-lands | old-hold-ends | holders-or-cleared | proposed | [AR §4.5] step 4 "`cleared` scoped to `(#N, ref_id)`"; [72 M4] fix 2; [OP-3]; [OP-5] | v0 in S and (v1, o1) ≠ (v0, o0): X leaves o0's holders (`holders`); if none remain, `cleared` is written for the marker key (`#N`, ref(o0), o0) instead. Every exit from S counts, including `done → reopened` for each affected task. Marker changes use the net hold and origin, independently of intermediate statement events. |
 | ME-005 | ref-deleted | work-ref | holders-or-cleared | design | [AR §5a.9] `-D` "clears only the markers no live ref still holds"; [72 M4] fix 2 | The ref leaves every holder set (`holders`); each marker left with no holder is cleared instead, with a triage line. A marker that keeps a holder stays active at its origin position: the design's "re-attribution" ([OP-3]). Applies to `-d` as well. |
 | ME-006 | ref-moved | work-ref | per-hold-change | design | [AR §5a.5] `undo`, `op restore` "recomputes the markers … in both directions"; [72 M4] fix 2 | For every node whose hold differs between the old and the new tip: ME-004 for the old hold, ME-002 or ME-003 for the new one, each with its record; one triage line per `settled`, `deleted` or `cleared` record. |
 | ME-007 | ref-created | work-ref | holders-or-re-emit | derived | [AR §5a.3] fork; [72 M4] scenario 3 | A fork Y at commit f joins the holders of every closed hold at f: `holders` for an active marker (ME-002), a re-emitted marker for an inactive one (ME-003). |
@@ -353,7 +353,7 @@ give the same answer.
 | SN-024 | S8 | 3 | lane/b | merge:lane/a | proposed | [OP-1] | A cross-lane merge. |
 | SN-025 | S8 | 4 | lane/b | reopen:89 | proposed | [OP-1] | A deliberate reopen after seeing c1. |
 | SN-026 | S9 | 1 | lane/a | complete:89 | design | [72 M4] fix 2 | - |
-| SN-027 | S9 | 2 | lane/a | tx:reopen-then-set-done:89 | design | [72 M4] fix 2 | Net state unchanged: no record (ME-010). |
+| SN-027 | S9 | 2 | lane/a | tx:reopen-then-set-done:89 | design | [72 M4] fix 2 | The task returns to the same status and resolution under the same hold origin. Its counter increments, with no marker record (ME-010). |
 | SN-028 | S10 | 1 | lane/a | complete:89 | proposed | [OP-5] | - |
 | SN-029 | S10 | 2 | lane/a | revert:S10-1 | proposed | [OP-5] | `#89` back to `in_progress`: the hold ends (ME-004). |
 | SN-030 | S11 | 1 | lane/a | complete:89 | proposed | [OP-6] | - |

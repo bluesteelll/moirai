@@ -655,9 +655,11 @@ impl Engine<'_, '_> {
 
     /// CS-007 over the kind's merge order (the transitive closure of the SL `covers` relation, from the schema's
     /// status values): neither o nor t a side state, b absent or not a side state, b < o and b < t, o and t with
-    /// different statuses that are comparable.
+    /// different statuses that are comparable. A live task with the omitted default pair compares as open.
     fn forward_comparable(&self, k: &Key, b: &KState, o: &KState, t: &KState) -> bool {
-        let Key::Node(n, _) = k else { return false };
+        let Key::Node(n, Aspect::Status) = k else {
+            return false;
+        };
         let kind = self.kind(*n).unwrap_or_default();
         let schema = &self.st(1).schema;
         let st_of = |v: &KState| -> Option<String> {
@@ -690,7 +692,16 @@ impl Engine<'_, '_> {
         let (Some(so), Some(stt)) = (st_of(o), st_of(t)) else {
             return false;
         };
-        let sb = st_of(b);
+        let sb = st_of(b).or_else(|| {
+            (b == &KState::ABSENT
+                && self.st(0).live(*n).is_some_and(|x| {
+                    x.kind == "task"
+                        && x.status == "open"
+                        && x.resolution == "none"
+                        && !x.conflicts.contains_key(&Aspect::Status)
+                }))
+            .then(|| "open".to_string())
+        });
         if side(&so) || side(&stt) || sb.as_deref().is_some_and(side) {
             return false;
         }
