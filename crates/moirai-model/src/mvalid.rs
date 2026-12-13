@@ -104,14 +104,7 @@ fn prec(st: &State) -> Vec<(Nid, Nid, &'static str)> {
 /// The key a precedence edge stands for: a `blocks` or `gates` edge key; the hierarchy key of a child→parent edge;
 /// for an implied edge X→D, the `blocks` edge X→P it is implied through (the least P by uid).
 /// Combined precedence derives implied edges only from exogenous blockers.
-fn edge_key(
-    st: &State,
-    a: Nid,
-    b: Nid,
-    kind: &str,
-    uid: &dyn Fn(Nid) -> Uid,
-    combined_precedence: bool,
-) -> Key {
+fn precedence_edge_key(st: &State, a: Nid, b: Nid, kind: &str, uid: &dyn Fn(Nid) -> Uid) -> Key {
     match kind {
         "parent" => Key::Node(a, Aspect::Hierarchy),
         "implied" => {
@@ -121,8 +114,8 @@ fn edge_key(
                 .keys()
                 .filter(|k| {
                     k.kind == "blocks"
-                        && (!combined_precedence
-                            || (st.nodes.contains_key(&k.dst) && !ix.in_subtree(a, k.dst)))
+                        && st.nodes.contains_key(&k.dst)
+                        && !ix.in_subtree(a, k.dst)
                         && descendants(&ix, k.dst).contains(&b)
                 })
                 .map(|k| k.dst)
@@ -187,7 +180,7 @@ fn v03_cycles(v: &mut V<'_>, st: &State, o: &State) {
     let cand = to_s(prec(st));
     let old: BTreeSet<(Nid, Nid, String)> = to_s(prec(o)).into_iter().collect();
     if let Some((a, b, k)) = witness(&cand, &old, uid) {
-        let key = edge_key(st, a, b, &k, uid, true);
+        let key = precedence_edge_key(st, a, b, &k, uid);
         found.push((
             key,
             format!("{a} {k} {b} closes a cycle of the precedence graph (I5')"),
@@ -217,10 +210,18 @@ fn v03_cycles(v: &mut V<'_>, st: &State, o: &State) {
         let cand = collect(st);
         let old: BTreeSet<(Nid, Nid, String)> = collect(o).into_iter().collect();
         if let Some((a, b, k)) = witness(&cand, &old, uid) {
+            let description = format!("{a} {k} {b} closes a cycle of {k} edges");
+            let key = Key::Node(
+                a,
+                Aspect::Edge(EdgeKey {
+                    kind: k,
+                    dst: b,
+                    disc: None,
+                }),
+            );
             found.push((
-                // Preserve the legacy mapping for schema-defined edge names.
-                edge_key(st, a, b, &k, uid, false),
-                format!("{a} {k} {b} closes a cycle of {k} edges"),
+                key,
+                description,
                 "moirai resolve the edge with --take ours".to_string(),
             ));
         }
