@@ -987,10 +987,10 @@ Inputs:
 
 | Evidence | Condition | State | Auto-applied |
 |---|---|---|---|
-| exact: E1, E2, E3/E3d passing verification with the candidate hard-link cap (§4.3, [F20 §5.3]), E5 via a recorded entry, E6 exact, E4/E7 classified `exact` by the copy rule | exactly one candidate | `moved-auto` | **yes** |
+| exact: E1 evidence classified `exact` at E1, E2, E3/E3d passing verification with the candidate hard-link cap (§4.3, [F20 §5.3]), E5 via a recorded entry, E6 exact, E4/E7 classified `exact` by the copy rule | exactly one candidate | `moved-auto` | **yes** |
 | exact, tie | ≥ 2 exact candidates | `ambiguous` (≤ 3 candidates listed) | no |
-| identical copy | equal `oid`, no corroboration, not a copy by the copy rule | `moved-needs-confirm (identical copy)` | no |
-| strong | unique: E3 moved and edited in place; E5 with changed content or from an `observed` entry or sibling inference; E6 per-commit pair ≥ 90 %; E8 edited+moved; similarity ≥ 0.5 with margin ≥ 0.2 and one directory or basename corroboration | `moved-needs-confirm` | only under policy B (§9.2 decision 1) |
+| identical copy | eligible E4/E7 candidate classified `copy` by line 4 of the copy rule (§4.3) | `moved-needs-confirm (identical copy)` | no |
+| strong | unique under [F20 §5.5]: E1 evidence classified `strong` at E1, including an admissible `hook/argv` row; E3 moved and edited in place; E5 with changed content or from an `observed` entry or sibling inference; E6 per-commit pair ≥ 90 %; E8 edited+moved; similarity ≥ 0.5 with margin ≥ 0.2 and one directory or basename corroboration | `moved-needs-confirm` | only as an eligible marked guess under policy B (§9.2 decision 1) |
 | split | at settle: an E6 inexact pair whose commit also added ≥ 1 other file, where ≥ 2 added files have new-in-old ≥ 0.8 and their old-in-new shares sum to ≥ 0.6 (old blob from git); or the same test in stage 4 | `moved-needs-confirm (split)` | no; `links fix --split` |
 | merged | old-in-new ≥ 0.8 and new-in-old < 0.5 in a host file | `moved-needs-confirm (merged)` | no |
 | weak | best in [0.3, 0.5) or margin < 0.2; git pair 20–49 % confirmed by containment | `moved-needs-confirm` or `ambiguous` | no |
