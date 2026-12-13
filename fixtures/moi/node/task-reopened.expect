@@ -1,0 +1,12 @@
+%% fixture node/task-reopened.moi
+%% file node
+%% context core
+%% canonical self
+%% keys
+node 1a000000000000000000000000000077 task
+  status reopened none
+  field title text "Reopened fixture task"
+%% image
+created c1111111111111111111111111111111111111111111111111111111111111111 2000-01-01T00:00:00.000Z
+updated c2222222222222222222222222222222222222222222222222222222222222222 2000-01-01T00:00:01.000Z
+%% end
