@@ -1382,6 +1382,65 @@ fn store_a_g6_pins_commit_provenance_and_ordered_frames() {
     assert_eq!(ranges[..2], [342..355, 355..365]);
 }
 
+// [F05 §9.4] Store A's durable lease identities across g42–g45.
+#[test]
+fn store_a_g42_g45_pins_lease_identity_and_token_continuity() {
+    use moirai_format_oracle::log::LeaseEvent;
+
+    let (_, log, _) =
+        scan_of("head/two-slot/new-new.bin", "store-a/log.1.bin", &[]).expect("decode Store A log");
+    let mut groups = log.scan.groups.iter().skip_while(|group| group.lsn < 16153);
+    let [role_claim, renew, release, task_claim] = [
+        (42, 16153, 16342, (2, 2)),
+        (43, 16342, 16459, (2, 2)),
+        (44, 16459, 16518, (2, 2)),
+        (45, 16518, 16725, (3, 3)),
+    ]
+    .map(|(number, start, end, identity)| {
+        let group = groups.next().unwrap_or_else(|| panic!("missing g{number}"));
+        assert_eq!(
+            (group.lsn, group.lsn + group.len),
+            (start, end),
+            "g{number} span"
+        );
+        let [record] = group.records.as_slice() else {
+            panic!("g{number} must contain exactly one record");
+        };
+        assert_eq!(
+            (record.hdr.lsn, record.hdr.lsn + u64::from(record.hdr.len)),
+            (start, end),
+            "g{number} record span"
+        );
+        let Payload::Lease(lease) = &record.payload else {
+            panic!("g{number} must be a Lease");
+        };
+        assert_eq!(
+            (lease.lease_id, lease.token),
+            identity,
+            "g{number} lease identity"
+        );
+        &lease.event
+    });
+
+    let LeaseEvent::Claim(role) = role_claim else {
+        panic!("g42 must be a Claim");
+    };
+    assert_eq!(
+        (role.node, role.lkind, role.lflags),
+        (0, 2, 1),
+        "g42 session role"
+    );
+    assert!(
+        matches!(renew, LeaseEvent::Renew(..)),
+        "g43 must be a Renew"
+    );
+    assert_eq!(*release, LeaseEvent::Release(1), "g44 explicit Release");
+    let LeaseEvent::Claim(task) = task_claim else {
+        panic!("g45 must be a Claim");
+    };
+    assert_eq!((task.node, task.lkind, task.lflags), (11, 1, 0), "g45 task");
+}
+
 #[test]
 fn store_a_creator_survives_updates_and_rollup() {
     use moirai_format_oracle::commit::{Op, OpFrame};
