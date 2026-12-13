@@ -1,0 +1,211 @@
+# NC-9 decode-only log extent 1, with the paired HEAD and F17 test profile.
+# Five durable groups. Canonical IDs and digests come from tombstones.cases
+# nc9-create and nc9-revert. Selected HEAD A5 ends after C2's Marker.
+# C2's inverse Delete keeps the complete C1 Create owner span and live image.
+!expect len 65536
+!expect blake3_256 cacbe9d685765f589a7067ed9a4d999a627bedb8672c24fa7a71ed8287e0e75b
+
+# g1: epoch start (F05 sections 4.5 and 9.28).
+g1:
+g1.r1:
+  {len g1.r1..g1.r1.end}  # record length including trailer when present
+  1c 02 {u16 0}               # kind, flags, reserved
+  {len g1..g1.r1 u64}        # lsn
+  {u64 1}                    # epoch
+  {xxh3_64 g1.r1..g1.r1+24 g1.r1.p..g1.r1.pl}  # record checksum
+g1.r1.p:
+  {u64 0}  # epoch_lsn
+  {xxh3_64 0100000000000000}  # chain_in, XXH3-64 of epoch 1
+  {u64 65536} {u32 4} {u32 4096}  # test-profile InitParams
+  0b 05 f9 42 1e ff 53 d4 c5 10 7e 63 3b d2 fd 1f  # synthetic store ID
+  01 00  # project_oid_algo SHA-1, hflags
+  {u64 0} {u32 1} {u32 1} {u64 0}  # commit_seq, next_id, next_anchor, fence
+  {u32 1} {u32 0}  # next_file_no, next_ref_id (before main)
+  {u64 0} {u64 0}  # hlc_seq, hlc_commit
+g1.r1.pl:
+g1.tr:
+  {xxh3_64 g1..g1.tr seed={xxh3_64 0100000000000000}}  # chain trailer
+g1.r1.end:
+g1.end:
+
+# g2: outside-worktree Init, RefUpdate then its RefTable upsert.
+g2:
+g2.r1:
+  {len g2.r1..g2.r1.end}  # record length including trailer when present
+  02 00 {u16 0}               # kind, flags, reserved
+  {len g1..g2.r1 u64}        # lsn
+  {u64 1}                    # epoch
+  {xxh3_64 g2.r1..g2.r1+24 g2.r1.p..g2.r1.pl}  # record checksum
+g2.r1.p:
+  01 {uvar 0} {uvar 0}  # reason create, ref 0, empty actor
+  {u64 0x01a0c4506c000000}  # first HLC from 1790000000000 ms
+  00*32  # old tip
+  00*32  # new tip (empty main)
+  {uvar 0}  # n_absorbed
+g2.r1.pl:
+g2.r1.end:
+g2.r2:
+  {len g2.r2..g2.r2.end}  # record length including trailer when present
+  0a 06 {u16 0}               # kind, flags, reserved
+  {len g1..g2.r2 u64}        # lsn
+  {u64 1}                    # epoch
+  {xxh3_64 g2.r2..g2.r2+24 g2.r2.p..g2.r2.pl}  # record checksum
+g2.r2.p:
+  {uvar 1}  # n_defs
+      04 {uvar 1} {len "main" uvar} "main"  # ref 1
+  {uvar 1}  # one RefEntry
+  01 {uvar 0} {uvar 1} 01 00  # upsert ref 0, main, work, eflags
+  00*32              # tip
+  {uvar 0} {uvar 0}  # tip_lsn, base_pin
+  00*32              # fork_commit
+  {uvar 0} {uvar 0}  # fork_seq, ops_since_fork
+  {uvar 0} {uvar 0}  # overlay_ops, overlay_bytes
+  {uvar 1} {uvar 0}  # ref_seq_next, promoted_seg
+  {uvar 0} {uvar 0}  # gen, n_absorbed
+  {uvar 0} {uvar 0}  # fork_lsn, fork_ref_id
+  {uvar 0} {uvar 0}  # trunk_mark_ops, trunk_mark_bytes
+g2.r2.pl:
+g2.tr:
+  {xxh3_64 g2..g2.tr seed=g1.tr..g1.end}  # chain trailer
+g2.r2.end:
+g2.end:
+
+# g3: keyless session-role Claim, one durable Lease (F05 section 9.4).
+g3:
+g3.r1:
+  {len g3.r1..g3.r1.end}  # record length including trailer when present
+  04 06 {u16 0}               # kind, flags, reserved
+  {len g1..g3.r1 u64}        # lsn
+  {u64 1}                    # epoch
+  {xxh3_64 g3.r1..g3.r1+24 g3.r1.p..g3.r1.pl}  # record checksum
+g3.r1.p:
+  {uvar 2}  # n_defs
+      01 {uvar 1} {len "orch" uvar} "orch"  # actor 1
+      02 {uvar 1} {len "orchestrator" uvar} "orchestrator"  # role 1
+  01 {uvar 1} {u64 1}  # claim, lease_id, fencing token
+  {u64 0x01a0c4506c000001}  # HLC after Init's RefUpdate
+  {uvar 0} 02 {uvar 1} {uvar 1}  # node 0, role-kind, role, holder
+  01 01 {u16 0} {u32 0}  # session anchor, Windows, slot hint 0, reserved
+  {blake3_128 "claude:s1"}  # primary session hash
+  {u64 0x23b23ecefe69d3d5}  # anchor boot hash
+  {u64 1790043200000} {u64 0x23b23ecefe69d3d5} {u64 43201000000000}  # Stamp: wall, boot hash, boot ns
+  {uvar 43200000}  # ttl_ms, 12h
+  {uvar 0} {uvar 0}  # run, branch
+  00*16  # bound
+  00*16  # root_session
+  {uvar 0}  # files_owned glob count
+  01 04 {u16 0} {u32 7}  # ProcId: Windows, known boot only, reserved, synthetic PID
+  {u64 0} {u64 0x23b23ecefe69d3d5} {u64 0}  # start, boot hash, pidns
+  01  # lflags: session_role
+g3.r1.pl:
+g3.tr:
+  {xxh3_64 g3..g3.tr seed=g2.tr..g2.end}  # chain trailer
+g3.r1.end:
+g3.end:
+
+# g4: parentless ordinary C1, one Create for #1 (F06 sections 4 and 7.4).
+g4:
+g4.r1:
+  {len g4.r1..g4.r1.end}  # record length including trailer when present
+  01 06 {u16 0}               # kind, flags, reserved
+  {len g1..g4.r1 u64}        # lsn
+  {u64 1}                    # epoch
+  {xxh3_64 g4.r1..g4.r1+24 g4.r1.p..g4.r1.pl}  # record checksum
+g4.r1.p:
+  {uvar 1}  # n_defs
+      0a {uvar 1} {len "title" uvar} "title"  # name 1
+  {u32 0x7000}  # stmt_hash, msg, affected
+  ce a1 41 2e 9a b7 1e 91 e6 d7 8c fa c5 e3 ef 92 f9 84 89 3e 4d 60 7e 23 cc 33 9c c6 f6 a5 bf 27  # canonical C1
+  00  # n_parents
+  {uvar 1} {uvar 1} {uvar 1} {uvar 0}  # gen, seq, ref symbol, ref_id
+  {uvar 1} 00 00  # ref_seq, ordinary, local
+  {u64 0x01a0c4506fe80000}  # hlc
+  {uvar 1} {uvar 1} {uvar 0} {uvar 1}  # actor, role, empty session, schema
+  02 01 {uvar 0}  # free TX, actor via lease, no stmt symbol
+  69 89 0c a1 f2 7a 19 50 a5 f8 b5 2b aa 83 51 da  # C-AST hash including MESSAGE (see Store API section 9.3)
+  {svar 0}  # append_delta
+  {len "Create NC-9 synthetic task" uvar} "Create NC-9 synthetic task"  # message
+  {uvar 1} 01 {uvar 1}  # affected_complete, singleton #1
+  5b 5d b8 e4 60 84 3a ff bf 43 bf 84 aa 7c 6e db 33 91 90 5a 61 6e d3 51 ba 1e da 0c 90 9b d3 a8  # item-10 digest
+  {uvar 1}  # n_ops
+c1.op1:
+  01  # Create, both run flags clear
+  {len c1.op1.body..c1.op1.end uvar}
+c1.op1.body:
+  {uvar 1} {uvar 0}  # owner #1, prev absent
+  cb 75 92 1e 8e 10 cf 1e 64 56 3e 3a d0 0f 9e 91  # node uid
+  01 {uvar 1} {uvar 1}  # task kind, creator actor and role
+    {uvar 2}  # image entry count
+    00 00 00  # status entry: open, none
+    02 {uvar 1} 06 {len "NC-9 synthetic task" uvar} "NC-9 synthetic task"  # title name and nonempty text
+c1.op1.end:
+  {uvar 0}  # n_bodies
+g4.r1.pl:
+g4.tr:
+  {xxh3_64 g4..g4.tr seed=g3.tr..g3.end}  # chain trailer
+g4.r1.end:
+g4.end:
+
+# g5: C2 Revert, one inverse Delete and its durable deleted Marker.
+g5:
+g5.r1:
+  {len g5.r1..g5.r1.end}  # record length including trailer when present
+  01 04 {u16 0}               # kind, flags, reserved
+  {len g1..g5.r1 u64}        # lsn
+  {u64 1}                    # epoch
+  {xxh3_64 g5.r1..g5.r1+24 g5.r1.p..g5.r1.pl}  # record checksum
+g5.r1.p:
+  {uvar 1}  # n_defs
+      07 {uvar 1} {len "revert" uvar} "revert"  # stmt 1
+  {u32 0x6023}  # ref_old, prev_on_ref, origin, msg, affected
+  b2 ac 54 c2 3f 4f 24 b4 c0 0c a3 14 50 96 7b 6e c1 4f 9b f1 88 c6 c9 0a 1d b2 4b e9 c9 74 b5 77  # canonical C2
+  01  # one actual parent; no stated override
+  ce a1 41 2e 9a b7 1e 91 e6 d7 8c fa c5 e3 ef 92 {len g1..g4.r1 uvar}  # actual parent id16 and Commit lsn
+  {uvar 2} {uvar 2} {uvar 1} {uvar 0}  # gen, seq, ref symbol, ref_id
+  ce a1 41 2e 9a b7 1e 91 e6 d7 8c fa c5 e3 ef 92  # ref_old
+  {len g1..g4.r1 uvar}  # prev_on_ref
+  {uvar 2} 03 00  # ref_seq, revert, local
+  {u64 0x01a0c45073d00000}  # hlc
+  {uvar 1} {uvar 1} {uvar 0} {uvar 1}  # actor, role, empty session, schema
+  ce a1 41 2e 9a b7 1e 91 e6 d7 8c fa c5 e3 ef 92 f9 84 89 3e 4d 60 7e 23 cc 33 9c c6 f6 a5 bf 27  # full revert origin
+  00 01 {uvar 1}  # verb, actor via lease, revert stmt symbol (no stmt_hash)
+  {svar 0}  # append_delta
+  {len "Revert NC-9 synthetic task" uvar} "Revert NC-9 synthetic task"  # message
+  {uvar 1} 01 {uvar 1}  # affected_complete, singleton #1
+  05 bf 81 01 46 68 2c 9b 84 22 ab 39 87 84 d9 be e0 a3 61 86 da 80 ed 86 b1 a2 6d 6e f6 f8 d9 8c  # item-10 digest
+  {uvar 1}  # n_ops
+c2.op1:
+  02  # Delete, both run flags clear
+  {len c2.op1.body..c2.op1.end uvar}
+c2.op1.body:
+  {uvar 1}  # same owner #1
+  {len g4.r1..g5.r1 uvar}  # prev, from C2 Commit start back to C1 Commit start
+  {len g4.r1..c1.op1 uvar}  # prev_at, from C1 Commit start to op byte
+  {len c1.op1..c1.op1.end uvar}  # prev_len, complete C1 frame
+  {uvar 0} {uvar 0}  # empty reason, no replacement
+    {uvar 2}  # image entry count
+    00 00 00  # status entry: open, none
+    02 {uvar 1} 06 {len "NC-9 synthetic task" uvar} "NC-9 synthetic task"  # title name and nonempty text
+c2.op1.end:
+  {uvar 0}  # n_bodies
+g5.r1.pl:
+g5.r1.end:
+g5.r2:
+  {len g5.r2..g5.r2.end}  # record length including trailer when present
+  05 02 {u16 0}               # kind, flags, reserved
+  {len g1..g5.r2 u64}        # lsn
+  {u64 1}                    # epoch
+  {xxh3_64 g5.r2..g5.r2+24 g5.r2.p..g5.r2.pl}  # record checksum
+g5.r2.p:
+  {uvar 1}  # one MarkerEntry
+  02 {uvar 1} {uvar 0} {uvar 2}  # deleted, node #1, origin ref_id, origin ref_seq
+  b2 ac 54 c2 3f 4f 24 b4 c0 0c a3 14 50 96 7b 6e  # marker origin C2
+  {uvar 2} {u64 0x01a0c45073d00001}  # origin seq, append hlc
+  01 {uvar 1} {uvar 0}  # cause: commit landing on work ref; holders {0}
+g5.r2.pl:
+g5.tr:
+  {xxh3_64 g5..g5.tr seed=g4.tr..g4.end}  # chain trailer
+g5.r2.end:
+g5.end:
+
+{pad_to 65536}  # zero tail after the selected slot boundary

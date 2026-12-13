@@ -13,7 +13,7 @@ Every value is synthetic: no owner data, no real paths, users or hosts; the stor
 
 ## 1. Destinations and stores
 
-A destination is one git repository ([F14 §13.2]). The cases come from seven:
+A destination is one git repository ([F14 §13.2]). The cases come from eight:
 
 | Destination | Object format | Anchor-text mode | Written by | Cases |
 |---|---|---|---|---|
@@ -24,9 +24,11 @@ A destination is one git repository ([F14 §13.2]). The cases come from seven:
 | F | sha1 | — | people with git (no trailer) | `foreign-root`, `foreign-child`, `foreign-clock-behind`, `foreign-merge` (ref `lane/tracker`) |
 | K | sha1 | full | a store S3 at checkpoint granularity (ref `plan/storage`) | `checkpoint-first`, `checkpoint-first-sym`, `checkpoint-next`, `checkpoint-undo` |
 | B | sha256 | full | store S2 (native re-exports) | `b-root`, `b-foreign-root`, `b-checkpoint-first`, `b-demoted`, `b-demoted-child` |
+| N | sha1 | full | store S4 (native exports, ref `main`) | `nc9-create`, `nc9-revert` |
 
-- **S1**, the local store, holds the histories of `fixtures/canonical/commits.cases`, `tombstones.cases`, `anchors.cases` and `normalisation.cases` (`defaults-omitted`), and twelve new commits: `anchors-plus`, `r4-register`, `r4-claim`, `r4-merge`, `q-define`, `q-change`, `q-lane`, `q-merge`, `trailers-json`, the commits P (`pre-demote`) and Y (`demote-child`) whose exports a person rewrote in destination A, and the commit Z on `lane/ops` (parent `root`), whose export's `Klotho-Ops` trailer a person rewrote in A (`demoted-ops`; Z is exported nowhere else, so no twin arises). Its node files' `created:`, `updated:` and `deleted:` lines and its ledgers are the functions of its commit graph ([F14 §6.3], §6.5). The case `root` is one git commit in A, C and H (its tree has no anchor line). After every export above, S1's owner drops `ordinary`'s body (#1's body, hash `6d1aec75c193e1f1e47212b4598b9887`, reason `secret`; [F06 §8.1] DB-3); exports already written are not rewritten (DB-10). S1 then writes `ordinary`'s commit to D (`dropped-line`), and three more commits to A: `lane-t-1` on `lane/t` (BranchCreate from `root`), `dropped-reencode` on `lane/d` (BranchCreate from the commit `ordinary`) and `dropped-texthunk`, the merge of `lane/t` into `lane/d` (spec sync 3). Their trees write the dropped body as its hash and reason ([F14 §3.3], §6.8, §6.9).
+- **S1**, the local store, holds the histories of `fixtures/canonical/commits.cases`, the `delete` and `undelete` cases of `tombstones.cases`, and the histories of `anchors.cases` and `normalisation.cases` (`defaults-omitted`), and twelve new commits: `anchors-plus`, `r4-register`, `r4-claim`, `r4-merge`, `q-define`, `q-change`, `q-lane`, `q-merge`, `trailers-json`, the commits P (`pre-demote`) and Y (`demote-child`) whose exports a person rewrote in destination A, and the commit Z on `lane/ops` (parent `root`), whose export's `Klotho-Ops` trailer a person rewrote in A (`demoted-ops`; Z is exported nowhere else, so no twin arises). Its node files' `created:`, `updated:` and `deleted:` lines and its ledgers are the functions of its commit graph ([F14 §6.3], §6.5). The case `root` is one git commit in A, C and H (its tree has no anchor line). After every export above, S1's owner drops `ordinary`'s body (#1's body, hash `6d1aec75c193e1f1e47212b4598b9887`, reason `secret`; [F06 §8.1] DB-3); exports already written are not rewritten (DB-10). S1 then writes `ordinary`'s commit to D (`dropped-line`), and three more commits to A: `lane-t-1` on `lane/t` (BranchCreate from `root`), `dropped-reencode` on `lane/d` (BranchCreate from the commit `ordinary`) and `dropped-texthunk`, the merge of `lane/t` into `lane/d` (spec sync 3). Their trees write the dropped body as its hash and reason ([F14 §3.3], §6.8, §6.9).
 - **S2** is a fresh store that imports A, C, D, H, F and K and re-exports five commits to B; D's `dropped-line` is a twin of A's `ordinary` ([F14 §10.9]). S3 (the writer of K) is not in the fixtures: its commit ids in K (`Klotho-Head`, `Klotho-Folded`, provenance lines, ledger tokens) are unhashed labels that an importer keeps ([F14 §11.3]).
+- **S4** is a fresh synthetic store. On `main`, `nc9-create` creates one task and `nc9-revert` reverts that creation. The first export adds the image marker and the live node file, whose `created:` and `updated:` lines identify `nc9-create`. The second export changes only that node file, preserving the title and recording `nc9-revert` in `deleted:`.
 - The importer's view of a commit (the `p-state` and `q-state` of a case) is always S2's: the states it builds from the trees ([F14 §11.1]–§11.2).
 
 ## 2. A case directory
@@ -131,8 +133,10 @@ The parents' ids a case needs (item 2 and the foreign `hlc`) are the `commit-id`
 | `dropped-reencode` | A | native | ordinary | 1 | 1 | `df49ccee2eb26b63` | 2 | 2 |
 | `dropped-texthunk` | A | native | merge | 2 | 1 | `4a579b7a36efd457` | 1 | 1 |
 | `dropped-line` | D | native | ordinary | 1 | 6 | `1d8a1ee4895447b7` | 1 | 1 |
+| `nc9-create` | N | native | ordinary | 0 | 2 | `cea1412e9ab71e91` | 2 | 0 |
+| `nc9-revert` | N | native | revert | 1 | 1 | `b2ac54c23f4f24b4` | 1 | 1 |
 
-Twins with one id: `anchor-full` = `anchor-full-hash-only`, `anchors-plus` = `anchors-plus-hash-only`, `defaults-omitted` = `defaults-explicit`, `root` = `b-root`; `demoted-child` = `b-demoted-child`, `demoted` = `b-demoted` (foreign id), `foreign-root` = `b-foreign-root`, `checkpoint-first` = `b-checkpoint-first`, `dropped-line` = `ordinary` (the `--- dropped` line in place of the body section; `ordinary`'s case is frozen and does not name its twin). `checkpoint-first-sym` has `checkpoint-first`'s item 10 and another id (item 9 is its own git id), and `demoted-ops` has the item 10 of `demoted-child` and `b-demoted-child` with its own foreign id. The table holds 49 cases.
+Twins with one id: `anchor-full` = `anchor-full-hash-only`, `anchors-plus` = `anchors-plus-hash-only`, `defaults-omitted` = `defaults-explicit`, `root` = `b-root`; `demoted-child` = `b-demoted-child`, `demoted` = `b-demoted` (foreign id), `foreign-root` = `b-foreign-root`, `checkpoint-first` = `b-checkpoint-first`, `dropped-line` = `ordinary` (the `--- dropped` line in place of the body section; `ordinary`'s case is frozen and does not name its twin). `checkpoint-first-sym` has `checkpoint-first`'s item 10 and another id (item 9 is its own git id), and `demoted-ops` has the item 10 of `demoted-child` and `b-demoted-child` with its own foreign id. The table holds 51 cases.
 
 ## 6. Coverage
 
@@ -143,14 +147,14 @@ Twins with one id: `anchor-full` = `anchor-full-hash-only`, `anchors-plus` = `an
 | `ordinary` | `ordinary` (one parent; `Klotho-Git-Head` and `Klotho-Git-Base`; a field, a status, a ledger line, a body, `edge cites … pin=`) |
 | `merge` | `merge` (`conflict field.estimate class=FieldEdit`; clean keys from each side); also `r4-merge`, `q-merge` |
 | `sync` | `sync` (8 entries against a residue of 1 key; `Klotho-Sync-Base`) |
-| `revert` | `revert` (the inverse of `ordinary`), `undelete` |
+| `revert` | `revert` (the inverse of `ordinary`), `undelete`, `nc9-revert` (the inverse of `nc9-create`) |
 | `cherry-pick` | `cherry-pick` |
 | foreign | `hand-edit` (one parent, no trailer: a CR LF file, reordered lines, a ledger line with a non-commit token, a removed node file); `foreign-root`, `foreign-child`, `foreign-clock-behind`; `foreign-merge` (item 10 from the typed merge) |
 | import-checkpoint | `checkpoint-first` (no parent), `checkpoint-next` (a previous checkpoint as parent, `Klotho-Folded` n = 2), `checkpoint-undo` (n = 0, +) |
 | + re-exports | `b-foreign-root` (a foreign commit with `Klotho-Foreign-Git`), `b-checkpoint-first` (an import-checkpoint commit with `Klotho-Head`, `Klotho-Folded`, `Klotho-Foreign-Git`), `b-demoted-child` (the child of a demoted parent with `Klotho-Parent`); `demoted`, `demoted-child`, `b-demoted` |
 | + demotion | `demoted` (a rebuilt id that differs from `Klotho-Commit`) and its native re-export `b-demoted`; `demoted-ops` (a `Klotho-Ops` one above the counted entries while the rebuilt id equals `Klotho-Commit`: demoted without hashing, [F14 §10.9], §12.1; spec sync 2b) |
 | anchors | `anchor-full` and `anchor-full-hash-only` (a `range` anchor and a `quote` anchor with an empty prefix, one id); + `anchors-plus` and `anchors-plus-hash-only` (a `symbol` anchor with a scope and an occurrence, a `lines` anchor with a window, an anchor with `pred` and `marker`, a Latin-1 text, a `heading` and a `file` anchor, a repin) |
-| tombstones | `delete` (flagged and historical retained edges), `undelete`, `merge` (X1 landed from the absent state; + T3's tombstone carrying `conflict existence`), `lane-x-1`, `lane-x-2`, `hand-edit` (a foreign removal) |
+| tombstones | `delete` (flagged and historical retained edges), `undelete`, `nc9-revert` (live → tombstone with empty reason and no replacement), `merge` (X1 landed from the absent state; + T3's tombstone carrying `conflict existence`), `lane-x-1`, `lane-x-2`, `hand-edit` (a foreign removal) |
 | normalisation | `defaults-explicit` (explicit defaults in the image and a message part that N normalises: the same id as `defaults-omitted`); `foreign-root` (N_imp of CR LF and trailing SP), `foreign-child` (FF → U+FFFD), `demoted` and `b-demoted` (a message that keeps an old trailer paragraph) |
 | order | `checkpoint-first` (FA holds all eight key classes; two nodes; a symmetric edge; a schema field and a named query) and `checkpoint-first-sym` (the symmetric edge written from the other endpoint: the same item 10) |
 | + R4 | `r4-register` (a file node with `origin_pred`, `aliases` and `observed_blob`; a root node gaining a `path_moves` entry; a `relink` change), `r4-merge` (`conflict observation class=PathClaim` on two nodes) |

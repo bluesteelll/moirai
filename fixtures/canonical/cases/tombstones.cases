@@ -374,3 +374,157 @@ foreign -
 8f678cd78f8baa77d7856631c6ff1363ce058001ff09d26b7cb8b28bf6f2a8ca
 %% commit-id 9eed960e69d1c82c53e75c331e20c88f20c1439c3f15522c8822c00f8ae1a5b9
 %% end
+
+%% case nc9-create
+%% source [F07 §§6.3, 10, 12.1, 13]
+%% note Creates one root task at #1. Open/none is the default status.
+%% p-state
+%% q-state
+node cb75921e8e10cf1e64563e3ad00f9e91 task
+  field title text "NC-9 synthetic task"
+%% entries
+cb75921e8e10cf1e64563e3ad00f9e91 existence = live task
+cb75921e8e10cf1e64563e3ad00f9e91 field title = text "NC-9 synthetic task"
+%% digest-input
+; lp("klotho-changeset-v1")
+130000006b6c6f74686f2d6368616e67657365742d7631
+; entry 1: cb75921e8e10cf1e64563e3ad00f9e91 existence
+01cb75921e8e10cf1e64563e3ad00f9e91010001040000007461736b00
+; entry 2: cb75921e8e10cf1e64563e3ad00f9e91 field title
+01cb75921e8e10cf1e64563e3ad00f9e9104050000007469746c650007130000004e432d392073796e7468657469
+63207461736b
+; u64 entry count = 2
+0200000000000000
+%% entry-count 2
+%% changeset-digest 5b5db8e460843affbf43bf84aa7c6edb3391905a616ed351ba1eda0c909bd3a8
+%% commit
+kind ordinary
+hlc 01a0c4506fe80000
+actor "orch"
+role "orchestrator"
+session ""
+git-head -
+git-branch ""
+git-worktree ""
+git-base -
+message "Create NC-9 synthetic task"
+schema-version 1
+origin -
+foreign -
+%% c
+; domain lp("klotho-commit-v1")
+100000006b6c6f74686f2d636f6d6d69742d7631
+; item 1: kind
+080000006f7264696e617279
+; item 2: n_parents
+00000000
+; item 3: hlc
+0000e86f50c4a001
+; item 4: actor
+040000006f726368
+; item 4: role
+0c0000006f7263686573747261746f72
+; item 4: session
+00000000
+; item 5: git_algo
+00000000
+; item 5: git_head
+00000000
+; item 5: git_branch
+00000000
+; item 5: git_worktree
+00000000
+; item 5: git_base
+00000000
+; item 6: message
+1a000000437265617465204e432d392073796e746865746963207461736b
+; item 7: schema_version
+01000000
+; item 8: origin
+00000000
+; item 9: foreign_algo
+00000000
+; item 9: foreign_oid
+00000000
+; item 10: changeset_digest
+5b5db8e460843affbf43bf84aa7c6edb3391905a616ed351ba1eda0c909bd3a8
+%% commit-id cea1412e9ab71e91e6d78cfac5e3ef92f984893e4d607e23cc339cc6f6a5bf27
+%% end
+
+%% case nc9-revert
+%% source [F06 §7.10] inverse of Create
+%% source [F07 §§6.4, 10, 12.1, 13]
+%% note Reverts nc9-create. The tombstone keeps the title with empty reason and no replacement.
+%% p-state
+node cb75921e8e10cf1e64563e3ad00f9e91 task
+  field title text "NC-9 synthetic task"
+%% q-state
+node cb75921e8e10cf1e64563e3ad00f9e91 task deleted "" -
+  field title text "NC-9 synthetic task"
+%% entries
+cb75921e8e10cf1e64563e3ad00f9e91 existence = deleted task "" -
+%% digest-input
+; lp("klotho-changeset-v1")
+130000006b6c6f74686f2d6368616e67657365742d7631
+; entry 1: cb75921e8e10cf1e64563e3ad00f9e91 existence
+01cb75921e8e10cf1e64563e3ad00f9e91010002040000007461736b0000000000000000
+; u64 entry count = 1
+0100000000000000
+%% entry-count 1
+%% changeset-digest 05bf810146682c9b8422ab398784d9bee0a36186da80ed86b1a26d6ef6f8d98c
+%% commit
+kind revert
+parent cea1412e9ab71e91e6d78cfac5e3ef92f984893e4d607e23cc339cc6f6a5bf27
+hlc 01a0c45073d00000
+actor "orch"
+role "orchestrator"
+session ""
+git-head -
+git-branch ""
+git-worktree ""
+git-base -
+message "Revert NC-9 synthetic task"
+schema-version 1
+origin cea1412e9ab71e91e6d78cfac5e3ef92f984893e4d607e23cc339cc6f6a5bf27
+foreign -
+%% c
+; domain lp("klotho-commit-v1")
+100000006b6c6f74686f2d636f6d6d69742d7631
+; item 1: kind
+06000000726576657274
+; item 2: n_parents
+01000000
+; item 2: parent 1
+cea1412e9ab71e91e6d78cfac5e3ef92f984893e4d607e23cc339cc6f6a5bf27
+; item 3: hlc
+0000d07350c4a001
+; item 4: actor
+040000006f726368
+; item 4: role
+0c0000006f7263686573747261746f72
+; item 4: session
+00000000
+; item 5: git_algo
+00000000
+; item 5: git_head
+00000000
+; item 5: git_branch
+00000000
+; item 5: git_worktree
+00000000
+; item 5: git_base
+00000000
+; item 6: message
+1a000000526576657274204e432d392073796e746865746963207461736b
+; item 7: schema_version
+01000000
+; item 8: origin
+20000000cea1412e9ab71e91e6d78cfac5e3ef92f984893e4d607e23cc339cc6f6a5bf27
+; item 9: foreign_algo
+00000000
+; item 9: foreign_oid
+00000000
+; item 10: changeset_digest
+05bf810146682c9b8422ab398784d9bee0a36186da80ed86b1a26d6ef6f8d98c
+%% commit-id b2ac54c23f4f24b4c00ca31450967b6ec14f9bf188c6c90a1db24be9c974b577
+%% end

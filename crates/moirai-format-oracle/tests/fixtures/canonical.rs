@@ -45,6 +45,17 @@ fn cases() -> Vec<Case> {
     out
 }
 
+/// One required canonical record, selected by its exact `cases/<file>#<case>` name.
+pub(super) fn case_named(name: &str) -> Framed {
+    let mut matched = cases().into_iter().filter(|c| c.name == name);
+    let case = matched
+        .next()
+        .unwrap_or_else(|| panic!("missing canonical case {name}"));
+    assert!(matched.next().is_none(), "duplicate canonical case {name}");
+    check(&case).unwrap_or_else(|e| panic!("{name}: {e}"));
+    case.framed
+}
+
 /// A 32-byte id written as 64 hex digits.
 fn id32(s: &str) -> Result<[u8; 32], String> {
     unhex(s)
@@ -347,7 +358,7 @@ fn check(c: &Case) -> Result<(), String> {
 /// ruling lands. The walk runs them as expected failures: one that passes, or names no fixture, fails the walk.
 const KNOWN: &[&str] = &[];
 
-/// Every canonical case: the 25 commit ids of INDEX.md §5, the 25 cases of `N` and `N_imp` of
+/// Every canonical case: the 27 commit ids of INDEX.md §5, the 25 cases of `N` and `N_imp` of
 /// §1, and every `cv` case are recomputed.
 #[test]
 fn canonical_ids() {
@@ -359,9 +370,9 @@ fn canonical_ids() {
         .filter(|c| c.framed.line("commit-id").is_some())
         .count();
     assert!(
-        commits == 25 && with_ids == 25 && messages == 25 && cvs > 0,
+        commits == 27 && with_ids == 27 && messages == 25 && cvs > 0,
         "fixtures/canonical: {commits} commit cases ({with_ids} with a commit-id), {messages} message cases and {cvs} cv \
-         cases; INDEX.md states 25 commit ids and 25 messages"
+         cases; INDEX.md states 27 commit ids and 25 messages"
     );
     run_all("fixtures/canonical", &all, |c| c.name.clone(), KNOWN, check);
 }

@@ -1,0 +1,83 @@
+%% case nc9-create
+%% source [F14 §§4, 6, 10–12]
+%% note Creates one root task at #1. Open/none is the default status.
+%% destination N sha1 full
+%% class native
+%% git-commit c4f001c23dcce481737c96f30e444c050b090f07
+%% git-tree be2308555f23ded652ac277a5372eed7b4a41322
+%% trailer-commit cea1412e9ab71e91e6d78cfac5e3ef92f984893e4d607e23cc339cc6f6a5bf27
+%% touched-new 2
+%% touched-old 0
+%% p-state
+%% q-state
+node cb75921e8e10cf1e64563e3ad00f9e91 task
+  field title text "NC-9 synthetic task"
+%% entries
+cb75921e8e10cf1e64563e3ad00f9e91 existence = live task
+cb75921e8e10cf1e64563e3ad00f9e91 field title = text "NC-9 synthetic task"
+%% digest-input
+; lp("klotho-changeset-v1")
+130000006b6c6f74686f2d6368616e67657365742d7631
+; entry 1: cb75921e8e10cf1e64563e3ad00f9e91 existence
+01cb75921e8e10cf1e64563e3ad00f9e91010001040000007461736b00
+; entry 2: cb75921e8e10cf1e64563e3ad00f9e91 field title
+01cb75921e8e10cf1e64563e3ad00f9e9104050000007469746c650007130000004e432d392073796e7468657469
+63207461736b
+; u64 entry count = 2
+0200000000000000
+%% entry-count 2
+%% changeset-digest 5b5db8e460843affbf43bf84aa7c6edb3391905a616ed351ba1eda0c909bd3a8
+%% commit
+kind ordinary
+hlc 01a0c4506fe80000
+actor "orch"
+role "orchestrator"
+session ""
+git-head -
+git-branch ""
+git-worktree ""
+git-base -
+message "Create NC-9 synthetic task"
+schema-version 1
+origin -
+foreign -
+%% c
+; domain lp("klotho-commit-v1")
+100000006b6c6f74686f2d636f6d6d69742d7631
+; item 1: kind
+080000006f7264696e617279
+; item 2: n_parents
+00000000
+; item 3: hlc
+0000e86f50c4a001
+; item 4: actor
+040000006f726368
+; item 4: role
+0c0000006f7263686573747261746f72
+; item 4: session
+00000000
+; item 5: git_algo
+00000000
+; item 5: git_head
+00000000
+; item 5: git_branch
+00000000
+; item 5: git_worktree
+00000000
+; item 5: git_base
+00000000
+; item 6: message
+1a000000437265617465204e432d392073796e746865746963207461736b
+; item 7: schema_version
+01000000
+; item 8: origin
+00000000
+; item 9: foreign_algo
+00000000
+; item 9: foreign_oid
+00000000
+; item 10: changeset_digest
+5b5db8e460843affbf43bf84aa7c6edb3391905a616ed351ba1eda0c909bd3a8
+%% commit-id cea1412e9ab71e91e6d78cfac5e3ef92f984893e4d607e23cc339cc6f6a5bf27
+%% canonical tombstones.cases nc9-create commit-id
+%% end
