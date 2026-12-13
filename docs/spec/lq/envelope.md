@@ -422,7 +422,10 @@ headroom and would break byte identity ([50 §5.10]); E502's text carries it.
 after `commit`: `"rev_new":<int or null>`, `"key":<string or null>`, `"lease":<string or null>`, `"replayed":<bool>`,
 `"dry":<bool>`, `"targets":<32 hex or null>` (the target-set digest, `DRY` only), `"statements":[{"index":<int>,"text":<string>,
 "matched":<int or null>,"targets":["#N"...]}...]`, `"affected":{"ready":["#N"...],"other":["#N"...]}`,
-`"markers":[{"kind":<string>,"id":"#N","ref":<string>}...]`.
+`"markers":[{"kind":<string>,"id":"#N","ref":<string>}...]`. For a `MATCH … EXPECT` that includes `REOPEN`, `matched`
+counts the explicit bindings even when they identify the same target. The statement's `targets` includes the explicit
+targets and the ancestors changed by the expansion, in ascending id order ([API §3.3]). The `data` rows reflect the net
+diff after folding ([API §5.7]).
 
 ## 8. Cursors
 
@@ -501,13 +504,18 @@ and a `DELETE`'s per-edge policy results indented four ([50 §2.9] Q24). Summari
 | `DELETE` node | `DELETE <id> <kind> "<title>"[ REPLACED BY <id>]` | policy lines: `<id> -[:<T>]-> <id>` padded, two spaces, the action (`re-pointed: <edge>`, `dropped (<why>)`, `kept as a tombstone reference[; <id> suspect]`, `flagged`) |
 | `DELETE` edge | `DELETE <id> -[:<T>]-> <id>[ <aN>]` | none |
 | `MOVE` | `MOVE <id> UNDER <id>` | `parent <old>-><new>` |
-| `REOPEN` | `REOPEN <id>` | `status done->open; reopen_count <n>` |
+| `REOPEN` of a completed task | `REOPEN <id>` | `status done->reopened; reopen_count <n>` |
+| `REOPEN` of a cancelled task | `REOPEN <id>` | `status cancelled->open; reopen_count <n>` |
+| `REOPEN` of a question | `REOPEN <id>` | `status answered->open` or `status dropped->open`, from its prior status |
 | `PATCH` | `PATCH <id>.body` | `<n> lines +<a> -<r>` |
 | `RESOLVE` | `RESOLVE <key> TAKE <choice>` | the resulting value or edge (`the edge becomes #203 -[:BLOCKS]-> #52`) |
 | `CALL tx.*` | `CALL <name>(<first argument>)` | the mutation's effect line ([LQ/std §7]) |
 | `ASSERT` | `ASSERT <expression, display text cut to 40 B>` | `-> true` |
 | `DEFINE QUERY` | `DEFINE QUERY <signature> SHAPE <shape>` | ` \| LQ <v> \| bound against schema v<n> \| ok`, then `  stored portable: <id> -> <#u:...>, ... \| exported as schema/queries/<q>.moi` with `<q>` the 32 hex digits ([50 §2.9] Q21) |
 | `DROP QUERY` | `DROP QUERY <name>` | none |
+
+A completed-task `REOPEN` summary describes its explicit target. Net ancestor effects appear in the affected list
+and diff according to their ordinary rules ([API §3.3], §5.7).
 
 Then one line `affected: ` followed by `none`, `newly ready <ids>`, `<ids>`, or `newly ready <ids>; <ids>` (ids joined by one
 space; the second list is the other affected ids), then ` | markers: ` and the markers as `<kind> <id> (<ref>)` joined by `, `
@@ -541,7 +549,8 @@ open point C-11 proposes for this chapter to adopt; `lp()`, `u16`, `u32` and the
 | 3a | a binding | the concatenation, in variable-index order ([LQ/canonical-ast §5.7]), of the values of the variables the statement's mutations use | a node: its 16-byte uid; an edge: source uid (16), `lp(<LQ name of the stored kind>)`, destination uid (16), and the 16-byte discriminator or 16 zero bytes |
 
 `IF TARGETS` recomputes this digest from the targets bound under the writer byte and refuses the block with E402 when it
-differs ([LQ/errors §5.5]).
+differs ([LQ/errors §5.5]). The digest covers the explicit used bindings. A hierarchy change can change the implicit
+ancestors of `REOPEN` while keeping the digest equal. `IF TIP` also guards the branch tip's identity.
 
 ## 10. EXPLAIN, PROFILE, `--check` and `--show-query`
 
