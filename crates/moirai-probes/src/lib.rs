@@ -24,6 +24,7 @@
 //! | [`gate`] | absolute and floor-relative gates | [MP §5] |
 //! | [`noise`] | noise bands and their record, baselines, the regression rule, the bands of noise runs (`moirai-probes-bin noise`) | [MP §6], [MP §9.7] |
 //! | [`aggregate`] | the committed aggregate of a measurement | [MP §7.4] |
+//! | [`m21_analysis`] | bounded offline analysis of measurement 21 evidence (`m21-analyze`) | WP-57 |
 //! | [`guard`] | the pre-run guard's logic and command line (`moirai-probes-bin guard`) | [MP §8] |
 //!
 //! # Measurement 16 (WP-51)
@@ -81,6 +82,7 @@ pub mod m1;
 pub mod m10;
 pub mod m14;
 pub mod m2;
+pub mod m21_analysis;
 pub mod m6;
 pub mod m6_body;
 pub mod noise;
