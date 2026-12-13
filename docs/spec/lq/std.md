@@ -348,6 +348,11 @@ is not total, because no precedence path joins two ready tasks and `topo` among 
 ([F08 §3.4]), so the model and the engine would print different first pages (pass 1, A1-38; [API] open point 11). The owner
 decided this order on 2026-09-28 (OQ-F-2 (a)); [50 §4.1] is corrected at WP-81a.
 
+The `ready` predicate admits an eligible leaf in `open` or `reopened` under the same structural and runtime clauses
+([RULES/state-definition] §4, [API §10.1]). A reopened task is `unfinished`. Literal `t.status = 'open'` matches only
+`open`, and `t.status = 'reopened'` matches only `reopened`. The two statuses share the same priority order in the
+results below.
+
 ```lq-define
 DEFINE QUERY ready($scope: node? = NULL, $role: text? = NULL, $limit: int = 20) SHAPE node BUDGET light AS {
   MATCH (t:task)
@@ -1003,7 +1008,7 @@ the expansion, with the parameter values, is the idempotency payload ([50 §3.10
 | `tx.link` | `link A --<kind> B` | `$a: node, $kind: text, $b: node, $pinned: text?` | `TX { CREATE (<a>)-[:<T>[ {pinned: $pinned}]]->(<b>) }`; `--parent` is `TX { MOVE <a> UNDER <b> }`; `--cites@COMMIT` sets `$pinned` |
 | `tx.unlink` | `unlink A --<kind> B` | `$a: node, $kind: text, $b: node` | `TX { MATCH (<a>)-[e:<T>]->(<b>) EXPECT 1 DELETE e }` |
 | `tx.move` | `move ID --parent P` | `$id: node, $parent: node` | `TX { MOVE <id> UNDER <parent> }` |
-| `tx.reopen` | `reopen ID --reason T` | `$id: node, $reason: text` | `TX { REOPEN <id> REASON $reason }` |
+| `tx.reopen` | `reopen ID --reason T` | `$id: node, $reason: text` | `TX { REOPEN <id> REASON $reason }`. The completed-task door reopens the target and its contiguous definitely done task ancestors in the same commit ([API §9.1]). |
 | `tx.supersede` | `supersede OLD --with NEW` | `$old: node, $new: node` | `TX { CREATE (<new>)-[:SUPERSEDES]->(<old>) }` |
 | `tx.doc_patch` | `doc patch SECTION --remove FILE --add FILE [--depends-on S,..]` | `$section: node, $old: text, $new: text, $depends_on: list<node>?` | `TX { PATCH <section>.body REMOVE $old ADD $new[; CREATE (<section>)-[:DEPENDS_ON]->(<s>)]... }` |
 | `tx.rm` | `rm ID [--reason T] [--replaced-by ID] [--cascade\|--reparent\|--reassign] [--release] [--dry-run] [--yes]` | `$id: node, $reason: text?, $replaced_by: node?, $policy: text?, $release: bool = false` | `TX { DELETE <id>[ POLICY CASCADE\|REPARENT\|REASSIGN][ REPLACED BY <replaced_by>][ RELEASE][ REASON $reason] }`; without `--yes` the verb runs it with `DRY` |
@@ -1043,6 +1048,18 @@ TX { RESOLVE (CALL conflicts() YIELD key RETURN key) EXPECT >= 1 TAKE THEIRS }
 TX { CREATE (n:finding {title: $title, failure_scenario: $failure_scenario, severity: $severity, f_kind: $f_kind}); SET n.body = $text; CREATE (n)-[:ABOUT]->(#130) }
 ```
 
+**Task status.** `tx.set`'s `if_status` uses exact enum equality. An authorized `--done` runs both completion guards
+from `open` or `reopened` through the compound transition, or from `in_progress` directly ([API §10.5]). Setting a task's
+status to `reopened` or naming that status on `Create` is refused by the status machine.
+
+**`REOPEN`.** All explicit bindings of one clause must pass the target, role and non-empty reason checks on the same
+candidate, including duplicate bindings. The task status key must be plain `done` to enter the completed-task door.
+The clause changes each target or ancestor in that door's union to `reopened/none` and increments its `reopen_count` once.
+A later `REOPEN` clause sees those effects even in the same `MATCH … EXPECT` ([API §9.1]). Legacy `cancelled → open`
+still updates the explicit task and its counter. A question still reopens from `answered` or `dropped` to `open`.
+The verb binds `$reason` as a value and uses that reason as its message when the supplied message is empty
+([API §9.2], §9.7).
+
 **Knowledge status** (spec sync 3; [AR §11] OQ-A-8 (c)). A `tx.add` or `tx.remember` of a `rule` or a `decision` creates
 it in the status [RULES/status-machines] GR-019 gives, which the template does not spell: `proposed`, except that an
 owner-authority one (`authority=owner` with its `owner_quote` in `$fields`, written owner-attested, [RULES/role-write-policy]
@@ -1063,8 +1080,8 @@ is written. A `PATCH` of a dropped body is `body_dropped` ([F06 §8.1] DB-7), ch
 
 | Procedure | Parameters | Yields | Effect |
 |---|---|---|---|
-| `tx.complete` | `$id: node, $outcome: text, $summary: text, $evidence: list<text>? = NULL, $digest: text? = NULL, $lease: text? = NULL` | `task, status, ready` | for every outcome (`done`, `failed`, `abandoned`): match the leased task (`EXPECT 1`), perform `open → in_progress → done` in one commit with `resolution` `completed`, `rework` or `wontdo` for `done`, `failed` or `abandoned`, release the lease into a `settled` marker whose outcome records `$outcome`, and yield the newly ready ids ([AR §6.2], [50 §4.2], [RULES/status-machines] CO-002, CO-003, [API §10.5]; pass 1, A1-36); refused with E404 while a child is open or a `fail_*` verdict gates the task; the link settle is a separate CAS-guarded commit after it ([72 M11]); `$digest` is the pack digest ([AR §7.4] step 4); `$lease` presents a lease for this call only, in place of the block's `LEASE`, so one block can complete several tasks each under its own lease ([API §9.4] step 1, its open point 16; spec sync 2b) |
-| `tx.claim` | `$ids: list<node>? = NULL, $next: bool = false, $scope: node? = NULL, $role: text? = NULL, $agent: text? = NULL, $ttl: text? = NULL, $start: bool = false, $run: text? = NULL, $session: bool = false` | `lease, token, branch, expires` | a `Lease` record only; `$start` also performs `open → in_progress`; `$ttl` is a duration or `run`: a `text` value (`15m`, `run`), and also a `duration` or an `int` of milliseconds ([API §5.1], §10.1), which the binder accepts for this parameter and reads as that duration (spec sync 2b), and `NULL` means the store's `lease.ttl-default` ([CFG]; pass 1, A1-37), so the named mutation and the verb honour the key alike; `$run` and `$session` mint role leases under [AR §7.3]'s minting policy ([AR §6.2], [90 §4.3]) |
+| `tx.complete` | `$id: node, $outcome: text, $summary: text, $evidence: list<text>? = NULL, $digest: text? = NULL, $lease: text? = NULL` | `task, status, ready` | for every outcome (`done`, `failed`, `abandoned`): match the task under its live lease (`EXPECT 1`), move it from `open` or `reopened` through `in_progress` to `done` in one commit, or directly from `in_progress` to `done`, with `resolution` `completed`, `rework` or `wontdo` for `done`, `failed` or `abandoned`, release the lease into a `settled` marker whose outcome records `$outcome`, and yield the newly ready ids ([AR §6.2], [50 §4.2], [RULES/status-machines] CO-002, CO-003, [API §10.5]; pass 1, A1-36); refused with E404 on an unfinished live direct task child or a gating verdict (GD-001, GD-002); the link settle is a separate CAS-guarded commit after it ([72 M11]); `$digest` is the pack digest ([AR §7.4] step 4); `$lease` presents a lease for this call only, in place of the block's `LEASE`, so one block can complete several tasks each under its own lease ([API §9.4] step 1, its open point 16; spec sync 2b) |
+| `tx.claim` | `$ids: list<node>? = NULL, $next: bool = false, $scope: node? = NULL, $role: text? = NULL, $agent: text? = NULL, $ttl: text? = NULL, $start: bool = false, $run: text? = NULL, $session: bool = false` | `lease, token, branch, expires` | a lease-only group by default. With `$start`, also move the eligible task from `open` or `reopened` to `in_progress` in the same commit group ([API §10.1]). The first leased `set` admits both source statuses too ([API §10.6] LP-3). `$ttl` is a duration or `run`: a `text` value (`15m`, `run`), and also a `duration` or an `int` of milliseconds ([API §5.1], §10.1), which the binder accepts for this parameter and reads as that duration (spec sync 2b), and `NULL` means the store's `lease.ttl-default` ([CFG]; pass 1, A1-37), so the named mutation and the verb honour the key alike; `$run` and `$session` mint role leases under [AR §7.3]'s minting policy ([AR §6.2], [90 §4.3]) |
 | `tx.heartbeat` | `$lease: text` | `lease, expires` | a lazy renewal record |
 | `tx.release` | `$lease: text` | `lease` | releases the lease |
 | `tx.reclaim` | `$older_than: duration? = NULL, $run: text? = NULL` | `lease` | releases the matching leases ([AR §6.2]) |
