@@ -278,10 +278,18 @@ pub fn pd001_kind_task(ix: &Index<'_>, n: Nid) -> bool {
     ix.st.nodes.get(&n).is_some_and(|x| x.kind == "task")
 }
 
-/// PD-002: `status = open`.
+/// The two exact task statuses eligible for work entry (PD-002, DR-004).
+pub(crate) fn work_entry_status(status: &str) -> bool {
+    matches!(status, "open" | "reopened")
+}
+
+/// PD-002: the task is open or reopened.
 // rule: PD-002
 pub fn pd002_status_open(ix: &Index<'_>, n: Nid) -> bool {
-    ix.st.nodes.get(&n).is_some_and(|x| x.status == "open")
+    ix.st
+        .nodes
+        .get(&n)
+        .is_some_and(|x| work_entry_status(&x.status))
 }
 
 /// PD-003: not deleted.

@@ -121,7 +121,7 @@ cites the open point that explains it.
 | CS-004 | `both` | * | o ≠ b, t ≠ b and o ≠ t. After `same`, `ours-only` and `theirs-only` it is the only case left, so a class whose last row is `both` or `any` is exhaustive. |
 | CS-005 | `any` | counter, set, hierarchy, alias-set, glob-set, pathmove-set | Always true. |
 | CS-006 | `base-conflicted` | conflicted-key | b is a conflict value, o ≉ b, t ≉ b and o ≉ t (≈ of [F12 §5.4], §2): both sides changed the key since a conflict-valued base, to different values ([F12 §5.4] RVB-4). In practice the recursive virtual base of a criss-cross holds a conflict value on this key ([60 §3.4]). |
-| CS-007 | `both-forward-comparable` | status | `both`, and: neither o nor t is a side state (SL `side = yes`); b is `absent` or a non-side state; b < o and b < t in the kind's merge order (the transitive closure of the SL `covers` relation, with `absent` below every non-side state); o and t have different statuses; and those two statuses are comparable. Resolutions travel with their status and play no part in the order. |
+| CS-007 | `both-forward-comparable` | status | `both`, and: neither o nor t is a side state (SL `side = yes`); b is `absent` or a non-side state; b < o and b < t in the kind's merge order (the transitive closure of the SL `covers` relation). For this comparison an absent status key on a live task with definite `open/none` stands for `open`. Genuine absence, including a missing or deleted base task, lies below every non-side state. Key equality and conflict values retain canonical absence; o and t have different statuses; and those two statuses are comparable. Resolutions travel with their status and play no part in the order. |
 | CS-008 | `dst-main-changed` | owner | dst is the ref `main` (never true inside a virtual merge, VB-007) and o ≠ t. |
 | CS-009 | `dst-main-owner-involved` | authority | dst is the ref `main` (never inside a virtual merge), o ≠ t, and at least one of b, o, t is `owner`. |
 | CS-010 | `both-owner-involved` | authority | `both`, and at least one of b, o, t is `owner`. |
@@ -182,10 +182,10 @@ Rows are grouped by class; within a class the first matching row wins.
 | MR-019 | `authority` | `both-owner-involved` | `conflict-value` | OwnerFieldEdited | value | design | [AR §5a.7] step 4 row "owner-authority fields"; [AR §5a.8] | dst is not `main`. |
 | MR-020 | `authority` | `both` | `conflict-value` | FieldEdit | value | derived | [AR §5a.7] step 4 row "enum / number scalar" | Neither side nor the base is `owner`: the scalar rule. |
 | MR-021 | `status` | `same` | `take-o` | - | clean | design | [AR §5a.7] step 4 row "status" | - |
-| MR-022 | `status` | `ours-only` | `take-o` | - | clean | derived | [AR §3.4] I25′; [AR §5d.2] | A one-sided change lands, backward moves included: a `reopen` is an explicit op on its own side and never a merge artefact. |
+| MR-022 | `status` | `ours-only` | `take-o` | - | clean | derived | [AR §3.4] I25′; [AR §5d.2] | A one-sided change lands, backward moves included. A recorded reopen lands when the other side keeps the full base pair. |
 | MR-023 | `status` | `theirs-only` | `take-t` | - | clean | derived | [AR §3.4] I25′ | As MR-022. |
-| MR-024 | `status` | `both-forward-comparable` | `join` | - | clean | design | [AR §5a.7] step 4 row "status"; [AR §5d.2] | "join if both are forward moves and comparable": `in_progress` vs `done` gives `done`; `planned` vs `present` gives `present`. |
-| MR-025 | `status` | `both` | `conflict-value` | StatusFork | value | design | [AR §5a.7] step 4 row "status"; [AR §5a.8]; [AR §3.2]; [OP-3] | Side state vs forward move, incomparable states (`confirmed` vs `refuted`), `reopen` vs `done`, `present` vs `removed`; also one status carried with two different resolutions ([OP-3]). |
+| MR-024 | `status` | `both-forward-comparable` | `join` | - | clean | design | [AR §5a.7] step 4 row "status"; [AR §5d.2] | Join two changed sides that advance from their actual base under CS-007. From `reopened`, `in_progress` vs `done` takes the `done` pair, including its resolution. |
+| MR-025 | `status` | `both` | `conflict-value` | StatusFork | value | design | [AR §5a.7] step 4 row "status"; [AR §5a.8]; [AR §3.2]; [OP-3] | Side state vs forward move, incomparable states (`confirmed` vs `refuted`), `reopened` vs `done` when both changed from a live `open` base, `present` vs `removed`; also one status carried with two different resolutions ([OP-3]). |
 | MR-026 | `counter` | `any` | `sum` | - | clean | design | [AR §5a.7] step 4 row "counter"; [AR §2.7] | "sum of both deltas over base"; never conflicts (X11). |
 | MR-027 | `set` | `any` | `union3` | - | clean | design | [AR §5a.7] step 4 row "set" | "add-wins union with removals relative to base"; never conflicts. |
 | MR-028 | `text` | `same` | `take-o` | - | clean | design | [AR §5a.7] step 4 row "text" | - |
@@ -235,11 +235,12 @@ separate table (`status-machines.md`, planned); the two must agree where [AR §3
 | row | kind | status | side | covers | basis | source | note |
 |---|---|---|---|---|---|---|---|
 | SL-001 | task | `open` | no | - | design | [AR §3.2] | - |
-| SL-002 | task | `in_progress` | no | open | design | [AR §3.2]; [AR §5d.2] | - |
-| SL-003 | task | `done` | no | in_progress | design | [AR §3.2]; [AR §5d.2] | "lattice `done > in_progress > open`". |
+| SL-002 | task | `in_progress` | no | open, reopened | design | [AR §3.2]; [AR §5d.2] | - |
+| SL-003 | task | `done` | no | in_progress | design | [AR §3.2]; [AR §5d.2] | `done` covers `in_progress` above the incomparable minima `open` and `reopened`. |
 | SL-004 | task | `deferred` | yes | - | design | [AR §3.2] | `deferred → open` is a transition ([AR §3.6]), not an order. |
 | SL-005 | task | `cancelled` | yes | - | design | [AR §3.2]; [AR §5d.2] | Counts as done for the virtual `done` field; `cancelled` vs `done` is a `StatusFork`. |
 | SL-006 | task | `frozen` | yes | - | design | [AR §3.2] | "conflict against `done`". |
+| SL-056 | task | `reopened` | no | - | design | [R-777] | Normal minimum alongside open. |
 | SL-007 | doc | `draft` | no | - | design | [AR §3.2] | - |
 | SL-008 | doc | `current` | no | draft | design | [AR §3.2] | - |
 | SL-009 | doc | `superseded` | yes | - | design | [AR §3.2]; [AR §3.4] I6 | Set together with a `supersedes` edge. |
