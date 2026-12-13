@@ -76,6 +76,13 @@ extent ([F05 §2.4]). It holds every record kind but 12 `Noop` (store B) and 21 
 kind and import provenance, every presence bit but `pruned` (store B) and `stage` (§6), every `stmt_origin` and `actor_src` value, and
 every op tag.
 
+The valid log ends at lsn 20,238. In c3, the singleton `SetStatus #1` follows `prev` to c2 at lsn 4,244.
+Its locator `(342, 199)` covers c2 ops 1–10, all of owner #1's frames, at bytes [4586, 4785).
+This starts at the op byte of c2's first frame (`more`) and ends after its last frame (`cont`),
+including the eight middle frames with both flags and excluding op 11 of owner #2.
+The first frames of c13's #5 run and c16's #7 run use unknown locators `(0, 0)` for their c2 targets
+below the first checkpoint at lsn 11,321. See [F06 §7.1.1] and [F06 §7.3.1].
+
 | Group | lsn | Class | Content |
 |---|---|---|---|
 | g1 | 0 | durable | the epoch-start group: `ExtentHead` of log.1 |
@@ -84,52 +91,52 @@ every op tag.
 | g4 | 3414 | durable | claim #1 as developer (lease L-1, token 1), then its `Idem` result |
 | g5 | 3791 | durable | a session head (kind 3) on main and a client head (kind 2) detached at c1 |
 | g6 | 4244 | durable | c2: `SetStatus`, `SetField` of every value type, `Incr`, `SetBody`, `Move`, `SetEdgeProps` (a repin) |
-| g7 | 5619 | durable | `Lease` event 3: set `files_owned`, `bound` and `anchor` of L-1 |
-| g8 | 5745 | durable | c3 completes #1; its `settled` marker; L-1 released into settled |
-| g9 | 6090 | durable | create lane/l5np forked at c3; the fork extends #1's marker holders; bind its worktree (R-15, `BindingExt`) |
-| g10 | 6630 | durable | c4 on lane/l5np deletes #6, creates #11 and #12; the `deleted` marker |
-| g11 | 7248 | durable | c5 on lane/l5np deletes #12 |
-| g12 | 7551 | durable | merge c6 of lane/l5np into main (`CreateDeleted` #12); the markers now held by main |
-| g13 | 8077 | durable | c7 on main |
-| g14 | 8312 | durable | c8: sync of main into lane/l5np; its residue is empty (`n_ops` 0) |
-| g15 | 8544 | durable | revert c9 undeletes #6 (origin c6); its marker `cleared`; #1's marker `nonlinear` |
-| g16 | 8962 | durable | c10: cherry-pick onto lane/l5np (origin c2) |
-| g17 | 9284 | durable | create the staging ref `merge/main/from/lane/l5np` (ref id 2) |
-| g18 | 9555 | durable | c11 on the staging ref: `Conflict` (TextHunk, DeleteVsModify) and `Violation` (DanglingEdge) ops |
-| g19 | 10098 | durable | c12 on the staging ref: `Resolve` ops (choices `value` and `ours`) |
-| g20 | 10581 | durable | `merge --abort` deletes the staging ref (`RefUpdate` reason 2; the `RefTable` entry sets `deleted`) |
-| g21 | 10818 | durable | `GitMap` (dest 1 `origin`, SHA-1, with last-seen oids) and `GitMap` (dest 2 `mirror-256`, SHA-256) |
-| g22 | 11264 | durable | the first checkpoint (delta seg.d1; blobs.2, gitmap.3, gitmap.4 added; per-ref lists); `Pin` of the merge c6 (holder 3) |
-| g23 | 11558 | durable | create lane/b2 (ref id 3) forked at c9; `Pin` of its fork base (holder 1) |
-| g24 | 11859 | durable | a standalone promotion of lane/l5np (seg.b1.5; `ckflags` bit 3 only); `Pin` holder 2 |
-| g25 | 11982 | durable | `Backup` |
-| g26 | 12085 | durable | `FsIntent` (`file mv`) |
-| g27 | 12288 | durable | c13 records the move; `FsIntentDone` in the same group |
-| g28 | 12723 | durable | `FsIntent` (`rm --trash --recursive` of a directory) |
-| g29 | 12869 | durable | `FsIntentAborted` (reason 1, not renamed, written by intent recovery) |
-| g30 | 12921 | durable | create the staging ref `import/1` (ref id 4, kind import) |
-| g31 | 13165 | durable | `Reserve` (#13–#15, cs.6, no `blobs` file, project kind id 64 `incident`) |
-| g32 | 13298 | durable | c14: a bulk import-checkpoint on import/1; its changeset is `cs.6` |
-| g33 | 13654 | durable | c15: a foreign import, demoted after a `Klotho-Commit` mismatch (`verified` 0) |
-| g34 | 13882 | durable | c16: a native import whose parent was demoted (stated id), `verified` 1, with `xtr`; sets #7's `abstract` |
-| g35 | 14256 | durable | c17: an inline import-checkpoint with `ckpt` and `ckimg` (presence bits 10 and 17) |
-| g36 | 14779 | durable | `undo 1` on main (`RefUpdate` reason 3) |
-| g37 | 15018 | durable | `op restore` of main to seq 17 (reason 4) |
-| g38 | 15257 | durable | `park` (reason 5) creates `orphans/main` (ref id 5) |
-| g39 | 15505 | durable | `tag tags/v1 --pin` (ref id 6; `RefTable` eflags pinned and has_message; `Pin` holder 4); `Idem` of a ref move |
-| g40 | 15979 | durable | gc: `RefTable` op 2 removes the expired deleted staging ref |
-| g41 | 16022 | durable | `ClientHead` op 2 removes the lane binding |
-| g42 | 16088 | durable | role lease L-2 (lkind 2, `session_role`, anchor `session-ttl`) |
-| g43 | 16277 | durable | `Lease` event 4: renew L-2 |
-| g44 | 16394 | durable | `Lease` event 2: L-2 released (reason 1 `release`): a role lease never ends with reason 4, which only the next claim of a task writes ([F05 §9.4] field 18; spec sync 2b S2B-P-24) |
-| g45 | 16453 | durable | claim #11 on lane/l5np (L-3, anchor `session-ttl`); it stays live |
-| g46 | 16660 | durable | the delta checkpoint seg.d7 over [ck1, ck2), per-ref lists of main and import/1; `next_id − 1` = 16 reaches `store.fts.tier2-nodes` (16), so the record carries `fts_tier2` and seg.d7 is the first tier-2 segment ([F17 §6.4]) |
-| g47 | 16823 | lazy | a settle's `TreeReg` records (register, full-tree and lane-owned epochs, dirty row, forget) |
-| g48 | 17305 | lazy | `FileObs`, `Pending`, `FPrint`, `DirMap`, `PrefixEv`, `GitFacts` and `AnchorRes` row batches |
-| g49 | 19475 | durable | a runtime-only fold (delta seg.d8, fingerprint file blobs.9; bits `set_change`, `runtime_fold`, `files_added`, `quiet_bounded`: quiet mode, which only `HEAD` records ([F04 §6]), was on here and is off at the end of the extent) |
-| g50 | 19642 | durable | a rollup (seg.base.10 replaces seg.d1, seg.d7 and seg.d8; bits `files_released`, `rollup`); the merge pin is unpinned (`Pin` op 2) |
-| g51 | 19780 | lazy | a `Lazy` heartbeat, a cursor (feed 1), a pack cursor (feed 2), `SessionMark` |
-| g52 | 20090 | durable | a cursor record made durable by `durability.lazy-kinds` without `cursor` (`RecHdr.flags` bit 0 = 0) |
+| g7 | 5641 | durable | `Lease` event 3: set `files_owned`, `bound` and `anchor` of L-1 |
+| g8 | 5767 | durable | c3 completes #1; its `settled` marker; L-1 released into settled |
+| g9 | 6116 | durable | create lane/l5np forked at c3; the fork extends #1's marker holders; bind its worktree (R-15, `BindingExt`) |
+| g10 | 6656 | durable | c4 on lane/l5np deletes #6, creates #11 and #12; the `deleted` marker |
+| g11 | 7274 | durable | c5 on lane/l5np deletes #12 |
+| g12 | 7580 | durable | merge c6 of lane/l5np into main (`CreateDeleted` #12); the markers now held by main |
+| g13 | 8112 | durable | c7 on main |
+| g14 | 8350 | durable | c8: sync of main into lane/l5np; its residue is empty (`n_ops` 0) |
+| g15 | 8582 | durable | revert c9 undeletes #6 (origin c6); its marker `cleared`; #1's marker `nonlinear` |
+| g16 | 9003 | durable | c10: cherry-pick onto lane/l5np (origin c2) |
+| g17 | 9328 | durable | create the staging ref `merge/main/from/lane/l5np` (ref id 2) |
+| g18 | 9599 | durable | c11 on the staging ref: `Conflict` (TextHunk, DeleteVsModify) and `Violation` (DanglingEdge) ops |
+| g19 | 10148 | durable | c12 on the staging ref: `Resolve` ops (choices `value` and `ours`) |
+| g20 | 10638 | durable | `merge --abort` deletes the staging ref (`RefUpdate` reason 2; the `RefTable` entry sets `deleted`) |
+| g21 | 10875 | durable | `GitMap` (dest 1 `origin`, SHA-1, with last-seen oids) and `GitMap` (dest 2 `mirror-256`, SHA-256) |
+| g22 | 11321 | durable | the first checkpoint (delta seg.d1; blobs.2, gitmap.3, gitmap.4 added; per-ref lists); `Pin` of the merge c6 (holder 3) |
+| g23 | 11615 | durable | create lane/b2 (ref id 3) forked at c9; `Pin` of its fork base (holder 1) |
+| g24 | 11916 | durable | a standalone promotion of lane/l5np (seg.b1.5; `ckflags` bit 3 only); `Pin` holder 2 |
+| g25 | 12039 | durable | `Backup` at the g22 covered bound, with an opaque synthetic manifest digest shared with the three `BACKUPS` rows |
+| g26 | 12142 | durable | `FsIntent` (`file mv`) |
+| g27 | 12345 | durable | c13 records the move; `FsIntentDone` in the same group |
+| g28 | 12782 | durable | `FsIntent` (`rm --trash --recursive` of a directory) |
+| g29 | 12928 | durable | `FsIntentAborted` (reason 1, not renamed, written by intent recovery) |
+| g30 | 12980 | durable | create the staging ref `import/1` (ref id 4, kind import) |
+| g31 | 13224 | durable | `Reserve` (#13–#15, cs.6, no `blobs` file, project kind id 64 `incident`) |
+| g32 | 13357 | durable | c14: a bulk import-checkpoint on import/1; its changeset is `cs.6` |
+| g33 | 13713 | durable | c15: a foreign import, demoted after a `Klotho-Commit` mismatch (`verified` 0) |
+| g34 | 13945 | durable | c16: a native import whose parent was demoted (stated id), `verified` 1, with `xtr`; sets #7's `abstract` |
+| g35 | 14321 | durable | c17: an inline import-checkpoint with `ckpt` and `ckimg` (presence bits 10 and 17) |
+| g36 | 14844 | durable | `undo 1` on main (`RefUpdate` reason 3) |
+| g37 | 15083 | durable | `op restore` of main to seq 17 (reason 4) |
+| g38 | 15322 | durable | `park` (reason 5) creates `orphans/main` (ref id 5) |
+| g39 | 15570 | durable | `tag tags/v1 --pin` (ref id 6; `RefTable` eflags pinned and has_message; `Pin` holder 4); `Idem` of a ref move |
+| g40 | 16044 | durable | gc: `RefTable` op 2 removes the expired deleted staging ref |
+| g41 | 16087 | durable | `ClientHead` op 2 removes the lane binding |
+| g42 | 16153 | durable | role lease L-2 (lkind 2, `session_role`, anchor `session-ttl`) |
+| g43 | 16342 | durable | `Lease` event 4: renew L-2 |
+| g44 | 16459 | durable | `Lease` event 2: L-2 released (reason 1 `release`): a role lease never ends with reason 4, which only the next claim of a task writes ([F05 §9.4] field 18; spec sync 2b S2B-P-24) |
+| g45 | 16518 | durable | claim #11 on lane/l5np (L-3, anchor `session-ttl`); it stays live |
+| g46 | 16725 | durable | the delta checkpoint seg.d7 over [ck1, ck2), per-ref lists of main and import/1; `next_id − 1` = 16 reaches `store.fts.tier2-nodes` (16), so the record carries `fts_tier2` and seg.d7 is the first tier-2 segment ([F17 §6.4]) |
+| g47 | 16888 | lazy | a settle's `TreeReg` records (register, full-tree and lane-owned epochs, dirty row, forget) |
+| g48 | 17370 | lazy | `FileObs`, `Pending`, `FPrint`, `DirMap`, `PrefixEv`, `GitFacts` and `AnchorRes` row batches |
+| g49 | 19540 | durable | a runtime-only fold (delta seg.d8, fingerprint file blobs.9; bits `set_change`, `runtime_fold`, `files_added`, `quiet_bounded`: quiet mode, which only `HEAD` records ([F04 §6]), was on here and is off at the end of the extent) |
+| g50 | 19707 | durable | a rollup (seg.base.10 replaces seg.d1, seg.d7 and seg.d8; bits `files_released`, `rollup`); the merge pin is unpinned (`Pin` op 2) |
+| g51 | 19845 | lazy | a `Lazy` heartbeat, a cursor (feed 1), a pack cursor (feed 2), `SessionMark` |
+| g52 | 20155 | durable | a cursor record made durable by `durability.lazy-kinds` without `cursor` (`RecHdr.flags` bit 0 = 0) |
 
 Sealed files:
 
@@ -217,8 +224,10 @@ XXH3-64(epoch)) and a **chained group** (init, seeded with the trailer before it
 
 Store A after `restore` ([F05 §2.6], [F16] P-75, P-85): a new epoch drawn, every old extent retired, and extent 2 opening
 with the epoch-start group at lsn 65,536 (`epoch_lsn` = E, `chain_in` = XXH3-64(new epoch), the restored counters and
-HLC maxima), then c18. The restored segment set (`seg.base.11`) and the `hist` file of the old extent are not part of
-this fixture: the `HEAD`'s `SegRef` to `seg.base.11` carries a stand-in digest, and a decoder checks it only for form.
+HLC maxima), then c18 at lsn 65,674. Both HEAD slots carry the relocated pointers and sequence ring for extent 1.
+The restored segment set (`seg.base.11`) and the `hist` file of the old extent are absent from this fixture.
+The `HEAD`'s `SegRef` to `seg.base.11` carries a stand-in digest and an `upto_lsn` of 20,238, the relocated
+end of extent 1.
 
 ### 3.7 Unknown-boot (`hex/unknown-boot/`)
 
@@ -242,7 +251,7 @@ Structures that no store file holds in every form. Each is decoded as a sequence
 | `values/cv.hex` | the canonical `cv` of each value ([F07 §7.1]) |
 | `anchors/records.hex` | anchor records the stores do not hold: `heading` and `symbol` with Markdown and Rust scopes ([F08 §10.3.1], as an import keeps them), hash-only `quote` and `range` (`end_h`), `pred` with `occurrence`, a planned `file` anchor (blob `none`) |
 | `schema/items.hex` | schema item records of classes 1–6 ([F08 §8.5]), in item key order: field items with default, range, index, coerce and flags; enumeration values with a lattice; an edge kind with core and extension `KindSet` bits; a retired item; a `policy` row ([F08 §8.5.6]: `iflags` 0, `name` and `value` as `vstr`) |
-| `ops/variants.hex` | op frames the stores do not carry: the value-conflict classes FieldEdit, StatusFork, OwnerFieldEdited, PathClaim; conflicts on status, body, observation, edge and schema keys; `Violation` QueryInvalid and QueryCycle; `Resolve` theirs, base, repoint and drop (a flagged `blocks` out-edge of a tombstone on a work branch, [F12 §6.5]); a changed and a dropped named query; `Schema` ops of the item classes 1–4 and 6 with their stored keys ([F08 §8.5]: the names joined by one `00` byte, `*` = `2A`): a kind, a field strengthened (mode 1), an enumeration value of `priority` (kind `*`) and one of a project kind's `status`, an edge kind, a `policy` row removed back to its default and another written for the first time |
+| `ops/variants.hex` | 22 independent singleton samples, 10 with nonzero `prev` followed by the unknown locator `(0, 0)`. Includes the value-conflict classes FieldEdit, StatusFork, OwnerFieldEdited, PathClaim; conflicts on status, body, observation, edge and schema keys; `Violation` QueryInvalid and QueryCycle; `Resolve` theirs, base, repoint and drop (a flagged `blocks` out-edge of a tombstone on a work branch, [F12 §6.5]); a changed and a dropped named query; `Schema` ops of the item classes 1–4 and 6 with their stored keys ([F08 §8.5]: the names joined by one `00` byte, `*` = `2A`): a kind, a field strengthened (mode 1), an enumeration value of `priority` (kind `*`) and one of a project kind's `status`, an edge kind, a `policy` row removed back to its default and another written for the first time |
 | `runtime/os-ids.hex` | `OsFileId` of every kind (the Linux id with its handle digest, a macOS `docid`), `VolumeCaps` of other volume classes (`dir_flush_doubtful` included), `FsTime` granularities and the absent form |
 | `binding/binding-ext.hex`, `binding/heads-row.hex`, `binding/clienthead-payload.hex` | [F18 §3.2]'s example `BindingExt` alone, inside a `HEADS` row image, and inside a `ClientHead` payload |
 
@@ -344,7 +353,7 @@ item instead; "outside `hex/`" names the fixture family that holds it.
 | 60-AR-Log-chain | every `log.*.hex`; groups never spanning extents: `hex/store-b/log.1.hex` (pad) and `log.2.hex` (`ExtentHead.chain_in`); a forced rotation: `hex/store-f/log.1.hex` (pad) and `log.2.hex` |
 | 60-AR-Log-kinds | `hex/store-a/log.1.hex` (kinds 1–11, 13–20, 22–28), `hex/store-b/log.1.hex` (12 `Noop`), `hex/decode-only/journal-cursor/log.1.hex` (21), `hex/store-f/log.1.hex` (29 `BodyDrop` of origins 1 and 2, 30 `Harvest` mark and range) and `log.2.hex` (29); `Marker` settled, deleted, cleared, holders, nonlinear; `Checkpoint` with per-ref lists (g22, g46) and a promotion (g24) |
 | 60-AR-CommitBody | `hex/store-a/log.1.hex` (every presence bit but `pruned` and `stage` (§6): `ref_old`, `prev_on_ref`, `sync_base`, `absorbed` (c6, c8), `foreign_git`, `verified`, every `import`); `hex/store-b/hist.5.hex` (`pruned`); `hex/store-f/log.1.hex` (bit 19 `prov` with `actor_kind` and `model`, f1), `hex/store-f/hist.4.hex` (a record without a dropped body's entry) |
-| 60-AR-Ops | `hex/store-a/log.1.hex` (every op tag, with before-images and `prev`); `hex/fragments/ops/variants.hex` |
+| 60-AR-Ops | `hex/store-a/log.1.hex` (every op tag, with before-images, `prev`, run flags and known and unknown locators); `hex/fragments/ops/variants.hex` |
 | 60-AR-Values | `hex/fragments/values/op-values.hex`, `field-block.hex`, `cv.hex`; stored values throughout store A's ops, field blocks and promoted columns |
 | 60-AR-Canonical | outside `hex/`: `canonical/`, `carrier/` (WP-21). The commit ids and digests in `hex/` are synthetic (§2) |
 | 60-AR-Seg-hdr | `hex/store-a/seg.*.hex`, `hex/store-a/cs.6.hex`, `hex/store-b/seg.d3.hex`: every section tag of [F09 §3.1] (`0x020D` and `0x020E` in `hex/store-f/seg.d2.hex` only); a dropped `BlobRef` in `hex/store-f/seg.d2.hex` and `cs.1.hex`; `EDGE_PROPS` in each; `TERMS`/`POST` in `seg.d7`, `seg.d8`, `seg.base.10` |
