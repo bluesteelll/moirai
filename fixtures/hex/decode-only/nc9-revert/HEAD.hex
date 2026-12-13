@@ -1,0 +1,53 @@
+# NC-9 decode-only HEAD (F04). Both slots use the paired first extent.
+# Select A5, through the inverse Delete and its durable Marker. B4 retains C1.
+!expect len 8192
+!expect blake3_256 427d693c028105c8395fe6ef85866766ce706991d3a9bf52d19b0768e653c544
+
+# slotA: seq 5, durable through C2 and Marker.
+slotA:
+  "KLTH" {u16 1} {u16 0}  # magic, format, flags
+  {u64 5} {u64 1}  # slot_seq, epoch
+  {u64 1174} {u64 1174}  # committed_lsn, durable_lsn (log.1)
+  d5 d3 69 fe ce 3e b2 23 51 69 68 b0 8a b8 78 d4  # injected boot ID
+  {u32 0} {u64 0}  # config_gen, checkpoint_lsn
+  {u64 2} {u32 2} {u32 1}  # commit_seq, next_id, next_anchor
+  {u64 1} {u32 1}  # fence, active_log
+  00 00*3 00*232  # n_segments, pad, empty segment array
+  {u64 246} {u64 0} {u64 0} {u64 1101}  # refs, pins, heads, markers lsns
+  00*40  # image_cursor
+  00*16  # seq_ring[0]
+  {u64 1} {u64 591}  # seq_ring[1]: seq and Commit lsn
+  {u64 2} {u64 830}  # seq_ring[2]: seq and Commit lsn
+  {pad_to slotA+916}  # remaining seq_ring entries
+  {pad_to slotA+1024}  # _reserved0
+  {u64 65536} {u32 4} {u32 4096}  # InitParams
+  0b 05 f9 42 1e ff 53 d4 c5 10 7e 63 3b d2 fd 1f  # store_id
+  {u64 0} {u32 1} {u32 1}  # epoch_lsn, next_file_no, next_ref_id
+  01 00*7  # project_oid_algo SHA-1, pad
+  {u64 0x01a0c45073d00001} {u64 0x01a0c45073d00000}  # hlc_seq, hlc_commit
+  {pad_to slotA+4080}  # _reserved1
+  {xxh3_128 slotA..slotA+4080}
+
+# slotB: seq 4, durable through C1.
+slotB:
+  "KLTH" {u16 1} {u16 0}  # magic, format, flags
+  {u64 4} {u64 1}  # slot_seq, epoch
+  {u64 830} {u64 830}  # committed_lsn, durable_lsn (log.1)
+  d5 d3 69 fe ce 3e b2 23 51 69 68 b0 8a b8 78 d4  # injected boot ID
+  {u32 0} {u64 0}  # config_gen, checkpoint_lsn
+  {u64 1} {u32 2} {u32 1}  # commit_seq, next_id, next_anchor
+  {u64 1} {u32 1}  # fence, active_log
+  00 00*3 00*232  # n_segments, pad, empty segment array
+  {u64 246} {u64 0} {u64 0} {u64 0}  # refs, pins, heads, markers lsns
+  00*40  # image_cursor
+  00*16  # seq_ring[0]
+  {u64 1} {u64 591}  # seq_ring[1]: seq and Commit lsn
+  {pad_to slotB+916}  # remaining seq_ring entries
+  {pad_to slotB+1024}  # _reserved0
+  {u64 65536} {u32 4} {u32 4096}  # InitParams
+  0b 05 f9 42 1e ff 53 d4 c5 10 7e 63 3b d2 fd 1f  # store_id
+  {u64 0} {u32 1} {u32 1}  # epoch_lsn, next_file_no, next_ref_id
+  01 00*7  # project_oid_algo SHA-1, pad
+  {u64 0x01a0c4506fe80000} {u64 0x01a0c4506fe80000}  # hlc_seq, hlc_commit
+  {pad_to slotB+4080}  # _reserved1
+  {xxh3_128 slotB..slotB+4080}

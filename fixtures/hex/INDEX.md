@@ -44,7 +44,7 @@ R-ORA (S1). Every value is synthetic: no owner data, no real paths, users, hosts
 | `hex/lock/` | 2 | store A's `LOCK` as `init` creates it and in use (§3.4) |
 | `hex/chain/` | 8 | stores C, D, E and the re-rolled store A: log validity and the end of the log (§3.5, §3.6) |
 | `hex/unknown-boot/` | 3 | store U, used in Unknown-boot mode (§3.7) |
-| `hex/decode-only/` | 2 | store J: the reserved record kind `JournalCursor` (§3.8) |
+| `hex/decode-only/` | 4 | store J: `JournalCursor` (§3.8); NC-9: paired HEAD and extent for the inverse Delete (§3.12) |
 | `hex/fragments/` | 10 | structures outside a file of their own: values, anchor records, schema items, op variants, OS ids, `BindingExt` (§3.9) |
 | `hex/codec/` | 7 | `dict` files and `blobs` and `hist` files under the candidate codecs (§3.10) |
 | `hex/store-f/` | 7 | store F: two extents, a body drop and the purge's checkpoint and retirement, its `HEAD` (§3.11; spec sync 3) |
@@ -319,6 +319,31 @@ Sealed files, numbered by the allocator in the order they were named ([F04 §5.1
 - **Consumers.** Store F needs its rows in the format oracle's fixture table, and the oracle's `HEAD` fold needs the arms
   of kinds 29 and 30 ([F05 §10.2]); R-ORA adds both (S8), and this directory and the oracle land together (R-54).
 
+### 3.12 NC-9 inverse Delete (`hex/decode-only/nc9-revert/`)
+
+Read `HEAD` and the whole 65,536-byte `log.1` together. The log has five durable groups in the first extent of a
+fresh synthetic store using the [F17 §12] test profile. The canonical twins are `nc9-create` and `nc9-revert` in
+[`tombstones.cases`](../canonical/cases/tombstones.cases). Both commits land on `main`, ref 0, with one inline op each.
+
+| Group | LSN range | Records |
+|---|---|---|
+| g1 | `[0, 138)` | Epoch-1 `ExtentHead` with empty allocators and matching `InitParams` |
+| g2 | `[138, 378)` | Outside-worktree Init: `RefUpdate` and `RefTable` for empty `main` |
+| g3 | `[378, 591)` | Keyless Claim: session-role `Lease` for `orch`, token 1 |
+| g4 | `[591, 830)` | `nc9-create`: root ordinary Commit with one Create for `#1` |
+| g5 | `[830, 1174)` | `nc9-revert`: Commit with one inverse Delete, then its deleted Marker at 1,101 |
+
+Select A5 with `committed_lsn = durable_lsn = 1174`. B4 retains the prefix through C1, ending at 830. Both have
+`checkpoint_lsn = 0`, `refs_lsn = 246`, allocator state through `#1` and the proper seq-ring entries. A5 adds C2,
+its Marker pointer and the resulting HLC maxima. The log after 1,174 is zero-filled.
+
+C2's actual parent, replaced ref tip, previous same-ref commit and canonical revert origin all identify C1. Its Marker
+identifies C2 and has holders `{0}`. The Delete has op byte `02`, owner `#1`, `prev = 239`, `prev_at = 180` and
+`prev_len = 50`, retaining exactly the Create frame at `[771, 821)`, including the op byte and its length. Both frames
+carry the same ordered status and title image (`open`/`none`, then `NC-9 synthetic task`). Delete has numeric reason and
+replacement fields both zero. See [F05 §4], [F06 §7.3.1], [F06 §7.10] and [F04 §8.1].
+
+
 ## 4. Holes and candidates
 
 The fixtures are written before WP-81a fills the holes of `docs/spec/HOLES.md`. Files outside this table depend on no
@@ -346,14 +371,14 @@ item instead; "outside `hex/`" names the fixture family that holds it.
 |---|---|
 | 60-pre | every `HEAD` (`format` 1 in both slots), every `SegHdr` and `GitmapHdr` (`format` 1); `hex/head/fatal/format-2.hex` (a newer version refused) |
 | 60-AR-LOCK | `hex/lock/init.hex`, `hex/lock/live.hex`, `hex/unknown-boot/LOCK.hex`; the lock bytes beyond EOF are not file content (§3.4) |
-| 60-AR-HEAD | `hex/head/*.hex`, `hex/head/two-slot/*.hex`, `hex/head/flags/*.hex`, `hex/store-b/HEAD.hex`, `hex/chain/*/HEAD.hex`, `hex/unknown-boot/HEAD.hex`, `hex/decode-only/journal-cursor/HEAD.hex`, `hex/store-f/HEAD.hex`; `refs_lsn`/`pins_lsn`/`heads_lsn`/`markers_lsn`, `image_cursor` and 17 `seq_ring` entries in `hex/head/two-slot/*.hex`; flag bits 0 (the `new` slots of `hex/head/two-slot/`), 1 (every store-A state after g46), 2 (`flags/readonly.hex`); a reserved bit in `hex/head/fatal/reserved-bit.hex` |
+| 60-AR-HEAD | `hex/head/*.hex`, `hex/head/two-slot/*.hex`, `hex/head/flags/*.hex`, `hex/store-b/HEAD.hex`, `hex/chain/*/HEAD.hex`, `hex/unknown-boot/HEAD.hex`, `hex/decode-only/journal-cursor/HEAD.hex`, `hex/decode-only/nc9-revert/HEAD.hex`, `hex/store-f/HEAD.hex`; `refs_lsn`/`pins_lsn`/`heads_lsn`/`markers_lsn`, `image_cursor` and 17 `seq_ring` entries in `hex/head/two-slot/*.hex`; flag bits 0 (the `new` slots of `hex/head/two-slot/`), 1 (every store-A state after g46), 2 (`flags/readonly.hex`); a reserved bit in `hex/head/fatal/reserved-bit.hex` |
 | 60-AR-HEAD-params | `InitParams` in every `HEAD`; `hex/head/fatal/init-mismatch.hex`; `project_oid_algo` 1 (store A) and 2 (`hex/store-b/HEAD.hex`) |
 | 60-AR-Log-extents | every `log.*.hex` is exactly E = 65,536 bytes and zero beyond its valid log; extent 2: `hex/store-b/log.2.hex`, `hex/chain/re-roll/log.2.hex`, `hex/store-f/log.2.hex`; the retirement of an extent written by a purge: `hex/store-f/log.2.hex` g11 |
 | 60-AR-Log-RecHdr | every record of every `log.*.hex` and every record inside `hex/store-b/hist.*.hex` and `hex/store-f/hist.4.hex` (f1's recomputed `len` and `xxh3_64`) |
 | 60-AR-Log-chain | every `log.*.hex`; groups never spanning extents: `hex/store-b/log.1.hex` (pad) and `log.2.hex` (`ExtentHead.chain_in`); a forced rotation: `hex/store-f/log.1.hex` (pad) and `log.2.hex` |
 | 60-AR-Log-kinds | `hex/store-a/log.1.hex` (kinds 1–11, 13–20, 22–28), `hex/store-b/log.1.hex` (12 `Noop`), `hex/decode-only/journal-cursor/log.1.hex` (21), `hex/store-f/log.1.hex` (29 `BodyDrop` of origins 1 and 2, 30 `Harvest` mark and range) and `log.2.hex` (29); `Marker` settled, deleted, cleared, holders, nonlinear; `Checkpoint` with per-ref lists (g22, g46) and a promotion (g24) |
 | 60-AR-CommitBody | `hex/store-a/log.1.hex` (every presence bit but `pruned` and `stage` (§6): `ref_old`, `prev_on_ref`, `sync_base`, `absorbed` (c6, c8), `foreign_git`, `verified`, every `import`); `hex/store-b/hist.5.hex` (`pruned`); `hex/store-f/log.1.hex` (bit 19 `prov` with `actor_kind` and `model`, f1), `hex/store-f/hist.4.hex` (a record without a dropped body's entry) |
-| 60-AR-Ops | `hex/store-a/log.1.hex` (every op tag, with before-images, `prev`, run flags and known and unknown locators); `hex/fragments/ops/variants.hex` |
+| 60-AR-Ops | `hex/store-a/log.1.hex` (every op tag, with before-images, `prev`, run flags and known and unknown locators); `hex/decode-only/nc9-revert/log.1.hex` (inverse Delete, complete known Create span and matching ordered before-image); `hex/fragments/ops/variants.hex` |
 | 60-AR-Values | `hex/fragments/values/op-values.hex`, `field-block.hex`, `cv.hex`; stored values throughout store A's ops, field blocks and promoted columns |
 | 60-AR-Canonical | outside `hex/`: `canonical/`, `carrier/` (WP-21). The commit ids and digests in `hex/` are synthetic (§2) |
 | 60-AR-Seg-hdr | `hex/store-a/seg.*.hex`, `hex/store-a/cs.6.hex`, `hex/store-b/seg.d3.hex`: every section tag of [F09 §3.1] (`0x020D` and `0x020E` in `hex/store-f/seg.d2.hex` only); a dropped `BlobRef` in `hex/store-f/seg.d2.hex` and `cs.1.hex`; `EDGE_PROPS` in each; `TERMS`/`POST` in `seg.d7`, `seg.d8`, `seg.base.10` |
