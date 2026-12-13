@@ -9,7 +9,7 @@ use crate::r4::path::{abspath, dir_prefix, stored_rel_path};
 use crate::r4::settle::{Designated, Rebind};
 use crate::r4::strings::{State, relink_valid};
 use crate::r4::text::oid;
-use crate::r4::tree::{Btime, Fs};
+use crate::r4::tree::{Btime, Fs, StatOut};
 use crate::r4::uid::{FileStatus, captured, uid_anchor, uid_file, uid_root};
 use crate::value::{Algo, PathMove, Uid};
 use std::collections::{BTreeMap, BTreeSet};
@@ -91,9 +91,10 @@ pub fn if3_at_edge_anchors(keys: &[(Uid, Uid, Option<Uid>, Option<&Anchor>)]) ->
     bad
 }
 
-/// I-F4 for what a settle versions: every field of a re-bind recomputes from the tree's content and the git history
-/// alone — the path, `oid` over the bytes, `bytes`, `observed_git` = H, `observed_blob` = τ(H) at the path — and
-/// `relink` is a value of the closed grammar, so no file id, volume key, time or runtime row reaches versioned data.
+/// I-F4 for what a settle versions: the content fields come from the raw read, or from the stat size with an absent
+/// `oid` when the exact destination's content read is denied. Git supplies `observed_git` = H and
+/// `observed_blob` = τ(H) at the path. `relink` follows the closed grammar, so no file id, volume key, time or runtime
+/// row reaches versioned data.
 // spec: [F18 §2.4] I-F4
 pub fn if4_no_machine_local_in_canonical(
     rb: &Rebind,
@@ -105,9 +106,20 @@ pub fn if4_no_machine_local_in_canonical(
     let Some(t) = fs.trees.get(tree) else {
         return false;
     };
-    let Ok(b) = t.read(&rb.to) else {
-        return false;
+    let content_matches = match t.read(&rb.to) {
+        Ok(bytes) => rb.oid.as_ref() == Some(&oid(algo, bytes)) && rb.bytes == bytes.len() as u64,
+        Err(59) => {
+            rb.oid.is_none()
+                && matches!(
+                    t.stat(&rb.to),
+                    StatOut::Present(s) if s.disk_path == rb.to && s.size == rb.bytes
+                )
+        }
+        Err(_) => false,
     };
+    if !content_matches {
+        return false;
+    }
     let (head, blob) = match git.of_tree(tree) {
         Some((r, h)) => {
             let hc = r.head_commit(h).map(str::to_string);
@@ -116,9 +128,7 @@ pub fn if4_no_machine_local_in_canonical(
         }
         None => (None, None),
     };
-    rb.oid.as_ref() == Some(&oid(algo, b))
-        && rb.bytes == b.len() as u64
-        && rb.observed_git == head
+    rb.observed_git == head
         && rb.observed_blob == blob
         && (rb.relink.is_empty() || relink_valid(&rb.relink))
 }
