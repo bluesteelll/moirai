@@ -4488,6 +4488,104 @@ fn mv(n: u32, under: Option<u32>) -> Cmd {
     }])
 }
 
+/// [F13 §5] I37′: a one-sided move supplies the hierarchy for the implied blocker that V03 reports.
+#[test]
+fn i37p_store_merge_rederives_implied_edges_after_one_sided_move() {
+    use crate::state::EdgeKey;
+
+    const DST: &str = "lane/dst";
+    const SRC: &str = "lane/src";
+    const STAGE: &str = "merge/lane/dst/from/lane/src";
+
+    // Run the two clean controls before the witness so they also run when the witness fails.
+    for (add_blocker, move_child, case) in [
+        (false, true, "without the new blocker"),
+        (true, false, "without the move"),
+        (true, true, "the blocker and move together"),
+    ] {
+        let mut s = S::base();
+        s.ok(
+            tx(vec![task("x", "X"), task("p", "P"), task("d", "D")]),
+            orch(),
+        );
+        let base = s
+            .ok(tx(vec![link(3, "blocks", 1)]), fresh_on("main"))
+            .commit
+            .expect("base blocker committed");
+        for lane in ["dst", "src"] {
+            s.ok(branch(lane, "main"), orch());
+        }
+        assert_eq!((tip(&s, DST), tip(&s, SRC)), (Some(base), Some(base)));
+
+        s.ok(tx(vec![set(1, &[("priority", P::Int(1))])]), fresh_on(DST));
+        s.ok(tx(vec![set(2, &[("priority", P::Int(4))])]), fresh_on(SRC));
+        if add_blocker {
+            s.ok(tx(vec![link(1, "blocks", 2)]), fresh_on(DST));
+        }
+        if move_child {
+            s.ok(mv(3, Some(2)), fresh_on(SRC));
+        }
+        let dst = tip(&s, DST).expect("destination edits committed");
+        let src = tip(&s, SRC).expect("source edits committed");
+        assert!(dst != src && dst != base && src != base, "{case}");
+
+        let before = s.st.commit_seq;
+        let r = s.run(ordinary_merge(SRC, DST), fresh_on(DST));
+        let d = data(&r);
+        assert_eq!((d.src.as_str(), d.into.as_str()), (SRC, DST));
+        assert_eq!(d.lca, [base]);
+        assert!(!d.virtual_base && d.sync.is_none());
+        assert!(
+            d.conflicts.is_empty() && d.hints.is_empty(),
+            "{case}: {d:?}"
+        );
+        assert_eq!(tip(&s, SRC), Some(src));
+        assert_eq!(tip(&s, "main"), Some(base));
+        assert_eq!(s.st.commit_seq, before + 1);
+        let merged = r.commit.expect("the merge created a commit");
+        assert_eq!(merged, s.st.commit_seq);
+        let commit = &s.st.dag.commits[&merged];
+        assert_eq!(commit.kind, "merge");
+        assert_eq!(commit.parents, [dst, src]);
+
+        let outcome = (r.outcome, r.exit, d.outcome);
+        let candidate_ref = if add_blocker && move_child {
+            // D → X and X → P are stored, and D → P is a parent arc. The implied X → D closes the cycle.
+            assert_eq!(outcome, (Outcome::Staged, 6, "staged"), "{case}");
+            assert_eq!(violations(d), [("edge:#1:blocks:#2", "Cycle")]);
+            assert_eq!(d.violations[0].code, 65);
+            assert_eq!(
+                d.violations[0].description,
+                "#1 implied #3 closes a cycle of the precedence graph (I5')"
+            );
+            assert_eq!(d.staging_ref.as_deref(), Some(STAGE));
+            assert_eq!(tip(&s, STAGE), Some(merged));
+            assert_eq!(tip(&s, DST), Some(dst));
+            STAGE
+        } else {
+            assert_eq!(outcome, (Outcome::Ok, 0, "landed"), "{case}");
+            assert!(d.violations.is_empty(), "{case}: {d:?}");
+            assert!(d.staging_ref.is_none() && s.st.dag.live(STAGE).is_none());
+            assert_eq!(tip(&s, DST), Some(merged));
+            DST
+        };
+        let candidate = state(&s, candidate_ref);
+        let [x, p, child] = [Nid(1), Nid(2), Nid(3)].map(|id| &candidate.nodes[&id]);
+        assert_eq!(
+            (x.parent, p.parent, child.parent),
+            (None, None, move_child.then_some(Nid(2)))
+        );
+        let blocks = |dst| EdgeKey {
+            kind: "blocks".into(),
+            dst: Nid(dst),
+            disc: None,
+        };
+        assert!(child.out.contains_key(&blocks(1)));
+        assert_eq!(x.out.contains_key(&blocks(2)), add_blocker);
+        ids_verify(&s);
+    }
+}
+
 /// The parents of nodes #1 and #2 on a ref.
 fn parents_12(s: &S, r: &str) -> (Option<Nid>, Option<Nid>) {
     let st = state(s, r);
