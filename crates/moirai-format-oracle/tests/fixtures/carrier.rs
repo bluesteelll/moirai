@@ -564,6 +564,42 @@ fn carrier_cases() {
         );
     }
 
+    let child = cases
+        .get("b-demoted-child")
+        .expect("b-demoted-child carrier case");
+    let [(parent_oid, parent_name)] = child.parents.as_slice() else {
+        panic!("b-demoted-child must have one Git parent");
+    };
+    assert_eq!(parent_name, "b-demoted");
+    let parent_oid = *parent_oid;
+    let wrong_oid = child.git_commit;
+    assert!(matches!(parent_oid, Oid::Sha256(_)));
+    assert!(matches!(wrong_oid, Oid::Sha256(_)));
+    assert_ne!(parent_oid, wrong_oid);
+    let parent = cases
+        .list
+        .iter()
+        .position(|c| c.name == "b-demoted")
+        .expect("b-demoted carrier case");
+    assert_eq!(cases.list[parent].git_commit, parent_oid);
+
+    // Keep the child headers and named parent context intact while changing the parent's OID.
+    cases.list[parent].git_commit = wrong_oid;
+    let result = check(
+        cases
+            .get("b-demoted-child")
+            .expect("b-demoted-child carrier case"),
+        &cases,
+    );
+    cases.list[parent].git_commit = parent_oid;
+    let Err(error) = result else {
+        panic!("b-demoted-child accepted the wrong Git OID for parent row 1 (b-demoted)");
+    };
+    assert_eq!(
+        error,
+        "git-parent row 1 OID does not match the git-commit of b-demoted"
+    );
+
     assert_eq!(
         cases.list.len(),
         49,
