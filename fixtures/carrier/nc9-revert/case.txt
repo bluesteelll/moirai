@@ -1,0 +1,85 @@
+%% case nc9-revert
+%% source [F14 §§4, 6, 10–12]
+%% note Reverts nc9-create. The tombstone keeps the title with empty reason and no replacement.
+%% destination N sha1 full
+%% class native
+%% git-commit 3da37774f2bf2a19d9b3af71d6d25d6cc82a8c5b
+%% git-tree be39839a83c2994d6b3065e77c89d8c3d19f8e86
+%% git-parent c4f001c23dcce481737c96f30e444c050b090f07 nc9-create
+%% trailer-commit b2ac54c23f4f24b4c00ca31450967b6ec14f9bf188c6c90a1db24be9c974b577
+%% touched-new 1
+%% touched-old 1
+%% p-state
+node cb75921e8e10cf1e64563e3ad00f9e91 task
+  field title text "NC-9 synthetic task"
+%% q-state
+node cb75921e8e10cf1e64563e3ad00f9e91 task deleted "" -
+  field title text "NC-9 synthetic task"
+%% entries
+cb75921e8e10cf1e64563e3ad00f9e91 existence = deleted task "" -
+%% digest-input
+; lp("klotho-changeset-v1")
+130000006b6c6f74686f2d6368616e67657365742d7631
+; entry 1: cb75921e8e10cf1e64563e3ad00f9e91 existence
+01cb75921e8e10cf1e64563e3ad00f9e91010002040000007461736b0000000000000000
+; u64 entry count = 1
+0100000000000000
+%% entry-count 1
+%% changeset-digest 05bf810146682c9b8422ab398784d9bee0a36186da80ed86b1a26d6ef6f8d98c
+%% commit
+kind revert
+parent cea1412e9ab71e91e6d78cfac5e3ef92f984893e4d607e23cc339cc6f6a5bf27
+hlc 01a0c45073d00000
+actor "orch"
+role "orchestrator"
+session ""
+git-head -
+git-branch ""
+git-worktree ""
+git-base -
+message "Revert NC-9 synthetic task"
+schema-version 1
+origin cea1412e9ab71e91e6d78cfac5e3ef92f984893e4d607e23cc339cc6f6a5bf27
+foreign -
+%% c
+; domain lp("klotho-commit-v1")
+100000006b6c6f74686f2d636f6d6d69742d7631
+; item 1: kind
+06000000726576657274
+; item 2: n_parents
+01000000
+; item 2: parent 1
+cea1412e9ab71e91e6d78cfac5e3ef92f984893e4d607e23cc339cc6f6a5bf27
+; item 3: hlc
+0000d07350c4a001
+; item 4: actor
+040000006f726368
+; item 4: role
+0c0000006f7263686573747261746f72
+; item 4: session
+00000000
+; item 5: git_algo
+00000000
+; item 5: git_head
+00000000
+; item 5: git_branch
+00000000
+; item 5: git_worktree
+00000000
+; item 5: git_base
+00000000
+; item 6: message
+1a000000526576657274204e432d392073796e746865746963207461736b
+; item 7: schema_version
+01000000
+; item 8: origin
+20000000cea1412e9ab71e91e6d78cfac5e3ef92f984893e4d607e23cc339cc6f6a5bf27
+; item 9: foreign_algo
+00000000
+; item 9: foreign_oid
+00000000
+; item 10: changeset_digest
+05bf810146682c9b8422ab398784d9bee0a36186da80ed86b1a26d6ef6f8d98c
+%% commit-id b2ac54c23f4f24b4c00ca31450967b6ec14f9bf188c6c90a1db24be9c974b577
+%% canonical tombstones.cases nc9-revert commit-id
+%% end

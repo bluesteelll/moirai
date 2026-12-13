@@ -18,7 +18,7 @@ is synthetic: no owner data, no real paths, users or hosts.
 | Path | Cases | What it asserts |
 |---|---|---|
 | `cases/commits.cases` | 11 | One synthetic history (§5): the store's root commit, an ordinary commit with git provenance, a revert, a cherry-pick, a merge with value conflicts, a sync whose item 10 is larger than its residue, and the lane commits they build on |
-| `cases/tombstones.cases` | 2 | A delete with a flagged and a historical retained out-edge; the undelete of the same node, written as the revert of the delete |
+| `cases/tombstones.cases` | 4 | A delete with a flagged and a historical retained out-edge; its inverse undelete; creation of a root task and the inverse Delete that leaves its tombstone |
 | `cases/anchors.cases` | 3 | A file node, a root node and two anchors (a `quote` anchor with an empty prefix, a `range` anchor), held with their texts and as digests only: same entries and same id; texts added to hash-only anchors make no entry |
 | `cases/foreign.cases` | 4 | Foreign commits: a root, a child with an ill-formed message byte, a child whose committer clock is behind its parent's, and a two-parent commit whose item 10 comes from the typed merge |
 | `cases/checkpoint.cases` | 3 | Import-checkpoint commits: a first checkpoint (no parent) that is also the key-order case, the same checkpoint with a symmetric edge written from the other end, and a checkpoint with a previous checkpoint as parent |
@@ -280,6 +280,8 @@ The commit cases form one history per repository; each case's `p-state` equals i
 | `sync` | `commits.cases` | sync | `lane-y-1`, `main-c3` | 8 | `f490ab52cfd7fb87` |
 | `delete` | `tombstones.cases` | ordinary | `ordinary` | 9 | `5979346a32f5e110` |
 | `undelete` | `tombstones.cases` | revert | `delete` | 9 | `9eed960e69d1c82c` |
+| `nc9-create` | `tombstones.cases` | ordinary | — | 2 | `cea1412e9ab71e91` |
+| `nc9-revert` | `tombstones.cases` | revert | `nc9-create` | 1 | `b2ac54c23f4f24b4` |
 | `anchor-full` | `anchors.cases` | ordinary | `root` | 13 | `1e26cf836cda8354` |
 | `anchor-hash-only` | `anchors.cases` | ordinary | `root` | 13 | `1e26cf836cda8354` |
 | `anchor-texts-added` | `anchors.cases` | ordinary | `anchor-full` (= `anchor-hash-only`) | 1 | `1d3849763034f055` |
@@ -322,12 +324,12 @@ cases are separate repositories.
 | `ordinary` | `commits.cases` `ordinary` |
 | `merge` | `commits.cases` `merge` (FieldEdit on a field; theirs' clean key T2.status; ours' clean keys N1.symptom, D1.tradeoff, D2) |
 | `sync` | `commits.cases` `sync` (8 entries, a residue of 1 key) |
-| `revert` | `commits.cases` `revert` (the inverse of `ordinary`); `tombstones.cases` `undelete` (the inverse of a delete) |
+| `revert` | `commits.cases` `revert` (the inverse of `ordinary`); `tombstones.cases` `undelete` (the inverse of a delete), `nc9-revert` (the inverse of a creation) |
 | `cherry-pick` | `commits.cases` `cherry-pick` |
 | foreign | `foreign.cases` (`foreign-merge`: item 10 from the typed merge) |
 | import-checkpoint | `checkpoint.cases` `checkpoint-first` (no parent), `checkpoint-next` (a previous checkpoint as parent) |
 | anchors | `anchors.cases` `anchor-full`, `anchor-hash-only` (a `range` anchor and a `quote` anchor with an empty prefix); `anchor-texts-added` |
-| tombstones | `tombstones.cases` `delete` (flagged `blocks`, historical `cites`), `undelete`; `commits.cases` `merge` node X1 (a tombstone landed from the absent state) |
+| tombstones | `tombstones.cases` `delete` (flagged `blocks`, historical `cites`), `undelete`, `nc9-revert` (empty reason, no replacement, retained title); `commits.cases` `merge` node X1 (a tombstone landed from the absent state) |
 | normalisation | `normalisation.cases` (the §5.4 messages are `n-crlf-trailing` … `n-trailer-not-first-line`; `defaults-explicit` = `defaults-omitted`) |
 | order | `checkpoint.cases` `checkpoint-first` (three nodes; all eight classes on the file node; two `at` keys ordered by disc; schema entries after node entries, field before query) and `checkpoint-first-sym` (the symmetric edge written from the other end) |
 
@@ -341,7 +343,7 @@ cases are separate repositories.
 | [F07 §5] (messages) | `normalisation.cases`; `foreign-root`, `foreign-child` (N_imp); `defaults-explicit` (N) |
 | [F07 §6.1]–§6.2 (keys and classes) | `checkpoint-first` |
 | [F07 §6.3] (defaults, empty values) | `root`, `defaults-explicit`, `defaults-omitted` |
-| [F07 §6.4] (tombstones) | `delete`, `undelete`, `lane-x-1`, `lane-x-2`, `merge` |
+| [F07 §6.4] (tombstones) | `delete`, `undelete`, `nc9-revert`, `lane-x-1`, `lane-x-2`, `merge` |
 | [F07 §6.5] (conflict values) | `merge` (FieldEdit, DeleteVsModify), `sync`, `checkpoint-first` (observation), `checkpoint-next` (its resolution); `values.cases` `cstate-*` |
 | [F07 §6.6] (edges, symmetric kinds) | `ordinary`, `delete`, `checkpoint-first`, `checkpoint-first-sym` |
 | [F07 §7.1] (`cv`) | `values.cases` `cv-*` |
