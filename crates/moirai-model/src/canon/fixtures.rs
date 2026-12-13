@@ -1209,11 +1209,417 @@ fn every_commit_case_reproduces_its_id() {
             n += 1;
         }
     }
-    assert_eq!(n, 25, "INDEX §5 lists 25 commit cases");
+    assert_eq!(n, 27, "INDEX §5 lists 27 commit cases");
     let pairs: Vec<_> = by_id.values().filter(|v| v.len() > 1).collect();
     assert_eq!(pairs.len(), 3, "three pairs share an id by design");
     for p in pairs {
         assert!(p.windows(2).all(|w| w[0].1 == w[1].1), "{p:?}");
+    }
+}
+
+/// E3: the live Store lands both NC-9 commits and retains the history behind their independent canonical fixtures.
+#[test]
+fn nc9_create_then_revert_matches_the_store_history() {
+    use crate::api::{Cmd, Ctx, Data, Outcome, Store};
+    use crate::clock::{EnvClock, EnvSlots};
+    use crate::dag::RefKind;
+    use crate::lease::{AnchorKind, LeaseKind};
+    use crate::registry::{Proc, Source};
+    use crate::state::{Alloc, Key};
+    use crate::suite::{orch, task};
+
+    let fixtures = cases("tombstones.cases");
+    let create = fixtures
+        .iter()
+        .find(|c| c.id == "nc9-create")
+        .expect("no case nc9-create");
+    let revert = fixtures
+        .iter()
+        .find(|c| c.id == "nc9-revert")
+        .expect("no case nc9-revert");
+
+    let run_ok = |store: &mut Store, n, cmd: &Cmd, ctx: &Ctx| {
+        let reply = store.run(cmd, ctx);
+        assert_eq!(
+            reply.outcome,
+            Outcome::Ok,
+            "NC-9 command {n}: {:?}",
+            reply.error
+        );
+        assert_eq!(store.n, n, "NC-9 command ordinal");
+        reply
+    };
+    let mut store = Store::new();
+    let default_ctx = Ctx::default();
+    run_ok(
+        &mut store,
+        1,
+        &Cmd::EnvSlots(EnvSlots {
+            hold: vec!["claude:s1".into()],
+            ..Default::default()
+        }),
+        &default_ctx,
+    );
+    let init = run_ok(
+        &mut store,
+        2,
+        &Cmd::Init {
+            seed: 42,
+            params: vec![
+                "store.log-extent-bytes=64KiB".into(),
+                "store.hist-frame-commits=4".into(),
+                "store.hist-frame-bytes=4KiB".into(),
+                "store.commit.inline-max-bytes=4KiB".into(),
+            ],
+            default_branch: None,
+            tree: None,
+        },
+        &default_ctx,
+    );
+    assert_eq!(
+        (init.branch.as_deref(), init.rev, init.commit),
+        (Some("main"), Some(0), None)
+    );
+    let Data::Init(store_id, fixed, tunable) = init.data else {
+        panic!("NC-9 Init profile: expected Init data, got {:?}", init.data);
+    };
+    let expected_fixed = BTreeMap::from([
+        ("store.log-extent-bytes".into(), 65_536),
+        ("store.hist-frame-commits".into(), 4),
+        ("store.hist-frame-bytes".into(), 4096),
+    ]);
+    let expected_fixed_text = BTreeMap::from([
+        ("store.log-extent-bytes".into(), "64KiB".into()),
+        ("store.hist-frame-commits".into(), "4".into()),
+        ("store.hist-frame-bytes".into(), "4KiB".into()),
+    ]);
+    let expected_tunable =
+        BTreeMap::from([("store.commit.inline-max-bytes".into(), "4KiB".into())]);
+    assert_eq!(
+        fixed, expected_fixed,
+        "NC-9 Init profile: reply fixed values"
+    );
+    assert_eq!(
+        tunable, expected_tunable,
+        "NC-9 Init profile: reply tunables"
+    );
+    let expected_store_id = "0b05f9421eff53d4c5107e633bd2fd1f";
+    assert_eq!(store_id, b16(expected_store_id), "NC-9 Init Store ID");
+    let inited = store.inited.as_ref().expect("NC-9 retained Init");
+    assert_eq!(
+        inited.store_id,
+        b16(expected_store_id),
+        "NC-9 Init Store ID: retained"
+    );
+    assert_eq!(
+        store.conf.store_id, expected_store_id,
+        "NC-9 Init Store ID: config"
+    );
+    assert_eq!(inited.seed, 42);
+    assert_eq!(inited.default_branch, "main");
+    assert_eq!(
+        inited.init, expected_fixed,
+        "NC-9 Init profile: retained fixed values"
+    );
+    assert_eq!(
+        inited.config, expected_tunable,
+        "NC-9 Init profile: retained tunables"
+    );
+    assert_eq!(
+        store.conf.init, expected_fixed_text,
+        "NC-9 Init profile: fixed text"
+    );
+    assert_eq!(
+        store.conf.store, expected_tunable,
+        "NC-9 Init profile: tunable text"
+    );
+    assert!(
+        store.conf.user.is_empty(),
+        "NC-9 Init profile: user overrides"
+    );
+
+    // Resolve the small-stream model defaults directly, without consuming another command ordinal.
+    for (key, text) in [
+        ("lock.writer-wait-ms", "2000"),
+        ("lock.flush-wait-ms", "2000"),
+        ("lq.model-profile.default.claude", "claude-opus-5-5"),
+        ("lq.model-profile.claude-opus-5-5", "gated"),
+        ("query.safelist.model.gated", "off"),
+        ("store.hist-codec", "zstd"),
+    ] {
+        let effective = store
+            .conf
+            .effective(key, Proc::Cli)
+            .unwrap_or_else(|| panic!("NC-9 Init profile: missing {key}"));
+        assert_eq!(
+            effective,
+            (text.into(), Source::Default),
+            "NC-9 Init profile: {key}"
+        );
+    }
+
+    let main = store.dag.live("main").expect("NC-9 initial main");
+    assert_eq!((main.id, main.kind, main.tip), (0, RefKind::Work, None));
+    let landed_empty = store.dag.state_at(main.tip, &store.alloc);
+    assert_eq!(*landed_empty, State::default());
+    assert!(store.dag.commits.is_empty());
+    assert_eq!(store.next_id, 1);
+
+    run_ok(
+        &mut store,
+        3,
+        &Cmd::Claim {
+            ids: vec![],
+            next: false,
+            scope: None,
+            role: Some("orchestrator".into()),
+            agent: None,
+            ttl: None,
+            start: false,
+            run: None,
+            session: true,
+        },
+        &Ctx {
+            agent: Some("orch".into()),
+            no_dedupe: true,
+            env: BTreeMap::from([
+                ("CLAUDECODE".into(), "1".into()),
+                ("CLAUDE_CODE_SESSION_ID".into(), "s1".into()),
+            ]),
+            ..Default::default()
+        },
+    );
+    assert_eq!(store.leases.len(), 1);
+    let lease = &store.leases[&1];
+    assert_eq!(lease.id, 1);
+    assert_eq!(lease.holder, "orch");
+    assert_eq!(lease.kind, LeaseKind::Role);
+    assert_eq!(lease.role, "orchestrator");
+    assert!(lease.session_role);
+    assert_eq!(lease.anchor, AnchorKind::Session);
+    assert_eq!(lease.session.as_deref(), Some("claude:s1"));
+    assert!(store.dag.commits.is_empty());
+    assert_eq!(
+        store.hlc.seq, lease.claimed_hlc,
+        "NC-9 Claim Lease is the final semantic record"
+    );
+
+    let advance = Cmd::EnvClock(EnvClock {
+        advance_ms: Some(1000),
+        ..Default::default()
+    });
+    let write_ctx = Ctx {
+        no_dedupe: true,
+        ..orch()
+    };
+    let nid = Nid(1);
+    let title = "NC-9 synthetic task";
+    let title_value = Value::Text(title.into());
+
+    run_ok(&mut store, 4, &advance, &default_ctx);
+    let c1 = run_ok(
+        &mut store,
+        5,
+        &Cmd::Tx {
+            stmts: vec![task("nc9", title)],
+            message: "Create NC-9 synthetic task".into(),
+        },
+        &write_ctx,
+    )
+    .commit
+    .expect("NC-9 Create commit");
+    let main = store.dag.live("main").expect("NC-9 Create main");
+    assert_eq!(main.tip, Some(c1));
+    let create_commit = &store.dag.commits[&c1];
+    assert_eq!(
+        (
+            c1,
+            create_commit.seq,
+            create_commit.ref_id,
+            create_commit.ref_seq
+        ),
+        (1, 1, 0, 1)
+    );
+    assert_eq!(create_commit.kind, "ordinary");
+    assert!(create_commit.parents.is_empty());
+    assert_eq!(create_commit.origin, None);
+    assert_eq!(create_commit.idem, None);
+    assert_eq!(create_commit.schema_version, 1);
+    assert_eq!(create_commit.hlc, 0x01a0_c450_6fe8_0000);
+    let source = format!("c{}", crate::value::hex(&create_commit.id));
+    let landed_create = store.dag.state_at(Some(c1), &store.alloc);
+    assert_eq!(landed_create.nodes.len(), 1);
+    let live = landed_create.live(nid).expect("NC-9 C1 live root");
+    let (create_p, create_q, ids) = states(create);
+    assert_eq!(ids.uid.len(), 1);
+    assert_eq!(live.uid, ids.uid_of(nid));
+    assert_eq!(live.kind, "task");
+    assert_eq!(live.fields.get("title"), Some(&title_value));
+    assert_eq!(
+        (live.status.as_str(), live.resolution.as_str()),
+        ("open", "none")
+    );
+    assert_eq!((live.parent, live.order.as_deref()), (None, None));
+    assert!(live.out.is_empty());
+    assert!(live.body.is_none());
+
+    run_ok(&mut store, 6, &advance, &default_ctx);
+    let reply = run_ok(
+        &mut store,
+        7,
+        &Cmd::Revert {
+            commit: source.clone(),
+            onto: Some("main".into()),
+            mainline: None,
+            message: "Revert NC-9 synthetic task".into(),
+        },
+        &write_ctx,
+    );
+    let Data::Merge(merge) = reply.data else {
+        panic!("NC-9 Revert: expected Merge data, got {:?}", reply.data);
+    };
+    assert_eq!(merge.outcome, "landed");
+    assert_eq!(merge.src, source);
+    assert_eq!(merge.into, "main");
+    assert_eq!(merge.origin, Some(c1));
+    assert!(merge.conflicts.is_empty());
+    assert!(merge.violations.is_empty());
+    assert!(merge.staging_ref.is_none());
+    let c2 = reply.commit.expect("NC-9 Revert commit");
+    let main = store.dag.live("main").expect("NC-9 Revert main");
+    assert_eq!(main.tip, Some(c2));
+    assert!(store.dag.live_refs().map(|r| r.name.as_str()).eq(["main"]));
+    assert!(store.dag.commits.keys().copied().eq([c1, c2]));
+    let create_commit = &store.dag.commits[&c1];
+    let revert_commit = &store.dag.commits[&c2];
+    assert_eq!(
+        (
+            c2,
+            revert_commit.seq,
+            revert_commit.ref_id,
+            revert_commit.ref_seq
+        ),
+        (2, 2, 0, 2)
+    );
+    assert_eq!(revert_commit.kind, "revert");
+    assert_eq!(revert_commit.parents, [c1]);
+    assert_eq!(revert_commit.origin, Some(c1), "NC-9 C2 stored origin");
+    assert_eq!(revert_commit.idem, None);
+    assert_eq!(revert_commit.hlc, 0x01a0_c450_73d0_0000);
+    let landed_revert = store.dag.state_at(Some(c2), &store.alloc);
+    assert_eq!(landed_revert.nodes.len(), 1);
+    let deleted = &landed_revert.nodes[&nid];
+    let tomb = deleted.tomb.as_ref().expect("NC-9 C2 retained tombstone");
+    assert_eq!(
+        tomb.reason.as_deref(),
+        Some(""),
+        "NC-9 C2 retained tombstone reason"
+    );
+    assert_eq!(tomb.replaced_by, None);
+    assert_eq!(deleted.uid, live.uid);
+    assert_eq!(deleted.kind, "task");
+    assert_eq!(deleted.fields.get("title"), Some(&title_value));
+
+    // Fold the persisted model changesets without using the landed candidates in the DAG cache.
+    let empty = store.dag.state_from_scratch(None, &store.alloc);
+    let created = store.dag.state_from_scratch(Some(c1), &store.alloc);
+    let reverted = store.dag.state_from_scratch(Some(c2), &store.alloc);
+    assert_eq!(empty, *landed_empty);
+    assert_eq!(
+        created, *landed_create,
+        "NC-9 C1 retained state differs from landed state"
+    );
+    assert_eq!(
+        reverted, *landed_revert,
+        "NC-9 C2 retained state differs from landed state"
+    );
+    let folded = &reverted.nodes[&nid];
+    let folded_tomb = folded.tomb.as_ref().expect("NC-9 C2 folded tombstone");
+    assert_eq!(folded_tomb.reason.as_deref(), Some(""));
+    assert_eq!(folded_tomb.replaced_by, None);
+    assert_eq!(folded.uid, live.uid);
+    assert_eq!(folded.fields.get("title"), Some(&title_value));
+
+    // A forward fold does not inspect the before values.
+    let existence = Key::Node(nid, Aspect::Existence);
+    let live_task = KState::Plain(Some(KVal::Live("task".into())));
+    let deleted_task = KState::Plain(Some(KVal::Deleted {
+        kind: "task".into(),
+        reason: Some(String::new()),
+        replaced_by: None,
+    }));
+    assert_eq!(
+        create_commit.changeset,
+        BTreeMap::from([
+            (existence.clone(), (KState::ABSENT, live_task.clone())),
+            (
+                Key::Node(nid, Aspect::Field("title".into())),
+                (
+                    KState::ABSENT,
+                    KState::Plain(Some(KVal::Value(title_value)))
+                )
+            ),
+        ]),
+        "NC-9 C1 stored net changeset"
+    );
+    assert_eq!(
+        revert_commit.changeset,
+        BTreeMap::from([(existence, (live_task, deleted_task))]),
+        "NC-9 C2 stored net changeset"
+    );
+
+    let uid = |n| store.alloc.uid(n);
+    let p0 = canonical_state(&empty, &uid);
+    let p1 = canonical_state(&created, &uid);
+    let p2 = canonical_state(&reverted, &uid);
+    let (revert_p, revert_q, _) = states(revert);
+    let pinned_c1 = id32(create.line("commit-id").expect("NC-9 C1 canonical ID pin"));
+    let c2_header = store.dag.header(revert_commit);
+    assert_eq!(c2_header.parents, [pinned_c1], "NC-9 C2 canonical parent");
+    assert_eq!(
+        c2_header.origin,
+        Some(pinned_c1),
+        "NC-9 C2 canonical origin"
+    );
+    for (case, commit, stored_header, p, q, want_p, want_q) in [
+        (
+            create,
+            create_commit,
+            store.dag.header(create_commit),
+            &p0,
+            &p1,
+            create_p,
+            create_q,
+        ),
+        (
+            revert,
+            revert_commit,
+            c2_header,
+            &p1,
+            &p2,
+            revert_p,
+            revert_q,
+        ),
+    ] {
+        assert_eq!(p, &want_p, "{}: Store canonical P", case.id);
+        assert_eq!(q, &want_q, "{}: Store canonical Q", case.id);
+        assert_eq!(
+            stored_header,
+            header(case.block("commit")),
+            "{}: Store header",
+            case.id
+        );
+        let es = entries(p, q);
+        let digest = digest_of(&es);
+        let input = commit_input(&stored_header, &digest);
+        let id = b3_256(&input);
+        assert_eq!(
+            digest, commit.digest,
+            "{}: stored changeset_digest",
+            case.id
+        );
+        assert_eq!(id, commit.id, "{}: stored commit_id", case.id);
+        check_commit_goldens(case, &(es, commit.digest, input, commit.id), false, None);
     }
 }
 
