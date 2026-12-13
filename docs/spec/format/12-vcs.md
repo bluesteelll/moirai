@@ -551,7 +551,7 @@ A class is one `u8` wherever a structure stores one: `cstate.class` ([F06 §6.2]
 | value | name | meaning ([AR §5a.8]) |
 |---|---|---|
 | 1 | `FieldEdit` | a key both sides changed to different values where no typed rule merges them: scalars, edge properties, the observation composite, anchor selectors, schema items and named queries |
-| 2 | `StatusFork` | two status moves the kind's lattice cannot join: a side state against a forward move, incomparable states, a reopen against a completion |
+| 2 | `StatusFork` | two distinct changes to the base status/resolution pair that the kind's merge rules cannot join, such as a side state against a forward move, incomparable states, or a reopen against a competing completion |
 | 3 | `TextHunk` | a text or body whose diff3 has a conflicting chunk (§7.5) |
 | 4 | `DeleteVsModify` | a node deleted on one side and modified on the other; a named query dropped on one side and changed on the other |
 | 5 | `SupersedeFork` | a second active superseder of one target (I6) |
@@ -609,7 +609,8 @@ order wins and the later rule sees the key already conflicted (the conflicted-ke
   The node's stored columns, indexes and bitsets hold P; the `CONFLICTS` row holds the conflict. So a `DeleteVsModify`
   node under `delete-wins` is deleted for I26′ and every predicate while the conflict stands, a conflicted edge is present
   when either side has it, and a `SupersedeFork` leaves both superseders present, which I6 tolerates while the value stands
-  (as I-F1 tolerates a `PathClaim`).
+  (as I-F1 tolerates a `PathClaim`). GD-001 uses the provisional status for a live child. A completed-task
+  `REOPEN` requires a plain `done` status key and its ancestor walk stops before a conflicted status key ([F13]).
 - **The provisional side is a stored byte.** P of an existence key depends on the policy of the merge that emitted it,
   which `--policy` and `merge.policy.<kind>` can override (AP-004, AP-005), so it cannot be derived from the sides. This
   chapter requires one byte, `prov` (`u8`: 0 `ours`, 1 `theirs`, 2–255 invalid), in every `cstate` with `cs` = 1 whose key

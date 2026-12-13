@@ -1589,38 +1589,51 @@ impl<'a> Cand<'a> {
         self.check_depth(n)
     }
 
-    /// The status change of a node through a door, with the branch mask, the transition row, its guards and the role
-    /// grant ([RULES/status-machines] §2 "Evaluation").
-    fn transit(&mut self, n: Nid, to: &str, resolution: &str, door: Door) -> Res<()> {
-        let (kind, from) = {
-            let x = &self.st.nodes[&n];
-            (x.kind.clone(), x.status.clone())
-        };
-        if from == to && door != Door::Reopen {
-            return Ok(());
-        }
+    /// Preflight the branch, transition, resolution and role grant without editing the candidate.
+    fn check_transit(&self, n: Nid, to: &str, resolution: &str, door: Door) -> Res<()> {
+        let x = &self.st.nodes[&n];
+        let (kind, from) = (x.kind.as_str(), x.status.as_str());
         status::branch_mask(self.cx.view.token())?;
         if kind == "artifact" && door == Door::SetStatus {
             return Err(status::artifact_set());
         }
-        if status::is_project_kind(&kind) {
-            status::project_transition(&self.st.schema, &kind, &from, to, door)?;
-        } else {
-            status::transition(&kind, &from, to, door)?;
+        if kind == "task" && door == Door::Reopen && x.conflicts.contains_key(&Aspect::Status) {
+            return Err(Refusal::lq(
+                "E404",
+                format!("{n}.status is conflicted; resolve it before REOPEN"),
+            ));
         }
-        status::resolution_ok(&kind, &from, to, resolution)?;
+        if status::is_project_kind(kind) {
+            status::project_transition(&self.st.schema, kind, from, to, door)?;
+        } else {
+            status::transition(kind, from, to, door)?;
+        }
+        status::resolution_ok(kind, from, to, resolution)?;
         self.cx
             .rights
-            .status(self.stmt, &self.scopes(), n, &from, to, door.token())?;
-        {
-            let x = self.st.nodes.get_mut(&n).expect("node");
-            x.status = to.to_string();
-            x.resolution = if to == "open" {
-                "none".into()
-            } else {
-                resolution.to_string()
-            };
+            .status(self.stmt, &self.scopes(), n, from, to, door.token())
+    }
+
+    fn put_status(&mut self, n: Nid, to: &str, resolution: &str) {
+        let x = self.st.nodes.get_mut(&n).expect("node");
+        x.status = to.to_string();
+        x.resolution = if to == "open" {
+            "none".into()
+        } else {
+            resolution.to_string()
+        };
+    }
+
+    /// The status change of a node through a door, with its guards on the resulting candidate.
+    fn transit(&mut self, n: Nid, to: &str, resolution: &str, door: Door) -> Res<()> {
+        let x = &self.st.nodes[&n];
+        let (kind, from) = (x.kind.clone(), x.status.clone());
+        let forbidden_set = kind == "task" && to == "reopened" && door == Door::SetStatus;
+        if from == to && door != Door::Reopen && !forbidden_set {
+            return Ok(());
         }
+        self.check_transit(n, to, resolution, door)?;
+        self.put_status(n, to, resolution);
         let h = CandHistory {
             base: &self.base,
             st: &self.st,
@@ -1636,17 +1649,18 @@ impl<'a> Cand<'a> {
         Ok(())
     }
 
-    /// LP-3: the first `set` of the leased task that presents its lease while the task is `open` also performs
-    /// `open → in_progress` (door `lease-first-write`, DR-004).
+    /// LP-3: check a task presentation at use, then start a task in a work-entry status (DR-004).
     // spec: [API §10.6] LP-3
     fn lease_first_write(&mut self, n: Nid) -> Res<()> {
-        let leased = self
-            .cx
-            .rights
-            .lease
-            .as_ref()
-            .is_some_and(|l| l.task == Some(n));
-        if leased && self.st.nodes[&n].status == "open" && self.st.nodes[&n].kind == "task" {
+        let Some(p) = self.cx.rights.lease.as_ref().filter(|l| l.task == Some(n)) else {
+            return Ok(());
+        };
+        let row = self.presented()?;
+        if !row.is_some_and(|l| l.task == Some(n) && l.holder == p.holder) {
+            return Err(self.e407(p.id, format!("lease L-{} is lost", p.id)));
+        }
+        let x = &self.st.nodes[&n];
+        if x.kind == "task" && derived::work_entry_status(&x.status) {
             self.transit(n, "in_progress", "none", Door::LeaseFirstWrite)?;
         }
         Ok(())
@@ -2075,34 +2089,8 @@ impl<'a> Cand<'a> {
             }
         }
         for (c, d) in incr {
-            let kind = self.st.nodes[&n].kind.clone();
-            let fi = self
-                .st
-                .schema
-                .field(&kind, c)
-                .ok_or_else(|| Refusal::lq("E101", format!("{kind} has no field {c}")))?;
-            if fi.ty != Ty::Counter {
-                return Err(Refusal::lq("E103", format!("{c} is not a counter")));
-            }
-            self.cx.rights.field(self.stmt, &self.scopes(), n, c)?;
-            let cur = match self.st.nodes[&n].fields.get(c) {
-                Some(Value::Counter(v)) => *v,
-                _ => 0,
-            };
-            let nv = cur
-                .checked_add(*d)
-                .ok_or_else(|| bad(c, "a counter in i64", "an overflow"))?;
-            if let Some((lo, _)) = fi.range
-                && nv < lo
-            {
-                return Err(bad(c, &format!("a counter ≥ {lo}"), &nv.to_string()));
-            }
-            let schema = self.st.schema.clone();
-            self.st.nodes.get_mut(&n).expect("node").set_field(
-                &schema,
-                c,
-                Some(Value::Counter(nv)),
-            );
+            let nv = self.checked_counter(n, c, *d)?;
+            self.put_counter(n, c, nv);
             self.touch(n);
         }
         if let Some(b) = body {
@@ -2139,6 +2127,42 @@ impl<'a> Cand<'a> {
             _ => {}
         }
         Ok(())
+    }
+
+    fn checked_counter(&self, n: Nid, field: &str, delta: i64) -> Res<i64> {
+        let x = &self.st.nodes[&n];
+        let kind = &x.kind;
+        let fi = self
+            .st
+            .schema
+            .field(kind, field)
+            .ok_or_else(|| Refusal::lq("E101", format!("{kind} has no field {field}")))?;
+        if fi.ty != Ty::Counter {
+            return Err(Refusal::lq("E103", format!("{field} is not a counter")));
+        }
+        self.cx.rights.field(self.stmt, &self.scopes(), n, field)?;
+        let cur = match x.fields.get(field) {
+            Some(Value::Counter(v)) => *v,
+            _ => 0,
+        };
+        let nv = cur
+            .checked_add(delta)
+            .ok_or_else(|| bad(field, "a counter in i64", "an overflow"))?;
+        if let Some((lo, _)) = fi.range
+            && nv < lo
+        {
+            return Err(bad(field, &format!("a counter ≥ {lo}"), &nv.to_string()));
+        }
+        Ok(nv)
+    }
+
+    fn put_counter(&mut self, n: Nid, field: &str, value: i64) {
+        let schema = self.st.schema.clone();
+        self.st.nodes.get_mut(&n).expect("node").set_field(
+            &schema,
+            field,
+            Some(Value::Counter(value)),
+        );
     }
 
     /// `patch` ([API §9.2]): the body with `remove`, which must occur exactly once ([LQ/std §7.2]), replaced by
@@ -2396,26 +2420,76 @@ impl<'a> Cand<'a> {
         Ok(())
     }
 
-    /// `reopen` ([API §9.2]; DR-005, GR-011): back to `open` through the `reopen` door; a task's `reopen_count` grows by 1.
-    // rule: GR-011
+    /// An explicit REOPEN with a single target ([API §9.2]; DR-005, GR-011).
     pub fn reopen(&mut self, target: &Target, reason: &str) -> Res<()> {
-        let n = self.resolve(target)?;
-        if reason.trim().is_empty() {
-            return Err(Refusal::lq("E404", "REOPEN needs a reason (DR-005)"));
-        }
-        self.cx.rights.statement(self.stmt, "reopen")?;
-        self.transit(n, "open", "none", Door::Reopen)?;
-        if self.st.nodes[&n].kind == "task" {
-            let cur = match self.st.nodes[&n].fields.get("reopen_count") {
-                Some(Value::Counter(v)) => *v,
-                _ => 0,
+        self.reopen_many([(target, reason)])
+    }
+
+    /// Apply one REOPEN mutation to the union of its validated explicit targets and eligible ancestors.
+    // rule: GR-011
+    pub(crate) fn reopen_many<'b>(
+        &mut self,
+        bindings: impl IntoIterator<Item = (&'b Target, &'b str)>,
+    ) -> Res<()> {
+        let mut effects = BTreeMap::new();
+        for (target, reason) in bindings {
+            let n = self.resolve(target)?;
+            if reason.trim().is_empty() {
+                return Err(Refusal::lq("E404", "REOPEN needs a reason (DR-005)"));
+            }
+            self.cx.rights.statement(self.stmt, "reopen")?;
+            let x = &self.st.nodes[&n];
+            let to = if x.kind == "task" && x.status == "done" {
+                "reopened"
+            } else {
+                "open"
             };
-            let schema = self.st.schema.clone();
-            self.st.nodes.get_mut(&n).expect("node").set_field(
-                &schema,
-                "reopen_count",
-                Some(Value::Counter(cur + 1)),
-            );
+            self.check_transit(n, to, "none", Door::Reopen)?;
+            effects.insert(n, to);
+        }
+
+        let completed: Vec<_> = effects
+            .iter()
+            .filter_map(|(&n, &to)| (to == "reopened").then_some(n))
+            .collect();
+        let mut examined = BTreeSet::new();
+        for root in completed {
+            let mut n = root;
+            while examined.insert(n) {
+                let Some(parent) = self.st.nodes[&n].parent else {
+                    break;
+                };
+                if !self.st.live(parent).is_some_and(|x| {
+                    x.kind == "task"
+                        && x.status == "done"
+                        && !x.conflicts.contains_key(&Aspect::Status)
+                }) {
+                    break;
+                }
+                if let std::collections::btree_map::Entry::Vacant(slot) = effects.entry(parent) {
+                    self.check_transit(parent, "reopened", "none", Door::Reopen)?;
+                    slot.insert("reopened");
+                }
+                n = parent;
+            }
+        }
+
+        let prepared = effects
+            .into_iter()
+            .map(|(n, to)| {
+                let counter = (self.st.nodes[&n].kind == "task")
+                    .then(|| self.checked_counter(n, "reopen_count", 1))
+                    .transpose()?;
+                Ok((n, to, counter))
+            })
+            .collect::<Res<Vec<_>>>()?;
+        for (n, to, counter) in prepared {
+            // The REOPEN transitions have no guards. All grants and counters are checked before any write.
+            self.put_status(n, to, "none");
+            if let Some(counter) = counter {
+                self.put_counter(n, "reopen_count", counter);
+            }
+            self.touch(n);
         }
         Ok(())
     }
@@ -3543,10 +3617,10 @@ impl<'a> Cand<'a> {
         }
         let (to, res) = status::complete_outcome(outcome)?;
         let from = self.st.nodes[&t].status.clone();
-        if from != "open" && from != "in_progress" {
+        if !derived::work_entry_status(&from) && from != "in_progress" {
             return Err(Refusal::lq(
                 "E404",
-                format!("{t} is {from}; complete moves open or in_progress to done"),
+                format!("{t} is {from}; complete moves open, reopened or in_progress to done"),
             ));
         }
         self.transit(t, to, res, Door::TxComplete)?;
@@ -4174,5 +4248,161 @@ mod tests {
             "TX { CREATE (api:task {title: $p1, priority: $p2}); CREATE (v1:task {title: $p3}) UNDER api; MOVE v1 UNDER api LAST; CREATE (#7)-[:BLOCKS]->(v1) }"
         );
         assert_eq!(eq.stmts.len(), 4);
+    }
+
+    fn i8_candidate<'s>(
+        store: &'s crate::api::Store,
+        base: State,
+        presented: Option<&Lease>,
+    ) -> Cand<'s> {
+        use crate::policy::{PolicyData, Presented, Surface};
+
+        let rights = Rights {
+            role: presented.map_or("orchestrator", |l| l.role.as_str()).into(),
+            label: None,
+            surface: Surface::Cli,
+            lease: presented.map(|l| Presented {
+                id: l.id,
+                task: l.task,
+                run: l.run,
+                role: l.role.clone(),
+                holder: l.holder.clone(),
+                session_role: l.session_role,
+            }),
+            actor: Some("holder".into()),
+            owner_attested: false,
+            acceptor: None,
+            data: PolicyData::of(&base.schema),
+            confirm_roles: Vec::new(),
+            knowledge_strict: false,
+        };
+        let next_id = base.nodes.keys().next_back().unwrap().0 + 1;
+        let mut cand = Cand::new(
+            Ctx {
+                dag: &store.dag,
+                alloc: &store.alloc,
+                uidx: &store.alloc.uidx,
+                env: &store.env,
+                branch: "main".into(),
+                view: RefKind::Work,
+                rights,
+                actor: "holder".into(),
+                session: None,
+                seed: 1,
+                n: 1,
+                next_id,
+                fence: store.fence,
+                cfg: &store.cfg,
+                thread_hash: None,
+                root_session: None,
+                subagent_or_worker: false,
+                dropped: &store.dropped,
+                drop_reasons: &store.drop_reasons,
+            },
+            Rc::new(base),
+            store.leases.clone(),
+        );
+        cand.stmt = 1;
+        cand
+    }
+
+    fn i8_task_state(count: u32, status: &str) -> State {
+        let mut st = State::default();
+        for n in 1..=count {
+            let uid = Uid(u128::from(n).to_le_bytes());
+            let mut node = Node::new(uid, "task", &st.schema, Creator::default());
+            node.set_field(&st.schema, "title", Some(Value::Text(format!("Task {n}"))));
+            node.status = status.into();
+            node.resolution = if status == "done" {
+                "completed"
+            } else {
+                "none"
+            }
+            .into();
+            st.nodes.insert(Nid(n), node);
+        }
+        st
+    }
+
+    #[test]
+    fn i8_reopen_candidate_cycle_deduplicates_before_final_validation() {
+        let store = crate::api::Store::new();
+        // Exercise a cycle and a chain deeper than the bounded derived ancestor reader.
+        for count in [2, 66] {
+            let mut base = i8_task_state(count, "done");
+            for n in 1..count {
+                let x = base.nodes.get_mut(&Nid(n)).unwrap();
+                x.parent = Some(Nid(n + 1));
+                x.order = Some("V".into());
+            }
+            if count == 2 {
+                let x = base.nodes.get_mut(&Nid(2)).unwrap();
+                x.parent = Some(Nid(1));
+                x.order = Some("V".into());
+            }
+            let mut cand = i8_candidate(&store, base, None);
+            cand.reopen(&Target::Id(Nid(1)), "Recheck").unwrap();
+            assert_eq!(cand.targets[&1].len(), count as usize);
+            for x in cand.st.nodes.values() {
+                assert_eq!(
+                    (x.status.as_str(), x.resolution.as_str()),
+                    ("reopened", "none")
+                );
+                assert_eq!(x.fields.get("reopen_count"), Some(&Value::Counter(1)));
+            }
+            assert_eq!(cand.deferred().unwrap_err().code, "E405");
+            for x in cand.st.nodes.values_mut() {
+                x.parent = None;
+                x.order = None;
+            }
+            cand.deferred().unwrap();
+        }
+    }
+
+    #[test]
+    fn i8_reopened_first_write_checks_the_presented_fence() {
+        use crate::api::{Cmd, Ctx};
+        use crate::suite::{S, orch, task, tx};
+
+        let mut s = S::base();
+        s.ok(tx(vec![task("t", "Task")]), orch());
+        s.ok(
+            Cmd::Claim {
+                ids: vec![Target::Id(Nid(1))],
+                next: false,
+                scope: None,
+                role: Some("developer".into()),
+                agent: None,
+                ttl: None,
+                start: false,
+                run: None,
+                session: false,
+            },
+            Ctx {
+                agent: Some("holder".into()),
+                ..Default::default()
+            },
+        );
+        let lease = &s.st.leases[&2];
+        let mut cand = i8_candidate(&s.st, i8_task_state(1, "reopened"), Some(lease));
+        cand.leases.get_mut(&lease.id).unwrap().token += 1;
+        assert!(lease::is_live(&cand.leases[&lease.id], &s.st.env).is_live());
+        let target = Target::Id(Nid(1));
+        let fields = [(
+            "files_owned".into(),
+            P::List(vec![P::Text("src/**".into())]),
+        )];
+        let before = cand.leases.clone();
+        let err = cand.set(&target, &fields, &[], None, None).unwrap_err();
+        assert_eq!((err.code.as_str(), err.exit), ("E407", 5));
+        assert_eq!(cand.st.nodes, cand.base.nodes);
+        assert_eq!(cand.leases, before);
+
+        let mut replacement = cand.leases.remove(&lease.id).unwrap();
+        replacement.id += 1;
+        cand.leases.insert(replacement.id, replacement);
+        let err = cand.set(&target, &fields, &[], None, None).unwrap_err();
+        assert_eq!((err.code.as_str(), err.exit), ("E407", 5));
+        assert_eq!(cand.st.nodes, cand.base.nodes);
     }
 }

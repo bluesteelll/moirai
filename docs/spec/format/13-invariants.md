@@ -99,7 +99,7 @@ invariants are checked at every crash state of GT1 and GT3.
 |---|---|---|
 | EP-W1 | phase 1: open, tail replay into the compact overlay, branch-overlay build | [AR §4.5] step 1 |
 | EP-W2 | phase 1: idempotency pre-check | [AR §4.5] step 2 |
-| EP-W4 | phase 1: candidate validation by the **immediate validators**, per op or statement: schema, the `plan/*` write mask, CAS guards, lease token, role write policy, status machine, restrict policies, precedence acyclicity of each added edge, forest depth, `gates`, claim markers, the commit limit. Also markers and `affected` from the net ops | [AR §4.5] step 4, [50 §5.9] step 2 |
+| EP-W4 | phase 1: candidate validation by the **immediate validators**, per op or statement: schema, the `plan/*` write mask, CAS guards, lease token, role write policy, status machine (including the ordered candidate effects of task `REOPEN`, §3.3), restrict policies, precedence acyclicity of each added edge, forest depth, `gates`, claim markers, the commit limit. Also markers and `affected` from the net ops | [AR §4.5] step 4, [50 §5.9] step 2 |
 | EP-WD | the **deferred validators** in I37′ order (§5), over the whole candidate: `TX` blocks, merge, sync, import, revert, cherry-pick | [AR §5a.7] step 6, [50 §5.9] step 2 |
 | EP-W6 | phase 2, under the writer byte: scan by the chain rule; CAS of each commit's implied ref move and orphan parking; idempotency evaluated after the scan | [AR §4.5] step 6 |
 | EP-W7 | phase 2: re-validation by key; O(1) re-parent or recompute | [AR §4.5] step 7 |
@@ -148,13 +148,58 @@ invariants are checked at every crash state of GT1 and GT3.
 
 | ID | Invariant | Enforcement | Model function | Gates |
 |---|---|---|---|---|
-| I8 | Status transitions follow the kind's machine ([AR §3.6]). `blocked`, `ready`, `stale`, `claimed` and container `done` are never stored as source truth | EP-W4 (P: the status machine; `reopen` is the only `done → open`); EP-MG (P: the status lattice; `StatusFork`); EP-FMT (C: no stored field holds a derived or runtime status) | `inv::i8_status_machine`, over the rule table `rules/status-machines` | GT2 (M2); GT6 (M3) |
+| I8 | Status transitions follow the kind's machine ([AR §3.6]). A guarded explicit completion can store `status = done` on a task, including a container. Virtual `done` and child rollups are derived (§6.2). `blocked`, `ready`, `stale` and `claimed` are never stored as source statuses. | EP-W4 (P: the status machine, including the completion guards and the completed-task `REOPEN` transition below); EP-MG (P: the status lattice; `StatusFork`); EP-FMT (C: no stored status field holds a derived or runtime status) | `inv::i8_status_machine`, over the rule table `rules/status-machines` | GT2 (M2); GT6 (M3) |
 | I9 | Every derived counter and bitset, `topo`, and the reverse CSR equal a full recomputation. For `topo`, "equal" means that it is a topological order of the combined precedence graph (OP-13-03) | EP-W4 (M: eager maintenance of touched nodes); EP-CK (M: sealed derived sections); EP-DV (V: per 65,536-id chunk) | `derived::recompute_all` (the model's from-scratch definitions are the oracle) and `inv::i9_derived_matches` | GT6 derived state = recomputation (M2); `doctor --verify` (M1); GT2 (M2) |
 | I10 | Every mutation belongs to exactly one commit, and that commit carries provenance: actor, role, session, git head, branch and worktree, the branch ref, the idempotency-key hash and the message | EP-W9 (C: ops exist only inside a `Commit` record, one group per commit); EP-FMT (C) | `inv::i10_mutation_in_one_commit` | GT2 (M1); GT1 (M1: groups adopted all or nothing) |
 | I11 | Fields conform to the schema version of their commit. Symbols are never garbage-collected, and enum integers are never reused | EP-W4 (P: schema per op); EP-WD V09 (P: `SchemaConflict`); EP-IM (P); EP-GC (C: `SYMTAB` entries are never dropped) | `inv::i11_schema_conformance` | GT2 (M2); GT6 (M3) |
 | I12 | Every branch head satisfies I1–I11 at all times. A merge, import, revert or cherry-pick with a structural violation never advances a ref: it is staged on `merge/<dst>/from/<src>` or `import/<ref>` | EP-W4 (P: a write is refused); EP-WD and EP-MS (P: staged); EP-DV (V) | `inv::i12_heads_valid`, which applies the I1–I11 functions to every head | GT6 I12 fuzz (M2); GT2 (M3) |
 | I13 | A `finding` with `f_kind ∈ {perf, complexity}` reaches `fixed` only with an `addresses` edge from a different actor **and** a `verifies` edge from a review verdict; the actor of the `addresses` edge differs from the creator of that verdict ([RULES/status-machines] GD-005) | EP-W4 (P: the guard on `→ fixed`) | `inv::i13_perf_fix_needs_review` | GT2 (M2) |
 | I14 | A `run` closes `green` only when every `expected_artifacts` symbol has a `produced` artifact whose `oid` was read back | EP-W4 (P: the guard on `→ green`; "read back" means an `oid` computed from the file's bytes by the reader of [40 §2.5], compared with the artifact's stored `oid`) | `status::gd006_i14_artifacts` | GT2 (M2; M6 with real file reads) |
+
+**Explicit task completion.** Every direct transition to `done`, including a compound transition from `open` or
+`reopened`, checks GD-001 and GD-002 of [RULES/status-machines] on the candidate left by the preceding mutations.
+GD-001 checks the actual live direct task children. Each must be finished (`done` or `cancelled`), using the
+provisional-value rule of [F12 §6.3] for a conflicted child status. GD-002 checks the incoming `gates` edges for a
+qualifying verdict or a flagged edge (§6.2). These checks apply to guarded SET and leased Complete. Complete
+requires a live task lease ([API §10.5]). A privileged `set --done` can explicitly complete a container that passes
+both guards.
+
+**Explicit task reopening (R-777).** The completed-task `REOPEN` transition requires a live task with a plain status
+pair whose status is `done`, and a non-empty reason. A conflicted target status key is refused with E404 (exit 6),
+naming that key. Validate the target, role and evaluated reason of every explicit binding before applying any effects.
+Each walk starts with its explicit completed task and follows the `parent` chain in the same pre-mutation candidate,
+including earlier admitted operations in the `TX`. Continue while the parent is a live task with a plain `done`
+status. Stop at an absent parent, a non-live or non-task parent, a status other than `done`, a conflicted status
+key, or a task whose parent step has already been examined by this mutation. Each included uid has its parent step
+examined at most once, so overlapping walks and cycles in an admitted intermediate candidate terminate. I4 limits
+the depth of the valid forest. The walk includes qualifying ancestors beyond 12 hops if the current candidate was
+admitted with that depth. EP-W4, I4, I5′ and §5 (V01, V03, V05 and VO-4) determine when hierarchy checks apply.
+
+For each uid in the union, the mutation sets the status pair to `reopened` with resolution `none` and increments
+`reopen_count` once. The mutation writes on the selected work ref under the branch mask and the existing per-op and
+per-field role checks ([RULES/status-machines] DG-005, [RULES/role-write-policy] WR-009, WX-006, WS-001 and WS-002).
+A task lease by itself does not authorize `REOPEN`. Count the staged effects under `tx.max-ops` and account for the
+walk, read set and staging under `wmem` and `tx.max-work-in-lock` ([50 §3.10] item 10, [50 §5.9], [API §9.1], [F16] P-34).
+A later mutation in the block sees all the effects. An admissible completion earlier in the block supplies a valid
+candidate precondition for `REOPEN`. The commit folds the status and counter effects against its base using
+[F06 §7.8], including NF-4 when the final values go into a node image. Publication adopts the commit and its
+marker records atomically in one group ([F16] P-52, P-65). A refusal leaves no partial effect.
+
+The completed-task transition is the only direct way to enter `reopened`. The initial task status is `open`, and
+the `Create` status-path check refuses a named `reopened` ([RULES/status-machines] GR-006). The status machine
+refuses a direct `SET` to `reopened`, `SET done = false` on a done task, `done → open` on a task, and a fresh
+`REOPEN` of an already reopened task (GR-001, GR-010). The task `cancelled → open` door retains its own counter
+increment (TR-016, GR-011). Question `REOPEN` and the last-answer delete policy retain TR-037–TR-039. Those
+transitions have no ancestor effects. GR-008 allows history operations to carry recorded status effects. A move
+or merge can leave a reopened child under a completed parent. A subsequent explicit completion takes its own
+guards.
+
+**Revalidation (EP-W7).** The P-34 read set for a completed-task `REOPEN` includes the existence, outgoing `parent`
+value, status pair and conflict discriminator of examined tasks, including the facts or absence at each stop.
+Completion reads the incoming child and gate memberships, including empty collections, and the member liveness,
+statuses, outcomes and relevant edge flags used by GD-001 and GD-002. Candidate reuse requires these facts to
+remain valid across the published and pending groups P-34 replays. If the writer cannot establish that an affected read is unchanged,
+it uses P-34's existing recompute or retry path.
 
 ### 3.4 Runtime coordination
 
@@ -325,13 +370,21 @@ ME-013 write none). The labels below are kept for citation; each points at the r
 
 | # | Rule |
 |---|---|
-| MC-1 | **Emission follows holds.** A commit that lands on a ref X of kind `work` changes the cache only where X's hold of a node changes between its first parent and the commit: a hold the commit produced itself originates a marker with holders {X} (ME-001); a hold taken from the other parent adds X to the holder set of that hold's origin, or re-emits that marker if it is inactive (ME-002, ME-003); a hold that ends removes X from its origin's holder set, and `cleared` is written only when no holder remains (ME-004). This holds whatever produced the commit: verb, batch, `TX`, merge, sync, cherry-pick, revert or import. Commits on other ref kinds, staging refs included, change no holder set (ME-008), but they can still flag markers nonlinear (ME-011, which applies to every ref kind); a commit that leaves every hold as it was changes no holder set either (ME-010): `TX { REOPEN t; SET t.done = true }` on a done task emits nothing ([AR §4.3]) |
+| MC-1 | **Emission follows holds.** A commit that lands on a ref X of kind `work` changes holder sets where X's hold or origin changes between its first parent and the commit: a hold the commit produced itself originates a marker with holders {X} (ME-001); a hold taken from the other parent adds X to the holder set of that hold's origin, or re-emits that marker if it is inactive (ME-002, ME-003); a hold that ends removes X from its origin's holder set, and `cleared` is written only when no holder remains (ME-004). This holds whatever produced the commit: verb, batch, `TX`, merge, sync, cherry-pick, revert or import. Commits on other ref kinds, staging refs included, change no holder set (ME-008), but they can still flag markers nonlinear (ME-011, which applies to every ref kind); a commit that leaves every hold and origin as they were changes no holder set either (ME-010). See the same-pair re-close example below. |
 | MC-2 | **Key and state.** A marker is keyed (`#N`, origin ref, origin commit) and carries the origin's `ref_seq`, `hlc` and `seq`, the set of live work refs that hold `#N` with that origin, and a `nonlinear` flag (MF-001 to MF-009). It is **active** while its holder set is non-empty (MF-006) |
 | MC-3 | **Absorbed vectors.** Every ref carries `absorbed[(ref_id, ref_seq)]`: `absorbed_R[Y]` is the greatest `ref_seq` of a Y-landed commit in ancestors-or-self(tip(R)), maintained by commit, fork, sync, merge (`absorbed_dst[src] = ref_seq(tip src)`, every other entry the maximum of both sides) and `undo` (VR-001 to VR-006; [AR §5a.2], [AR §5a.5], [AR §5a.7] step 7) |
 | MC-4 | **Excluded on R.** `#N` is excluded on R iff some active marker of `#N` is not absorbed by R: a linear marker when `absorbed_R[origin ref] < ref_seq`, a nonlinear one when its origin commit ∉ ancestors-or-self(tip(R)) (AB-001 to AB-004) |
 | MC-5 | **Ref moves and the ref set.** A ref deletion (`branch -d`, `-D`) removes the ref from every holder set and clears only the markers left with no holder, which is the design's "re-attribution to a live ref that contains the marker's commit" (ME-005). `undo` and `op restore` apply MC-1's changes for every node whose hold differs between the old and the new tip, in both directions (ME-006). A fork joins the holder sets of every closed hold at its fork commit (ME-007). The first commit to land on a ref that `undo` or `op restore` moved off a marker's origin flags that marker nonlinear for good (ME-011). Each `settled`, `deleted` or `cleared` record prints a triage line ([AR §5a.5], [AR §5a.9]) |
 | MC-6 | **Inertness.** At each checkpoint fold, cleared markers and markers absorbed by every live ref of every kind move from `MARKERS` to `MARKERS_OLD`, which no scan reads, with their holder sets and flags (ME-012, [AR §4.4]). ME-002 to ME-007 and ME-011 go on writing for a row in `MARKERS_OLD` the entries they would write in `MARKERS`, and such an entry returns the row to `MARKERS` with the entry applied; after `undo` or `op restore` moves a ref, or a fork creates one, an active row that some live ref has not absorbed returns as well (ME-013). The move and the return are storage moves: they are derived from the rows and the absorbed vectors, write no record and change no holder set or flag, so the records, and the order of their entries ([F05 §9.5]), are the same whether or not a fold ran ([F11 §7] "Records"; W3D-SF-4; the orchestrator's ruling R-74 of 2026-10-15). A `gc` run's checkpoint fold, after its inertness move, drops the `MARKERS_OLD` rows whose `hlc` is older than the run's reflog window (`gc.reflog-expire`, or the run's `reflog_expire`; [F11 §7] "Retention", [F17 §11.2]) |
 | MC-7 | **Equivalence obligation.** For every live ref R and every task `#N`, the cache answer (MC-4) equals `excluded(R, #N)` of §4.1. GT18's I26′ oracle checks this equivalence through every door: `complete`, `set --done`, `set --status`, MCP `write`, `apply`, `cherry-pick`, `revert`, `merge`, `sync`, image import. It also checks every ref move: `reopen`, `Undelete`, `undo` of either, `op restore` both ways, forks with `branch -D` or `undo` on the parent, staging and `merge --abort`, and `TX` coalescing ([AR §8.2]; [RULES/state-definition] `door-coverage` and the scenarios S1 to S13). `doctor --verify` re-checks it ([AR §4.10]) |
+
+Under MC-1, `TX { REOPEN t REASON $r; SET t.done = true }` on a done task keeps that task's hold and origin. If the
+re-close restores the original status **and** resolution and there is no propagated ancestor effect, the net change
+is the counter increment, and the re-close leaves that holder set unchanged ([F06 §7.8] NF-2, NF-3 and NF-10).
+ME-011 still governs nonlinear flags after a ref move. A re-close with a different
+resolution retains a status-pair change even when the hold and origin agree. Re-closing only the child leaves any
+ancestor's net reopen effects in place. The work ref drops its hold of each ancestor that remains reopened. ME-004
+writes `cleared` when the last holder leaves that origin, and the marker stays active if another ref still holds it.
 
 The first draft's own rules MC-1 to MC-6 disagreed with §4.1 when a parent ref reopened a completion that a fork still held
 (OP-13-05). The holder set settles that case: the marker stays active while the fork holds its origin
@@ -401,13 +454,13 @@ once, is shared by the write path, the verbs and LQ ([50 §3.8]), and is recompu
 |---|---|---|---|
 | `done` (virtual) | `status ∈ {done, cancelled}` for tasks, `answered` for questions, `accepted` for verdicts ([AR §3.1]) | from `status` | yes |
 | `unfinished` | `NOT done`, for kinds with a status machine | — | yes |
-| `unblocked` (structural) | `kind = task ∧ status = open ∧ ¬deleted ∧ ¬conflicted ∧ ¬container ∧ open_blockers = 0 ∧` no ancestor has `open_blockers_exo > 0`, with flagged dangling edges counted | `BM_unblocked` | yes; the time clause `defer_until ≤ now()` is outside `P_F15` |
+| `unblocked` (structural) | `kind = task ∧ status ∈ {open, reopened} ∧ ¬deleted ∧ ¬conflicted ∧ ¬container ∧ open_blockers = 0 ∧` no ancestor has `open_blockers_exo > 0`, with flagged dangling edges counted | `BM_unblocked` | yes; the time clause `defer_until ≤ now()` is outside `P_F15` |
 | `blocked` | `kind = task ∧ unfinished ∧ (open_blockers > 0 ∨` an ancestor has an open exogenous blocker`)` | — | yes |
 | `open_blockers`, `open_blockers_exo` | counts of `blocks` in-edges whose source is unfinished (a task not `done` or `cancelled`, a question not `answered`), flagged `blocks` edges included; the exogenous count excludes sources inside the subtree ([RULES/state-definition] BT-001 to BT-004). `gates` in-edges never count here (BT-006) | `NodeHdr` u16 columns | yes |
-| `gated` | `kind = task ∧` some `gates` in-edge has a live source verdict with status `open` and outcome `fail_fixable` or `fail_fundamental`, or is flagged ([RULES/state-definition] PD-024, BT-005, BT-007, BT-008). It drives only the `complete` guard ([RULES/status-machines] GD-002), never `unblocked`, `ready` or `claim` | — | yes |
+| `gated` | `kind = task ∧` some `gates` in-edge has a live source verdict with status `open` and outcome `fail_fixable` or `fail_fundamental`, or is flagged ([RULES/state-definition] PD-024, BT-005, BT-007, BT-008). It drives the guard on explicit completion ([RULES/status-machines] GD-002). `unblocked`, `ready` and `claim` are independent of it. | — | yes |
 | `is_blocker` | not done ∧ has an outgoing `blocks` edge to a task that is not done | `BM_is_blocker` | yes |
-| `children_total`, `children_done`, `ready_to_close` | direct children; a container whose children are all done | `NodeHdr` u16 columns | yes |
-| `container` | has children ([AR §3.1] flags bit 4) | flags, `BM_container` | yes |
+| `children_total`, `children_done`, `ready_to_close` | Count live direct children and those whose virtual `done` is true on this view. `ready_to_close` holds for a container whose live direct children all have virtual `done` true. | counts in `NodeHdr` u16 columns ([F08 §3.4]) | yes |
+| `container` | has a live direct child ([AR §3.1] flags bit 4, [RULES/state-definition] PD-022) | flags, `BM_container` | yes |
 | `suspect` | a `derived_from`, `cites`, `implements` or `depends_on` target is retracted, superseded or deleted; or an `at` target file node is `removed` or deleted. Single-hop ([AR §3.5]) | `BM_suspect` | yes; the `suspect` budget applies ([F17 §8.2]) |
 | `answered` | a live `answers` edge is visible | — | yes |
 | `conflicted` | an unresolved conflict value exists on the node on this view | flags, `BM_conflicted` | yes |
@@ -418,10 +471,15 @@ once, is shared by the write path, the verbs and LQ ([50 §3.8]), and is recompu
 | `ready` | `unblocked` ∧ no live lease by another holder ∧ not `excluded` (§4.1) ∧ `defer_until ≤` the wall clock now | — | no (tip-only runtime) |
 | `stale`; `diverged`; link and anchor states | [AR §3.5], [40 §2.9] | — | no (on demand, read-time or tree-derived) |
 
-`gates` constrains `complete` and never `claim` ([AR §3.3] X5, [AR §6.2]): counting its in-edges in `open_blockers`, as
-[AR §3.5] does, would keep a task gated by an `open` `fail_fixable` verdict out of `ready`, so nobody could claim the fix
-that lets the verdict be accepted. Review pass 1 (S1-30) adopted the rule table's reading above; [AR §3.5] is edited at
-WP-81a.
+The eligibility test for `unblocked` admits both `open` and `reopened` ([RULES/state-definition] PD-002). Literal status
+comparisons and `if_status` compare the exact enum value. A reopened parent with live children is still a container.
+Completing the last unfinished child updates the rollups. Changing the parent's own status to `done` requires its
+explicit guarded completion. `ready_to_close` does not discharge either completion guard, and equality of two
+saturated counters cannot establish GD-001. Reopening and completion contribute derived changes to `affected` under §6.3.
+
+`gates` constrains the transition to `done` ([AR §3.3] X5, [AR §6.2], [RULES/status-machines] GD-002).
+Review pass 1 (S1-30) adopted BT-006 so `open_blockers` counts only `blocks` and an `open` `fail_fixable` verdict
+does not prevent a claim for its fix. WP-81a reconciles [AR §3.5] with that rule.
 
 `suspect` has no pinned clause: the owner's ruling R-90 of 2026-10-19 drops [AR §3.5]'s "or its current commit
 differs from the edge's `pinned_commit`". `pinned_commit` is data; no predicate of `P_F15` reads it. It is stored in

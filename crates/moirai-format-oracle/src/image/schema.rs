@@ -326,6 +326,7 @@ impl Schema {
                 "deferred",
                 "cancelled",
                 "frozen",
+                "reopened",
             ],
             vec![
                 e(

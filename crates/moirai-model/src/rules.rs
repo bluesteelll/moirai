@@ -1682,8 +1682,8 @@ mod tests {
         // An undefined door.
         let e = load_owned(&with_replaced(
             "status-machines.md",
-            "| TR-015 | task | `done` | `open` | reopen |",
-            "| TR-015 | task | `done` | `open` | reopenx |",
+            "| TR-015 | task | `done` | `reopened` | reopen |",
+            "| TR-015 | task | `done` | `reopened` | reopenx |",
         ))
         .unwrap_err();
         assert!(e.what.contains("door"), "{e}");

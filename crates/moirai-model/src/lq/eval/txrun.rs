@@ -529,9 +529,7 @@ impl<'s> Runner<'s, '_, '_> {
                 matched.sort();
                 matched.dedup();
                 self.cand.record_targets(i, &matched);
-                for r in &rows {
-                    self.muts(i, muts, r)?;
-                }
+                self.muts(i, muts, &rows)?;
                 // V10: the statement's new variables are visible to later statements; a variable bound to several
                 // values holds the distinct ones as a list in order of first binding (a value the rows repeat names
                 // one node or edge, which a later statement writes once), and one bound to none an empty list. A
@@ -558,7 +556,7 @@ impl<'s> Runner<'s, '_, '_> {
             }
             CStmt::Muts(muts) => {
                 let row = self.vars.clone();
-                self.muts(i, muts, &row)
+                self.muts(i, muts, std::slice::from_ref(&row))
             }
             CStmt::Create {
                 var,
@@ -822,12 +820,65 @@ impl<'s> Runner<'s, '_, '_> {
         Ok(())
     }
 
-    /// The mutations of a statement for one binding row ([50 §3.10] item 6): `SET` and `REMOVE` as `set` (a counter
+    /// Each REOPEN clause uses all its bindings at once. Between those clauses, ordinary mutations keep their
+    /// row-first, clause-second order.
+    fn muts(&mut self, i: usize, muts: &[CMut], rows: &[Row]) -> Res<()> {
+        for span in muts.split_inclusive(|m| matches!(m, CMut::Reopen(..))) {
+            let (ordinary, reopen) = match span.split_last() {
+                Some((CMut::Reopen(target, reason), ordinary)) => {
+                    (ordinary, Some((target, reason)))
+                }
+                _ => (span, None),
+            };
+            for row in rows {
+                self.ordinary_muts(i, ordinary, row)?;
+            }
+            if let Some((target, reason)) = reopen {
+                self.reopen(i, target, reason, rows)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Evaluate each binding on the same candidate, then release the view before applying the checked union.
+    fn reopen(&mut self, i: usize, target: &CExpr, reason: &CExpr, rows: &[Row]) -> Res<()> {
+        let bindings = {
+            let w = self.world();
+            let view = self.view();
+            let ev = Ev::new(&w, &view);
+            let mut bindings = Vec::new();
+            for row in rows {
+                let env = Env::of(row, &[]);
+                let reason = ev.eval(reason, &env)?;
+                let targets: Vec<_> = nodes(&ev.eval(target, &env)?)
+                    .into_iter()
+                    .map(Target::Id)
+                    .collect();
+                if !targets.is_empty() {
+                    bindings.push((targets, reason));
+                }
+            }
+            bindings
+        };
+        if bindings.is_empty() {
+            return Ok(());
+        }
+        self.cand.stmt = i;
+        self.cand.sub = 0;
+        self.cand
+            .reopen_many(bindings.iter().flat_map(|(targets, reason)| {
+                let reason = reason.as_str().unwrap_or("");
+                targets.iter().map(move |target| (target, reason))
+            }))
+            .map_err(|e| e.finish(Some(self.cand.lq_stmt())))
+    }
+
+    /// The ordinary mutations of a statement for one binding row ([50 §3.10] item 6): `SET` and `REMOVE` as `set` (a counter
     /// `c = c + k` as `incr`, `status`, `done` and `resolution` as the guarded transition, `body`, `parent` as a move),
     /// `DELETE` of a node or of an edge (each node and edge once per statement, however many of its rows name it),
-    /// `MOVE`, a created edge, `REOPEN` and `PATCH`.
+    /// `MOVE`, a created edge, and `PATCH`.
     // spec: [50 §3.10] item 6
-    fn muts(&mut self, i: usize, muts: &[CMut], row: &Row) -> Res<()> {
+    fn ordinary_muts(&mut self, i: usize, muts: &[CMut], row: &Row) -> Res<()> {
         for m in muts {
             let w = self.world();
             let view = self.view();
@@ -1076,15 +1127,7 @@ impl<'s> Runner<'s, '_, '_> {
                         }
                     }
                 }
-                CMut::Reopen(t, r) => {
-                    let reason = ev.eval(r, &env)?.as_str().unwrap_or("").to_string();
-                    for n in nodes(&ev.eval(t, &env)?) {
-                        ks.push(Stmt::Reopen {
-                            target: Target::Id(n),
-                            reason: reason.clone(),
-                        });
-                    }
-                }
+                CMut::Reopen(..) => unreachable!("REOPEN splits ordinary mutation spans"),
                 CMut::Patch(t, _, old, new) => {
                     let old = ev.eval(old, &env)?.as_str().unwrap_or("").to_string();
                     let new = ev.eval(new, &env)?.as_str().unwrap_or("").to_string();

@@ -192,7 +192,7 @@ The keys and their order are [LQ/envelope §7.1] and §7.7:
 | `rev_new` | the seq of the created commit; null when none; on a replay, the original commit's seq |
 | `key` | the explicit idempotency key (`ctx.key`), else null |
 | `lease` | the presented lease (§4.2), else null |
-| `statements` | [LQ/envelope §7.7]; for a named mutation, the statements of its expansion; for a data-level block, those of its LQ equivalent (§9.3); `targets` lists the nodes the statement matched, created or changed, ascending; empty on a replay and for a file named mutation, which is no `TX` block ([LQ/std §7.4]) |
+| `statements` | [LQ/envelope §7.7]; for a named mutation, the statements of its expansion; for a data-level block, those of its LQ equivalent (§9.3); `targets` lists the nodes the statement matched, created or changed, ascending. A `REOPEN`'s targets include its changed ancestors. Empty on a replay and for a file named mutation, which is no `TX` block ([LQ/std §7.4]) |
 | `affected` | `{"ready":[…],"other":[…]}`: `ready` lists the newly ready ids (§5.8); `other` the rest of the commit's `affected` set ([F13 §6.3]); both ascending by `#N` |
 | `markers` | every marker the command emitted, in the order of §10.8 |
 | `cols`, `data` | the columns and rows of the created commit's `diff` (§5.7); empty with no commit |
@@ -455,6 +455,10 @@ aspects and values (open point 4):
 | edge | `edge` | the LQ name of the stored kind | `{"dst":"#N","disc":<32 hex or null>,"props":{…}}` or null; `props` holds `flagged`, `pinned` and `anchor` as present; `anchor` is an object whose first member is `"handle":"a<n>"`, followed by the anchor record of §5.4 with its texts |
 | schema item | `schema` | the key text (§5.3) | the item as an object of [F08 §8.5]'s members by name, or null |
 
+- A standalone completed-task `REOPEN` yields each changed task's full prior `done` pair and its `reopened/none` pair,
+  along with the counter change. In a block that closes an initially open task then reopens it, the before value is
+  the base `open/none` (the default, rendered null), and the temporary close has no committed revision. When the net
+  operation is a `Create` or `Undelete`, the status pair and counter fold into that node image under [F06 §7.8] NF-4.
 - A key that holds a conflict value shows `{"conflict":<class>,"base":…,"ours":…,"theirs":…}` in `before` or `after`.
 - `change` is `+` when `before` is null, `-` when `after` is null, `~` otherwise. `node` is null for schema rows.
 - Rows are in the order of the `diff` query ([LQ/std §4.15]: `ORDER BY node, aspect, name`) — `node` by `#N`, schema rows
@@ -741,6 +745,10 @@ sequential stream), before the refusals of §4.3 (§4.3). Entries older than `id
 - **Family W.** `replayed` = true, `commit` and `rev_new` the original's, and `data` rebuilt from the original commits, their
   group's records, or the `IdemResult` (§17.1). A replayed `staged` outcome keeps its `errors` and exit 6.
 - The rebuilt result equals the original result's `data` except for members marked "not replayed" in the command's section.
+- A same-branch retry of `REOPEN` with the original key and equivalent bound payload returns the original commit, diff and
+  group markers as above, even after the tasks have changed again. It appends no records and increments no counters.
+  A fresh request executes the current status checks. To require fresh execution, use a distinct explicit `ctx.key` or
+  LQ `KEY`. Repeating a payload within its default-key window can replay an earlier success.
 
 ## 8. Store and maintenance commands (group S)
 
@@ -984,13 +992,44 @@ A `TX` block: the semantic core of every graph write ([50 §3.10], [AR §4.5]).
 `usage`, exit 2.
 
 **Semantics.** [50 §3.10] items 1–11: one block is one commit on one branch, all or nothing; statements run in order on
-a candidate and later statements see earlier effects; the immediate validators run per statement and the deferred ones
+a candidate and later statements see earlier effects; the immediate validators run per op and the deferred ones
 at the end in I37′ order ([F13 §5]); markers come from the net ops (MC-1, [F13 §4.2]); idempotency is §7; `DRY` runs
 every check and writes nothing. A `Create` of a `rule` or a `decision` reaches the status [RULES/status-machines] GR-019
 gives: `proposed`, or `active`/`accepted` for an owner-authority one written owner-attested while
 `knowledge.owner-authority` is `orchestrator-active` ([CFG §10.5]; spec sync 3). A block whose net changeset is empty
 and that emits no runtime record appends nothing: the result has `rev_new` = null, and nothing is recorded for
 idempotency.
+
+**`REOPEN`.** Completed-task reopening uses the existing `reopen` door ([RULES/status-machines] DR-005, DG-005 and
+[RULES/role-write-policy] WR-009, WX-006, WS-001–002) on one work ref (`main` or `lane/*`). It requires a live task with definite plain `done`
+status and a non-empty reason. A conflicted status key is refused even when its provisional status is `done`. Follow
+the current candidate's outgoing `parent` path through contiguous live tasks with definite plain `done` status. Stop at
+an absent parent, a non-live or non-task parent, a parent with a different or conflicted status, or a task whose parent
+step this mutation already examined. Each task in the effect union gets `SetStatus` to `reopened/none` and
+`Incr(reopen_count, 1)` once. `due` and `defer_until` retain their candidate values. The walk uses the same branch and
+candidate as the explicit target. The generated ops take the normal per-op role, field, branch-mask and other immediate
+checks. Presenting the task lease by itself grants no right to reopen it. The legacy task `cancelled → open` still increments
+that task's counter. Question `answered|dropped → open` still uses the question door. Only the completed-task door adds
+ancestor effects.
+
+For one syntactic `REOPEN` clause, first validate every explicit binding's target, role and evaluated reason against the
+same candidate, with the effects of earlier admitted changes. Then walk from the completed-task roots on that image and
+apply the union. An invalid reason on a duplicate or
+overlapping target still refuses the block. A subsequent `REOPEN` clause sees the prior clause's effects, including within
+the same `MATCH … EXPECT`. The usual `EXPECT`, `IF TARGETS` and `IF TIP` checks apply to their original inputs
+([LQ/envelope §9.4]). Existing immediate and final validators apply at their usual points. The walk, its read set and the
+staged effects are subject to `tx.max-ops`, `wmem` and `tx.max-work-in-lock` ([50 §3.10] item 10). Under [F16] P-34,
+revalidate liveness, kind, the status pair and conflict discriminator, and the outgoing parent value used by the walk,
+including the observations that stopped it. A budget or validation refusal leaves the block unapplied. The successful
+block appends all effects in one commit group and uses the ordinary crash and replay contract (§6.7, §7).
+
+`reopened` is an unfinished task status. A fresh `REOPEN` of an already reopened task, directly setting a task's status
+to `reopened`, a direct `done → open` status write, `SET done=false` and creating a task in `reopened` take the existing
+E404 transition refusal. Existing permitted `SET` exits from `open` to `in_progress`, `cancelled`, `deferred` or `frozen`
+also admit `reopened`. For an authorized task completion, `reopened` follows the compound close from `open`. Both ordinary
+completion guards apply to every transition to `done`, including a parent's guarded `set --done` (§10.5). The explicit
+`REOPEN` clause is the source of the completed-task event across the named and raw write forms. History operations can
+carry its recorded effects (§11).
 
 **The commit.** Kind `ordinary` ([F06 §3.1]); `stmt_origin` ([F06 §3.4]): `named-mutation` when the block is one
 `CALL tx.<name>(…)` (then `stmt_sym` = the name), else `tx` for `ctx.door` = `cli` and `mcp-write` for `ctx.door` = `mcp`;
@@ -1009,7 +1048,7 @@ idempotency.
 | a guard: `EXPECT`, `if_rev`, `if_status`, `if_holder`; `IF TIP`; `IF TARGETS` | E401; E402 | 4 |
 | a stale fencing token | E407 | 5 |
 | the role write policy ([RULES/role-write-policy]) | E406 | 6 |
-| a transition or a guard of [RULES/status-machines] (a gating `fail_*` verdict, an unfinished child, a missing `answers` edge, …) | E404 | 6 |
+| a transition or a guard of [RULES/status-machines] (an invalid `REOPEN` source or empty reason, a gating verdict, an unfinished child, a missing `answers` edge, …) | E404 | 6 |
 | a `Create` of a rule or a decision that names a status other than GR-019's ([RULES/status-machines] GR-019; spec sync 3) | E404, its GR-019 case ([LQ/errors §5.5]) | 6 |
 | a `PATCH` whose removed text is empty or does not occur exactly once in the current body (§9.2; spec sync 3) | E404, its `PATCH` case ([LQ/errors §5.5]) | 6 |
 | an invariant of [F13 §3] or a deferred validator (I2, I4, I5′, I6, I7, I11, `QueryInvalid`, `QueryCycle`) | E405 | 6 |
@@ -1037,7 +1076,7 @@ it produces ([F06 §7.2]):
 | `link` | `src`, `kind`, `dst`, `pinned` (a commit, for kinds whose `props` is `pinned`) | `CREATE (<src>)-[:<T>[ {pinned: …}]]->(<dst>)` | `AddEdge`; for `supersedes` also the target's `SetStatus` (I6) |
 | `unlink` | `src`, `kind`, `dst` | `MATCH (<src>)-[e:<T>]->(<dst>) EXPECT 1 DELETE e` | `RemoveEdge` |
 | `move` | `target`, `under` (a target, or null to detach), `position` | `MOVE <t> UNDER <p> <position>`, or `SET <t>.parent = NULL` | `Move` |
-| `reopen` | `target`, `reason` | `REOPEN <t> REASON …` | `SetStatus` + `Incr` of `reopen_count`; the reason is stored in no field: it lives in the statement (`statements`, `stmt_hash`, `H`), and the `reopen` verb (`tx.reopen`) makes it the commit message when `message` is empty ([F08] open point 16; spec sync 2b) |
+| `reopen` | `target`, `reason` | `REOPEN <t> REASON …` | `SetStatus` plus `Incr` of `reopen_count` for each changed task (§9.1), or the question's `SetStatus` |
 | `delete` | `target`, `policy` (`restrict`, `cascade`, `reparent`, `reassign`; default `restrict`), `replaced_by`, `release` (bool), `reason` | `DELETE <t>[ POLICY …][ REPLACED BY …][ RELEASE][ REASON …]` | `Delete` + the policy ops of [RULES/delete-policy-matrix] (`reassign`: EG-025, EG-026) |
 | `resolve` | `key` (§5.3), `take` (`ours`, `theirs`, `base`), or `value`, or `repoint` (a target), or `drop: true` (a flagged edge on a work or plan branch, [F12 §6.5]) | `RESOLVE '<key>' TAKE …`; with `drop`, `RESOLVE '<key>' DROP` | `Resolve` (with `repoint`, also the `AddEdge`) |
 | `call` | `proc` (`tx.claim`, `tx.complete`, `tx.heartbeat`, `tx.release`, `tx.reclaim`), `args` (object, the procedure's parameters by name) | `CALL tx.<proc>(<k>: …, …)` | as §10 |
@@ -1047,7 +1086,12 @@ it produces ([F06 §7.2]):
 - **Targets** are `"#N"`, `"#u:<32 hex>"` or `"$<name>"` of an earlier `create` in the same block.
 - **Kinds** are stored edge-kind names (`blocks`); the LQ equivalent writes their LQ names (`BLOCKS`). Field and kind names are
   [F08 §8.2]'s.
-- **Values** are §5.2's JSON values, bound by the field's type ([50 §3.2]).
+- **Values** are §5.2's JSON values, bound by the field's type ([50 §3.2]). The `if_status` guard compares the exact
+  enum value, so `open` does not match `reopened`.
+- **Reopen reason.** The invoking statement carries the reason ([F08] open point 16). The existing `statements` result
+  and bound `stmt_hash` identify the intervention. A free-form block uses its supplied commit message. A named reopen
+  uses its reason as the message only when the supplied message is empty (§9.7). The ordinary commit header records the
+  actor, role and ref (§4.4). Each node with materialized changes gets its ordinary `rev` and `updated` values (§15.4).
 - A statement the data level does not have (an `ASSERT`, a `MATCH … EXPECT` target set, `UNLESS EXISTS`) is written with `lq`
   or `ir`.
 
@@ -1190,7 +1234,7 @@ A named mutation of [LQ/std §7] by name: the semantic core of the CLI write ver
   being the first line of `$text` cut to 200 bytes at a scalar boundary, or `answer` when that line is empty
   ([RULES/status-machines] GD-003, GD-004).
 - **The commit.** As §9.1; `stmt_origin` `verb` for `ctx.door` = `cli` and `named-mutation` for `mcp`, `stmt_sym` = the name
-  ([F06 §3.4]).
+  ([F06 §3.4]). For `tx.reopen` with an empty `message`, use the supplied reason as the commit message (§9.2).
 - **Bulk class.** `tx.rm` with `policy` = `cascade` through `ctx.door` = `cli` is a bulk-class verb (§9.10).
 - **Result.** Family T. The CLI's `rm` without `--yes` sends `ctx.dry` = true ([LQ/std §7.2]: "without `--yes` the verb runs it
   with `DRY`").
@@ -1257,7 +1301,7 @@ The commands `Claim`, `Heartbeat`, `Release`, `Reclaim` and `Complete` are the p
 | `role` | text | none | the role the lease grants; a role lease with `run` or `session` |
 | `agent` | text | none | the holder of the new lease; default the caller's actor (CX-3) |
 | `ttl` | duration or `"run"` | `lease.ttl-default` ([CFG]) | `"run"` makes the lease run-scoped |
-| `start` | bool | false | also `open → in_progress` |
+| `start` | bool | false | also move an `open` or `reopened` task to `in_progress` |
 | `run` | text | none | the run the lease is scoped to (`--run`) |
 | `session` | bool | false | the orchestrator's session role lease (`--role orchestrator --session`) |
 
@@ -1268,7 +1312,9 @@ making them run-scoped to that run — or a **role-lease mint** — neither `ids
 **Task claims.**
 - Each task must be live on the claimer's branch (CX-2) and `ready` there with the claimer as the caller
   ([RULES/state-definition] PD-017, LF-003, LF-004): `unblocked`, no live lease of another holder, not excluded (I26′), and
-  `defer_until` ≤ now (CK-7). `gates` never constrain `claim` ([AR §3.3] X5).
+  `defer_until` ≤ now (CK-7). The status clause of `unblocked` admits both `open` and `reopened`. The ordinary structural
+  clauses still apply, including the container exclusion for a parent with live children. `gates` and `due` do not
+  constrain `claim` ([AR §3.3] X5, [RULES/state-definition] PD-009 to PD-017).
 - A task the same holder already holds a live lease on returns that lease and allocates nothing ("claiming again as the same
   holder is idempotent", [AR §6.2]).
 - **Superseding** ([RULES/state-definition] LE-012; spec sync 2b). A task claim that grants a new lease on `#N` first ends, in
@@ -1301,8 +1347,8 @@ making them run-scoped to that run — or a **role-lease mint** — neither `ids
 | `root_session` | BLAKE3-128 of `codex:` + `ctx.meta.sessionId` for a Codex holder; else zero |
 | `files_owned` | the task's `files_owned` globs ([70 S5]) |
 
-**`start`.** The same command also commits `open → in_progress` on the branch (door `claim-start`, [RULES/status-machines]
-DR-003), in the commit group with the `Lease` record.
+**`start`.** The same command also commits the transition from `open` or `reopened` to `in_progress` on the branch
+(door `claim-start`, [RULES/status-machines] DR-003), in the commit group with the `Lease` record.
 
 **Records.** A lease group (`Lease` records, then `Idem`) without `start`; a commit group (the commit, its `Lease` records) with
 it ([F05 §4.7]).
@@ -1353,9 +1399,9 @@ id.
 `ctx.lease` must present the task's live lease with its current token (door `tx-complete`, [RULES/status-machines] DR-002).
 
 **Effect** ([AR §6.2], [50 §4.2], [RULES/status-machines] CO-001 to CO-003 as confirmed here, open point 13):
-1. The task's status becomes `done` on the lease's branch for every outcome, from `open` or `in_progress` (from `open` the
-   compound `open → in_progress → done` in one commit); its `resolution` becomes `completed` for `done`, `rework` for `failed`
-   and `wontdo` for `abandoned`.
+1. The task's status becomes `done` on the lease's branch for every outcome, from `open`, `reopened` or `in_progress`.
+   From `open` or `reopened` it takes the compound transition through `in_progress` in one commit. Its `resolution` becomes
+   `completed` for `done`, `rework` for `failed` and `wontdo` for `abandoned`.
 2. The lease is released into `settled`: a `Lease` record of event 2, reason 2, and the `settled` marker of MC-1, whose
    `outcome` byte ([F05 §9.5] field 11) records `done`, `failed` or `abandoned` and whose `holder` is the lease holder.
 3. The commit message is `summary`; with evidence it is `summary`, an empty line, and `evidence: ` followed by the entries
@@ -1365,8 +1411,14 @@ id.
 5. With `pack_digest`, the staleness notice of [RULES/pack-classes] NR-001 to NR-010 is computed; it never changes the write,
    its exit code or its payload (NR-009).
 
-**Refusals.** An unfinished child (TG-001) or a gating `fail_*` verdict (GD-002): E404, exit 6, naming the child or the verdict;
-no presented lease, another task's lease, a stale token: E407, exit 5; a malformed `pack_digest`: `usage`, exit 2 (NR-001).
+**Completion guards.** GD-001 and GD-002 ([RULES/status-machines]) apply to `Complete` and guarded `SET` into `done`.
+GD-001 checks the exact set of live direct task children. Only `done` and `cancelled` count as finished, using the ordinary
+provisional status of a conflicted child ([F12 §6.4]). GD-002 checks the incoming gating verdicts and flagged `gates` edges.
+The `ready_to_close` rollup and saturated counts do not substitute for either guard. Under [F16] P-34, revalidate the
+incoming live-child and gate memberships, including empty sets, and the member values and edge flags used by the guards.
+
+**Refusals.** An unfinished child or a gating verdict is E404, exit 6, naming the child or verdict. A missing or inapplicable
+lease or stale token is E407, exit 5. A malformed `pack_digest` is `usage`, exit 2 (NR-001).
 
 **Yields:** `{"task":"#N","status":"done","ready":["#N"…],"outcome":…,"lease":…,"settle_commit":<commit or null>,
 "changed_since_pack":<array or null>}` ([LQ/std §7.3]'s `task`, `status`, `ready`, then this chapter's members); `ready` is
@@ -1380,8 +1432,12 @@ replay gives `[]` and null (§7.5).
 - **LP-1 (fencing).** The presented lease's current token is checked (I17′); a stale token is E407, exit 5.
 - **LP-2 (renewal by use).** A write that presents a TTL lease due for renewal renews it: a `Lazy` heartbeat record of cause 2
   in the command's group ([AR §6.2], [90 §4.4]). A read never writes one (I-F5).
-- **LP-3 (first write).** The first `set` of the leased task that presents its lease while the task is `open` also performs
-  `open → in_progress` in the same commit ([RULES/status-machines] DR-004).
+- **LP-3 (first write).** The first `set` under the presented task lease also moves the task from `open` or `reopened`
+  to `in_progress` in the same commit ([RULES/status-machines] DR-004). Evaluate this rule against the candidate at that
+  operation. The task must have an eligible source status, and the presented lease must still be live for that same task,
+  pass LP-1 fencing, and authorize the `set` under the existing per-op policy. An earlier `Release` in the same `TX`
+  ends that authority. A later `set` that depends on the ended lease follows the existing refusals. A later `set` with
+  an independent session grant follows the ordinary per-op checks without the automatic transition from the ended lease.
 - **LP-4 (`files_owned`).** A `set` of `files_owned` under the lease re-captures it: a `Lease` record of event 3, mask bit 0.
 - **LP-5 (run names).** A run is named by the title of a live `run` node on the resolved branch; `run` arguments resolve by it
   (`not_found`, `what` = `run`, exit 3, when none; open point 15). `Claim` resolves `run` on the claimer's branch (CX-2);
@@ -1902,7 +1958,8 @@ diff, [AR §4.6]):
 [F13 §6.2] and [RULES/state-definition] §4:
 - `done` and `unfinished` are null for a kind without a status machine's `done` ([F08 §8.5.1] `has_done`), `answered` for a
   kind other than `question`;
-- `unblocked` holds the structural clauses only; `defer_until ≤ now()` is outside `P_F15`;
+- `unblocked` holds the structural clauses only. Its task status clause admits `reopened` and `open`. A `reopened` task
+  has `done=false` and `unfinished=true`. `defer_until ≤ now()` is outside `P_F15`;
 - the counters are exact counts; a stored `u16` saturates at 65,535 ([F08 §3.4]) and the snapshot carries the true value;
 - `topo` is not in `derived` ([F13 §6.2]: only its validity is semantic).
 
@@ -2361,7 +2418,10 @@ point 29).
     and the image is not stated in the design. It is left to M3's specification.
 27. **`file revert`'s `stmt_sym`** is `revert`; [F06 §3.4] lists the file-verb words `mv`, `rm`, `add` and should add it.
 28. **An empty `TX`** (§9.1): a block whose net changeset is empty and that emits no runtime record appends nothing, so no commit
-    has an empty changeset; `TX { REOPEN t; SET t.done = true }` still commits its `reopen_count` increment ([F06 §7.8] NF-10).
+    has an empty changeset. In `TX { REOPEN #12 REASON $reason; SET #12.done = true }`, if the guarded close restores the
+    original status/resolution pair and no ancestor was reopened, only the task's `reopen_count` increment remains.
+    A different close resolution keeps the net status pair change. If an ancestor was reopened, its net changes
+    still land. Markers follow each node's net hold and origin ([F06 §7.8] NF-10, [F13 §4.2] MC-1).
 29. **The digest parameter's names** ([RULES/pack-classes] NR-001, first written there as a hole) are decided with its candidates: the CLI flag `--pack-digest`, the MCP
     `complete` parameter `pack_digest`, and the `result.v1` field `pack_digest` (additive, `string` or `null`). The API argument is
     `Complete.pack_digest` (§10.5). R-MODEL has written the values into the table (review pass 1, S1-40).

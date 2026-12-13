@@ -81,7 +81,7 @@ column of §4 (the owner's ruling R-66 of 2026-10-14; WP-81a corrects [AR §3.1]
 | offset | width | type | name | meaning |
 |---|---|---|---|---|
 | 0 | 1 | `u8` | `kind` | the node's kind id (§3.3): 0 = no node on this view, 1–13 core kinds, 64–254 project kinds |
-| 1 | 1 | `u8` | `status` | the kind's status value (§9.5); `blocked` and a container's `done` are never stored (I8) |
+| 1 | 1 | `u8` | `status` | the kind's stored status value (§9.5), including `done` (2) on a task container. `blocked` is derived (I8) |
 | 2 | 1 | `u8` | `resolution` | §9.4; 0 = none. Non-zero only on a task whose status is `done` or `cancelled` and on a finding whose status is not `open` ([RULES/status-machines] GR-014) |
 | 3 | 1 | `u8` | `_reserved` | zero ([F01 §10]); `priority` is a cold column (§4) |
 | 4 | 1 | `u8` | `criticality` | §9.4; default 2 (`normal`) |
@@ -146,9 +146,17 @@ query library's and the pack classes' ([LQ/std], [RULES/pack-classes]).
 
 `open_blockers`, `open_blockers_exo`, `children_total`, `children_done`, and the flags `suspect`, `has_dangling`,
 `container` and `conflicted` are derived state: their definitions and maintenance are [AR §3.5]'s and [F13]'s (I9, F15).
-`open_blockers` and `open_blockers_exo` count `blocks` in-edges only, flagged ones included; `gates` in-edges never count
-in them and constrain only `complete` ([F13 §6.2]; [RULES/state-definition] BT rows; review pass 1 S1-30). This chapter
-fixes only their storage:
+`open_blockers` and `open_blockers_exo` count only `blocks` in-edges, including flagged ones ([F13 §6.2];
+[RULES/state-definition] BT rows; review pass 1 S1-30). GD-002 checks `gates` in-edges for guarded task completion,
+including ordinary status writes to `done` and leased `Complete` ([RULES/status-machines]).
+
+A task's virtual `done` is true exactly when its status is `done` or `cancelled` (§9.5). The child rollups and
+`ready_to_close` derive from live direct children. Finishing the last unfinished child updates the rollup. A guarded
+explicit completion writes the parent task's `done` status. GD-001 checks the exact live direct child tasks, using
+provisional status values for conflicted child status keys ([F12 §6.3]). Completion must pass both guards even when
+the rollup reports `ready_to_close`.
+
+The derived columns have the following storage rules:
 
 - The four counters are `u16`. They **saturate** at 65,535: a writer that would raise a counter above 65,535 stores
   65,535, and a stored 65,535 means "65,535 or more". A reader that needs the exact value of a saturated counter, and a
@@ -530,6 +538,10 @@ values (also of core enumerations), project edge kinds, project named queries ([
 | policy row | a row instance of [CFG §10.13] (`policy.self-claim-roles`, `policy.role.developer.fields`, `merge.policy.task`), in [CFG §3.3]'s canonical key-name form: lower-case segments of `[a-z0-9][a-z0-9_-]*`, 1–64 bytes each, joined by `.`, at most 16 segments and 255 bytes ([F14 §7.1] `pname`) | per view | none: stored as `vstr` (§8.5.6) |
 
 A project item may not use a core name. Names are never hashed as symbol ids: canonical forms carry the strings.
+
+For pre-freeze adoption of R-777, use the synchronized tool set and check a development store's schema before reuse
+for a project enumeration item keyed (`task`, `status`, `reopened`). This key collides with the new core value even
+if no node uses the project value. Resolve the collision explicitly before reusing the store.
 
 ### 8.3 Store-local schema ids
 
@@ -1116,7 +1128,7 @@ true.
 
 | kind | value: name (covers) — side states | done |
 |---|---|---|
-| task | 0 `open`, 1 `in_progress` (open), 2 `done` (in_progress) — side 3 `deferred`, 4 `cancelled`, 5 `frozen` | `done`, `cancelled` |
+| task | 0 `open`, 6 `reopened`, 1 `in_progress` (open, reopened), 2 `done` (in_progress) — side 3 `deferred`, 4 `cancelled`, 5 `frozen` | `done`, `cancelled` |
 | doc | 0 `draft`, 1 `current` (draft) — side 2 `superseded`, 3 `archived` | — |
 | note | 0 `active` — side 1 `superseded`, 2 `retracted`, 3 `archived` | — |
 | rule | 0 `proposed`, 1 `active` (proposed) — side 2 `superseded`, 3 `retracted`, 4 `archived` | — |
@@ -1129,6 +1141,9 @@ true.
 | run | 0 `running`, 1 `green` (running), 2 `red` (running), 3 `stopped` (running), 4 `died` (running) | — |
 | lane | 0 `active`, 1 `ready_to_merge` (active), 2 `merge_pending` (ready_to_merge), 3 `merged` (merge_pending) — side 4 `frozen`, 5 `abandoned`, 6 `measuring` | — |
 | area | 0 `active` — side 1 `archived` | — |
+
+Task `open` and `reopened` are incomparable normal minima. `open` is the initial status. `reopened` has status code
+and sort rank 6 and requires resolution `none` (0). In the separate resolution enumeration, code 6 is `rework` (§9.4).
 
 The status machines — which transitions a write may make — are [RULES/status-machines]'s. `answered` is a stored value,
 moved by guarded writes; `done` of a question follows the edge (open point 17). The finding lattice follows [AR §3.6]'s
@@ -1548,8 +1563,9 @@ lengths ([F20 §7]); whether a writer writes `DOCLEN` ([F09]).
    leaves `rev_seq` and `last_op_lsn` unaligned. With a 60-byte stride no ordering keeps 8-byte fields aligned in every
    row, readers never assume alignment ([F01 §4.3]), and the design's order is the least surprising.
 3. **Integer codes** of kinds, statuses, resolutions and every core enumeration (§9) are assigned here
-   ([RULES/status-machines] open point 2): core kinds 1–13 in [AR §3.2]'s order, statuses in lattice order with side
-   states after, other values in the design's listing order. `kind` = 0 marks an unused row, so an all-zero row is valid.
+   ([RULES/status-machines] open point 2): core kinds 1–13 in [AR §3.2]'s order and other values in the design's
+   listing order. The original status assignments follow lattice order with side states after. R-777 adds task
+   `reopened` at code 6 (§9.5). `kind` = 0 marks an unused row, so an all-zero row is valid.
 4. **Tombstone rows** (§3.5): which columns a `Delete` keeps. An artifact's tombstone stores its last path as title, so
    `MATCH (x:DELETED)` can render it.
 5. **Offsets and "none"**: `NONE32` for `title_off` and `fields_off`, and a 1-based `body_ref`, so no valid offset or
