@@ -3309,6 +3309,105 @@ pub(crate) mod tests {
         assert_eq!(decoded.ops, frames);
     }
 
+    #[test]
+    fn ordinary_commit_pins_provenance_and_two_op_frames() {
+        // BLAKE3-128(lp("klotho-idem-key-v1") || lp("u366-two-ops")), per F01 §7.3 and F06 §4.4.7.
+        const IDEM_KEY: [u8; 16] = [
+            0xDD, 0xF6, 0xAF, 0xBE, 0x43, 0xD3, 0x06, 0x94, 0x59, 0xC8, 0xC4, 0x8A, 0xFD, 0x49,
+            0xFB, 0xB3,
+        ];
+        const PAYLOAD_HASH: [u8; 16] = [0x51; 16];
+        const SECOND_TAG: usize = 227;
+
+        // The F06 header and changeset, written independently of the payload encoder.
+        let payload = [
+            &[0x4B, 0x70, 0, 0][..],   // presence
+            &[1; 32],                  // commit id
+            &[1],                      // parent count
+            &[2; 16],                  // parent id
+            &[0x8A, 0x01, 2, 7, 8, 3], // parent LSN, generation, sequence, ref symbol and id
+            &[2; 16],                  // old tip
+            &[0x8A, 0x01, 2, 0, 0],    // previous LSN, ref sequence, ordinary, local
+            &[0, 0, 1, 0, 0, 0, 0, 0], // HLC
+            &[5, 2, 11, 1],            // actor, role, session, schema
+            &[1, 1],                   // SHA-1, HEAD present
+            &[0xA6; 20],               // HEAD
+            &[0x09, 0x81, 0x01],       // branch 9 and worktree 129
+            &IDEM_KEY,
+            &PAYLOAD_HASH,
+            &[2, 4, 0],    // statement origin, actor source, statement symbol
+            &PAYLOAD_HASH, // bound statement hash
+            &[0, 13],      // append delta and message length
+            b"apply two ops",
+            &[1, 1, 12],                      // complete affected set: #12
+            &[3; 32],                         // changeset digest
+            &[2],                             // op count at 218
+            &[0x05, 0x06, 12, 0, 0, 0, 1, 0], // SetStatus frame at 219..227
+            &[0x06, 0x04, 13, 0, 6, 10],      // Incr frame at 227..233
+            &[0],                             // body count at 233
+        ]
+        .concat();
+        assert_eq!(payload.len(), 234);
+
+        let commit = Commit {
+            presence: (1 << 0) | (1 << 1) | (1 << 3) | (1 << 6) | (1 << 12) | (1 << 13) | (1 << 14),
+            seq: 7,
+            ref_sym: 8,
+            ref_id: 3,
+            ref_old: Some([2; 16]),
+            prev_on_ref: Some(138),
+            ref_seq: 2,
+            kind: kind::ORDINARY,
+            import: import::LOCAL,
+            actor: 5,
+            role: 2,
+            session: 11,
+            git: Some(GitProv {
+                algo: 1,
+                head: Some(Oid::Sha1([0xA6; 20])),
+                branch: 9,
+                worktree: 129,
+                base: None,
+            }),
+            idem: Some((IDEM_KEY, PAYLOAD_HASH)),
+            actor_src: 4,
+            stmt_hash: Some(PAYLOAD_HASH),
+            msg: Some("apply two ops".into()),
+            affected: Some((vec![12], true)),
+            ops: vec![
+                unknown_frame(Op::SetStatus {
+                    id: 12,
+                    prev: 0,
+                    old: (0, 0),
+                    new: (1, 0),
+                }),
+                unknown_frame(Op::Incr {
+                    id: 13,
+                    prev: 0,
+                    name: 6,
+                    delta: 5,
+                }),
+            ],
+            ..base_commit()
+        };
+        let mut w = Writer::new();
+        let span = commit.encode_with_op_span(&mut w);
+        assert_eq!(w.as_slice(), payload, "ordinary commit payload bytes");
+        assert_eq!(span, 219..233);
+
+        let mut r = Reader::new(&payload);
+        assert_eq!(Commit::decode(&mut r).unwrap(), commit);
+        r.finish("Commit payload").unwrap();
+
+        let mut damaged = payload;
+        damaged[SECOND_TAG] = 0;
+        let mut r = Reader::new(&damaged);
+        let failure = Commit::decode(&mut r).unwrap_err();
+        assert_eq!(failure.offset, SECOND_TAG);
+        assert_eq!(failure.reason, "op tag 0 invalid [F06 §7.2]");
+        assert_eq!(r.offset(), SECOND_TAG + 1);
+    }
+
     /// NF-4, NF-1 and BD-2 refusals.
     #[test]
     fn net_form_refusals() {
