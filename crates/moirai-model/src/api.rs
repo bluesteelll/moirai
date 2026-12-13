@@ -2764,6 +2764,7 @@ impl Store {
     /// statements through [`crate::lq::eval::txrun`] and carries the target-set digest of its `MATCH … EXPECT`
     /// statements ([LQ/envelope §9.4]).
     #[allow(clippy::too_many_arguments)]
+    // spec: [F13 §3.3] I10
     pub(crate) fn tx_block(
         &mut self,
         block: Block<'_>,
@@ -3530,6 +3531,7 @@ impl Store {
     /// role and session, its id from the state at its first parent and its own state ([F07 §12.1]), the ref move, the
     /// marker facts and the change feed. `c` carries its kind, parents, changeset and the other header fields. Returns
     /// its seq.
+    // spec: [F13 §3.3] I10
     pub(crate) fn append_on(
         &mut self,
         caller: &Caller,
