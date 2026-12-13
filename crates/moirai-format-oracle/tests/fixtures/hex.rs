@@ -1082,8 +1082,217 @@ fn creator_column_preserves_full_widths() {
 
 /// [F08 §4], [F09 §4.7, §5.3]: Store A's main #7 retains c1's creator through c16 and the rollup.
 #[test]
+fn item_1a_known_locator_witness() {
+    use moirai_format_oracle::commit::{Commit, Op, OpFrame};
+    use moirai_format_oracle::log::{Record, Stop};
+    use moirai_format_oracle::prim::Reader;
+    use std::ops::Range;
+
+    fn owner_run(commit: &Commit, owner: u32) -> Range<usize> {
+        let mut positions = commit
+            .ops
+            .iter()
+            .enumerate()
+            .filter_map(|(i, f)| (f.prev_owner() == Some(owner)).then_some(i));
+        let first = positions.next().expect("owner has a prev-bearing frame");
+        let mut end = first + 1;
+        for i in positions {
+            assert_eq!(i, end, "c{} owner #{owner} has multiple runs", commit.seq);
+            end += 1;
+        }
+        let frames = &commit.ops[first..end];
+        for (i, frame) in frames.iter().enumerate() {
+            assert_eq!((frame.more, frame.cont), (i + 1 != frames.len(), i != 0));
+        }
+        first..end
+    }
+
+    fn decode_span(bytes: &[u8]) -> Result<Vec<OpFrame>, moirai_format_oracle::prim::Error> {
+        let mut r = Reader::new(bytes);
+        let mut frames = Vec::new();
+        while !r.is_empty() {
+            frames.push(OpFrame::decode(&mut r)?);
+        }
+        Ok(frames)
+    }
+
+    fn pair(range: Range<usize>) -> (u32, u32) {
+        (
+            range.start.try_into().unwrap(),
+            range.len().try_into().unwrap(),
+        )
+    }
+
+    fn exact_run(raw: &[u8], locator: (u32, u32), span: Range<usize>, want: &[OpFrame]) -> bool {
+        let start = locator.0 as usize;
+        let size = locator.1 as usize;
+        start == span.start
+            && size == span.len()
+            && decode_span(&raw[span]).is_ok_and(|got| {
+                got.first().is_some_and(|f| !f.cont)
+                    && got.last().is_some_and(|f| !f.more)
+                    && got == want
+            })
+    }
+
+    fn previous(from: &Record, to: &Record, frame: &OpFrame) {
+        let prev = from
+            .hdr
+            .lsn
+            .checked_sub(to.hdr.lsn)
+            .expect("earlier Commit");
+        assert!(prev > 0);
+        assert_eq!(
+            frame.op.prev(),
+            Some(prev),
+            "previous owner record of lsn {}",
+            from.hdr.lsn
+        );
+        assert!(!frame.cont);
+    }
+
+    let (slot, log, extents) =
+        scan_of("head/two-slot/new-new.bin", "store-a/log.1.bin", &[]).expect("decode Store A log");
+    assert_eq!(
+        (log.scan.groups.len(), log.scan.end, log.zero_tail),
+        (52, slot.committed_lsn, true),
+        "{:?}",
+        log.scan.stop,
+    );
+    assert!(matches!(log.scan.stop, Stop::End(_)), "{:?}", log.scan.stop);
+    let extent = &extents[0].1;
+    let commit = |seq, ref_id| {
+        let mut matched = log
+            .scan
+            .groups
+            .iter()
+            .flat_map(|group| &group.records)
+            .filter_map(|record| match &record.payload {
+                Payload::Commit(commit) if commit.seq == seq => Some((record, commit.as_ref())),
+                _ => None,
+            });
+        let (record, commit) = matched.next().unwrap_or_else(|| panic!("missing c{seq}"));
+        assert!(matched.next().is_none(), "multiple records for c{seq}");
+        assert_eq!(commit.ref_id, ref_id, "c{seq}");
+        (record, commit)
+    };
+    let raw = |record: &Record| {
+        let start = usize::try_from(record.hdr.lsn).expect("LSN in Store A log.1");
+        &extent[start..start + record.hdr.len as usize]
+    };
+    let known = |from: &Record, to: &Record, c: &Commit, f: &OpFrame, run: Range<usize>| {
+        previous(from, to, f);
+        let locator @ (at, len) = f.locator.expect("known locator field");
+        assert!(at >= 32 && (1..=4096).contains(&len));
+        assert!(u64::from(at) + u64::from(len) <= f.op.prev().unwrap());
+        let target = raw(to);
+        let ranges =
+            fixture::commit_frame_ranges(to, target).expect("byte-identical Commit record");
+        let span = ranges[run.start].start..ranges[run.end - 1].end;
+        assert!(
+            exact_run(target, locator, span.clone(), &c.ops[run]),
+            "locator {locator:?} did not cover {span:?} in c{}",
+            c.seq,
+        );
+        (ranges, span)
+    };
+
+    let (r1, c1) = commit(1, 0);
+    let (r2, c2) = commit(2, 0);
+    let (r3, c3) = commit(3, 0);
+    assert_eq!(owner_run(c3, 1), 0..1);
+    let [single] = c3.ops.as_slice() else {
+        panic!("c3 carries the singleton owner run");
+    };
+    assert!(matches!(single.op, Op::SetStatus { id: 1, .. }));
+
+    let run2 = owner_run(c2, 1);
+    assert_eq!(run2, 0..10);
+    assert!(matches!(c2.ops[9].op, Op::SetBody { id: 1, .. }));
+    assert_eq!(c2.ops[10].prev_owner(), Some(2));
+    let (ranges, span) = known(r3, r2, c2, single, run2.clone());
+    let short = ranges[0].clone();
+    let late = ranges[1].start..span.end;
+    let target = raw(r2);
+    assert_eq!(decode_span(&target[short.clone()]).unwrap(), &c2.ops[..1]);
+    assert_eq!(decode_span(&target[late.clone()]).unwrap(), &c2.ops[1..10]);
+    for partial in [short, late] {
+        assert!(!exact_run(
+            target,
+            pair(partial),
+            span.clone(),
+            &c2.ops[run2.clone()]
+        ));
+    }
+
+    let run1 = owner_run(c1, 1);
+    assert_eq!(run1, 1..6);
+    assert!(matches!(c1.ops[0].op, Op::Schema { .. }));
+    assert!(
+        c1.ops[run1.clone()]
+            .iter()
+            .all(|f| f.op.prev() == Some(0) && f.locator.is_none())
+    );
+    known(r2, r1, c1, &c2.ops[0], run1);
+
+    let ck_record = &log.scan.groups[21].records[0];
+    let Payload::Checkpoint(checkpoint) = &ck_record.payload else {
+        panic!("g22 starts with its checkpoint");
+    };
+    let (bound, _, _) = checkpoint
+        .set
+        .as_ref()
+        .expect("g22 publishes a segment set");
+    assert!(r2.hdr.lsn < *bound);
+    for (seq, owner) in [(13, 5), (16, 7)] {
+        let (record, c) = commit(seq, 0);
+        assert!(record.hdr.lsn > ck_record.hdr.lsn);
+        let f = &c.ops[owner_run(c, owner).start];
+        previous(record, r2, f);
+        assert_eq!(f.locator, Some((0, 0)), "c{seq} owner #{owner}");
+    }
+
+    let (r6, c6) = commit(6, 0);
+    let (r7, c7) = commit(7, 0);
+    let (r11, c11) = commit(11, 2);
+    let (r12, c12) = commit(12, 2);
+    assert_eq!(c11.ref_seq, 1);
+    assert_eq!((c12.ref_seq, c12.prev_on_ref), (2, Some(r11.hdr.lsn)));
+    assert_eq!(owner_run(c11, 1), 0..1);
+    let violation = &c11.ops[1];
+    let Op::Violation { key: Some(key), .. } = &violation.op else {
+        panic!("c11's second frame is the keyed Violation");
+    };
+    assert_eq!(key.owner(), Some(1));
+    assert_eq!(
+        (
+            violation.more,
+            violation.cont,
+            violation.op.prev(),
+            violation.locator
+        ),
+        (false, false, None, None)
+    );
+    for (owner, prior, prior_commit) in [(1, r6, c6), (11, r7, c7)] {
+        let staging = owner_run(c11, owner);
+        let first = &c11.ops[staging.start];
+        assert!(matches!(first.op, Op::Conflict { .. }));
+        known(
+            r11,
+            prior,
+            prior_commit,
+            first,
+            owner_run(prior_commit, owner),
+        );
+        let resolve = &c12.ops[owner_run(c12, owner).start];
+        assert!(matches!(resolve.op, Op::Resolve { .. }));
+        known(r12, r11, c11, resolve, staging);
+    }
+}
+
+#[test]
 fn store_a_creator_survives_updates_and_rollup() {
-    use moirai_format_oracle::commit::Op;
+    use moirai_format_oracle::commit::{Op, OpFrame};
     use moirai_format_oracle::segment::{Sec, Segment};
 
     fn section(seg: &Segment, tag: u16) -> &Sec {
@@ -1115,7 +1324,7 @@ fn store_a_creator_survives_updates_and_rollup() {
     let births: Vec<_> = c1
         .ops
         .iter()
-        .filter_map(|op| match op {
+        .filter_map(|frame| match &frame.op {
             Op::Create {
                 id: 7,
                 c_actor,
@@ -1138,26 +1347,46 @@ fn store_a_creator_survives_updates_and_rollup() {
     assert_ne!((c16.actor, c16.role), origin);
     assert!(matches!(
         c16.ops.as_slice(),
-        [Op::SetField { id: 7, .. }, Op::SetField { id: 7, .. }]
+        [
+            OpFrame {
+                op: Op::SetField { id: 7, .. },
+                ..
+            },
+            OpFrame {
+                op: Op::SetField { id: 7, .. },
+                ..
+            }
+        ]
     ));
 
-    let checkpoint = |lsn| {
-        records()
-            .find_map(|record| match &record.payload {
-                Payload::Checkpoint(checkpoint) if record.hdr.lsn == lsn => checkpoint.set.as_ref(),
-                _ => None,
-            })
-            .map(|(_, _, refs)| {
-                main_set(refs)
+    let checkpoint = |bit: u32| {
+        let mut found = records().filter_map(|record| match &record.payload {
+            Payload::Checkpoint(checkpoint) if checkpoint.ckflags & (1u16 << bit) != 0u16 => {
+                let (_, _, refs) = checkpoint
+                    .set
+                    .as_ref()
+                    .expect("selected checkpoint has a set");
+                let names = main_set(refs)
                     .iter()
                     .map(FileName::name)
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_else(|| panic!("missing main set at checkpoint {lsn}"))
+                    .collect::<Vec<_>>();
+                Some((record.hdr.lsn, names))
+            }
+            _ => None,
+        });
+        let selected = found
+            .next()
+            .unwrap_or_else(|| panic!("missing checkpoint with bit {bit}"));
+        assert!(
+            found.next().is_none(),
+            "multiple checkpoints with bit {bit}"
+        );
+        selected
     };
-    let deltas = checkpoint(19_475);
+    let (runtime, deltas) = checkpoint(2);
     assert_eq!(deltas, ["seg.d1", "seg.d7", "seg.d8"]);
-    let rollup = checkpoint(19_642);
+    let (rollup_lsn, rollup) = checkpoint(9);
+    assert!(runtime < rollup_lsn);
     assert_eq!(rollup, ["seg.base.10"]);
 
     let dir = family("hex").join("store-a");

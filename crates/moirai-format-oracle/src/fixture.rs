@@ -105,7 +105,11 @@ pub fn check_file(b: &[u8], name: Option<&str>) -> Result<Kind> {
             &segment::encode_segment(&segment::decode_segment(b)?),
             b,
         )?,
-        Kind::Hist => same("hist", &sealed::encode_hist(&sealed::decode_hist(b)?), b)?,
+        Kind::Hist => {
+            let hist = sealed::decode_hist(b)?;
+            check_hist_records(&hist)?;
+            same("hist", &sealed::encode_hist(&hist), b)?;
+        }
         Kind::Blobs => same("blobs", &sealed::encode_blobs(&sealed::decode_blobs(b)?), b)?,
         Kind::Dict => same("dict", &sealed::encode_dict(&sealed::decode_dict(b)?), b)?,
         Kind::Gitmap => same(
@@ -140,6 +144,86 @@ pub fn check_head(b: &[u8]) -> Result<HeadFile> {
         }
     }
     Ok(h)
+}
+
+/// Compare the typed records of each raw HIST frame to its retained record bytes, across block boundaries.
+pub(crate) fn check_hist_records(hist: &sealed::Hist) -> Result<()> {
+    for (i, frame) in hist.frames.iter().enumerate() {
+        if frame.hdr.codec != 0 {
+            continue;
+        }
+        let Some(records) = &frame.records else {
+            return err(
+                0,
+                format!("HIST frame {i} has no decoded records [F10 §4.1]"),
+            );
+        };
+        let raw: Vec<u8> = frame
+            .blocks
+            .iter()
+            .flat_map(|(_, b)| b.iter().copied())
+            .collect();
+        let mut start = 0usize;
+        for record in records {
+            let at = record.hdr.lsn;
+            let end = start.checked_add(record.hdr.len as usize);
+            let original = end.and_then(|end| raw.get(start..end));
+            let Some(original) = original else {
+                return err(
+                    start,
+                    format!("HIST frame {i} record at lsn {at} overruns its blocks [F10 §4.1]"),
+                );
+            };
+            same(
+                &format!("HIST frame {i} record at lsn {at}"),
+                &record.encode(),
+                original,
+            )?;
+            start += original.len();
+        }
+        if start != raw.len() {
+            return err(
+                start,
+                format!("HIST frame {i} has unaccounted record bytes [F10 §4.1]"),
+            );
+        }
+    }
+    Ok(())
+}
+
+/// The RecHdr-relative frame ranges of a byte-identical typed Commit record, for an LC-1 fixture witness.
+pub fn commit_frame_ranges(
+    record: &log::Record,
+    raw: &[u8],
+) -> Result<Vec<std::ops::Range<usize>>> {
+    let Payload::Commit(commit) = &record.payload else {
+        return err(0, "expected a Commit record");
+    };
+    same("Commit record", &record.encode(), raw)?;
+    let mut payload = Writer::new();
+    let frames = commit.encode_with_op_span(&mut payload);
+    let trailer = if record.trailer.is_some() { 8 } else { 0 };
+    let Some(start) = raw.len().checked_sub(payload.len() + trailer) else {
+        return err(0, "Commit payload exceeds its record");
+    };
+    same(
+        "Commit payload",
+        payload.as_slice(),
+        &raw[start..raw.len() - trailer],
+    )?;
+    let mut pos = start + frames.start;
+    let mut ranges = Vec::with_capacity(commit.ops.len());
+    for frame in &commit.ops {
+        let mut out = Writer::new();
+        frame.encode(&mut out);
+        let end = pos + out.len();
+        ranges.push(pos..end);
+        pos = end;
+    }
+    if pos != start + frames.end {
+        return err(pos, "Commit frames do not exhaust the op span");
+    }
+    Ok(ranges)
 }
 
 /// What [`check_log`] found: the scan of [F05 §5] and whether every byte after the end of the valid log is zero.
@@ -338,20 +422,21 @@ pub fn check_fragment(f: &Fragment, b: &[u8]) -> Result<usize> {
             let names = FragmentNames(names);
             while !r.is_empty() {
                 let at = r.offset();
-                let op = commit::Op::decode(&mut r)?;
+                let frame = commit::OpFrame::decode(&mut r)?;
+                let op = &frame.op;
                 if op.prev().is_some_and(|p| p >= *lsn) {
                     return err(
                         at,
                         format!("an op's prev is not below its record's lsn {lsn} [F06 §7.3]"),
                     );
                 }
-                if let commit::Op::Schema { old, new, .. } = &op {
+                if let commit::Op::Schema { old, new, .. } = op {
                     for it in old.iter().chain(new.iter()) {
                         names.stored_key(it, at)?;
                     }
                     op.check_schema_key(|id| names.text(id), at)?;
                 }
-                op.encode(&mut w);
+                frame.encode(&mut w);
                 n += 1;
             }
         }
@@ -703,10 +788,10 @@ impl Fold {
             Payload::Commit(c) => {
                 self.commit_seq = self.commit_seq.max(c.seq);
                 for op in &c.ops {
-                    if let Op::Create { id, .. } | Op::CreateDeleted { id, .. } = op {
+                    if let Op::Create { id, .. } | Op::CreateDeleted { id, .. } = &op.op {
                         self.next_id = self.next_id.max(id.saturating_add(1));
                     }
-                    if let Some(a) = op.anchor_no() {
+                    if let Some(a) = op.op.anchor_no() {
                         self.next_anchor = self.next_anchor.max(a.saturating_add(1));
                     }
                 }
@@ -2409,7 +2494,7 @@ mod tests {
                 new: Some(it.clone()),
             };
             let mut w = Writer::new();
-            op.encode(&mut w);
+            commit::tests::unknown_frame(op).encode(&mut w);
             w.as_slice().to_vec()
         };
         let frames = |n: Vec<String>| Fragment::OpFrames {
