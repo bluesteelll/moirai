@@ -1300,6 +1300,14 @@ mod tests {
             ));
 
             let mut view = fs.trees[root].clone();
+            if os == Os::Windows && id.kind == VolumeCaps::NTFS.id_kind {
+                view.caps.id_kind = refs.id_kind;
+                assert!(
+                    matches!(fs.lookup_file_id(&view, id), IdLookup::Complete(Some(p)) if p == hit),
+                    "a kind-1 query in a kind-2 Windows view must fall through to the index"
+                );
+                view.caps.id_kind = id.kind;
+            }
             view.caps.id_locate = false;
             assert!(matches!(
                 fs.lookup_file_id(&view, id),
