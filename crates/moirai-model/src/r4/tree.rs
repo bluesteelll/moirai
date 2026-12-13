@@ -222,6 +222,8 @@ pub struct Tree {
     names: BTreeMap<u64, BTreeSet<String>>,
     /// Directory id → its path.
     dir_paths: BTreeMap<u64, String>,
+    /// File ids whose Linux frontier search was supplied as incomplete for this tree.
+    linux_id_frontier_exhausted: BTreeSet<FileId>,
 }
 
 /// A file identity ([F11 §12.1]; [F20 §5.3]): kind, volume and id; kind 0 equals nothing.
@@ -286,6 +288,12 @@ pub enum Location {
     Tree(String, String),
     /// On the volume outside every tree: its absolute path.
     Elsewhere(String),
+}
+
+/// The result of resolving a recorded file id from a simulated tree.
+pub(super) enum IdLookup {
+    Complete(Option<Location>),
+    FrontierExhausted,
 }
 
 /// An error of a tree operation.
@@ -407,6 +415,7 @@ impl Tree {
             children: BTreeMap::new(),
             names: BTreeMap::new(),
             dir_paths: BTreeMap::new(),
+            linux_id_frontier_exhausted: BTreeSet::new(),
         };
         t.add_dir(
             String::new(),
@@ -419,6 +428,15 @@ impl Tree {
             },
         );
         t
+    }
+
+    /// Supplies or clears the observation that the Linux frontier search for a whole id ran out of budget.
+    pub fn set_linux_id_frontier_exhausted(&mut self, id: &FileId, exhausted: bool) {
+        if exhausted {
+            self.linux_id_frontier_exhausted.insert(id.clone());
+        } else {
+            self.linux_id_frontier_exhausted.remove(id);
+        }
     }
 
     fn link(&mut self, path: &str) {
@@ -1087,6 +1105,22 @@ impl Fs {
             .iter()
             .find(|((v, _), f)| *v == id.volume && f.id == id.id)
             .map(|((_, p), _)| Location::Elsewhere(p.clone()))
+    }
+
+    /// Resolves an id from this tree, with a supplied incomplete Linux lookup taking precedence over the index.
+    // spec: [F20 §4.8]; [F20 §5.4.2]; [F20 §5.8]
+    pub(super) fn lookup_file_id(&self, tree: &Tree, id: &FileId) -> IdLookup {
+        if tree.os == Os::Linux
+            && tree.caps.id_locate
+            && tree.caps.id_kind == VolumeCaps::EXT4.id_kind
+            && id.kind == tree.caps.id_kind
+            && id.volume == tree.volume
+            && tree.linux_id_frontier_exhausted.contains(id)
+        {
+            IdLookup::FrontierExhausted
+        } else {
+            IdLookup::Complete(self.locate_id(id))
+        }
     }
 
     /// `locate_id` for a directory id ([40 §4.3] E3d).

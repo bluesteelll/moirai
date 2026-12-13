@@ -17,7 +17,9 @@ use crate::r4::ignore::Matcher;
 use crate::r4::path::{Os, glob_match, representable};
 use crate::r4::strings::State;
 use crate::r4::text::{Fingerprint, Ratio, estimates, fingerprint, is_text, oid, oid_in};
-use crate::r4::tree::{Btime, FileId, Fs, Location, Stat, StatOut, Tree, basename, dirname};
+use crate::r4::tree::{
+    Btime, FileId, Fs, IdLookup, Location, Stat, StatOut, Tree, basename, dirname,
+};
 use crate::r4::uid::FileStatus;
 use crate::value::{Algo, MoveClass, Oid, PathMove, Uid};
 use std::cell::{OnceCell, RefCell};
@@ -1324,8 +1326,8 @@ fn path_reuse(cx: &Cx<'_>, s: &Stat, o: &FileObs) -> Option<String> {
     if fid.same(&s.id) || s.id.kind == 0 {
         return None;
     }
-    match cx.fs.locate_id(fid)? {
-        Location::Tree(r, q) if r == cx.tree.root && q != s.disk_path => {
+    match cx.fs.lookup_file_id(cx.tree, fid) {
+        IdLookup::Complete(Some(Location::Tree(r, q))) if r == cx.tree.root && q != s.disk_path => {
             let StatOut::Present(qs) = cx.tree.stat(&q) else {
                 return None;
             };
@@ -1904,7 +1906,14 @@ fn e3(cx: &Cx<'_>) -> Yield {
     if !cx.tree.caps.id_locate {
         return y;
     }
-    match locate(cx, cx.fs.locate_id(fid)) {
+    let location = match cx.fs.lookup_file_id(cx.tree, fid) {
+        IdLookup::Complete(location) => location,
+        IdLookup::FrontierExhausted => {
+            y.unavailable = Some(53);
+            return y;
+        }
+    };
+    match locate(cx, location) {
         Located::Nowhere => {}
         Located::Place(pl) => y.place = Some(pl),
         Located::Here(q) => {
@@ -2608,7 +2617,11 @@ mod tests {
     }
 
     fn obs_of(fs: &Fs, path: &str, verified_at: u64) -> FileObs {
-        let StatOut::Present(s) = fs.trees[R].stat(path) else {
+        obs_in(&fs.trees[R], path, verified_at)
+    }
+
+    fn obs_in(tree: &Tree, path: &str, verified_at: u64) -> FileObs {
+        let StatOut::Present(s) = tree.stat(path) else {
             panic!()
         };
         FileObs {
@@ -2628,6 +2641,314 @@ mod tests {
 
     const BODY: &[u8] =
         b"fn a() {}\nfn b() {}\nfn c() {}\nfn d() {}\nfn e() {}\nfn f() {}\nfn g() {}\n";
+
+    const LINUX_ROOT: &str = "/work/repo";
+    const LINUX_VOLUME: &str = "ext4-volume";
+    const OBSERVED_PATH: &str = "src/a.md";
+    const ORIGINAL_AWAY: &str = "vault/deep/original.md";
+
+    fn write_linux_body(fs: &mut Fs, path: &str, now_ns: i64) {
+        fs.apply(
+            LINUX_ROOT,
+            &TreeOp::Write {
+                path: path.into(),
+                bytes: BODY.to_vec(),
+                btime_ns: None,
+            },
+            now_ns,
+        )
+        .unwrap();
+    }
+
+    fn linux_observed_file(fs: &mut Fs) -> (FileNode, FileObs, FileId) {
+        write_linux_body(fs, OBSERVED_PATH, 1_000);
+        let obs = obs_in(&fs.trees[LINUX_ROOT], OBSERVED_PATH, 1 << 16);
+        let id = obs.file_id.clone().unwrap();
+        assert_eq!(id.kind, VolumeCaps::EXT4.id_kind);
+        (node(OBSERVED_PATH, BODY), obs, id)
+    }
+
+    fn move_linux_original(fs: &mut Fs) {
+        fs.apply(
+            LINUX_ROOT,
+            &TreeOp::Mv {
+                from: OBSERVED_PATH.into(),
+                to: ORIGINAL_AWAY.into(),
+            },
+            2_000,
+        )
+        .unwrap();
+    }
+
+    fn set_linux_frontier(fs: &mut Fs, id: &FileId, exhausted: bool) {
+        fs.trees
+            .get_mut(LINUX_ROOT)
+            .unwrap()
+            .set_linux_id_frontier_exhausted(id, exhausted);
+    }
+
+    #[track_caller]
+    fn assert_no_target(r: &FileResult, state: State, details: &[u8]) {
+        assert_eq!((r.state, codes(r).as_slice()), (state, details));
+        assert_eq!((r.at.as_deref(), r.evidence), (None, None));
+        assert!(r.proposals.is_empty());
+        assert!(r.candidates.is_empty());
+        assert!(r.sibling_exact.is_empty());
+    }
+
+    #[test]
+    fn linux_id_frontier_exhaustion_differs_from_complete_no_match() {
+        let mut fs = Fs::default();
+        fs.ensure_tree(LINUX_ROOT, LINUX_VOLUME, VolumeCaps::EXT4, Os::Linux);
+        let (f, obs, id) = linux_observed_file(&mut fs);
+        let view = view1(&f);
+        let mut rt = Runtime::default();
+        rt.fileobs.insert((f.n, LINUX_ROOT.into()), obs);
+        let resolve = |fs: &Fs| {
+            resolve_file(
+                &f,
+                &view,
+                fs,
+                &Git::default(),
+                &rt,
+                LINUX_ROOT,
+                &Params::default(),
+            )
+        };
+
+        fs.apply(
+            LINUX_ROOT,
+            &TreeOp::Rm {
+                path: OBSERVED_PATH.into(),
+            },
+            2_000,
+        )
+        .unwrap();
+        assert_eq!(fs.trees[LINUX_ROOT].stat(OBSERVED_PATH), StatOut::Absent);
+        assert_no_target(&resolve(&fs), State::Missing, &[37, 46]);
+        let clean = fs.clone();
+
+        set_linux_frontier(&mut fs, &id, true);
+        assert_no_target(&resolve(&fs), State::Unverified, &[53]);
+        let seeded = fs.clone();
+
+        set_linux_frontier(&mut fs, &id, false);
+        assert_no_target(&resolve(&fs), State::Missing, &[37, 46]);
+
+        let mut other_tree = clean.clone();
+        other_tree
+            .ensure_tree("/work/other", LINUX_VOLUME, VolumeCaps::EXT4, Os::Linux)
+            .set_linux_id_frontier_exhausted(&id, true);
+        assert_no_target(&resolve(&other_tree), State::Missing, &[37, 46]);
+
+        let mut wrong_kind = clean.clone();
+        set_linux_frontier(
+            &mut wrong_kind,
+            &FileId {
+                kind: 2,
+                ..id.clone()
+            },
+            true,
+        );
+        let mut wrong_volume = clean;
+        set_linux_frontier(
+            &mut wrong_volume,
+            &FileId {
+                volume: "other-volume".into(),
+                ..id.clone()
+            },
+            true,
+        );
+        let wrong_kind_result = resolve(&wrong_kind);
+        let wrong_volume_result = resolve(&wrong_volume);
+        assert_eq!(
+            [
+                (
+                    "wrong kind",
+                    wrong_kind_result.state,
+                    codes(&wrong_kind_result)
+                ),
+                (
+                    "wrong volume",
+                    wrong_volume_result.state,
+                    codes(&wrong_volume_result),
+                ),
+            ],
+            [
+                ("wrong kind", State::Missing, vec![37, 46]),
+                ("wrong volume", State::Missing, vec![37, 46]),
+            ]
+        );
+        assert_no_target(&wrong_kind_result, State::Missing, &[37, 46]);
+        assert_no_target(&wrong_volume_result, State::Missing, &[37, 46]);
+
+        let mut disabled = seeded.clone();
+        disabled.trees.get_mut(LINUX_ROOT).unwrap().caps.id_locate = false;
+        assert_no_target(&resolve(&disabled), State::Missing, &[37, 46]);
+
+        let mut other_os = seeded;
+        other_os.trees.get_mut(LINUX_ROOT).unwrap().os = Os::Macos;
+        assert_no_target(&resolve(&other_os), State::Missing, &[37, 46]);
+    }
+
+    #[test]
+    fn linux_id_frontier_exhaustion_allows_independent_exact_e5() {
+        const ARCHIVE: &str = "archive/a.md";
+        let mut fs = Fs::default();
+        fs.ensure_tree(LINUX_ROOT, LINUX_VOLUME, VolumeCaps::EXT4, Os::Linux);
+        write_linux_body(&mut fs, ARCHIVE, 100);
+        let (f, mut obs, id) = linux_observed_file(&mut fs);
+        let StatOut::Present(archive_stat) = fs.trees[LINUX_ROOT].stat(ARCHIVE) else {
+            panic!("archive file must be present");
+        };
+        assert!(!archive_stat.id.same(&id));
+        assert!(archive_stat.btime_ns < obs.creation_ns.unwrap());
+        obs.parent_dir = None;
+        let mut view = view1(&f);
+        let mut rt = Runtime::default();
+        rt.fileobs.insert((f.n, LINUX_ROOT.into()), obs);
+        move_linux_original(&mut fs);
+        assert_eq!(fs.trees[LINUX_ROOT].stat(OBSERVED_PATH), StatOut::Absent);
+        let resolve = |fs: &Fs, view: &View| {
+            resolve_file(
+                &f,
+                view,
+                fs,
+                &Git::default(),
+                &rt,
+                LINUX_ROOT,
+                &Params::default(),
+            )
+        };
+        let complete = resolve(&fs, &view);
+        assert_eq!(
+            (
+                complete.state,
+                codes(&complete),
+                complete.at.as_deref(),
+                complete.evidence
+            ),
+            (
+                State::MovedAuto,
+                vec![5, 8],
+                Some(ORIGINAL_AWAY),
+                Some((3, "lazy"))
+            )
+        );
+
+        set_linux_frontier(&mut fs, &id, true);
+        view.moves.insert(
+            f.root.clone(),
+            vec![PathMove {
+                hlc: 1,
+                class: MoveClass::Explicit,
+                from: crate::value::PathVal {
+                    root: f.root.clone(),
+                    text: "src/".into(),
+                },
+                to: crate::value::PathVal {
+                    root: f.root.clone(),
+                    text: "archive/".into(),
+                },
+                git: None,
+            }],
+        );
+        let with_prefix = resolve(&fs, &view);
+        view.moves.clear();
+        let without_prefix = resolve(&fs, &view);
+
+        // Compare both legs together so a bad prefix result cannot hide a bad no-prefix result.
+        assert_eq!(
+            [
+                (
+                    "with prefix",
+                    with_prefix.state,
+                    codes(&with_prefix),
+                    with_prefix.at.as_deref(),
+                    with_prefix.evidence,
+                ),
+                (
+                    "without prefix",
+                    without_prefix.state,
+                    codes(&without_prefix),
+                    without_prefix.at.as_deref(),
+                    without_prefix.evidence,
+                ),
+            ],
+            [
+                (
+                    "with prefix",
+                    State::MovedAuto,
+                    vec![5, 8],
+                    Some(ARCHIVE),
+                    Some((6, "lazy"))
+                ),
+                ("without prefix", State::Unverified, vec![53], None, None),
+            ]
+        );
+        assert!(with_prefix.candidates.is_empty());
+        assert!(with_prefix.proposals.is_empty());
+        assert!(with_prefix.sibling_exact.is_empty());
+        assert_no_target(&without_prefix, State::Unverified, &[53]);
+    }
+
+    #[test]
+    fn linux_id_frontier_exhaustion_leaves_present_path_checks_in_charge() {
+        let mut fs = Fs::default();
+        fs.ensure_tree(LINUX_ROOT, LINUX_VOLUME, VolumeCaps::EXT4, Os::Linux);
+        let (f, obs, id) = linux_observed_file(&mut fs);
+        let view = view1(&f);
+        let mut rt = Runtime::default();
+        rt.fileobs.insert((f.n, LINUX_ROOT.into()), obs);
+        move_linux_original(&mut fs);
+        write_linux_body(&mut fs, OBSERVED_PATH, 3_000);
+        let StatOut::Present(at_original_path) = fs.trees[LINUX_ROOT].stat(OBSERVED_PATH) else {
+            panic!("replacement file must be present");
+        };
+        assert!(!at_original_path.id.same(&id));
+        let resolve =
+            |fs: &Fs| resolve_file(&f, &view, fs, &Git::default(), &rt, LINUX_ROOT, &settle_p());
+        let complete = resolve(&fs);
+        assert_eq!(
+            (
+                complete.state,
+                &complete.details[..],
+                complete.at.as_deref()
+            ),
+            (
+                State::Ambiguous,
+                &[Detail::path(29, ORIGINAL_AWAY)][..],
+                Some(OBSERVED_PATH)
+            )
+        );
+        assert_eq!(complete.candidates, [ORIGINAL_AWAY]);
+
+        set_linux_frontier(&mut fs, &id, true);
+        let present = resolve(&fs);
+        fs.apply(
+            LINUX_ROOT,
+            &TreeOp::Deny {
+                path: OBSERVED_PATH.into(),
+                on: true,
+            },
+            4_000,
+        )
+        .unwrap();
+        assert_eq!(fs.trees[LINUX_ROOT].stat(OBSERVED_PATH), StatOut::Denied);
+        assert_no_target(&resolve(&fs), State::Unverified, &[59]);
+
+        assert_eq!(
+            (
+                present.state,
+                codes(&present),
+                present.at.as_deref(),
+                present.evidence
+            ),
+            (State::Ok, Vec::new(), Some(OBSERVED_PATH), None)
+        );
+        assert!(present.candidates.is_empty());
+        assert!(present.proposals.is_empty());
+    }
 
     #[test]
     fn present_paths_are_ok_and_a_file_id_rename_is_moved_auto() {
