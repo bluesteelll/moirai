@@ -4,8 +4,11 @@
 
 use super::*;
 use crate::api::{Data, Outcome};
+use crate::lq::catalog::Ty;
 use crate::lq::diag::Code;
 use crate::lq::eval::txrun;
+use crate::lq::eval::view::ViewKind;
+use crate::lq::schema::{KindSet, Schema};
 use crate::suite::{child, link, node, orch_on, t, task};
 use crate::value::Nid;
 use std::collections::{BTreeMap, BTreeSet};
@@ -382,6 +385,52 @@ fn runtime_state_exists_at_tips() {
         "CALL leases() YIELD n, holder WHERE holder = 'dev#1' RETURN n",
     );
     assert_eq!(col_nodes(&l, 0), vec![89]);
+}
+
+/// [F13 §3.6]: a typed as-of query projects derived properties only when selected.
+#[test]
+fn i18p_asof_output() {
+    let mut s = S::base();
+    let historical_seq = s
+        .ok(
+            tx(vec![task("blocker", "Blocker"), task("blocked", "Blocked")]),
+            orch(),
+        )
+        .commit
+        .expect("the two tasks were committed");
+    s.ok(tx(vec![link(1, "blocks", 2)]), orch());
+
+    let task_kind = KindSet::one(Schema::core().kind("task").unwrap());
+    let stored = rows(
+        &mut s.st,
+        "USE main~1 MATCH (t:task) WHERE t.id = #2 RETURN t.id AS id",
+    );
+    let projected = rows(
+        &mut s.st,
+        "USE main~1 MATCH (t:task) WHERE t.id = #2 RETURN t.id AS id, t.open_blockers AS blockers",
+    );
+    for output in [&stored, &projected] {
+        assert_eq!(output.views.len(), 1);
+        assert_eq!(output.views[0].kind, ViewKind::AsOf);
+        assert_eq!(output.views[0].commit, Some(historical_seq));
+    }
+    assert_eq!(stored.cols, ["id"]);
+    assert_eq!(stored.types, [Ty::Node(task_kind)]);
+    assert_eq!(stored.rows, [vec![n(2)]]);
+
+    let tip = rows(
+        &mut s.st,
+        "MATCH (t:task) WHERE t.id = #2 RETURN t.id AS id, t.open_blockers AS blockers",
+    );
+    assert_eq!(tip.rows, [vec![n(2), V::Int(1)]]);
+
+    assert_eq!(projected.cols, ["id", "blockers"]);
+    assert_eq!(projected.types, [Ty::Node(task_kind), Ty::Int]);
+    assert_eq!(
+        projected.rows,
+        [vec![n(2), V::Int(0)]],
+        "historical blocker count"
+    );
 }
 
 fn topo_positions(out: &QueryOut, last: u32) -> BTreeMap<u32, i64> {
