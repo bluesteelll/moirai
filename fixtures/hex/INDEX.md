@@ -54,8 +54,8 @@ R-ORA (S1). Every value is synthetic: no owner data, no real paths, users, hosts
 | Name | Value | Where |
 |---|---|---|
 | Wall time | `MS0` = 1,790,000,000,000 ms (2026-09-21T14:13:20Z, the `unix_ms` of [F01 §5.7]'s example); `hlc` values are `(ms << 16) \| counter` with ms = `MS0` + a few seconds per event | every `hlc`, `append_hlc`, `Stamp.wall` |
-| Commit ids | `BLAKE3-256("moirai-fixture-commit:" ‖ label)`, label `A/c1` … `A/c18`, `B/b1` … `B/b7`, `C/c1`, `D/c1`, `E/c1` … `E/c3`, `U/c1`, `F/f1`, `F/f2`; not the canonical form of any commit (the canonical commit-id fixtures are `canonical/`). Commit-id and changeset-digest correctness are C-rules ([F06 §4.3] orders 2 and 39, [F07 §12] intro; spec sync 2b S2B-F-14): a decoder never recomputes them, so records with these synthetic ids are valid | commit records, parents, `ref_old`, `REFS.tip`, markers, `HCIDX`, `gitmap` |
-| Changeset digests | `BLAKE3-256("moirai-fixture-commit:" ‖ label ‖ "/changeset")`: synthetic, like the ids | `changeset_digest` |
+| Commit ids | `BLAKE3-256("moirai-fixture-commit:" ‖ label)`, label `A/c1` … `A/c18`, `B/b1` … `B/b7`, `C/c1`, `D/c1`, `E/c1` … `E/c3`, `U/c1`, `F/f1`, `F/f2`. These are label hashes. In `decode-only/nc9-revert/`, the two commits carry BLAKE3-256 of their F07 canonical `C` bytes from [`tombstones.cases`](../canonical/cases/tombstones.cases) (`nc9-create` and `nc9-revert`). Commit-id and changeset-digest correctness are C-rules ([F06 §4.3] orders 2 and 39, [F07 §12] intro; spec sync 2b S2B-F-14): a decoder never recomputes them, so label hashes are valid in the byte-layout fixtures | commit records, parents, `ref_old`, `REFS.tip`, markers, `HCIDX`, `gitmap` |
+| Changeset digests | `BLAKE3-256("moirai-fixture-commit:" ‖ label ‖ "/changeset")` for the label-based fixtures. The two NC-9 commits carry BLAKE3-256 of their F07 `digest-input` blocks in the same canonical cases | `changeset_digest` |
 | Other 16-byte ids | `BLAKE3-128("moirai-fixture:" ‖ label)`: `values/U` (the uid U of [F08 §5.6]), `anchors/src`, `vol-C`, idempotency keys, statement hashes | fragments, runtime rows |
 | Other 32-byte ids | `values/C`, `values/C2`, `values/D256` (C, C2 and D256 of [F08 §5.6]) as commit ids above | fragments |
 | Fixed digests | D = `d94db1affb1bddd9491cd7666232dfce915c3110` (SHA-1), `SHA256_D` = `5e4b1c31…8f18a27`, `docs/storage/lock.md`'s oid `a936e37c…89fd77ae`, git heads `83bcc6a1…69b5f074` and `9e8d7c6b…79881203`, lane base `7c1e0a4d5b3a92c1e6f40d8a7b2c9e0133445566`: the values `canonical/` uses | values, anchors, `BindingExt`, runtime rows |
@@ -380,7 +380,7 @@ item instead; "outside `hex/`" names the fixture family that holds it.
 | 60-AR-CommitBody | `hex/store-a/log.1.hex` (every presence bit but `pruned` and `stage` (§6): `ref_old`, `prev_on_ref`, `sync_base`, `absorbed` (c6, c8), `foreign_git`, `verified`, every `import`); `hex/store-b/hist.5.hex` (`pruned`); `hex/store-f/log.1.hex` (bit 19 `prov` with `actor_kind` and `model`, f1), `hex/store-f/hist.4.hex` (a record without a dropped body's entry) |
 | 60-AR-Ops | `hex/store-a/log.1.hex` (every op tag, with before-images, `prev`, run flags and known and unknown locators); `hex/decode-only/nc9-revert/log.1.hex` (inverse Delete, complete known Create span and matching ordered before-image); `hex/fragments/ops/variants.hex` |
 | 60-AR-Values | `hex/fragments/values/op-values.hex`, `field-block.hex`, `cv.hex`; stored values throughout store A's ops, field blocks and promoted columns |
-| 60-AR-Canonical | outside `hex/`: `canonical/`, `carrier/` (WP-21). The commit ids and digests in `hex/` are synthetic (§2) |
+| 60-AR-Canonical | outside `hex/`: `canonical/`, `carrier/` (WP-21). The paired NC-9 extent in `hex/decode-only/nc9-revert/` carries the linked F07 ids and digests. The other hex commit fixtures use label hashes (§2) |
 | 60-AR-Seg-hdr | `hex/store-a/seg.*.hex`, `hex/store-a/cs.6.hex`, `hex/store-b/seg.d3.hex`: every section tag of [F09 §3.1] (`0x020D` and `0x020E` in `hex/store-f/seg.d2.hex` only); a dropped `BlobRef` in `hex/store-f/seg.d2.hex` and `cs.1.hex`; `EDGE_PROPS` in each; `TERMS`/`POST` in `seg.d7`, `seg.d8`, `seg.base.10` |
 | 60-AR-Seg-runtime | `REFS`, `PINS`, `HEADS`, `MARKERS` in `hex/store-a/seg.d1.hex`, `seg.d7.hex`, `seg.d8.hex`, `seg.base.10.hex`, `hex/store-b/seg.d3.hex`; the `RefTable`, `Pin`, `ClientHead` and `Marker` records of `hex/store-a/log.1.hex` that fold into them; `hex/fragments/binding/heads-row.hex`; `DROPPED` and `HARVEST` in `hex/store-f/seg.d2.hex`, folded from the `BodyDrop` and `Harvest` records of `hex/store-f/log.1.hex` |
 | 60-AR-Seg-branch | `hex/store-a/seg.b1.5.hex` (`TOUCH`) |
@@ -422,7 +422,7 @@ item instead; "outside `hex/`" names the fixture family that holds it.
 | 60-AU-Log-kinds | `hex/store-a/log.1.hex`: `AnchorRes` (g48), `Backup` (g25), `SessionMark` (g51) |
 | 60-AU-Log-TreeReg | `hex/store-a/log.1.hex` g47 (register, settle epochs, dirty row, forget) |
 | 60-AU-Commit-actor | every commit's `actor`; `CREATOR` in every segment |
-| 60-AU-Commit-digest | every commit's `changeset_digest` (synthetic, §2) |
+| 60-AU-Commit-digest | every commit's `changeset_digest` (F07 item 10 for NC-9, label hashes for the other hex commit fixtures, §2) |
 | 60-AU-Commit-csref | c14 in `hex/store-a/log.1.hex`, `hex/store-a/cs.6.hex`; the unlanded reservation of `hex/store-b/log.2.hex` (`FILES` `reserved` in `seg.d3`) |
 | 60-AU-Commit-inline | not a byte structure: P05 decides inline or bulk; both forms are here (c17 inline, c14 bulk) |
 | 60-AU-Seg-cs | `hex/store-a/cs.6.hex`, `hex/store-f/cs.1.hex` (a dropped `BlobRef`) |
