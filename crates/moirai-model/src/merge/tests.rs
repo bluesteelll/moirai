@@ -597,6 +597,175 @@ fn i37p_validator_order_uses_the_repaired_hierarchy_and_exogenous_witness() {
     }
 }
 
+/// V03 reports the selected stored project edge even when a synthetic precedence arc has the same spelling and ends.
+#[test]
+fn a_project_dag_named_implied_reports_its_stored_cycle_edge() {
+    use crate::schema::{Acyclic, Card, EdgeClass, EdgeItem, Ends, Item, Props};
+
+    let [one, two, three] = [Nid(1), Nid(2), Nid(3)];
+    let implied = |dst| EdgeKey {
+        kind: "implied".into(),
+        dst,
+        disc: None,
+    };
+    let declaration = Item::Edge(EdgeItem {
+        id: 64,
+        name: "implied".into(),
+        lq_name: "PROJECT_IMPLIES".into(),
+        reverse: Vec::new(),
+        class: EdgeClass::Historical,
+        on_dst: "tombstone",
+        on_src: "retain",
+        acyclic: Acyclic::Dag,
+        card: Card::Many,
+        max_depth: 0,
+        props: Props::None,
+        symmetric: false,
+        same_kind: false,
+        src: Ends::Kinds(vec!["task".into()]),
+        dst: Ends::Kinds(vec!["task".into()]),
+        reading: "{a} implies {b}".into(),
+        retired: false,
+    });
+    let mut shared = base();
+    shared.nodes.retain(|n, _| *n <= three);
+    shared.schema.check_item(&declaration).unwrap();
+    assert!(
+        shared
+            .schema
+            .items
+            .insert(declaration.key(), declaration)
+            .is_none()
+    );
+
+    let mut bare = shared.clone();
+    bare.nodes.remove(&three).unwrap();
+    shared.nodes.get_mut(&one).unwrap().parent = Some(three);
+    shared.nodes.get_mut(&two).unwrap().out.insert(
+        EdgeKey {
+            kind: "blocks".into(),
+            dst: three,
+            disc: None,
+        },
+        EdgeProps::default(),
+    );
+    let precedence = [
+        (one, three, "parent"),
+        (two, three, "blocks"),
+        (two, one, "implied"),
+    ];
+    let order = [two, one, three];
+    let position = |n| order.iter().position(|&id| id == n).unwrap();
+    let added_ours = [(one, two)];
+    let added_theirs = [(two, one)];
+    let added_both = [(one, two), (two, one)];
+
+    for (leg, b, expected_precedence) in [
+        ("bare", &bare, &[][..]),
+        ("shared carrier", &shared, &precedence[..]),
+    ] {
+        let check_state = |st: &State, expected_project: &[(Nid, Nid)]| {
+            assert_eq!(crate::inv::i11_schema_conformance(st), Ok(()), "{leg}");
+            let mut project = Vec::new();
+            for (src, node) in &st.nodes {
+                for (key, props) in node.out.iter().filter(|(k, _)| k.kind == "implied") {
+                    assert_eq!(key.disc, None, "{leg}");
+                    assert_eq!(*props, EdgeProps::default(), "{leg}");
+                    project.push((*src, key.dst));
+                }
+            }
+            assert_eq!(project, expected_project, "{leg}");
+            let actual_precedence =
+                crate::derived::precedence_edges(&crate::derived::Index::new(st));
+            assert_eq!(actual_precedence.len(), expected_precedence.len(), "{leg}");
+            assert_eq!(
+                actual_precedence.iter().copied().collect::<BTreeSet<_>>(),
+                expected_precedence.iter().copied().collect(),
+                "{leg}"
+            );
+            assert!(
+                actual_precedence
+                    .iter()
+                    .all(|&(a, b, _)| position(a) < position(b)),
+                "{leg}"
+            );
+        };
+        let mut o = b.clone();
+        o.nodes
+            .get_mut(&one)
+            .unwrap()
+            .out
+            .insert(implied(two), EdgeProps::default());
+        let mut t = b.clone();
+        t.nodes
+            .get_mut(&two)
+            .unwrap()
+            .out
+            .insert(implied(one), EdgeProps::default());
+        check_state(b, &[]);
+        check_state(&o, &added_ours);
+        check_state(&t, &added_theirs);
+
+        for (dst, src, expected) in [(&o, b, &added_ours), (b, &t, &added_theirs)] {
+            let single = run(b, dst, src, Op::Merge);
+            check_state(&single.st, expected);
+            assert!(single.conflicts.is_empty(), "{leg}: {:?}", single.conflicts);
+            assert!(
+                single.violations.is_empty(),
+                "{leg}: {:?}",
+                single.violations
+            );
+            assert!(single.hints.is_empty(), "{leg}: {:?}", single.hints);
+        }
+
+        let m = run(b, &o, &t, Op::Merge);
+        check_state(&m.st, &added_both);
+        assert_eq!(
+            m.rows[&Key::Node(one, Aspect::Edge(implied(two)))],
+            "MR-048",
+            "{leg}"
+        );
+        assert_eq!(
+            m.rows[&Key::Node(two, Aspect::Edge(implied(one)))],
+            "MR-049",
+            "{leg}"
+        );
+        assert!(m.conflicts.is_empty(), "{leg}: {:?}", m.conflicts);
+        assert!(m.hints.is_empty(), "{leg}: {:?}", m.hints);
+        let [cycle] = m.violations.as_slice() else {
+            panic!("{leg}: expected one violation, got {:?}", m.violations);
+        };
+        let actual_key = cycle
+            .key
+            .as_ref()
+            .map(|k| key_text(k, &uid))
+            .unwrap_or_default();
+        let expected_key = Key::Node(
+            Nid(2),
+            Aspect::Edge(EdgeKey {
+                kind: "implied".into(),
+                dst: Nid(1),
+                disc: None,
+            }),
+        );
+        assert_eq!((cycle.class, cycle.code), ("Cycle", 65), "{leg}");
+        assert_eq!(
+            cycle.description, "#2 implied #1 closes a cycle of implied edges",
+            "{leg}: V03 key {actual_key}"
+        );
+        assert_eq!(
+            cycle.suggested, "moirai resolve the edge with --take ours",
+            "{leg}"
+        );
+        assert_eq!(
+            cycle.key.as_ref(),
+            Some(&expected_key),
+            "{leg}: V03 key {actual_key}"
+        );
+        assert_eq!(actual_key, "edge:#2:implied:#1", "{leg}");
+    }
+}
+
 /// RS-007's step (1) resets a one-sided key before a key both sides set alike ([RULES/merge-table] RS-007, MR-039,
 /// MR-040, CS-013). Ours puts #3 under #2 and #1 under #3; theirs puts #1 under #3 too and #2 under #1. #1 is
 /// both-same, #2 one-sided (theirs) and #3 one-sided (ours), and they close the cycle #2 → #1 → #3 → #2. Ours' values
