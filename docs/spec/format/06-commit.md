@@ -1100,7 +1100,9 @@ commit; for `sync` it is the residue ([AR §4.6] "Net changeset = state diff").
 - **NF-1 One op per key** (V). No two ops of a record have the same key (§7.2's key column; `Conflict` and `Resolve` take
   the key they name). `Violation` ops are not keyed.
 - **NF-2 First before-image, last value** (C). When a key changed several times in the commit, `old` is its value in the
-  base state and `new` its last value; two `Incr` on one counter sum ([AR §4.3]).
+  base state and `new` its last value; two `Incr` on one counter sum ([AR §4.3]). For a status key, these values are
+  the full status/resolution pairs. If an existing `open/none` task is completed and then reopened in one commit,
+  its `SetStatus` carries `open/none → reopened/none`.
 - **NF-3 No no-op** (V where the op shows both values, C otherwise). An op whose new value equals its old value is not
   stored; an `Incr` that sums to 0 is not stored; a key changed and changed back is not stored. One exception: a
   `Resolve` on a staging ref is stored even when `new` equals `old`'s plain value, because it records that the key's
@@ -1109,7 +1111,8 @@ commit; for `sync` it is the residue ([AR §4.6] "Net changeset = state diff").
   ops NF-3 is a C-rule.
 - **NF-4 Image folding** (V). A record with a `Create` or `Undelete` of node n holds no `SetField`, `SetStatus`, `Incr` or
   `SetBody` of n: those changes are in the image, which holds n's value keys at the end of the commit ([AR §4.3]: "a
-  `Create` followed by `SetField` folds into the `Create`").
+  `Create` followed by `SetField` folds into the `Create`"). This includes the final status/resolution pair and
+  `reopen_count` after a reopen in the same commit.
 - **NF-5 Delete folding** (V). A record with a `Delete` of node n holds no `SetField`, `SetStatus`, `Incr` or `SetBody`
   of n; the `Delete`'s before-image holds n's value keys in the base state.
 - **NF-6 Existence nets** (C). A node created and deleted in one commit leaves no op (and its placeholder `#N` is never
@@ -1119,8 +1122,12 @@ commit; for `sync` it is the residue ([AR §4.6] "Net changeset = state diff").
 - **NF-8 Hierarchy** (C). One `Move` with the first before-image and the last value, and none if they are equal.
 - **NF-9 Conflicts** (C). A key that becomes a conflict value has a `Conflict` op and no other op; a key whose conflict
   value is replaced has a `Resolve` op and no other op.
-- **NF-10 Markers** follow from the net ops ([AR §4.5] step 4, [F16]), so `TX { REOPEN t; SET t.done = true }` on a done
-  task stores no `SetStatus` and emits no marker; its `Incr` of `reopen_count` remains.
+- **NF-10 Markers** follow each node's net hold and origin ([AR §4.5] step 4, [F16]). When a task is reopened and
+  reclosed in one TX to its original status/resolution pair, its `SetStatus` folds away and its `Incr` of
+  `reopen_count` remains. If the task's hold and origin are unchanged, the task emits no marker for that sequence.
+  A reclose with a different resolution retains the `SetStatus` even if the hold and origin are unchanged. Reclosing
+  the child alone leaves each automatically reopened ancestor's status change and counter increment. Any resulting
+  ancestor marker follows that ancestor's own net hold and origin.
 - **NF-11 Absent to deleted** (C; pass 1, S1-6). A record holds a `CreateDeleted` of node n exactly when n's existence
   key is `absent` in the base state and `deleted` at the commit. A local write never produces that transition (NF-6), so
   only `merge`, `sync` and `cherry-pick` commits and imported commits hold the op. The record holds no `SetField`,
