@@ -806,23 +806,25 @@ fn i8_reopen_standalone_batches_an_exported_v10_list() {
         CREATE (g:task {title: 'Grandparent'});
         MOVE c UNDER p; MOVE p UNDER g;
         SET c.done = true; SET p.done = true; SET g.done = true;
-        CREATE (a:note {title: 'First copy'}); CREATE (b:note {title: 'Second copy'})
+        CREATE (a:note {title: 'First copy'}); CREATE (b:note {title: 'Second copy'});
+        CREATE (d:task {title: 'Separate task'}); SET d.done = true
     }",
     );
-    let body = "MATCH (t:task), (copy:note) WHERE t.id IN [#1, #2] AND copy.id IN [#4, #5]
-        EXPECT 4 SET t.estimate = 1; REOPEN t REASON 'review'";
+    // The separate task has to be reopened explicitly. The child's ancestor walk cannot select it.
+    let body = "MATCH (t:task), (copy:note) WHERE t.id IN [#1, #2, #6] AND copy.id IN [#4, #5]
+        EXPECT 6 SET t.estimate = 1; REOPEN t REASON 'review'";
     let e = i8_b_refused(
         &mut st,
-        &format!("TX {{ {} }}", body.replace("EXPECT 4", "EXPECT 5")),
+        &format!("TX {{ {} }}", body.replace("EXPECT 6", "EXPECT 7")),
         "list-bad-expect",
         "E401",
         Some(1),
     );
-    assert_eq!(e.get("matched"), Some(&Kv::Int(4)));
+    assert_eq!(e.get("matched"), Some(&Kv::Int(6)));
     let dry = i8_b_run(&mut st, &format!("TX {{ {body} }} DRY"), "dry-list");
     assert_eq!(dry.outcome, Outcome::Dry, "{:?}", dry.error);
 
-    let digest = i8_b_digest(&st, &[1, 2]);
+    let digest = i8_b_digest(&st, &[1, 2, 6]);
     assert_eq!(dry.targets, Some(digest));
     assert_eq!(dry.statements.len(), 2);
     assert_eq!(
@@ -830,17 +832,17 @@ fn i8_reopen_standalone_batches_an_exported_v10_list() {
             dry.statements[0].index,
             dry.statements[0].targets.as_slice()
         ),
-        (1, &[Nid(1), Nid(2)][..])
+        (1, &[Nid(1), Nid(2), Nid(6)][..])
     );
     assert_eq!(
         (
             dry.statements[1].index,
             dry.statements[1].targets.as_slice()
         ),
-        (2, &[Nid(1), Nid(2), Nid(3)][..])
+        (2, &[Nid(1), Nid(2), Nid(3), Nid(6)][..])
     );
-    assert_eq!(dry.diff.len(), 8);
-    i8_b_assert_events(&dry, &[1, 2, 3]);
+    assert_eq!(dry.diff.len(), 11);
+    i8_b_assert_events(&dry, &[1, 2, 3, 6]);
 
     let hex = crate::value::hex(&digest);
     let written = i8_b_run(
