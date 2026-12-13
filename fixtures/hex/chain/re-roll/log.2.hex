@@ -64,13 +64,13 @@ g2.r1.p:
     dc 7f cc c1 7b 63 33 33 78 92 39 fa a7 ca b8 1d
     01                                      # n_parents
     a2 fc 77 06 63 d2 ea 2f 87 ef 20 f8 81 93 50 a1  # parents[0].id16
-    {uvar 14256}                            # parents[0].lsn
+    {uvar 14321}                            # parents[0].lsn
     {uvar 13}                               # gen
     {uvar 18}                               # seq
     {uvar 1}                                # ref symbol `main`
     {uvar 0}                                # ref_id
     a2 fc 77 06 63 d2 ea 2f 87 ef 20 f8 81 93 50 a1  # ref_old (id16 of the tip this commit replaces)
-    {uvar 14256}                            # prev_on_ref (lsn)
+    {uvar 14321}                            # prev_on_ref (lsn)
     {uvar 11}                               # ref_seq
     00                                      # kind `ordinary`
     00                                      # import `local`

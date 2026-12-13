@@ -3118,7 +3118,8 @@ fn check_group_rules(
         symbols.check_refs(&rec.payload.symbol_refs(), at + HDR)?;
         if let Payload::Commit(c) = &rec.payload {
             for op in &c.ops {
-                op.check_schema_key(|id| symbols.text(sym::NAME, id), at + HDR)?;
+                op.op
+                    .check_schema_key(|id| symbols.text(sym::NAME, id), at + HDR)?;
             }
         }
     }
@@ -3361,7 +3362,10 @@ pub(crate) mod tests {
     /// A log of the extent head and one group holding a `Commit` whose `SetField` writes `Value::Sym(text)`; the record
     /// defines ref 1, actor 1, name 1 and text 1 itself. Returns the extent and the commit group's end.
     fn log_with_sym_value(text: u32) -> (Vec<u8>, u64) {
-        use crate::commit::{Op, tests::base_commit};
+        use crate::commit::{
+            Op,
+            tests::{base_commit, unknown_frame},
+        };
         use crate::value::Value;
         let mut log = vec![0u8; E as usize];
         let b0 = encode_group(&one(vec![head(0, epoch_seed(EPOCH))], 0), epoch_seed(EPOCH));
@@ -3369,13 +3373,13 @@ pub(crate) mod tests {
         let seed = u64::from_le_bytes(b0[b0.len() - 8..].try_into().unwrap());
         let mut c = base_commit();
         c.presence = 1 << 12;
-        c.ops = vec![Op::SetField {
+        c.ops = vec![unknown_frame(Op::SetField {
             id: 1,
             prev: 0,
             name: 1,
             old: Value::Absent,
             new: Value::Sym(text),
-        }];
+        })];
         let def = |class, text: &str| SymDef {
             class,
             id: 1,
@@ -3425,6 +3429,132 @@ pub(crate) mod tests {
             other => panic!("an undefined sym value ended the scan as {other:?}"),
         }
         assert_eq!(s.end, H);
+    }
+
+    /// A retained extent with a synthetic prior pad trailer.
+    pub(crate) fn item_1a_retained_head(seed: u64) -> Vec<u8> {
+        let mut record = head(E, seed);
+        let Payload::ExtentHead(h) = &mut record.payload else {
+            unreachable!();
+        };
+        h.commit_seq = 4470;
+        h.next_id = 13;
+        h.hlc_seq = crate::commit::tests::EXAMPLE_HLC - 1;
+        h.hlc_commit = h.hlc_seq;
+        let bytes = encode_group(&one(vec![record], E), seed);
+        assert_eq!(bytes.len() as u64, H);
+        bytes
+    }
+
+    /// The literal Commit group in the second extent, with its record checksum and group trailer.
+    pub(crate) fn item_1a_raw_commit(frames: &[&[u8]], seed: u64) -> Vec<u8> {
+        let payload = crate::commit::tests::example_with_frames(&[0xCA, 0xDB, 3], frames);
+        let mut w = Writer::new();
+        w.u32((HDR + payload.len() + 8) as u32);
+        w.bytes(&[1, 2, 0, 0]);
+        w.u64(E + H);
+        w.u64(EPOCH);
+        w.u64(0);
+        w.bytes(&payload);
+        w.u64(0);
+        let mut raw = w.into_vec();
+        let sum = record_checksum(&raw, 8);
+        raw[24..32].copy_from_slice(&sum.to_le_bytes());
+        let end = raw.len() - 8;
+        let trailer = xxh3_64_seeded(&raw[..end], seed);
+        raw[end..].copy_from_slice(&trailer.to_le_bytes());
+        raw
+    }
+
+    #[test]
+    fn item_1a_frames_at_record_boundary() {
+        use crate::commit::{
+            Op, OpFrame,
+            tests::{KNOWN, UNKNOWN},
+        };
+
+        let seed = 0x0123_4567_89AB_CDEF;
+        let head = item_1a_retained_head(seed);
+        let head_trailer = u64::from_le_bytes(head[130..138].try_into().unwrap());
+        let ctx = Ctx { e: E, epoch: EPOCH };
+        let commit_lsn = E + H;
+        let scan_extent = |group: &[u8], durable_lsn| {
+            let mut extent = [head.as_slice(), group].concat();
+            extent.resize(E as usize, 0);
+            let sc = ScanCtx {
+                ctx,
+                epoch_lsn: 0,
+                durable_lsn,
+                init: init(),
+                project_oid_algo: 1,
+            };
+            scan(
+                |n| (n == 2).then_some(extent.as_slice()),
+                &sc,
+                E,
+                seed,
+                &mut Symbols::default(),
+            )
+        };
+
+        for (frame, locator) in [(KNOWN, (227, 11)), (UNKNOWN, (0, 0))] {
+            let raw = item_1a_raw_commit(&[frame], head_trailer);
+            let (detached, len) = Record::decode_detached(&raw, H as usize).unwrap();
+            assert_eq!(len, raw.len());
+            assert_eq!(detached.encode(), raw);
+            let s = scan_extent(&raw, commit_lsn);
+            assert_eq!(
+                (s.groups.len(), s.end),
+                (2, commit_lsn + len as u64),
+                "{:?}",
+                s.stop
+            );
+            assert!(matches!(s.stop, Stop::End(_)), "{:?}", s.stop);
+            let group = &s.groups[1];
+            assert_eq!(encode_group(group, head_trailer), raw);
+            assert_eq!(group.records.as_slice(), std::slice::from_ref(&detached));
+            let Payload::Commit(c) = &detached.payload else {
+                panic!("expected an inline Commit");
+            };
+            assert_eq!(
+                c.ops,
+                [OpFrame {
+                    op: Op::SetStatus {
+                        id: 12,
+                        prev: 4800,
+                        old: (0, 0),
+                        new: (1, 0)
+                    },
+                    more: false,
+                    cont: false,
+                    locator: Some(locator),
+                }]
+            );
+            assert_eq!(commit_lsn - c.parents[0].1, 4800);
+        }
+
+        let mut mixed = UNKNOWN.to_vec();
+        mixed[6] = 1;
+        let mut false_more = KNOWN.to_vec();
+        false_more[0] |= 0x40;
+        for (frame, reason) in [(mixed, "LV-1"), (false_more, "incorrect owner-run flags")] {
+            let raw = item_1a_raw_commit(&[&frame], head_trailer);
+            let Err(RecError::Malformed(err)) = Record::decode_detached(&raw, H as usize) else {
+                panic!("expected malformed payload at {commit_lsn}");
+            };
+            assert!(err.reason.contains(reason), "{err}");
+            for durable in [E, commit_lsn] {
+                let s = scan_extent(&raw, durable);
+                assert_eq!(s.end, commit_lsn);
+                let Stop::Corrupt(e) = s.stop else {
+                    panic!(
+                        "expected Corrupt with durable_lsn {durable}, got {:?}",
+                        s.stop
+                    );
+                };
+                assert!(e.reason.contains(reason), "{e}");
+            }
+        }
     }
 
     /// [F05 §4.4] G-3: a pad group fills the extent exactly; the next extent begins with its head carrying the pad's

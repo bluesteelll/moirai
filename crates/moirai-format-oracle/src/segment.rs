@@ -10,7 +10,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use crate::commit::{CkimgEntry, Op, decode_ckimg_entry, encode_ckimg_entry};
+use crate::commit::{CkimgEntry, OpFrame, decode_ckimg_entry, encode_ckimg_entry};
 use crate::lock::check_format;
 use crate::prim::{Error, Reader, Result, Writer, blake3_256, err, xxh3_64};
 use crate::runtime::{self, SegKind, Table};
@@ -736,7 +736,7 @@ pub enum Sec {
     /// `ANCHOR_UID` (uid, src, dst, anchor).
     AnchorUid(Vec<([u8; 16], u32, u32, u32)>),
     /// `VIOLATIONS`.
-    Violations(Vec<Op>),
+    Violations(Vec<OpFrame>),
     /// `CKIMG`.
     Ckimg(Vec<CkimgEntry>),
     /// `SYMTAB`.
@@ -1225,12 +1225,12 @@ fn decode_sec(tag: u16, b: &[u8], at: usize, kind: u8) -> Result<Sec> {
             let mut v = Vec::new();
             for (row, r_at) in variable_rows(b, at)? {
                 let mut r = Reader::with_base(row, r_at);
-                let op = Op::decode(&mut r)?;
+                let frame = OpFrame::decode(&mut r)?;
                 r.finish("a VIOLATIONS row")?;
-                if op.tag() != 14 {
+                if frame.op.tag() != 14 || frame.more || frame.cont {
                     return err(r_at, "a VIOLATIONS row is not a Violation op [F09 §16.4]");
                 }
-                v.push(op);
+                v.push(frame);
             }
             crate::commit::check_ops(&v, at)?;
             Sec::Violations(v)

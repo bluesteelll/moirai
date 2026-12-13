@@ -428,7 +428,8 @@ g3.r1.p:
       "DEFINE QUERY stale_blockers() SHAPE table BUDGET light AS {\n  MATCH (t:task)-[:BLOCKS]->(u:task)\n  WHERE t.status = 'open'\n  RETURN t, u\n}"
       00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00  # new.ast_hash (derived, unhashed; zero until computed)
     # op 2: Create
-      01                                    # op tag 1 Create
+c1.op2:
+      41                                    # op tag 1 Create, more
       {uvar 135}                            # len of the body
       {uvar 1}                              # id #1
       {uvar 0}                              # prev: 0 (no earlier op of the owner on this ref)
@@ -484,7 +485,7 @@ g3.r1.p:
         03                                  # reopen_count: type 3 counter
         {svar 300}                          # reopen_count: counter 300
     # op 3: Move
-      0b                                    # op tag 11 Move
+      cb                                    # op tag 11 Move, more, cont
       {uvar 7}                              # len of the body
       {uvar 1}                              # id #1
       {uvar 0}                              # prev: 0 (no earlier op of the owner on this ref)
@@ -494,7 +495,7 @@ g3.r1.p:
       {uvar 1}                              # new_order: length 1
       "V"
     # op 4: AddEdge
-      08                                    # op tag 8 AddEdge
+      c8                                    # op tag 8 AddEdge, more, cont
       {uvar 6}                              # len of the body
       {uvar 1}                              # src #1
       {uvar 0}                              # prev: 0 (no earlier op of the owner on this ref)
@@ -503,7 +504,7 @@ g3.r1.p:
       00                                    # dflag
       00                                    # props.pflags: has_pin=0, flagged=0, anchor=0
     # op 5: AddEdge
-      08                                    # op tag 8 AddEdge
+      c8                                    # op tag 8 AddEdge, more, cont
       {uvar 6}                              # len of the body
       {uvar 1}                              # src #1
       {uvar 0}                              # prev: 0 (no earlier op of the owner on this ref)
@@ -512,7 +513,7 @@ g3.r1.p:
       00                                    # dflag
       00                                    # props.pflags: has_pin=0, flagged=0, anchor=0
     # op 6: AddEdge
-      08                                    # op tag 8 AddEdge
+      88                                    # op tag 8 AddEdge, cont
       {uvar 6}                              # len of the body
       {uvar 1}                              # src #1
       {uvar 0}                              # prev: 0 (no earlier op of the owner on this ref)
@@ -520,8 +521,10 @@ g3.r1.p:
       {uvar 9}                              # dst #9
       00                                    # dflag
       00                                    # props.pflags: has_pin=0, flagged=0, anchor=0
+c1.op6.end:
     # op 7: Create
-      01                                    # op tag 1 Create
+c1.op7:
+      41                                    # op tag 1 Create, more
       {uvar 56}                             # len of the body
       {uvar 2}                              # id #2
       {uvar 0}                              # prev: 0 (no earlier op of the owner on this ref)
@@ -544,7 +547,7 @@ g3.r1.p:
         02                                  # estimate: type 2 int
         {svar 5}                            # estimate: int 5
     # op 8: Move
-      0b                                    # op tag 11 Move
+      cb                                    # op tag 11 Move, more, cont
       {uvar 7}                              # len of the body
       {uvar 2}                              # id #2
       {uvar 0}                              # prev: 0 (no earlier op of the owner on this ref)
@@ -554,7 +557,7 @@ g3.r1.p:
       {uvar 1}                              # new_order: length 1
       "k"
     # op 9: AddEdge
-      08                                    # op tag 8 AddEdge
+      c8                                    # op tag 8 AddEdge, more, cont
       {uvar 224}                            # len of the body
       {uvar 2}                              # src #2
       {uvar 0}                              # prev: 0 (no earlier op of the owner on this ref)
@@ -590,7 +593,7 @@ g3.r1.p:
         "lock-timeouts"
       {uvar 1}                              # anchor_no a1 (store-local, unhashed)
     # op 10: AddEdge
-      08                                    # op tag 8 AddEdge
+      88                                    # op tag 8 AddEdge, cont
       {uvar 194}                            # len of the body
       {uvar 2}                              # src #2
       {uvar 0}                              # prev: 0 (no earlier op of the owner on this ref)
@@ -624,6 +627,7 @@ g3.r1.p:
         83 bc c6 a1 14 fc 80 22 5d 02 ce 95 ee c8 0e 37  # git: digest
         69 b5 f0 74
       {uvar 2}                              # anchor_no a2 (store-local, unhashed)
+c1.op10.end:
     # op 11: Create
       01                                    # op tag 1 Create
       {uvar 43}                             # len of the body
@@ -644,6 +648,7 @@ g3.r1.p:
         {uvar 14}                           # title: text: length 14
         "Storage engine"
     # op 12: Create
+c1.op12:
       01                                    # op tag 1 Create
       {uvar 94}                             # len of the body
       {uvar 4}                              # id #4
@@ -680,7 +685,9 @@ g3.r1.p:
         {uvar 18}                           # path_moves: element: pathmove.to: path text: length 18
         "docs/archive/plan/"
         00                                  # path_moves: element: pathmove.git (none).algo
+c1.op12.end:
     # op 13: Create
+c1.op13:
       01                                    # op tag 1 Create
       {uvar 138}                            # len of the body
       {uvar 5}                              # id #5
@@ -730,8 +737,10 @@ g3.r1.p:
         {uvar 18}                           # name 18 `artifact_kind`
         05                                  # artifact_kind: type 5 enum
         {uvar 16}                           # artifact_kind: enum value 16
+c1.op13.end:
     # op 14: Create
-      01                                    # op tag 1 Create
+c1.op14:
+      41                                    # op tag 1 Create, more
       {uvar 81}                             # len of the body
       {uvar 6}                              # id #6
       {uvar 0}                              # prev: 0 (no earlier op of the owner on this ref)
@@ -768,7 +777,7 @@ g3.r1.p:
         d9 4d b1 af fb 1b dd d9 49 1c d7 66 62 32 df ce  # measured_on: digest
         91 5c 31 10
     # op 15: AddEdge
-      08                                    # op tag 8 AddEdge
+      88                                    # op tag 8 AddEdge, cont
       {uvar 6}                              # len of the body
       {uvar 6}                              # src #6
       {uvar 0}                              # prev: 0 (no earlier op of the owner on this ref)
@@ -776,8 +785,10 @@ g3.r1.p:
       {uvar 1}                              # dst #1
       00                                    # dflag
       00                                    # props.pflags: has_pin=0, flagged=0, anchor=0
+c1.op15.end:
     # op 16: Create
-      01                                    # op tag 1 Create
+c1.op16:
+      41                                    # op tag 1 Create, more
       {uvar 87}                             # len of the body
       {uvar 7}                              # id #7
       {uvar 0}                              # prev: 0 (no earlier op of the owner on this ref)
@@ -802,7 +813,7 @@ g3.r1.p:
         05                                  # note_kind: type 5 enum
         {uvar 1}                            # note_kind: enum value 1
     # op 17: AddEdge
-      08                                    # op tag 8 AddEdge
+      c8                                    # op tag 8 AddEdge, more, cont
       {uvar 38}                             # len of the body
       {uvar 7}                              # src #7
       {uvar 0}                              # prev: 0 (no earlier op of the owner on this ref)
@@ -813,7 +824,7 @@ g3.r1.p:
       58 3b 80 d0 6d 85 d1 58 f1 81 3e 4f c1 bb 39 03  # props.pinned_commit (32 B)
       7b ce 86 36 f6 b8 4a 93 f2 81 5c 9c af 65 6f 05
     # op 18: AddEdge
-      08                                    # op tag 8 AddEdge
+      c8                                    # op tag 8 AddEdge, more, cont
       {uvar 83}                             # len of the body
       {uvar 7}                              # src #7
       {uvar 0}                              # prev: 0 (no earlier op of the owner on this ref)
@@ -835,7 +846,7 @@ g3.r1.p:
         89 fd 77 ae
       {uvar 3}                              # anchor_no a3 (store-local, unhashed)
     # op 19: AddEdge
-      08                                    # op tag 8 AddEdge
+      88                                    # op tag 8 AddEdge, cont
       {uvar 131}                            # len of the body
       {uvar 7}                              # src #7
       {uvar 0}                              # prev: 0 (no earlier op of the owner on this ref)
@@ -864,6 +875,7 @@ g3.r1.p:
         83 bc c6 a1 14 fc 80 22 5d 02 ce 95 ee c8 0e 37  # git: digest
         69 b5 f0 74
       {uvar 4}                              # anchor_no a4 (store-local, unhashed)
+c1.op19.end:
     # op 20: Create
       01                                    # op tag 1 Create
       {uvar 91}                             # len of the body
@@ -929,7 +941,7 @@ g3.r1.p:
         02                                  # round: type 2 int
         {svar 2}                            # round: int 2
     # op 22: Create
-      01                                    # op tag 1 Create
+      41                                    # op tag 1 Create, more
       {uvar 101}                            # len of the body
       {uvar 10}                             # id #10
       {uvar 0}                              # prev: 0 (no earlier op of the owner on this ref)
@@ -965,7 +977,7 @@ g3.r1.p:
         {uvar 30}                           # conditions: text: length 30
         "rerun the soak with 16 writers"
     # op 23: AddEdge
-      08                                    # op tag 8 AddEdge
+      88                                    # op tag 8 AddEdge, cont
       {uvar 6}                              # len of the body
       {uvar 10}                             # src #10
       {uvar 0}                              # prev: 0 (no earlier op of the owner on this ref)
@@ -1264,29 +1276,34 @@ g6.r1.p:
     ae 4a a2 10 bb 59 64 7b d3 55 61 03 57 fe f0 86
     {uvar 20}                               # n_ops
     # op 1: SetStatus
-      05                                    # op tag 5 SetStatus
-      {uvar 7}                              # len of the body
+c2.op1:
+      45                                    # op tag 5 SetStatus, more
+      {len c2.op1.body..c2.op1.end uvar}    # len of the body
+c2.op1.body:
       {uvar 1}                              # id #1
-      {uvar 3643}                           # prev: 3643 (lsn 4244 - 601)
+      {len g3.r1..g6.r1 uvar}               # prev
+      {len g3.r1..c1.op2 uvar}              # prev_at
+      {len c1.op2..c1.op6.end uvar}         # prev_len
       00                                    # old_status
       00                                    # old_resolution
       01                                    # new_status
       00                                    # new_resolution
+c2.op1.end:
     # op 2: SetField
-      04                                    # op tag 4 SetField
+      c4                                    # op tag 4 SetField, more, cont
       {uvar 8}                              # len of the body
       {uvar 1}                              # id #1
-      {uvar 3643}                           # prev: 3643 (lsn 4244 - 601)
+      {len g3.r1..g6.r1 uvar}               # prev
       {uvar 4}                              # name `estimate`
       02                                    # old: type 2 int
       {svar 3}                              # old: int 3
       02                                    # new: type 2 int
       {svar -3}                             # new: int -3
     # op 3: SetField
-      04                                    # op tag 4 SetField
+      c4                                    # op tag 4 SetField, more, cont
       {uvar 15}                             # len of the body
       {uvar 1}                              # id #1
-      {uvar 3643}                           # prev: 3643 (lsn 4244 - 601)
+      {len g3.r1..g6.r1 uvar}               # prev
       {uvar 5}                              # name `labels`
       08                                    # old: type 8 set
       07                                    # old: element type 7 sym
@@ -1300,37 +1317,37 @@ g6.r1.p:
       {uvar 2}                              # new: element: sym id of text 'perf'
       {uvar 9}                              # new: element: sym id of text 'l5'
     # op 4: SetField
-      04                                    # op tag 4 SetField
+      c4                                    # op tag 4 SetField, more, cont
       {uvar 6}                              # len of the body
       {uvar 1}                              # id #1
-      {uvar 3643}                           # prev: 3643 (lsn 4244 - 601)
+      {len g3.r1..g6.r1 uvar}               # prev
       {uvar 6}                              # name `pre_registered`
       81                                    # old: bool true (vbit in the type byte)
       01                                    # new: bool false (vbit in the type byte)
     # op 5: SetField
-      04                                    # op tag 4 SetField
+      c4                                    # op tag 4 SetField, more, cont
       {uvar 8}                              # len of the body
       {uvar 1}                              # id #1
-      {uvar 3643}                           # prev: 3643 (lsn 4244 - 601)
+      {len g3.r1..g6.r1 uvar}               # prev
       {uvar 7}                              # name `work_kind`
       05                                    # old: type 5 enum
       {uvar 2}                              # old: enum value 2
       05                                    # new: type 5 enum
       {uvar 1}                              # new: enum value 1
     # op 6: SetField
-      04                                    # op tag 4 SetField
+      c4                                    # op tag 4 SetField, more, cont
       {uvar 7}                              # len of the body
       {uvar 1}                              # id #1
-      {uvar 3643}                           # prev: 3643 (lsn 4244 - 601)
+      {len g3.r1..g6.r1 uvar}               # prev
       {uvar 8}                              # name `assignee`
       07                                    # old: type 7 sym
       {uvar 3}                              # old: sym id of text 'dev#2'
       00                                    # new: type 0 absent
     # op 7: SetField
-      04                                    # op tag 4 SetField
+      c4                                    # op tag 4 SetField, more, cont
       {uvar 76}                             # len of the body
       {uvar 1}                              # id #1
-      {uvar 3643}                           # prev: 3643 (lsn 4244 - 601)
+      {len g3.r1..g6.r1 uvar}               # prev
       {uvar 9}                              # name `acceptance`
       06                                    # old: type 6 text
       {uvar 34}                             # old: text: length 34
@@ -1339,54 +1356,59 @@ g6.r1.p:
       {uvar 34}                             # new: text: length 34
       "p99 of the writer wait below 40 ms"
     # op 8: SetField
-      04                                    # op tag 4 SetField
+      c4                                    # op tag 4 SetField, more, cont
       {uvar 7}                              # len of the body
       {uvar 1}                              # id #1
-      {uvar 3643}                           # prev: 3643 (lsn 4244 - 601)
+      {len g3.r1..g6.r1 uvar}               # prev
       {uvar 33}                             # name `phase_state`
       00                                    # old: type 0 absent
       05                                    # new: type 5 enum
       {uvar 6}                              # new: enum value 6
     # op 9: Incr
-      06                                    # op tag 6 Incr
+      c6                                    # op tag 6 Incr, more, cont
       {uvar 5}                              # len of the body
       {uvar 1}                              # id #1
-      {uvar 3643}                           # prev: 3643 (lsn 4244 - 601)
+      {len g3.r1..g6.r1 uvar}               # prev
       {uvar 10}                             # name `reopen_count`
       {svar 1}                              # delta
     # op 10: SetBody
-      07                                    # op tag 7 SetBody
+      87                                    # op tag 7 SetBody, cont
       {uvar 36}                             # len of the body
       {uvar 1}                              # id #1
-      {uvar 3643}                           # prev: 3643 (lsn 4244 - 601)
+      {len g3.r1..g6.r1 uvar}               # prev
       03                                    # bflags: old=1, new=1
       ac 8d 2b 49 87 12 34 29 ee f5 3f 55 71 0a df 7c  # old body hash
       bc c7 6b 57 db 7a 82 a7 a4 b3 20 0e 11 dd 11 e5  # new body hash
+c2.op10.end:
     # op 11: Move
-      0b                                    # op tag 11 Move
-      {uvar 9}                              # len of the body
+      4b                                    # op tag 11 Move, more
+      {len c2.op11.body..c2.op11.end uvar}  # len of the body
+c2.op11.body:
       {uvar 2}                              # id #2
-      {uvar 3643}                           # prev: 3643 (lsn 4244 - 601)
+      {len g3.r1..g6.r1 uvar}               # prev
+      {len g3.r1..c1.op7 uvar}              # prev_at
+      {len c1.op7..c1.op10.end uvar}        # prev_len
       {uvar 3}                              # old_parent
       {uvar 3}                              # new_parent
       {uvar 1}                              # old_order: length 1
       "k"
       {uvar 1}                              # new_order: length 1
       "W"
+c2.op11.end:
     # op 12: SetField
-      04                                    # op tag 4 SetField
+      c4                                    # op tag 4 SetField, more, cont
       {uvar 11}                             # len of the body
       {uvar 2}                              # id #2
-      {uvar 3643}                           # prev: 3643 (lsn 4244 - 601)
+      {len g3.r1..g6.r1 uvar}               # prev
       {uvar 34}                             # name `defer_until`
       00                                    # old: type 0 absent
       02                                    # new: type 2 int
       {svar 1790000400}                     # new: int 1790000400
     # op 13: SetEdgeProps
-      0a                                    # op tag 10 SetEdgeProps
+      8a                                    # op tag 10 SetEdgeProps, cont
       {uvar 368}                            # len of the body
       {uvar 2}                              # src #2
-      {uvar 3643}                           # prev: 3643 (lsn 4244 - 601)
+      {len g3.r1..g6.r1 uvar}               # prev
       19                                    # ekind 25
       {uvar 5}                              # dst #5
       01                                    # dflag
@@ -1445,9 +1467,12 @@ g6.r1.p:
         79 88 12 03
     # op 14: SetField
       04                                    # op tag 4 SetField
-      {uvar 138}                            # len of the body
+      {len c2.op14.body..c2.op14.end uvar}  # len of the body
+c2.op14.body:
       {uvar 4}                              # id #4
-      {uvar 3643}                           # prev: 3643 (lsn 4244 - 601)
+      {len g3.r1..g6.r1 uvar}               # prev
+      {len g3.r1..c1.op12 uvar}             # prev_at
+      {len c1.op12..c1.op12.end uvar}       # prev_len
       {uvar 12}                             # name `path_moves`
       08                                    # old: type 8 set
       0d                                    # old: element type 13 pathmove
@@ -1484,11 +1509,15 @@ g6.r1.p:
       01                                    # new: element: pathmove.git.algo
       d9 4d b1 af fb 1b dd d9 49 1c d7 66 62 32 df ce  # new: element: pathmove.git: digest
       91 5c 31 10
+c2.op14.end:
     # op 15: SetField
       04                                    # op tag 4 SetField
-      {uvar 23}                             # len of the body
+      {len c2.op15.body..c2.op15.end uvar}  # len of the body
+c2.op15.body:
       {uvar 5}                              # id #5
-      {uvar 3643}                           # prev: 3643 (lsn 4244 - 601)
+      {len g3.r1..g6.r1 uvar}               # prev
+      {len g3.r1..c1.op13 uvar}             # prev_at
+      {len c1.op13..c1.op13.end uvar}       # prev_len
       {uvar 35}                             # name `aliases`
       00                                    # old: type 0 absent
       08                                    # new: type 8 set
@@ -1497,31 +1526,37 @@ g6.r1.p:
       {u16 1}                               # new: element: path root symbol `project`
       {uvar 12}                             # new: element: path text: length 12
       "docs/lock.md"
+c2.op15.end:
     # op 16: SetField
-      04                                    # op tag 4 SetField
-      {uvar 22}                             # len of the body
+c2.op16:
+      44                                    # op tag 4 SetField, more
+      {len c2.op16.body..c2.op16.end uvar}  # len of the body
+c2.op16.body:
       {uvar 6}                              # id #6
-      {uvar 3643}                           # prev: 3643 (lsn 4244 - 601)
+      {len g3.r1..g6.r1 uvar}               # prev
+      {len g3.r1..c1.op14 uvar}             # prev_at
+      {len c1.op14..c1.op15.end uvar}       # prev_len
       {uvar 19}                             # name `value`
       04                                    # old: type 4 f64
       {u64 0x3ff8000000000000}              # old: f64 1.5
       04                                    # new: type 4 f64
       {u64 0x4002000000000000}              # new: f64 2.25
+c2.op16.end:
     # op 17: SetField
-      04                                    # op tag 4 SetField
+      c4                                    # op tag 4 SetField, more, cont
       {uvar 8}                              # len of the body
       {uvar 6}                              # id #6
-      {uvar 3643}                           # prev: 3643 (lsn 4244 - 601)
+      {len g3.r1..g6.r1 uvar}               # prev
       {uvar 20}                             # name `metric`
       07                                    # old: type 7 sym
       {uvar 5}                              # old: sym id of text 'p99_ms'
       07                                    # new: type 7 sym
       {uvar 10}                             # new: sym id of text 'p99_flush_ms'
     # op 18: SetField
-      04                                    # op tag 4 SetField
+      c4                                    # op tag 4 SetField, more, cont
       {uvar 60}                             # len of the body
       {uvar 6}                              # id #6
-      {uvar 3643}                           # prev: 3643 (lsn 4244 - 601)
+      {len g3.r1..g6.r1 uvar}               # prev
       {uvar 22}                             # name `measured_on`
       0c                                    # old: type 12 oid
       01                                    # old.algo
@@ -1532,19 +1567,23 @@ g6.r1.p:
       5e 4b 1c 31 c9 94 1d 07 2b 85 15 b1 04 d5 ac 43  # new: digest
       ab 98 ea f2 9b 9e 99 71 ce d0 73 e4 38 f1 8a 27
     # op 19: SetField
-      04                                    # op tag 4 SetField
+      84                                    # op tag 4 SetField, cont
       {uvar 10}                             # len of the body
       {uvar 6}                              # id #6
-      {uvar 3643}                           # prev: 3643 (lsn 4244 - 601)
+      {len g3.r1..g6.r1 uvar}               # prev
       {uvar 36}                             # name `baseline`
       00                                    # old: type 0 absent
       09                                    # new: type 9 ref
       {u32 1}                               # new: ref #1
+c2.op19.end:
     # op 20: SetEdgeProps
       0a                                    # op tag 10 SetEdgeProps
-      {uvar 72}                             # len of the body
+      {len c2.op20.body..c2.op20.end uvar}  # len of the body
+c2.op20.body:
       {uvar 7}                              # src #7
-      {uvar 3643}                           # prev: 3643 (lsn 4244 - 601)
+      {len g3.r1..g6.r1 uvar}               # prev
+      {len g3.r1..c1.op16 uvar}             # prev_at
+      {len c1.op16..c1.op19.end uvar}       # prev_len
       0c                                    # ekind 12
       {uvar 8}                              # dst #8
       00                                    # dflag
@@ -1556,6 +1595,7 @@ g6.r1.p:
       01                                    # new.pflags: has_pin=1, flagged=0, anchor=0
       ee a5 5a 17 76 02 41 f0 91 c2 4d 2f bc 90 f0 8e  # new.pinned_commit (32 B)
       df fe 4a 5c 87 31 f9 0a 05 cb f3 06 4f eb 57 22
+c2.op20.end:
     {uvar 1}                                # n_bodies
     # body entry ([F06 §8])
       {blake3_128 c2b1.d..c2b1.e}           # hash: BLAKE3-128 of the raw stored bytes
@@ -1571,16 +1611,16 @@ g6.tr:
 g6.end:
 g6.r1.end:
 
-# === group g7 at lsn 5619: lease group: set files_owned, bound and anchor of L-1 (event 3) (durable)
+# === group g7 at lsn 5641: lease group: set files_owned, bound and anchor of L-1 (event 3) (durable)
 g7:
-# --- record g7.r1: kind 4 `Lease` at lsn 5619 (group_end)
+# --- record g7.r1: kind 4 `Lease` at lsn 5641 (group_end)
 g7.r1:
   # RecHdr (32 B, [F05 §3.1])
   {len g7.r1..g7.r1.end}                    # len: header, payload and chain trailer
   04                                        # kind 4 Lease
   02                                        # flags: lazy=0, group_end=1, symdefs=0
   {u16 0}                                   # _reserved
-  {u64 5619}                                # lsn = the record's own position
+  {u64 5641}                                # lsn = the record's own position
   {u64 0x3141592653589793}                  # epoch
   {xxh3_64 g7.r1..g7.r1+24 g7.r1+32..g7.r1.pl}  # xxh3_64: header [0,24) and payload ([F05 §3.4])
   # payload
@@ -1608,16 +1648,16 @@ g7.tr:
 g7.end:
 g7.r1.end:
 
-# === group g8 at lsn 5745: commit group: c3 (seq 3) completes #1; its settled Marker; the lease released into settled (durable)
+# === group g8 at lsn 5767: commit group: c3 (seq 3) completes #1; its settled Marker; the lease released into settled (durable)
 g8:
-# --- record g8.r1: kind 1 `Commit` at lsn 5745
+# --- record g8.r1: kind 1 `Commit` at lsn 5767
 g8.r1:
   # RecHdr (32 B, [F05 §3.1])
   {len g8.r1..g8.r1.end}                    # len: header and payload
   01                                        # kind 1 Commit
   04                                        # flags: lazy=0, group_end=0, symdefs=1
   {u16 0}                                   # _reserved
-  {u64 5745}                                # lsn = the record's own position
+  {u64 5767}                                # lsn = the record's own position
   {u64 0x3141592653589793}                  # epoch
   {xxh3_64 g8.r1..g8.r1+24 g8.r1+32..g8.r1.pl}  # xxh3_64: header [0,24) and payload ([F05 §3.4])
   # payload
@@ -1664,25 +1704,30 @@ g8.r1.p:
     00 c1 1f f4 df 53 64 31 90 01 c4 d6 2d 3c 54 96
     {uvar 1}                                # n_ops
     # op 1: SetStatus
+c3.op1:
       05                                    # op tag 5 SetStatus
-      {uvar 7}                              # len of the body
+      {len c3.op1.body..c3.op1.end uvar}    # len of the body
+c3.op1.body:
       {uvar 1}                              # id #1
-      {uvar 1501}                           # prev: 1501 (lsn 5745 - 4244)
+      {len g6.r1..g8.r1 uvar}               # prev
+      {len g6.r1..c2.op1 uvar}              # prev_at
+      {len c2.op1..c2.op10.end uvar}        # prev_len
       01                                    # old_status
       00                                    # old_resolution
       02                                    # new_status
       01                                    # new_resolution
+c3.op1.end:
     {uvar 0}                                # n_bodies
 g8.r1.pl:
 g8.r1.end:
-# --- record g8.r2: kind 5 `Marker` at lsn 5963
+# --- record g8.r2: kind 5 `Marker` at lsn 5989
 g8.r2:
   # RecHdr (32 B, [F05 §3.1])
   {len g8.r2..g8.r2.end}                    # len: header and payload
   05                                        # kind 5 Marker
   00                                        # flags: lazy=0, group_end=0, symdefs=0
   {u16 0}                                   # _reserved
-  {u64 5963}                                # lsn = the record's own position
+  {u64 5989}                                # lsn = the record's own position
   {u64 0x3141592653589793}                  # epoch
   {xxh3_64 g8.r2..g8.r2+24 g8.r2+32..g8.r2.pl}  # xxh3_64: header [0,24) and payload ([F05 §3.4])
   # payload
@@ -1704,14 +1749,14 @@ g8.r2.p:
       {uvar 0}                              # holders: ref_id
 g8.r2.pl:
 g8.r2.end:
-# --- record g8.r3: kind 4 `Lease` at lsn 6031 (group_end)
+# --- record g8.r3: kind 4 `Lease` at lsn 6057 (group_end)
 g8.r3:
   # RecHdr (32 B, [F05 §3.1])
   {len g8.r3..g8.r3.end}                    # len: header, payload and chain trailer
   04                                        # kind 4 Lease
   02                                        # flags: lazy=0, group_end=1, symdefs=0
   {u16 0}                                   # _reserved
-  {u64 6031}                                # lsn = the record's own position
+  {u64 6057}                                # lsn = the record's own position
   {u64 0x3141592653589793}                  # epoch
   {xxh3_64 g8.r3..g8.r3+24 g8.r3+32..g8.r3.pl}  # xxh3_64: header [0,24) and payload ([F05 §3.4])
   # payload
@@ -1727,16 +1772,16 @@ g8.tr:
 g8.end:
 g8.r3.end:
 
-# === group g9 at lsn 6090: ref group: create lane/l5np forked at c3; the fork extends #1's marker holders; bind its worktree (R-15) (durable)
+# === group g9 at lsn 6116: ref group: create lane/l5np forked at c3; the fork extends #1's marker holders; bind its worktree (R-15) (durable)
 g9:
-# --- record g9.r1: kind 2 `RefUpdate` at lsn 6090
+# --- record g9.r1: kind 2 `RefUpdate` at lsn 6116
 g9.r1:
   # RecHdr (32 B, [F05 §3.1])
   {len g9.r1..g9.r1.end}                    # len: header and payload
   02                                        # kind 2 RefUpdate
   00                                        # flags: lazy=0, group_end=0, symdefs=0
   {u16 0}                                   # _reserved
-  {u64 6090}                                # lsn = the record's own position
+  {u64 6116}                                # lsn = the record's own position
   {u64 0x3141592653589793}                  # epoch
   {xxh3_64 g9.r1..g9.r1+24 g9.r1+32..g9.r1.pl}  # xxh3_64: header [0,24) and payload ([F05 §3.4])
   # payload
@@ -1754,14 +1799,14 @@ g9.r1.p:
     {uvar 3}                                # absorbed.ref_seq
 g9.r1.pl:
 g9.r1.end:
-# --- record g9.r2: kind 10 `RefTable` at lsn 6200
+# --- record g9.r2: kind 10 `RefTable` at lsn 6226
 g9.r2:
   # RecHdr (32 B, [F05 §3.1])
   {len g9.r2..g9.r2.end}                    # len: header and payload
   0a                                        # kind 10 RefTable
   04                                        # flags: lazy=0, group_end=0, symdefs=1
   {u16 0}                                   # _reserved
-  {u64 6200}                                # lsn = the record's own position
+  {u64 6226}                                # lsn = the record's own position
   {u64 0x3141592653589793}                  # epoch
   {xxh3_64 g9.r2..g9.r2+24 g9.r2+32..g9.r2.pl}  # xxh3_64: header [0,24) and payload ([F05 §3.4])
   # payload
@@ -1781,7 +1826,7 @@ g9.r2.p:
       00                                    # eflags: deleted=0, has_message=0, pinned=0
       84 7e 4f a7 1e 40 e5 0a 8e e2 af d2 4b 34 70 75  # tip (cid32)
       f2 9b f0 e6 a9 b9 63 c6 6b f0 6b 14 f0 9a a5 78
-      {uvar 5745}                           # tip_lsn
+      {uvar 5767}                           # tip_lsn
       {uvar 0}                              # base_pin
       84 7e 4f a7 1e 40 e5 0a 8e e2 af d2 4b 34 70 75  # fork_commit (cid32)
       f2 9b f0 e6 a9 b9 63 c6 6b f0 6b 14 f0 9a a5 78
@@ -1795,20 +1840,20 @@ g9.r2.p:
       {uvar 1}                              # n_absorbed
       {uvar 0}                              # absorbed.ref_id
       {uvar 3}                              # absorbed.ref_seq
-      {uvar 5745}                           # fork_lsn
+      {uvar 5767}                           # fork_lsn
       {uvar 0}                              # fork_ref_id
       {uvar 26}                             # trunk_mark_ops
       {uvar 1900}                           # trunk_mark_bytes
 g9.r2.pl:
 g9.r2.end:
-# --- record g9.r3: kind 5 `Marker` at lsn 6335
+# --- record g9.r3: kind 5 `Marker` at lsn 6361
 g9.r3:
   # RecHdr (32 B, [F05 §3.1])
   {len g9.r3..g9.r3.end}                    # len: header and payload
   05                                        # kind 5 Marker
   00                                        # flags: lazy=0, group_end=0, symdefs=0
   {u16 0}                                   # _reserved
-  {u64 6335}                                # lsn = the record's own position
+  {u64 6361}                                # lsn = the record's own position
   {u64 0x3141592653589793}                  # epoch
   {xxh3_64 g9.r3..g9.r3+24 g9.r3+32..g9.r3.pl}  # xxh3_64: header [0,24) and payload ([F05 §3.4])
   # payload
@@ -1828,14 +1873,14 @@ g9.r3.p:
       {uvar 1}                              # holders: ref_id
 g9.r3.pl:
 g9.r3.end:
-# --- record g9.r4: kind 3 `ClientHead` at lsn 6401 (group_end)
+# --- record g9.r4: kind 3 `ClientHead` at lsn 6427 (group_end)
 g9.r4:
   # RecHdr (32 B, [F05 §3.1])
   {len g9.r4..g9.r4.end}                    # len: header, payload and chain trailer
   03                                        # kind 3 ClientHead
   06                                        # flags: lazy=0, group_end=1, symdefs=1
   {u16 0}                                   # _reserved
-  {u64 6401}                                # lsn = the record's own position
+  {u64 6427}                                # lsn = the record's own position
   {u64 0x3141592653589793}                  # epoch
   {xxh3_64 g9.r4..g9.r4+24 g9.r4+32..g9.r4.pl}  # xxh3_64: header [0,24) and payload ([F05 §3.4])
   # payload
@@ -1881,16 +1926,16 @@ g9.tr:
 g9.end:
 g9.r4.end:
 
-# === group g10 at lsn 6630: commit group on lane/l5np: c4 (seq 4) deletes #6, creates #11 and #12; the deleted Marker (durable)
+# === group g10 at lsn 6656: commit group on lane/l5np: c4 (seq 4) deletes #6, creates #11 and #12; the deleted Marker (durable)
 g10:
-# --- record g10.r1: kind 1 `Commit` at lsn 6630
+# --- record g10.r1: kind 1 `Commit` at lsn 6656
 g10.r1:
   # RecHdr (32 B, [F05 §3.1])
   {len g10.r1..g10.r1.end}                  # len: header and payload
   01                                        # kind 1 Commit
   04                                        # flags: lazy=0, group_end=0, symdefs=1
   {u16 0}                                   # _reserved
-  {u64 6630}                                # lsn = the record's own position
+  {u64 6656}                                # lsn = the record's own position
   {u64 0x3141592653589793}                  # epoch
   {xxh3_64 g10.r1..g10.r1+24 g10.r1+32..g10.r1.pl}  # xxh3_64: header [0,24) and payload ([F05 §3.4])
   # payload
@@ -1927,7 +1972,7 @@ g10.r1.p:
     99 4a d8 70 92 3a 55 9c 67 8a 32 8d 3f 6b f3 7a
     01                                      # n_parents
     84 7e 4f a7 1e 40 e5 0a 8e e2 af d2 4b 34 70 75  # parents[0].id16
-    {uvar 5745}                             # parents[0].lsn
+    {uvar 5767}                             # parents[0].lsn
     {uvar 4}                                # gen
     {uvar 4}                                # seq
     {uvar 2}                                # ref symbol `lane/l5np`
@@ -1964,6 +2009,7 @@ g10.r1.p:
     4e 6d 66 54 e9 9b 9e 9f d2 c4 f9 97 5b 76 4d af
     {uvar 4}                                # n_ops
     # op 1: RemoveEdge
+c4.op1:
       09                                    # op tag 9 RemoveEdge
       {uvar 6}                              # len of the body
       {uvar 1}                              # src #1
@@ -1972,6 +2018,7 @@ g10.r1.p:
       {uvar 8}                              # dst #8
       00                                    # dflag
       00                                    # props.pflags: has_pin=0, flagged=0, anchor=0
+c4.op1.end:
     # op 2: Delete
       02                                    # op tag 2 Delete
       {uvar 83}                             # len of the body
@@ -2041,6 +2088,7 @@ g10.r1.p:
         {uvar 1}                            # files_owned: n = 1
         {uvar 11}                           # files_owned: element: sym id of text 'crates/store/**'
     # op 4: Create
+c4.op4:
       01                                    # op tag 1 Create
       {uvar 41}                             # len of the body
       {uvar 12}                             # id #12
@@ -2059,17 +2107,18 @@ g10.r1.p:
         06                                  # title: type 6 text
         {uvar 12}                           # title: text: length 12
         "Scratch task"
+c4.op4.end:
     {uvar 0}                                # n_bodies
 g10.r1.pl:
 g10.r1.end:
-# --- record g10.r2: kind 5 `Marker` at lsn 7175 (group_end)
+# --- record g10.r2: kind 5 `Marker` at lsn 7201 (group_end)
 g10.r2:
   # RecHdr (32 B, [F05 §3.1])
   {len g10.r2..g10.r2.end}                  # len: header, payload and chain trailer
   05                                        # kind 5 Marker
   02                                        # flags: lazy=0, group_end=1, symdefs=0
   {u16 0}                                   # _reserved
-  {u64 7175}                                # lsn = the record's own position
+  {u64 7201}                                # lsn = the record's own position
   {u64 0x3141592653589793}                  # epoch
   {xxh3_64 g10.r2..g10.r2+24 g10.r2+32..g10.r2.pl}  # xxh3_64: header [0,24) and payload ([F05 §3.4])
   # payload
@@ -2092,16 +2141,16 @@ g10.tr:
 g10.end:
 g10.r2.end:
 
-# === group g11 at lsn 7248: commit group on lane/l5np: c5 (seq 5) deletes #12 (durable)
+# === group g11 at lsn 7274: commit group on lane/l5np: c5 (seq 5) deletes #12 (durable)
 g11:
-# --- record g11.r1: kind 1 `Commit` at lsn 7248
+# --- record g11.r1: kind 1 `Commit` at lsn 7274
 g11.r1:
   # RecHdr (32 B, [F05 §3.1])
   {len g11.r1..g11.r1.end}                  # len: header and payload
   01                                        # kind 1 Commit
   00                                        # flags: lazy=0, group_end=0, symdefs=0
   {u16 0}                                   # _reserved
-  {u64 7248}                                # lsn = the record's own position
+  {u64 7274}                                # lsn = the record's own position
   {u64 0x3141592653589793}                  # epoch
   {xxh3_64 g11.r1..g11.r1+24 g11.r1+32..g11.r1.pl}  # xxh3_64: header [0,24) and payload ([F05 §3.4])
   # payload
@@ -2112,13 +2161,13 @@ g11.r1.p:
     fa 9b c8 fd 67 19 15 db 89 f7 95 1f 74 31 2d 7c
     01                                      # n_parents
     6d c9 24 c0 0e 88 be 25 77 60 36 3f 52 0f ad 0d  # parents[0].id16
-    {uvar 6630}                             # parents[0].lsn
+    {uvar 6656}                             # parents[0].lsn
     {uvar 5}                                # gen
     {uvar 5}                                # seq
     {uvar 2}                                # ref symbol `lane/l5np`
     {uvar 1}                                # ref_id
     6d c9 24 c0 0e 88 be 25 77 60 36 3f 52 0f ad 0d  # ref_old (id16 of the tip this commit replaces)
-    {uvar 6630}                             # prev_on_ref (lsn)
+    {uvar 6656}                             # prev_on_ref (lsn)
     {uvar 2}                                # ref_seq
     00                                      # kind `ordinary`
     00                                      # import `local`
@@ -2142,9 +2191,12 @@ g11.r1.p:
     {uvar 1}                                # n_ops
     # op 1: Delete
       02                                    # op tag 2 Delete
-      {uvar 25}                             # len of the body
+      {len c5.op1.body..c5.op1.end uvar}    # len of the body
+c5.op1.body:
       {uvar 12}                             # id #12
-      {uvar 618}                            # prev: 618 (lsn 7248 - 6630)
+      {len g10.r1..g11.r1 uvar}             # prev
+      {len g10.r1..c4.op4 uvar}             # prev_at
+      {len c4.op4..c4.op4.end uvar}         # prev_len
       {uvar 0}                              # reason ``
       {uvar 0}                              # replaced_by
       # before: node image ([F06 §6.3]), 2 entries
@@ -2157,17 +2209,18 @@ g11.r1.p:
         06                                  # title: type 6 text
         {uvar 12}                           # title: text: length 12
         "Scratch task"
+c5.op1.end:
     {uvar 0}                                # n_bodies
 g11.r1.pl:
 g11.r1.end:
-# --- record g11.r2: kind 5 `Marker` at lsn 7478 (group_end)
+# --- record g11.r2: kind 5 `Marker` at lsn 7507 (group_end)
 g11.r2:
   # RecHdr (32 B, [F05 §3.1])
   {len g11.r2..g11.r2.end}                  # len: header, payload and chain trailer
   05                                        # kind 5 Marker
   02                                        # flags: lazy=0, group_end=1, symdefs=0
   {u16 0}                                   # _reserved
-  {u64 7478}                                # lsn = the record's own position
+  {u64 7507}                                # lsn = the record's own position
   {u64 0x3141592653589793}                  # epoch
   {xxh3_64 g11.r2..g11.r2+24 g11.r2+32..g11.r2.pl}  # xxh3_64: header [0,24) and payload ([F05 §3.4])
   # payload
@@ -2190,16 +2243,16 @@ g11.tr:
 g11.end:
 g11.r2.end:
 
-# === group g12 at lsn 7551: commit group: merge c6 (seq 6) of lane/l5np into main (CreateDeleted #12); the markers now held by main (durable)
+# === group g12 at lsn 7580: commit group: merge c6 (seq 6) of lane/l5np into main (CreateDeleted #12); the markers now held by main (durable)
 g12:
-# --- record g12.r1: kind 1 `Commit` at lsn 7551
+# --- record g12.r1: kind 1 `Commit` at lsn 7580
 g12.r1:
   # RecHdr (32 B, [F05 §3.1])
   {len g12.r1..g12.r1.end}                  # len: header and payload
   01                                        # kind 1 Commit
   00                                        # flags: lazy=0, group_end=0, symdefs=0
   {u16 0}                                   # _reserved
-  {u64 7551}                                # lsn = the record's own position
+  {u64 7580}                                # lsn = the record's own position
   {u64 0x3141592653589793}                  # epoch
   {xxh3_64 g12.r1..g12.r1+24 g12.r1+32..g12.r1.pl}  # xxh3_64: header [0,24) and payload ([F05 §3.4])
   # payload
@@ -2210,15 +2263,15 @@ g12.r1.p:
     18 38 89 a2 b2 b5 59 d7 82 49 33 09 a1 f9 14 49
     02                                      # n_parents
     84 7e 4f a7 1e 40 e5 0a 8e e2 af d2 4b 34 70 75  # parents[0].id16
-    {uvar 5745}                             # parents[0].lsn
+    {uvar 5767}                             # parents[0].lsn
     b8 ec af be ee 3b 9d aa e5 32 22 c9 4c 70 9d 47  # parents[1].id16
-    {uvar 7248}                             # parents[1].lsn
+    {uvar 7274}                             # parents[1].lsn
     {uvar 6}                                # gen
     {uvar 6}                                # seq
     {uvar 1}                                # ref symbol `main`
     {uvar 0}                                # ref_id
     84 7e 4f a7 1e 40 e5 0a 8e e2 af d2 4b 34 70 75  # ref_old (id16 of the tip this commit replaces)
-    {uvar 5745}                             # prev_on_ref (lsn)
+    {uvar 5767}                             # prev_on_ref (lsn)
     {uvar 4}                                # ref_seq
     01                                      # kind `merge`
     00                                      # import `local`
@@ -2246,19 +2299,28 @@ g12.r1.p:
     f0 ad 1d a5 29 10 7c ec 53 ad d0 da 34 67 f7 ab
     {uvar 4}                                # n_ops
     # op 1: RemoveEdge
+c6.op1:
       09                                    # op tag 9 RemoveEdge
-      {uvar 7}                              # len of the body
+      {len c6.op1.body..c6.op1.end uvar}    # len of the body
+c6.op1.body:
       {uvar 1}                              # src #1
-      {uvar 1806}                           # prev: 1806 (lsn 7551 - 5745)
+      {len g8.r1..g12.r1 uvar}              # prev
+      {len g8.r1..c3.op1 uvar}              # prev_at
+      {len c3.op1..c3.op1.end uvar}         # prev_len
       0d                                    # ekind 13
       {uvar 8}                              # dst #8
       00                                    # dflag
       00                                    # props.pflags: has_pin=0, flagged=0, anchor=0
+c6.op1.end:
     # op 2: Delete
+c6.op2:
       02                                    # op tag 2 Delete
-      {uvar 84}                             # len of the body
+      {len c6.op2.body..c6.op2.end uvar}    # len of the body
+c6.op2.body:
       {uvar 6}                              # id #6
-      {uvar 3307}                           # prev: 3307 (lsn 7551 - 4244)
+      {len g6.r1..g12.r1 uvar}              # prev
+      {len g6.r1..c2.op16 uvar}             # prev_at
+      {len c2.op16..c2.op19.end uvar}       # prev_len
       {uvar 1}                              # reason `obsolete`
       {uvar 11}                             # replaced_by
       # before: node image ([F06 §6.3]), 7 entries
@@ -2293,7 +2355,9 @@ g12.r1.p:
         {uvar 36}                           # name 36 `baseline`
         09                                  # baseline: type 9 ref
         {u32 1}                             # baseline: ref #1
+c6.op2.end:
     # op 3: Create
+c6.op3:
       01                                    # op tag 1 Create
       {uvar 60}                             # len of the body
       {uvar 11}                             # id #11
@@ -2322,6 +2386,7 @@ g12.r1.p:
         07                                  # files_owned: element type 7 sym
         {uvar 1}                            # files_owned: n = 1
         {uvar 11}                           # files_owned: element: sym id of text 'crates/store/**'
+c6.op3.end:
     # op 4: CreateDeleted
       10                                    # op tag 16 CreateDeleted
       {uvar 40}                             # len of the body
@@ -2343,14 +2408,14 @@ g12.r1.p:
     {uvar 0}                                # n_bodies
 g12.r1.pl:
 g12.r1.end:
-# --- record g12.r2: kind 5 `Marker` at lsn 7970 (group_end)
+# --- record g12.r2: kind 5 `Marker` at lsn 8005 (group_end)
 g12.r2:
   # RecHdr (32 B, [F05 §3.1])
   {len g12.r2..g12.r2.end}                  # len: header, payload and chain trailer
   05                                        # kind 5 Marker
   02                                        # flags: lazy=0, group_end=1, symdefs=0
   {u16 0}                                   # _reserved
-  {u64 7970}                                # lsn = the record's own position
+  {u64 8005}                                # lsn = the record's own position
   {u64 0x3141592653589793}                  # epoch
   {xxh3_64 g12.r2..g12.r2+24 g12.r2+32..g12.r2.pl}  # xxh3_64: header [0,24) and payload ([F05 §3.4])
   # payload
@@ -2386,16 +2451,16 @@ g12.tr:
 g12.end:
 g12.r2.end:
 
-# === group g13 at lsn 8077: commit c7 (seq 7) on main (durable)
+# === group g13 at lsn 8112: commit c7 (seq 7) on main (durable)
 g13:
-# --- record g13.r1: kind 1 `Commit` at lsn 8077 (group_end)
+# --- record g13.r1: kind 1 `Commit` at lsn 8112 (group_end)
 g13.r1:
   # RecHdr (32 B, [F05 §3.1])
   {len g13.r1..g13.r1.end}                  # len: header, payload and chain trailer
   01                                        # kind 1 Commit
   06                                        # flags: lazy=0, group_end=1, symdefs=1
   {u16 0}                                   # _reserved
-  {u64 8077}                                # lsn = the record's own position
+  {u64 8112}                                # lsn = the record's own position
   {u64 0x3141592653589793}                  # epoch
   {xxh3_64 g13.r1..g13.r1+24 g13.r1+32..g13.r1.pl}  # xxh3_64: header [0,24) and payload ([F05 §3.4])
   # payload
@@ -2412,13 +2477,13 @@ g13.r1.p:
     90 e5 29 fd bc 6d cd ff b2 bd 6a 6c 04 1c 9e 11
     01                                      # n_parents
     39 37 55 04 e6 1d 02 d6 98 be ad b6 67 d3 8c 5e  # parents[0].id16
-    {uvar 7551}                             # parents[0].lsn
+    {uvar 7580}                             # parents[0].lsn
     {uvar 7}                                # gen
     {uvar 7}                                # seq
     {uvar 1}                                # ref symbol `main`
     {uvar 0}                                # ref_id
     39 37 55 04 e6 1d 02 d6 98 be ad b6 67 d3 8c 5e  # ref_old (id16 of the tip this commit replaces)
-    {uvar 7551}                             # prev_on_ref (lsn)
+    {uvar 7580}                             # prev_on_ref (lsn)
     {uvar 5}                                # ref_seq
     00                                      # kind `ordinary`
     00                                      # import `local`
@@ -2441,15 +2506,20 @@ g13.r1.p:
     7e 96 03 e2 41 8f 37 8e 76 06 bf 34 cd 16 fe 87
     {uvar 1}                                # n_ops
     # op 1: SetField
+c7.op1:
       04                                    # op tag 4 SetField
-      {uvar 8}                              # len of the body
+      {len c7.op1.body..c7.op1.end uvar}    # len of the body
+c7.op1.body:
       {uvar 11}                             # id #11
-      {uvar 526}                            # prev: 526 (lsn 8077 - 7551)
+      {len g12.r1..g13.r1 uvar}             # prev
+      {len g12.r1..c6.op3 uvar}             # prev_at
+      {len c6.op3..c6.op3.end uvar}         # prev_len
       {uvar 3}                              # name `priority`
       05                                    # old: type 5 enum
       {uvar 2}                              # old: enum value 2
       05                                    # new: type 5 enum
       {uvar 0}                              # new: enum value 0
+c7.op1.end:
     {uvar 0}                                # n_bodies
 g13.r1.pl:
 g13.tr:
@@ -2457,16 +2527,16 @@ g13.tr:
 g13.end:
 g13.r1.end:
 
-# === group g14 at lsn 8312: commit c8 (seq 8): sync of main into lane/l5np; its residue is empty (n_ops 0) (durable)
+# === group g14 at lsn 8350: commit c8 (seq 8): sync of main into lane/l5np; its residue is empty (n_ops 0) (durable)
 g14:
-# --- record g14.r1: kind 1 `Commit` at lsn 8312 (group_end)
+# --- record g14.r1: kind 1 `Commit` at lsn 8350 (group_end)
 g14.r1:
   # RecHdr (32 B, [F05 §3.1])
   {len g14.r1..g14.r1.end}                  # len: header, payload and chain trailer
   01                                        # kind 1 Commit
   02                                        # flags: lazy=0, group_end=1, symdefs=0
   {u16 0}                                   # _reserved
-  {u64 8312}                                # lsn = the record's own position
+  {u64 8350}                                # lsn = the record's own position
   {u64 0x3141592653589793}                  # epoch
   {xxh3_64 g14.r1..g14.r1+24 g14.r1+32..g14.r1.pl}  # xxh3_64: header [0,24) and payload ([F05 §3.4])
   # payload
@@ -2477,15 +2547,15 @@ g14.r1.p:
     73 d2 5a 15 4e d8 14 20 b3 7b e4 df 2b 71 87 09
     02                                      # n_parents
     b8 ec af be ee 3b 9d aa e5 32 22 c9 4c 70 9d 47  # parents[0].id16
-    {uvar 7248}                             # parents[0].lsn
+    {uvar 7274}                             # parents[0].lsn
     26 90 62 05 76 c0 c3 bc 44 28 c1 5a 6a d4 95 bb  # parents[1].id16
-    {uvar 8077}                             # parents[1].lsn
+    {uvar 8112}                             # parents[1].lsn
     {uvar 8}                                # gen
     {uvar 8}                                # seq
     {uvar 2}                                # ref symbol `lane/l5np`
     {uvar 1}                                # ref_id
     b8 ec af be ee 3b 9d aa e5 32 22 c9 4c 70 9d 47  # ref_old (id16 of the tip this commit replaces)
-    {uvar 7248}                             # prev_on_ref (lsn)
+    {uvar 7274}                             # prev_on_ref (lsn)
     {uvar 3}                                # ref_seq
     02                                      # kind `sync`
     00                                      # import `local`
@@ -2514,16 +2584,16 @@ g14.tr:
 g14.end:
 g14.r1.end:
 
-# === group g15 at lsn 8544: commit group: revert c9 (seq 9) undeletes #6 (origin c6); its marker cleared; #1's marker nonlinear (durable)
+# === group g15 at lsn 8582: commit group: revert c9 (seq 9) undeletes #6 (origin c6); its marker cleared; #1's marker nonlinear (durable)
 g15:
-# --- record g15.r1: kind 1 `Commit` at lsn 8544
+# --- record g15.r1: kind 1 `Commit` at lsn 8582
 g15.r1:
   # RecHdr (32 B, [F05 §3.1])
   {len g15.r1..g15.r1.end}                  # len: header and payload
   01                                        # kind 1 Commit
   04                                        # flags: lazy=0, group_end=0, symdefs=1
   {u16 0}                                   # _reserved
-  {u64 8544}                                # lsn = the record's own position
+  {u64 8582}                                # lsn = the record's own position
   {u64 0x3141592653589793}                  # epoch
   {xxh3_64 g15.r1..g15.r1+24 g15.r1+32..g15.r1.pl}  # xxh3_64: header [0,24) and payload ([F05 §3.4])
   # payload
@@ -2540,13 +2610,13 @@ g15.r1.p:
     46 56 d1 61 3e 33 ce 3f 5c 7e 29 51 8c 37 ef af
     01                                      # n_parents
     26 90 62 05 76 c0 c3 bc 44 28 c1 5a 6a d4 95 bb  # parents[0].id16
-    {uvar 8077}                             # parents[0].lsn
+    {uvar 8112}                             # parents[0].lsn
     {uvar 8}                                # gen
     {uvar 9}                                # seq
     {uvar 1}                                # ref symbol `main`
     {uvar 0}                                # ref_id
     26 90 62 05 76 c0 c3 bc 44 28 c1 5a 6a d4 95 bb  # ref_old (id16 of the tip this commit replaces)
-    {uvar 8077}                             # prev_on_ref (lsn)
+    {uvar 8112}                             # prev_on_ref (lsn)
     {uvar 6}                                # ref_seq
     03                                      # kind `revert`
     00                                      # import `local`
@@ -2571,9 +2641,12 @@ g15.r1.p:
     {uvar 1}                                # n_ops
     # op 1: Undelete
       03                                    # op tag 3 Undelete
-      {uvar 84}                             # len of the body
+      {len c9.op1.body..c9.op1.end uvar}    # len of the body
+c9.op1.body:
       {uvar 6}                              # id #6
-      {uvar 993}                            # prev: 993 (lsn 8544 - 7551)
+      {len g12.r1..g15.r1 uvar}             # prev
+      {len g12.r1..c6.op2 uvar}             # prev_at
+      {len c6.op2..c6.op2.end uvar}         # prev_len
       {uvar 1}                              # reason `obsolete`
       {uvar 11}                             # replaced_by
       # image: node image ([F06 §6.3]), 7 entries
@@ -2608,17 +2681,18 @@ g15.r1.p:
         {uvar 36}                           # name 36 `baseline`
         09                                  # baseline: type 9 ref
         {u32 1}                             # baseline: ref #1
+c9.op1.end:
     {uvar 0}                                # n_bodies
 g15.r1.pl:
 g15.r1.end:
-# --- record g15.r2: kind 5 `Marker` at lsn 8861 (group_end)
+# --- record g15.r2: kind 5 `Marker` at lsn 8902 (group_end)
 g15.r2:
   # RecHdr (32 B, [F05 §3.1])
   {len g15.r2..g15.r2.end}                  # len: header, payload and chain trailer
   05                                        # kind 5 Marker
   02                                        # flags: lazy=0, group_end=1, symdefs=0
   {u16 0}                                   # _reserved
-  {u64 8861}                                # lsn = the record's own position
+  {u64 8902}                                # lsn = the record's own position
   {u64 0x3141592653589793}                  # epoch
   {xxh3_64 g15.r2..g15.r2+24 g15.r2+32..g15.r2.pl}  # xxh3_64: header [0,24) and payload ([F05 §3.4])
   # payload
@@ -2648,16 +2722,16 @@ g15.tr:
 g15.end:
 g15.r2.end:
 
-# === group g16 at lsn 8962: commit c10 (seq 10): cherry-pick onto lane/l5np (origin c2) (durable)
+# === group g16 at lsn 9003: commit c10 (seq 10): cherry-pick onto lane/l5np (origin c2) (durable)
 g16:
-# --- record g16.r1: kind 1 `Commit` at lsn 8962 (group_end)
+# --- record g16.r1: kind 1 `Commit` at lsn 9003 (group_end)
 g16.r1:
   # RecHdr (32 B, [F05 §3.1])
   {len g16.r1..g16.r1.end}                  # len: header, payload and chain trailer
   01                                        # kind 1 Commit
   06                                        # flags: lazy=0, group_end=1, symdefs=1
   {u16 0}                                   # _reserved
-  {u64 8962}                                # lsn = the record's own position
+  {u64 9003}                                # lsn = the record's own position
   {u64 0x3141592653589793}                  # epoch
   {xxh3_64 g16.r1..g16.r1+24 g16.r1+32..g16.r1.pl}  # xxh3_64: header [0,24) and payload ([F05 §3.4])
   # payload
@@ -2674,13 +2748,13 @@ g16.r1.p:
     f6 45 e4 74 cd d4 05 7c d9 06 68 45 77 52 1d 74
     01                                      # n_parents
     05 ee 8a 5b c5 b2 04 c2 12 36 00 c2 d7 bc 2f e8  # parents[0].id16
-    {uvar 8312}                             # parents[0].lsn
+    {uvar 8350}                             # parents[0].lsn
     {uvar 9}                                # gen
     {uvar 10}                               # seq
     {uvar 2}                                # ref symbol `lane/l5np`
     {uvar 1}                                # ref_id
     05 ee 8a 5b c5 b2 04 c2 12 36 00 c2 d7 bc 2f e8  # ref_old (id16 of the tip this commit replaces)
-    {uvar 8312}                             # prev_on_ref (lsn)
+    {uvar 8350}                             # prev_on_ref (lsn)
     {uvar 4}                                # ref_seq
     04                                      # kind `cherry-pick`
     00                                      # import `local`
@@ -2702,9 +2776,12 @@ g16.r1.p:
     {uvar 1}                                # n_ops
     # op 1: SetField
       04                                    # op tag 4 SetField
-      {uvar 76}                             # len of the body
+      {len c10.op1.body..c10.op1.end uvar}  # len of the body
+c10.op1.body:
       {uvar 1}                              # id #1
-      {uvar 2332}                           # prev: 2332 (lsn 8962 - 6630)
+      {len g10.r1..g16.r1 uvar}             # prev
+      {len g10.r1..c4.op1 uvar}             # prev_at
+      {len c4.op1..c4.op1.end uvar}         # prev_len
       {uvar 9}                              # name `acceptance`
       06                                    # old: type 6 text
       {uvar 34}                             # old: text: length 34
@@ -2712,6 +2789,7 @@ g16.r1.p:
       06                                    # new: type 6 text
       {uvar 34}                             # new: text: length 34
       "p99 of the writer wait below 30 ms"
+c10.op1.end:
     {uvar 0}                                # n_bodies
 g16.r1.pl:
 g16.tr:
@@ -2719,16 +2797,16 @@ g16.tr:
 g16.end:
 g16.r1.end:
 
-# === group g17 at lsn 9284: ref group: create the staging ref merge/main/from/lane/l5np (ref id 2, kind merge) (durable)
+# === group g17 at lsn 9328: ref group: create the staging ref merge/main/from/lane/l5np (ref id 2, kind merge) (durable)
 g17:
-# --- record g17.r1: kind 2 `RefUpdate` at lsn 9284
+# --- record g17.r1: kind 2 `RefUpdate` at lsn 9328
 g17.r1:
   # RecHdr (32 B, [F05 §3.1])
   {len g17.r1..g17.r1.end}                  # len: header and payload
   02                                        # kind 2 RefUpdate
   00                                        # flags: lazy=0, group_end=0, symdefs=0
   {u16 0}                                   # _reserved
-  {u64 9284}                                # lsn = the record's own position
+  {u64 9328}                                # lsn = the record's own position
   {u64 0x3141592653589793}                  # epoch
   {xxh3_64 g17.r1..g17.r1+24 g17.r1+32..g17.r1.pl}  # xxh3_64: header [0,24) and payload ([F05 §3.4])
   # payload
@@ -2748,14 +2826,14 @@ g17.r1.p:
     {uvar 2}                                # absorbed.ref_seq
 g17.r1.pl:
 g17.r1.end:
-# --- record g17.r2: kind 10 `RefTable` at lsn 9396 (group_end)
+# --- record g17.r2: kind 10 `RefTable` at lsn 9440 (group_end)
 g17.r2:
   # RecHdr (32 B, [F05 §3.1])
   {len g17.r2..g17.r2.end}                  # len: header, payload and chain trailer
   0a                                        # kind 10 RefTable
   06                                        # flags: lazy=0, group_end=1, symdefs=1
   {u16 0}                                   # _reserved
-  {u64 9396}                                # lsn = the record's own position
+  {u64 9440}                                # lsn = the record's own position
   {u64 0x3141592653589793}                  # epoch
   {xxh3_64 g17.r2..g17.r2+24 g17.r2+32..g17.r2.pl}  # xxh3_64: header [0,24) and payload ([F05 §3.4])
   # payload
@@ -2775,7 +2853,7 @@ g17.r2.p:
       00                                    # eflags: deleted=0, has_message=0, pinned=0
       7a fa 19 80 f3 3d 31 fe 48 0f d1 13 cf 4b 9e 03  # tip (cid32)
       46 56 d1 61 3e 33 ce 3f 5c 7e 29 51 8c 37 ef af
-      {uvar 8544}                           # tip_lsn
+      {uvar 8582}                           # tip_lsn
       {uvar 0}                              # base_pin
       7a fa 19 80 f3 3d 31 fe 48 0f d1 13 cf 4b 9e 03  # fork_commit (cid32)
       46 56 d1 61 3e 33 ce 3f 5c 7e 29 51 8c 37 ef af
@@ -2791,7 +2869,7 @@ g17.r2.p:
       {uvar 6}                              # absorbed.ref_seq
       {uvar 1}                              # absorbed.ref_id
       {uvar 2}                              # absorbed.ref_seq
-      {uvar 8544}                           # fork_lsn
+      {uvar 8582}                           # fork_lsn
       {uvar 0}                              # fork_ref_id
       {uvar 0}                              # trunk_mark_ops
       {uvar 0}                              # trunk_mark_bytes
@@ -2801,16 +2879,16 @@ g17.tr:
 g17.end:
 g17.r2.end:
 
-# === group g18 at lsn 9555: commit c11 (seq 11) on the staging ref: Conflict (TextHunk, DeleteVsModify) and Violation ops (durable)
+# === group g18 at lsn 9599: commit c11 (seq 11) on the staging ref: Conflict (TextHunk, DeleteVsModify) and Violation ops (durable)
 g18:
-# --- record g18.r1: kind 1 `Commit` at lsn 9555 (group_end)
+# --- record g18.r1: kind 1 `Commit` at lsn 9599 (group_end)
 g18.r1:
   # RecHdr (32 B, [F05 §3.1])
   {len g18.r1..g18.r1.end}                  # len: header, payload and chain trailer
   01                                        # kind 1 Commit
   02                                        # flags: lazy=0, group_end=1, symdefs=0
   {u16 0}                                   # _reserved
-  {u64 9555}                                # lsn = the record's own position
+  {u64 9599}                                # lsn = the record's own position
   {u64 0x3141592653589793}                  # epoch
   {xxh3_64 g18.r1..g18.r1+24 g18.r1+32..g18.r1.pl}  # xxh3_64: header [0,24) and payload ([F05 §3.4])
   # payload
@@ -2821,9 +2899,9 @@ g18.r1.p:
     7d 77 c3 2e c4 22 35 1a 9b 6a 31 36 5a 21 c6 1b
     02                                      # n_parents
     7a fa 19 80 f3 3d 31 fe 48 0f d1 13 cf 4b 9e 03  # parents[0].id16
-    {uvar 8544}                             # parents[0].lsn
+    {uvar 8582}                             # parents[0].lsn
     e0 a1 b3 60 bc d0 91 9c 42 5d cc 24 f3 af e3 a9  # parents[1].id16
-    {uvar 8962}                             # parents[1].lsn
+    {uvar 9003}                             # parents[1].lsn
     {uvar 10}                               # gen
     {uvar 11}                               # seq
     {uvar 3}                                # ref symbol `merge/main/from/lane/l5np`
@@ -2857,12 +2935,16 @@ g18.r1.p:
     db 59 df b4 16 bb 93 1e cf d2 c3 51 bf b8 5e dd
     {uvar 3}                                # n_ops
     # op 1: Conflict
+c11.op1:
       0d                                    # op tag 13 Conflict
-      {uvar 151}                            # len of the body
+      {len c11.op1.body..c11.op1.end uvar}  # len of the body
+c11.op1.body:
       04                                    # key: ckey class 4 field
       {uvar 1}                              # key: node #1
       {uvar 9}                              # key: name `acceptance`
-      {uvar 2004}                           # prev: 2004 (lsn 9555 - 7551)
+      {len g12.r1..g18.r1 uvar}             # prev
+      {len g12.r1..c6.op1 uvar}             # prev_at
+      {len c6.op1..c6.op1.end uvar}         # prev_len
       00                                    # old: cs 0 plain
       06                                    # old: type 6 text
       {uvar 34}                             # old: text: length 34
@@ -2877,6 +2959,7 @@ g18.r1.p:
       06                                    # theirs: type 6 text
       {uvar 34}                             # theirs: text: length 34
       "p99 of the writer wait below 30 ms"
+c11.op1.end:
     # op 2: Violation
       0e                                    # op tag 14 Violation
       {uvar 86}                             # len of the body
@@ -2892,11 +2975,15 @@ g18.r1.p:
       {uvar 28}                             # suggested: length 28
       "RESOLVE #1 -BLOCKS-> #2 DROP"
     # op 3: Conflict
+c11.op3:
       0d                                    # op tag 13 Conflict
-      {uvar 63}                             # len of the body
+      {len c11.op3.body..c11.op3.end uvar}  # len of the body
+c11.op3.body:
       01                                    # key: ckey class 1 existence
       {uvar 11}                             # key: node #11
-      {uvar 1478}                           # prev: 1478 (lsn 9555 - 8077)
+      {len g13.r1..g18.r1 uvar}             # prev
+      {len g13.r1..c7.op1 uvar}             # prev_at
+      {len c7.op1..c7.op1.end uvar}         # prev_len
       00                                    # old: cs 0 plain
       01                                    # old: ex 1 live
       01                                    # old: kind
@@ -2937,6 +3024,7 @@ g18.r1.p:
       {uvar 1}                              # theirs: reason `obsolete`
       {uvar 0}                              # theirs: replaced_by
       00                                    # prov (0 ours, 1 theirs)
+c11.op3.end:
     {uvar 0}                                # n_bodies
 g18.r1.pl:
 g18.tr:
@@ -2944,16 +3032,16 @@ g18.tr:
 g18.end:
 g18.r1.end:
 
-# === group g19 at lsn 10098: commit c12 (seq 12) on the staging ref: Resolve ops (choice value, choice ours) (durable)
+# === group g19 at lsn 10148: commit c12 (seq 12) on the staging ref: Resolve ops (choice value, choice ours) (durable)
 g19:
-# --- record g19.r1: kind 1 `Commit` at lsn 10098 (group_end)
+# --- record g19.r1: kind 1 `Commit` at lsn 10148 (group_end)
 g19.r1:
   # RecHdr (32 B, [F05 §3.1])
   {len g19.r1..g19.r1.end}                  # len: header, payload and chain trailer
   01                                        # kind 1 Commit
   02                                        # flags: lazy=0, group_end=1, symdefs=0
   {u16 0}                                   # _reserved
-  {u64 10098}                               # lsn = the record's own position
+  {u64 10148}                               # lsn = the record's own position
   {u64 0x3141592653589793}                  # epoch
   {xxh3_64 g19.r1..g19.r1+24 g19.r1+32..g19.r1.pl}  # xxh3_64: header [0,24) and payload ([F05 §3.4])
   # payload
@@ -2964,13 +3052,13 @@ g19.r1.p:
     2a 1e 9d 89 06 5e 42 b6 df 18 52 4d b7 e8 0a fb
     01                                      # n_parents
     ab 6d 97 e8 cc 5d 65 c7 84 93 b8 77 db 3e 94 61  # parents[0].id16
-    {uvar 9555}                             # parents[0].lsn
+    {uvar 9599}                             # parents[0].lsn
     {uvar 11}                               # gen
     {uvar 12}                               # seq
     {uvar 3}                                # ref symbol `merge/main/from/lane/l5np`
     {uvar 2}                                # ref_id
     ab 6d 97 e8 cc 5d 65 c7 84 93 b8 77 db 3e 94 61  # ref_old (id16 of the tip this commit replaces)
-    {uvar 9555}                             # prev_on_ref (lsn)
+    {uvar 9599}                             # prev_on_ref (lsn)
     {uvar 2}                                # ref_seq
     00                                      # kind `ordinary`
     00                                      # import `local`
@@ -2995,11 +3083,14 @@ g19.r1.p:
     {uvar 2}                                # n_ops
     # op 1: Resolve
       0f                                    # op tag 15 Resolve
-      {uvar 152}                            # len of the body
+      {len c12.op1.body..c12.op1.end uvar}  # len of the body
+c12.op1.body:
       04                                    # key: ckey class 4 field
       {uvar 1}                              # key: node #1
       {uvar 9}                              # key: name `acceptance`
-      {uvar 543}                            # prev: 543 (lsn 10098 - 9555)
+      {len g18.r1..g19.r1 uvar}             # prev
+      {len g18.r1..c11.op1 uvar}            # prev_at
+      {len c11.op1..c11.op1.end uvar}       # prev_len
       03                                    # choice (0 ours, 1 theirs, 2 base, 3 value, 4 repoint, 5 drop)
       01                                    # old: cs 1 conflict
       03                                    # old: class 3
@@ -3015,12 +3106,16 @@ g19.r1.p:
       06                                    # new: type 6 text
       {uvar 34}                             # new: text: length 34
       "p99 of the writer wait below 32 ms"
+c12.op1.end:
     # op 2: Resolve
       0f                                    # op tag 15 Resolve
-      {uvar 107}                            # len of the body
+      {len c12.op2.body..c12.op2.end uvar}  # len of the body
+c12.op2.body:
       01                                    # key: ckey class 1 existence
       {uvar 11}                             # key: node #11
-      {uvar 543}                            # prev: 543 (lsn 10098 - 9555)
+      {len g18.r1..g19.r1 uvar}             # prev
+      {len g18.r1..c11.op3 uvar}            # prev_at
+      {len c11.op3..c11.op3.end uvar}       # prev_len
       00                                    # choice (0 ours, 1 theirs, 2 base, 3 value, 4 repoint, 5 drop)
       01                                    # old: cs 1 conflict
       04                                    # old: class 4
@@ -3086,6 +3181,7 @@ g19.r1.p:
         07                                  # files_owned: element type 7 sym
         {uvar 1}                            # files_owned: n = 1
         {uvar 11}                           # files_owned: element: sym id of text 'crates/store/**'
+c12.op2.end:
     {uvar 0}                                # n_bodies
 g19.r1.pl:
 g19.tr:
@@ -3093,16 +3189,16 @@ g19.tr:
 g19.end:
 g19.r1.end:
 
-# === group g20 at lsn 10581: ref group: merge --abort deletes the staging ref (RefUpdate reason 2; the RefTable entry sets `deleted`) (durable)
+# === group g20 at lsn 10638: ref group: merge --abort deletes the staging ref (RefUpdate reason 2; the RefTable entry sets `deleted`) (durable)
 g20:
-# --- record g20.r1: kind 2 `RefUpdate` at lsn 10581
+# --- record g20.r1: kind 2 `RefUpdate` at lsn 10638
 g20.r1:
   # RecHdr (32 B, [F05 §3.1])
   {len g20.r1..g20.r1.end}                  # len: header and payload
   02                                        # kind 2 RefUpdate
   00                                        # flags: lazy=0, group_end=0, symdefs=0
   {u16 0}                                   # _reserved
-  {u64 10581}                               # lsn = the record's own position
+  {u64 10638}                               # lsn = the record's own position
   {u64 0x3141592653589793}                  # epoch
   {xxh3_64 g20.r1..g20.r1+24 g20.r1+32..g20.r1.pl}  # xxh3_64: header [0,24) and payload ([F05 §3.4])
   # payload
@@ -3117,14 +3213,14 @@ g20.r1.p:
     00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
 g20.r1.pl:
 g20.r1.end:
-# --- record g20.r2: kind 10 `RefTable` at lsn 10688 (group_end)
+# --- record g20.r2: kind 10 `RefTable` at lsn 10745 (group_end)
 g20.r2:
   # RecHdr (32 B, [F05 §3.1])
   {len g20.r2..g20.r2.end}                  # len: header, payload and chain trailer
   0a                                        # kind 10 RefTable
   02                                        # flags: lazy=0, group_end=1, symdefs=0
   {u16 0}                                   # _reserved
-  {u64 10688}                               # lsn = the record's own position
+  {u64 10745}                               # lsn = the record's own position
   {u64 0x3141592653589793}                  # epoch
   {xxh3_64 g20.r2..g20.r2+24 g20.r2+32..g20.r2.pl}  # xxh3_64: header [0,24) and payload ([F05 §3.4])
   # payload
@@ -3138,7 +3234,7 @@ g20.r2.p:
       01                                    # eflags: deleted=1, has_message=0, pinned=0
       7a fa 19 80 f3 3d 31 fe 48 0f d1 13 cf 4b 9e 03  # tip (cid32)
       46 56 d1 61 3e 33 ce 3f 5c 7e 29 51 8c 37 ef af
-      {uvar 8544}                           # tip_lsn
+      {uvar 8582}                           # tip_lsn
       {uvar 0}                              # base_pin
       7a fa 19 80 f3 3d 31 fe 48 0f d1 13 cf 4b 9e 03  # fork_commit (cid32)
       46 56 d1 61 3e 33 ce 3f 5c 7e 29 51 8c 37 ef af
@@ -3154,7 +3250,7 @@ g20.r2.p:
       {uvar 6}                              # absorbed.ref_seq
       {uvar 1}                              # absorbed.ref_id
       {uvar 2}                              # absorbed.ref_seq
-      {uvar 8544}                           # fork_lsn
+      {uvar 8582}                           # fork_lsn
       {uvar 0}                              # fork_ref_id
       {uvar 0}                              # trunk_mark_ops
       {uvar 0}                              # trunk_mark_bytes
@@ -3164,16 +3260,16 @@ g20.tr:
 g20.end:
 g20.r2.end:
 
-# === group g21 at lsn 10818: export group: GitMap (dest 1 `origin`, sha1, with last-seen oids) and GitMap (dest 2 `mirror-256`, sha256) (durable)
+# === group g21 at lsn 10875: export group: GitMap (dest 1 `origin`, sha1, with last-seen oids) and GitMap (dest 2 `mirror-256`, sha256) (durable)
 g21:
-# --- record g21.r1: kind 7 `GitMap` at lsn 10818
+# --- record g21.r1: kind 7 `GitMap` at lsn 10875
 g21.r1:
   # RecHdr (32 B, [F05 §3.1])
   {len g21.r1..g21.r1.end}                  # len: header and payload
   07                                        # kind 7 GitMap
   00                                        # flags: lazy=0, group_end=0, symdefs=0
   {u16 0}                                   # _reserved
-  {u64 10818}                               # lsn = the record's own position
+  {u64 10875}                               # lsn = the record's own position
   {u64 0x3141592653589793}                  # epoch
   {xxh3_64 g21.r1..g21.r1+24 g21.r1+32..g21.r1.pl}  # xxh3_64: header [0,24) and payload ([F05 §3.4])
   # payload
@@ -3206,14 +3302,14 @@ g21.r1.p:
     a6 c4 b9 df
 g21.r1.pl:
 g21.r1.end:
-# --- record g21.r2: kind 7 `GitMap` at lsn 11064 (group_end)
+# --- record g21.r2: kind 7 `GitMap` at lsn 11121 (group_end)
 g21.r2:
   # RecHdr (32 B, [F05 §3.1])
   {len g21.r2..g21.r2.end}                  # len: header, payload and chain trailer
   07                                        # kind 7 GitMap
   02                                        # flags: lazy=0, group_end=1, symdefs=0
   {u16 0}                                   # _reserved
-  {u64 11064}                               # lsn = the record's own position
+  {u64 11121}                               # lsn = the record's own position
   {u64 0x3141592653589793}                  # epoch
   {xxh3_64 g21.r2..g21.r2+24 g21.r2+32..g21.r2.pl}  # xxh3_64: header [0,24) and payload ([F05 §3.4])
   # payload
@@ -3240,16 +3336,16 @@ g21.tr:
 g21.end:
 g21.r2.end:
 
-# === group g22 at lsn 11264: checkpoint group: the first checkpoint (delta seg.d1; blobs.2, gitmap.3, gitmap.4 added; per-ref lists); Pin of the merge c6 (holder 3) (durable)
+# === group g22 at lsn 11321: checkpoint group: the first checkpoint (delta seg.d1; blobs.2, gitmap.3, gitmap.4 added; per-ref lists); Pin of the merge c6 (holder 3) (durable)
 g22:
-# --- record g22.r1: kind 9 `Checkpoint` at lsn 11264
+# --- record g22.r1: kind 9 `Checkpoint` at lsn 11321
 g22.r1:
   # RecHdr (32 B, [F05 §3.1])
   {len g22.r1..g22.r1.end}                  # len: header and payload
   09                                        # kind 9 Checkpoint
   00                                        # flags: lazy=0, group_end=0, symdefs=0
   {u16 0}                                   # _reserved
-  {u64 11264}                               # lsn = the record's own position
+  {u64 11321}                               # lsn = the record's own position
   {u64 0x3141592653589793}                  # epoch
   {xxh3_64 g22.r1..g22.r1+24 g22.r1+32..g22.r1.pl}  # xxh3_64: header [0,24) and payload ([F05 §3.4])
   # payload
@@ -3257,13 +3353,13 @@ g22.r1.p:
     {u16 35}                                # ckflags
     {u64 0x1a0c45254480000}                 # append_hlc
     {uvar 5}                                # next_file_no
-    {uvar 11264}                            # upto_lsn
+    {uvar 11321}                            # upto_lsn
     {uvar 1}                                # active_log
     01                                      # n_segments
     {u32 1}                                 # segments[0].file_no
     02                                      # segments[0].kind (delta)
-    {u64 11264}                             # segments[0].upto_lsn
-    61 2c 35 04 b4 11 8b 61 69 0a 82 f9 cf 77 55 aa  # segments[0].blake3_16
+    {u64 11321}                             # segments[0].upto_lsn
+    3c 68 56 bc de 51 65 90 98 3e a0 0f 55 82 9c 28  # segments[0].blake3_16
     {uvar 0}                                # window_start
     {uvar 3}                                # n_refs
     {uvar 0}                                # RefList.ref_id
@@ -3272,29 +3368,29 @@ g22.r1.p:
     {uvar 117309440655360000}               # dhlc (append_hlc 0x1a0c45093100000)
     {uvar 3643}                             # dlsn (lsn 4244)
     {uvar 1310720000}                       # dhlc (append_hlc 0x1a0c450e1300000)
-    {uvar 1501}                             # dlsn (lsn 5745)
+    {uvar 1523}                             # dlsn (lsn 5767)
     {uvar 655360000}                        # dhlc (append_hlc 0x1a0c45108400000)
-    {uvar 1806}                             # dlsn (lsn 7551)
+    {uvar 1813}                             # dlsn (lsn 7580)
     {uvar 1966080000}                       # dhlc (append_hlc 0x1a0c4517d700000)
-    {uvar 526}                              # dlsn (lsn 8077)
+    {uvar 532}                              # dlsn (lsn 8112)
     {uvar 655360000}                        # dhlc (append_hlc 0x1a0c451a4800000)
-    {uvar 467}                              # dlsn (lsn 8544)
+    {uvar 470}                              # dlsn (lsn 8582)
     {uvar 655360000}                        # dhlc (append_hlc 0x1a0c451cb900000)
     {uvar 1}                                # RefList.ref_id
     {uvar 4}                                # RefList.n
-    {uvar 6630}                             # dlsn (lsn 6630)
+    {uvar 6656}                             # dlsn (lsn 6656)
     {uvar 117309443932160000}               # dhlc (append_hlc 0x1a0c45156600000)
-    {uvar 618}                              # dlsn (lsn 7248)
+    {uvar 618}                              # dlsn (lsn 7274)
     {uvar 131072000}                        # dhlc (append_hlc 0x1a0c4515e300000)
-    {uvar 1064}                             # dlsn (lsn 8312)
+    {uvar 1076}                             # dlsn (lsn 8350)
     {uvar 1507328000}                       # dhlc (append_hlc 0x1a0c451b8080000)
-    {uvar 650}                              # dlsn (lsn 8962)
+    {uvar 653}                              # dlsn (lsn 9003)
     {uvar 655360000}                        # dhlc (append_hlc 0x1a0c451df180000)
     {uvar 2}                                # RefList.ref_id
     {uvar 2}                                # RefList.n
-    {uvar 9555}                             # dlsn (lsn 9555)
+    {uvar 9599}                             # dlsn (lsn 9599)
     {uvar 117309446881280000}               # dhlc (append_hlc 0x1a0c45206280000)
-    {uvar 543}                              # dlsn (lsn 10098)
+    {uvar 549}                              # dlsn (lsn 10148)
     {uvar 327680000}                        # dhlc (append_hlc 0x1a0c45219b00000)
     {uvar 3}                                # n_added
     06                                      # added.family 6 blobs
@@ -3311,14 +3407,14 @@ g22.r1.p:
     e1 a2 cd ab 70 25 31 2b db 1b 8e 93 1d b6 be ae  # added.digest
 g22.r1.pl:
 g22.r1.end:
-# --- record g22.r2: kind 8 `Pin` at lsn 11504 (group_end)
+# --- record g22.r2: kind 8 `Pin` at lsn 11561 (group_end)
 g22.r2:
   # RecHdr (32 B, [F05 §3.1])
   {len g22.r2..g22.r2.end}                  # len: header, payload and chain trailer
   08                                        # kind 8 Pin
   02                                        # flags: lazy=0, group_end=1, symdefs=0
   {u16 0}                                   # _reserved
-  {u64 11504}                               # lsn = the record's own position
+  {u64 11561}                               # lsn = the record's own position
   {u64 0x3141592653589793}                  # epoch
   {xxh3_64 g22.r2..g22.r2+24 g22.r2+32..g22.r2.pl}  # xxh3_64: header [0,24) and payload ([F05 §3.4])
   # payload
@@ -3326,7 +3422,7 @@ g22.r2.p:
     01                                      # op 1 (pin)
     03                                      # holder (PinHolder.kind)
     {uvar 0}                                # ref_id
-    {uvar 11264}                            # set_lsn
+    {uvar 11321}                            # set_lsn
     {uvar 4}                                # n
     04                                      # file.family 4 seg-delta
     {uvar 1}                                # file.file_no
@@ -3342,16 +3438,16 @@ g22.tr:
 g22.end:
 g22.r2.end:
 
-# === group g23 at lsn 11558: ref group: create lane/b2 (ref id 3) forked at c9 after the first checkpoint; Pin its fork base (holder 1) (durable)
+# === group g23 at lsn 11615: ref group: create lane/b2 (ref id 3) forked at c9 after the first checkpoint; Pin its fork base (holder 1) (durable)
 g23:
-# --- record g23.r1: kind 2 `RefUpdate` at lsn 11558
+# --- record g23.r1: kind 2 `RefUpdate` at lsn 11615
 g23.r1:
   # RecHdr (32 B, [F05 §3.1])
   {len g23.r1..g23.r1.end}                  # len: header and payload
   02                                        # kind 2 RefUpdate
   00                                        # flags: lazy=0, group_end=0, symdefs=0
   {u16 0}                                   # _reserved
-  {u64 11558}                               # lsn = the record's own position
+  {u64 11615}                               # lsn = the record's own position
   {u64 0x3141592653589793}                  # epoch
   {xxh3_64 g23.r1..g23.r1+24 g23.r1+32..g23.r1.pl}  # xxh3_64: header [0,24) and payload ([F05 §3.4])
   # payload
@@ -3371,14 +3467,14 @@ g23.r1.p:
     {uvar 2}                                # absorbed.ref_seq
 g23.r1.pl:
 g23.r1.end:
-# --- record g23.r2: kind 10 `RefTable` at lsn 11670
+# --- record g23.r2: kind 10 `RefTable` at lsn 11727
 g23.r2:
   # RecHdr (32 B, [F05 §3.1])
   {len g23.r2..g23.r2.end}                  # len: header and payload
   0a                                        # kind 10 RefTable
   04                                        # flags: lazy=0, group_end=0, symdefs=1
   {u16 0}                                   # _reserved
-  {u64 11670}                               # lsn = the record's own position
+  {u64 11727}                               # lsn = the record's own position
   {u64 0x3141592653589793}                  # epoch
   {xxh3_64 g23.r2..g23.r2+24 g23.r2+32..g23.r2.pl}  # xxh3_64: header [0,24) and payload ([F05 §3.4])
   # payload
@@ -3398,8 +3494,8 @@ g23.r2.p:
       00                                    # eflags: deleted=0, has_message=0, pinned=0
       7a fa 19 80 f3 3d 31 fe 48 0f d1 13 cf 4b 9e 03  # tip (cid32)
       46 56 d1 61 3e 33 ce 3f 5c 7e 29 51 8c 37 ef af
-      {uvar 8544}                           # tip_lsn
-      {uvar 11264}                          # base_pin
+      {uvar 8582}                           # tip_lsn
+      {uvar 11321}                          # base_pin
       7a fa 19 80 f3 3d 31 fe 48 0f d1 13 cf 4b 9e 03  # fork_commit (cid32)
       46 56 d1 61 3e 33 ce 3f 5c 7e 29 51 8c 37 ef af
       {uvar 9}                              # fork_seq
@@ -3414,20 +3510,20 @@ g23.r2.p:
       {uvar 6}                              # absorbed.ref_seq
       {uvar 1}                              # absorbed.ref_id
       {uvar 2}                              # absorbed.ref_seq
-      {uvar 8544}                           # fork_lsn
+      {uvar 8582}                           # fork_lsn
       {uvar 0}                              # fork_ref_id
       {uvar 33}                             # trunk_mark_ops
       {uvar 2700}                           # trunk_mark_bytes
 g23.r2.pl:
 g23.r2.end:
-# --- record g23.r3: kind 8 `Pin` at lsn 11805 (group_end)
+# --- record g23.r3: kind 8 `Pin` at lsn 11862 (group_end)
 g23.r3:
   # RecHdr (32 B, [F05 §3.1])
   {len g23.r3..g23.r3.end}                  # len: header, payload and chain trailer
   08                                        # kind 8 Pin
   02                                        # flags: lazy=0, group_end=1, symdefs=0
   {u16 0}                                   # _reserved
-  {u64 11805}                               # lsn = the record's own position
+  {u64 11862}                               # lsn = the record's own position
   {u64 0x3141592653589793}                  # epoch
   {xxh3_64 g23.r3..g23.r3+24 g23.r3+32..g23.r3.pl}  # xxh3_64: header [0,24) and payload ([F05 §3.4])
   # payload
@@ -3435,7 +3531,7 @@ g23.r3.p:
     01                                      # op 1 (pin)
     01                                      # holder (PinHolder.kind)
     {uvar 3}                                # ref_id
-    {uvar 11264}                            # set_lsn
+    {uvar 11321}                            # set_lsn
     {uvar 4}                                # n
     04                                      # file.family 4 seg-delta
     {uvar 1}                                # file.file_no
@@ -3451,16 +3547,16 @@ g23.tr:
 g23.end:
 g23.r3.end:
 
-# === group g24 at lsn 11859: checkpoint group: a standalone promotion of lane/l5np (seg.b1.5; ckflags bit 3 only); Pin holder 2 (durable)
+# === group g24 at lsn 11916: checkpoint group: a standalone promotion of lane/l5np (seg.b1.5; ckflags bit 3 only); Pin holder 2 (durable)
 g24:
-# --- record g24.r1: kind 9 `Checkpoint` at lsn 11859
+# --- record g24.r1: kind 9 `Checkpoint` at lsn 11916
 g24.r1:
   # RecHdr (32 B, [F05 §3.1])
   {len g24.r1..g24.r1.end}                  # len: header and payload
   09                                        # kind 9 Checkpoint
   00                                        # flags: lazy=0, group_end=0, symdefs=0
   {u16 0}                                   # _reserved
-  {u64 11859}                               # lsn = the record's own position
+  {u64 11916}                               # lsn = the record's own position
   {u64 0x3141592653589793}                  # epoch
   {xxh3_64 g24.r1..g24.r1+24 g24.r1+32..g24.r1.pl}  # xxh3_64: header [0,24) and payload ([F05 §3.4])
   # payload
@@ -3472,20 +3568,20 @@ g24.r1.p:
     {uvar 1}                                # Promotion.ref_id
     {uvar 5}                                # Promotion.seg_file
     {uvar 2812}                             # Promotion.total_len
-    9f bf dd 27 9a 7b d5 9b c4 31 86 a5 d2 24 76 3a  # Promotion.digest
-    {uvar 11264}                            # Promotion.base_pin
-    {uvar 8962}                             # Promotion.tip_lsn
+    97 e0 c9 fc f6 0b 79 bc b5 2d 3b 7b 05 9a 51 1d  # Promotion.digest
+    {uvar 11321}                            # Promotion.base_pin
+    {uvar 9003}                             # Promotion.tip_lsn
     {uvar 4}                                # Promotion.tip_ref_seq
 g24.r1.pl:
 g24.r1.end:
-# --- record g24.r2: kind 8 `Pin` at lsn 11928 (group_end)
+# --- record g24.r2: kind 8 `Pin` at lsn 11985 (group_end)
 g24.r2:
   # RecHdr (32 B, [F05 §3.1])
   {len g24.r2..g24.r2.end}                  # len: header, payload and chain trailer
   08                                        # kind 8 Pin
   02                                        # flags: lazy=0, group_end=1, symdefs=0
   {u16 0}                                   # _reserved
-  {u64 11928}                               # lsn = the record's own position
+  {u64 11985}                               # lsn = the record's own position
   {u64 0x3141592653589793}                  # epoch
   {xxh3_64 g24.r2..g24.r2+24 g24.r2+32..g24.r2.pl}  # xxh3_64: header [0,24) and payload ([F05 §3.4])
   # payload
@@ -3493,7 +3589,7 @@ g24.r2.p:
     01                                      # op 1 (pin)
     02                                      # holder (PinHolder.kind)
     {uvar 1}                                # ref_id
-    {uvar 11264}                            # set_lsn
+    {uvar 11321}                            # set_lsn
     {uvar 4}                                # n
     04                                      # file.family 4 seg-delta
     {uvar 1}                                # file.file_no
@@ -3509,24 +3605,25 @@ g24.tr:
 g24.end:
 g24.r2.end:
 
-# === group g25 at lsn 11982: backup group: Backup (durable)
+# === group g25 at lsn 12039: backup group: Backup (durable)
 g25:
-# --- record g25.r1: kind 13 `Backup` at lsn 11982 (group_end)
+# --- record g25.r1: kind 13 `Backup` at lsn 12039 (group_end)
 g25.r1:
   # RecHdr (32 B, [F05 §3.1])
   {len g25.r1..g25.r1.end}                  # len: header, payload and chain trailer
   0d                                        # kind 13 Backup
   02                                        # flags: lazy=0, group_end=1, symdefs=0
   {u16 0}                                   # _reserved
-  {u64 11982}                               # lsn = the record's own position
+  {u64 12039}                               # lsn = the record's own position
   {u64 0x3141592653589793}                  # epoch
   {xxh3_64 g25.r1..g25.r1+24 g25.r1+32..g25.r1.pl}  # xxh3_64: header [0,24) and payload ([F05 §3.4])
   # payload
 g25.r1.p:
+    # This tuple also appears in the BACKUPS rows of seg.d7, seg.d8 and seg.base.10.
     {uvar 20}                               # dir: length 20
     "D:/backups/store-a-1"
-    {uvar 11264}                            # committed_lsn
-    8b ae c9 87 83 5d 26 6d 0a bb 1d 4c f5 28 7f fc  # digest (BLAKE3-256 of the backup manifest)
+    {uvar 11321}                            # committed_lsn
+    8b ae c9 87 83 5d 26 6d 0a bb 1d 4c f5 28 7f fc  # digest (opaque synthetic backup manifest digest)
     fc c8 27 c8 b0 14 90 01 e6 28 aa a6 55 6b c8 aa
     {u64 0x1a0c45267d00000}                 # hlc
 g25.r1.pl:
@@ -3535,16 +3632,16 @@ g25.tr:
 g25.end:
 g25.r1.end:
 
-# === group g26 at lsn 12085: intent group: FsIntent (file mv) (durable)
+# === group g26 at lsn 12142: intent group: FsIntent (file mv) (durable)
 g26:
-# --- record g26.r1: kind 15 `FsIntent` at lsn 12085 (group_end)
+# --- record g26.r1: kind 15 `FsIntent` at lsn 12142 (group_end)
 g26.r1:
   # RecHdr (32 B, [F05 §3.1])
   {len g26.r1..g26.r1.end}                  # len: header, payload and chain trailer
   0f                                        # kind 15 FsIntent
   02                                        # flags: lazy=0, group_end=1, symdefs=0
   {u16 0}                                   # _reserved
-  {u64 12085}                               # lsn = the record's own position
+  {u64 12142}                               # lsn = the record's own position
   {u64 0x3141592653589793}                  # epoch
   {xxh3_64 g26.r1..g26.r1+24 g26.r1+32..g26.r1.pl}  # xxh3_64: header [0,24) and payload ([F05 §3.4])
   # payload
@@ -3587,16 +3684,16 @@ g26.tr:
 g26.end:
 g26.r1.end:
 
-# === group g27 at lsn 12288: commit group: c13 (seq 13) records the move; FsIntentDone in the same group (durable)
+# === group g27 at lsn 12345: commit group: c13 (seq 13) records the move; FsIntentDone in the same group (durable)
 g27:
-# --- record g27.r1: kind 1 `Commit` at lsn 12288
+# --- record g27.r1: kind 1 `Commit` at lsn 12345
 g27.r1:
   # RecHdr (32 B, [F05 §3.1])
   {len g27.r1..g27.r1.end}                  # len: header and payload
   01                                        # kind 1 Commit
   04                                        # flags: lazy=0, group_end=0, symdefs=1
   {u16 0}                                   # _reserved
-  {u64 12288}                               # lsn = the record's own position
+  {u64 12345}                               # lsn = the record's own position
   {u64 0x3141592653589793}                  # epoch
   {xxh3_64 g27.r1..g27.r1+24 g27.r1+32..g27.r1.pl}  # xxh3_64: header [0,24) and payload ([F05 §3.4])
   # payload
@@ -3621,13 +3718,13 @@ g27.r1.p:
     3d 3a 67 72 a8 be 53 ff d4 24 88 25 00 5e 7c f4
     01                                      # n_parents
     7a fa 19 80 f3 3d 31 fe 48 0f d1 13 cf 4b 9e 03  # parents[0].id16
-    {uvar 8544}                             # parents[0].lsn
+    {uvar 8582}                             # parents[0].lsn
     {uvar 9}                                # gen
     {uvar 13}                               # seq
     {uvar 1}                                # ref symbol `main`
     {uvar 0}                                # ref_id
     7a fa 19 80 f3 3d 31 fe 48 0f d1 13 cf 4b 9e 03  # ref_old (id16 of the tip this commit replaces)
-    {uvar 8544}                             # prev_on_ref (lsn)
+    {uvar 8582}                             # prev_on_ref (lsn)
     {uvar 7}                                # ref_seq
     00                                      # kind `ordinary`
     00                                      # import `local`
@@ -3649,10 +3746,14 @@ g27.r1.p:
     a6 56 0f 56 a5 21 71 12 7d ed 83 59 a5 d1 64 3b
     {uvar 3}                                # n_ops
     # op 1: SetField
-      04                                    # op tag 4 SetField
-      {uvar 55}                             # len of the body
+c13.op1:
+      44                                    # op tag 4 SetField, more
+      {len c13.op1.body..c13.op1.end uvar}  # len of the body
+c13.op1.body:
       {uvar 5}                              # id #5
-      {uvar 8044}                           # prev: 8044 (lsn 12288 - 4244)
+      {len g6.r1..g27.r1 uvar}              # prev
+      {uvar 0}                              # prev_at (unknown)
+      {uvar 0}                              # prev_len (unknown)
       {uvar 14}                             # name `path`
       0b                                    # old: type 11 path
       {u16 1}                               # old: path root symbol `project`
@@ -3662,11 +3763,12 @@ g27.r1.p:
       {u16 1}                               # new: path root symbol `project`
       {uvar 23}                             # new: path text: length 23
       "docs/storage/locking.md"
+c13.op1.end:
     # op 2: SetField
-      04                                    # op tag 4 SetField
+      c4                                    # op tag 4 SetField, more, cont
       {uvar 63}                             # len of the body
       {uvar 5}                              # id #5
-      {uvar 8044}                           # prev: 8044 (lsn 12288 - 4244)
+      {len g6.r1..g27.r1 uvar}              # prev
       {uvar 35}                             # name `aliases`
       08                                    # old: type 8 set
       0b                                    # old: element type 11 path
@@ -3684,30 +3786,31 @@ g27.r1.p:
       {uvar 20}                             # new: element: path text: length 20
       "docs/storage/lock.md"
     # op 3: SetField
-      04                                    # op tag 4 SetField
+      84                                    # op tag 4 SetField, cont
       {uvar 7}                              # len of the body
       {uvar 5}                              # id #5
-      {uvar 8044}                           # prev: 8044 (lsn 12288 - 4244)
+      {len g6.r1..g27.r1 uvar}              # prev
       {uvar 38}                             # name `relink`
       00                                    # old: type 0 absent
       07                                    # new: type 7 sym
       {uvar 12}                             # new: sym id of text 'explicit/intent'
+c13.op3.end:
     {uvar 0}                                # n_bodies
 g27.r1.pl:
 g27.r1.end:
-# --- record g27.r2: kind 16 `FsIntentDone` at lsn 12670 (group_end)
+# --- record g27.r2: kind 16 `FsIntentDone` at lsn 12729 (group_end)
 g27.r2:
   # RecHdr (32 B, [F05 §3.1])
   {len g27.r2..g27.r2.end}                  # len: header, payload and chain trailer
   10                                        # kind 16 FsIntentDone
   02                                        # flags: lazy=0, group_end=1, symdefs=0
   {u16 0}                                   # _reserved
-  {u64 12670}                               # lsn = the record's own position
+  {u64 12729}                               # lsn = the record's own position
   {u64 0x3141592653589793}                  # epoch
   {xxh3_64 g27.r2..g27.r2+24 g27.r2+32..g27.r2.pl}  # xxh3_64: header [0,24) and payload ([F05 §3.4])
   # payload
 g27.r2.p:
-    {uvar 12085}                            # intent_lsn
+    {uvar 12142}                            # intent_lsn
     00                                      # dflags
     {u64 0x1a0c45292c80001}                 # hlc
     {uvar 1}                                # n
@@ -3718,16 +3821,16 @@ g27.tr:
 g27.end:
 g27.r2.end:
 
-# === group g28 at lsn 12723: intent group: FsIntent (rm --trash --recursive of a directory) (durable)
+# === group g28 at lsn 12782: intent group: FsIntent (rm --trash --recursive of a directory) (durable)
 g28:
-# --- record g28.r1: kind 15 `FsIntent` at lsn 12723 (group_end)
+# --- record g28.r1: kind 15 `FsIntent` at lsn 12782 (group_end)
 g28.r1:
   # RecHdr (32 B, [F05 §3.1])
   {len g28.r1..g28.r1.end}                  # len: header, payload and chain trailer
   0f                                        # kind 15 FsIntent
   02                                        # flags: lazy=0, group_end=1, symdefs=0
   {u16 0}                                   # _reserved
-  {u64 12723}                               # lsn = the record's own position
+  {u64 12782}                               # lsn = the record's own position
   {u64 0x3141592653589793}                  # epoch
   {xxh3_64 g28.r1..g28.r1+24 g28.r1+32..g28.r1.pl}  # xxh3_64: header [0,24) and payload ([F05 §3.4])
   # payload
@@ -3764,21 +3867,21 @@ g28.tr:
 g28.end:
 g28.r1.end:
 
-# === group g29 at lsn 12869: abort group: FsIntentAborted (reason 1 not renamed, written by intent recovery) (durable)
+# === group g29 at lsn 12928: abort group: FsIntentAborted (reason 1 not renamed, written by intent recovery) (durable)
 g29:
-# --- record g29.r1: kind 17 `FsIntentAborted` at lsn 12869 (group_end)
+# --- record g29.r1: kind 17 `FsIntentAborted` at lsn 12928 (group_end)
 g29.r1:
   # RecHdr (32 B, [F05 §3.1])
   {len g29.r1..g29.r1.end}                  # len: header, payload and chain trailer
   11                                        # kind 17 FsIntentAborted
   02                                        # flags: lazy=0, group_end=1, symdefs=0
   {u16 0}                                   # _reserved
-  {u64 12869}                               # lsn = the record's own position
+  {u64 12928}                               # lsn = the record's own position
   {u64 0x3141592653589793}                  # epoch
   {xxh3_64 g29.r1..g29.r1+24 g29.r1+32..g29.r1.pl}  # xxh3_64: header [0,24) and payload ([F05 §3.4])
   # payload
 g29.r1.p:
-    {uvar 12723}                            # intent_lsn
+    {uvar 12782}                            # intent_lsn
     01                                      # reason
     01                                      # aflags
     {u64 0x1a0c452c9780000}                 # hlc
@@ -3788,16 +3891,16 @@ g29.tr:
 g29.end:
 g29.r1.end:
 
-# === group g30 at lsn 12921: ref group: create the staging ref import/1 (ref id 4, kind import) for an image import (durable)
+# === group g30 at lsn 12980: ref group: create the staging ref import/1 (ref id 4, kind import) for an image import (durable)
 g30:
-# --- record g30.r1: kind 2 `RefUpdate` at lsn 12921
+# --- record g30.r1: kind 2 `RefUpdate` at lsn 12980
 g30.r1:
   # RecHdr (32 B, [F05 §3.1])
   {len g30.r1..g30.r1.end}                  # len: header and payload
   02                                        # kind 2 RefUpdate
   00                                        # flags: lazy=0, group_end=0, symdefs=0
   {u16 0}                                   # _reserved
-  {u64 12921}                               # lsn = the record's own position
+  {u64 12980}                               # lsn = the record's own position
   {u64 0x3141592653589793}                  # epoch
   {xxh3_64 g30.r1..g30.r1+24 g30.r1+32..g30.r1.pl}  # xxh3_64: header [0,24) and payload ([F05 §3.4])
   # payload
@@ -3813,14 +3916,14 @@ g30.r1.p:
     {uvar 0}                                # n_absorbed
 g30.r1.pl:
 g30.r1.end:
-# --- record g30.r2: kind 10 `RefTable` at lsn 13029 (group_end)
+# --- record g30.r2: kind 10 `RefTable` at lsn 13088 (group_end)
 g30.r2:
   # RecHdr (32 B, [F05 §3.1])
   {len g30.r2..g30.r2.end}                  # len: header, payload and chain trailer
   0a                                        # kind 10 RefTable
   06                                        # flags: lazy=0, group_end=1, symdefs=1
   {u16 0}                                   # _reserved
-  {u64 13029}                               # lsn = the record's own position
+  {u64 13088}                               # lsn = the record's own position
   {u64 0x3141592653589793}                  # epoch
   {xxh3_64 g30.r2..g30.r2+24 g30.r2+32..g30.r2.pl}  # xxh3_64: header [0,24) and payload ([F05 §3.4])
   # payload
@@ -3862,16 +3965,16 @@ g30.tr:
 g30.end:
 g30.r2.end:
 
-# === group g31 at lsn 13165: reservation group: Reserve (#13-#15, cs.6, no blobs file, kind id 64 `incident`) (durable)
+# === group g31 at lsn 13224: reservation group: Reserve (#13-#15, cs.6, no blobs file, kind id 64 `incident`) (durable)
 g31:
-# --- record g31.r1: kind 27 `Reserve` at lsn 13165 (group_end)
+# --- record g31.r1: kind 27 `Reserve` at lsn 13224 (group_end)
 g31.r1:
   # RecHdr (32 B, [F05 §3.1])
   {len g31.r1..g31.r1.end}                  # len: header, payload and chain trailer
   1b                                        # kind 27 Reserve
   06                                        # flags: lazy=0, group_end=1, symdefs=1
   {u16 0}                                   # _reserved
-  {u64 13165}                               # lsn = the record's own position
+  {u64 13224}                               # lsn = the record's own position
   {u64 0x3141592653589793}                  # epoch
   {xxh3_64 g31.r1..g31.r1+24 g31.r1+32..g31.r1.pl}  # xxh3_64: header [0,24) and payload ([F05 §3.4])
   # payload
@@ -3913,16 +4016,16 @@ g31.tr:
 g31.end:
 g31.r1.end:
 
-# === group g32 at lsn 13298: commit c14 (seq 14): a bulk import-checkpoint on import/1; its changeset is cs.6 (fixtures/hex/store-a/cs.6.hex), with VIOLATIONS and CKIMG (durable)
+# === group g32 at lsn 13357: commit c14 (seq 14): a bulk import-checkpoint on import/1; its changeset is cs.6 (fixtures/hex/store-a/cs.6.hex), with VIOLATIONS and CKIMG (durable)
 g32:
-# --- record g32.r1: kind 1 `Commit` at lsn 13298 (group_end)
+# --- record g32.r1: kind 1 `Commit` at lsn 13357 (group_end)
 g32.r1:
   # RecHdr (32 B, [F05 §3.1])
   {len g32.r1..g32.r1.end}                  # len: header, payload and chain trailer
   01                                        # kind 1 Commit
   06                                        # flags: lazy=0, group_end=1, symdefs=1
   {u16 0}                                   # _reserved
-  {u64 13298}                               # lsn = the record's own position
+  {u64 13357}                               # lsn = the record's own position
   {u64 0x3141592653589793}                  # epoch
   {xxh3_64 g32.r1..g32.r1+24 g32.r1+32..g32.r1.pl}  # xxh3_64: header [0,24) and payload ([F05 §3.4])
   # payload
@@ -3983,16 +4086,16 @@ g32.tr:
 g32.end:
 g32.r1.end:
 
-# === group g33 at lsn 13654: commit c15 (seq 15): a foreign import, demoted after a Klotho-Commit mismatch (verified 0) (durable)
+# === group g33 at lsn 13713: commit c15 (seq 15): a foreign import, demoted after a Klotho-Commit mismatch (verified 0) (durable)
 g33:
-# --- record g33.r1: kind 1 `Commit` at lsn 13654 (group_end)
+# --- record g33.r1: kind 1 `Commit` at lsn 13713 (group_end)
 g33.r1:
   # RecHdr (32 B, [F05 §3.1])
   {len g33.r1..g33.r1.end}                  # len: header, payload and chain trailer
   01                                        # kind 1 Commit
   02                                        # flags: lazy=0, group_end=1, symdefs=0
   {u16 0}                                   # _reserved
-  {u64 13654}                               # lsn = the record's own position
+  {u64 13713}                               # lsn = the record's own position
   {u64 0x3141592653589793}                  # epoch
   {xxh3_64 g33.r1..g33.r1+24 g33.r1+32..g33.r1.pl}  # xxh3_64: header [0,24) and payload ([F05 §3.4])
   # payload
@@ -4003,13 +4106,13 @@ g33.r1.p:
     28 3e e0 10 cd bf ef a1 ea 50 df 94 7b 1b 48 1e
     01                                      # n_parents
     7b 9c 47 ba c3 c0 17 89 92 f4 38 55 b9 9b 1e 65  # parents[0].id16
-    {uvar 12288}                            # parents[0].lsn
+    {uvar 12345}                            # parents[0].lsn
     {uvar 10}                               # gen
     {uvar 15}                               # seq
     {uvar 1}                                # ref symbol `main`
     {uvar 0}                                # ref_id
     7b 9c 47 ba c3 c0 17 89 92 f4 38 55 b9 9b 1e 65  # ref_old (id16 of the tip this commit replaces)
-    {uvar 12288}                            # prev_on_ref (lsn)
+    {uvar 12345}                            # prev_on_ref (lsn)
     {uvar 8}                                # ref_seq
     00                                      # kind `ordinary`
     02                                      # import `foreign`
@@ -4033,14 +4136,18 @@ g33.r1.p:
     {uvar 1}                                # n_ops
     # op 1: SetField
       04                                    # op tag 4 SetField
-      {uvar 10}                             # len of the body
+      {len c15.op1.body..c15.op1.end uvar}  # len of the body
+c15.op1.body:
       {uvar 5}                              # id #5
-      {uvar 1366}                           # prev: 1366 (lsn 13654 - 12288)
+      {len g27.r1..g33.r1 uvar}             # prev
+      {len g27.r1..c13.op1 uvar}            # prev_at
+      {len c13.op1..c13.op3.end uvar}       # prev_len
       {uvar 16}                             # name `bytes`
       02                                    # old: type 2 int
       {svar 161}                            # old: int 161
       02                                    # new: type 2 int
       {svar 160}                            # new: int 160
+c15.op1.end:
     {uvar 0}                                # n_bodies
 g33.r1.pl:
 g33.tr:
@@ -4048,16 +4155,16 @@ g33.tr:
 g33.end:
 g33.r1.end:
 
-# === group g34 at lsn 13882: commit c16 (seq 16): a native import whose parent was demoted (stated id), verified 1, with xtr (durable)
+# === group g34 at lsn 13945: commit c16 (seq 16): a native import whose parent was demoted (stated id), verified 1, with xtr (durable)
 g34:
-# --- record g34.r1: kind 1 `Commit` at lsn 13882 (group_end)
+# --- record g34.r1: kind 1 `Commit` at lsn 13945 (group_end)
 g34.r1:
   # RecHdr (32 B, [F05 §3.1])
   {len g34.r1..g34.r1.end}                  # len: header, payload and chain trailer
   01                                        # kind 1 Commit
   06                                        # flags: lazy=0, group_end=1, symdefs=1
   {u16 0}                                   # _reserved
-  {u64 13882}                               # lsn = the record's own position
+  {u64 13945}                               # lsn = the record's own position
   {u64 0x3141592653589793}                  # epoch
   {xxh3_64 g34.r1..g34.r1+24 g34.r1+32..g34.r1.pl}  # xxh3_64: header [0,24) and payload ([F05 §3.4])
   # payload
@@ -4078,7 +4185,7 @@ g34.r1.p:
     95 68 1f 62 33 5d 8f b1 3b e2 64 5d 87 39 60 83
     01                                      # n_parents
     e9 c5 f7 f4 20 b8 ee 78 55 a8 24 cd 10 70 47 6f  # parents[0].id16
-    {uvar 13654}                            # parents[0].lsn
+    {uvar 13713}                            # parents[0].lsn
     01                                      # stated_mask
     ae ad c8 77 3e 1d 59 53 b6 d0 7d 54 0f aa 49 14  # stated_ids[0] (the parent's stated id, hashed)
     38 4a 56 9f f6 03 73 3a 33 eb 82 a0 ab 36 16 04
@@ -4087,7 +4194,7 @@ g34.r1.p:
     {uvar 1}                                # ref symbol `main`
     {uvar 0}                                # ref_id
     e9 c5 f7 f4 20 b8 ee 78 55 a8 24 cd 10 70 47 6f  # ref_old (id16 of the tip this commit replaces)
-    {uvar 13654}                            # prev_on_ref (lsn)
+    {uvar 13713}                            # prev_on_ref (lsn)
     {uvar 9}                                # ref_seq
     00                                      # kind `ordinary`
     01                                      # import `native`
@@ -4113,20 +4220,24 @@ g34.r1.p:
     89 54 6c 64 d8 40 f8 15 b2 87 77 38 5f 03 b8 01
     {uvar 2}                                # n_ops
     # op 1: SetField
-      04                                    # op tag 4 SetField
-      {uvar 8}                              # len of the body
+      44                                    # op tag 4 SetField, more
+      {len c16.op1.body..c16.op1.end uvar}  # len of the body
+c16.op1.body:
       {uvar 7}                              # id #7
-      {uvar 9638}                           # prev: 9638 (lsn 13882 - 4244)
+      {len g6.r1..g34.r1 uvar}              # prev
+      {uvar 0}                              # prev_at (unknown)
+      {uvar 0}                              # prev_len (unknown)
       {uvar 23}                             # name `note_kind`
       05                                    # old: type 5 enum
       {uvar 1}                              # old: enum value 1
       05                                    # new: type 5 enum
       {uvar 2}                              # new: enum value 2
+c16.op1.end:
     # op 2: SetField
-      04                                    # op tag 4 SetField
+      84                                    # op tag 4 SetField, cont
       {uvar 68}                             # len of the body
       {uvar 7}                              # id #7
-      {uvar 9638}                           # prev: 9638 (lsn 13882 - 4244)
+      {len g6.r1..g34.r1 uvar}              # prev
       {uvar 42}                             # name `abstract`
       00                                    # old: type 0 absent
       06                                    # new: type 6 text
@@ -4139,16 +4250,16 @@ g34.tr:
 g34.end:
 g34.r1.end:
 
-# === group g35 at lsn 14256: commit c17 (seq 17): an inline import-checkpoint with ckpt and ckimg (presence bits 10, 17) (durable)
+# === group g35 at lsn 14321: commit c17 (seq 17): an inline import-checkpoint with ckpt and ckimg (presence bits 10, 17) (durable)
 g35:
-# --- record g35.r1: kind 1 `Commit` at lsn 14256 (group_end)
+# --- record g35.r1: kind 1 `Commit` at lsn 14321 (group_end)
 g35.r1:
   # RecHdr (32 B, [F05 §3.1])
   {len g35.r1..g35.r1.end}                  # len: header, payload and chain trailer
   01                                        # kind 1 Commit
   06                                        # flags: lazy=0, group_end=1, symdefs=1
   {u16 0}                                   # _reserved
-  {u64 14256}                               # lsn = the record's own position
+  {u64 14321}                               # lsn = the record's own position
   {u64 0x3141592653589793}                  # epoch
   {xxh3_64 g35.r1..g35.r1+24 g35.r1+32..g35.r1.pl}  # xxh3_64: header [0,24) and payload ([F05 §3.4])
   # payload
@@ -4165,13 +4276,13 @@ g35.r1.p:
     f4 69 ce af 1f 6b ba dd 20 97 6c 86 be bf a5 eb
     01                                      # n_parents
     1b 01 73 48 72 c8 a0 d5 e3 ee 41 88 09 59 d7 b6  # parents[0].id16
-    {uvar 13882}                            # parents[0].lsn
+    {uvar 13945}                            # parents[0].lsn
     {uvar 12}                               # gen
     {uvar 17}                               # seq
     {uvar 1}                                # ref symbol `main`
     {uvar 0}                                # ref_id
     1b 01 73 48 72 c8 a0 d5 e3 ee 41 88 09 59 d7 b6  # ref_old (id16 of the tip this commit replaces)
-    {uvar 13882}                            # prev_on_ref (lsn)
+    {uvar 13945}                            # prev_on_ref (lsn)
     {uvar 10}                               # ref_seq
     05                                      # kind `checkpoint`
     03                                      # import `checkpoint`
@@ -4246,16 +4357,16 @@ g35.tr:
 g35.end:
 g35.r1.end:
 
-# === group g36 at lsn 14779: ref group: undo 1 on main (RefUpdate reason 3) (durable)
+# === group g36 at lsn 14844: ref group: undo 1 on main (RefUpdate reason 3) (durable)
 g36:
-# --- record g36.r1: kind 2 `RefUpdate` at lsn 14779
+# --- record g36.r1: kind 2 `RefUpdate` at lsn 14844
 g36.r1:
   # RecHdr (32 B, [F05 §3.1])
   {len g36.r1..g36.r1.end}                  # len: header and payload
   02                                        # kind 2 RefUpdate
   00                                        # flags: lazy=0, group_end=0, symdefs=0
   {u16 0}                                   # _reserved
-  {u64 14779}                               # lsn = the record's own position
+  {u64 14844}                               # lsn = the record's own position
   {u64 0x3141592653589793}                  # epoch
   {xxh3_64 g36.r1..g36.r1+24 g36.r1+32..g36.r1.pl}  # xxh3_64: header [0,24) and payload ([F05 §3.4])
   # payload
@@ -4274,14 +4385,14 @@ g36.r1.p:
     {uvar 1}                                # moves_back
 g36.r1.pl:
 g36.r1.end:
-# --- record g36.r2: kind 10 `RefTable` at lsn 14890 (group_end)
+# --- record g36.r2: kind 10 `RefTable` at lsn 14955 (group_end)
 g36.r2:
   # RecHdr (32 B, [F05 §3.1])
   {len g36.r2..g36.r2.end}                  # len: header, payload and chain trailer
   0a                                        # kind 10 RefTable
   02                                        # flags: lazy=0, group_end=1, symdefs=0
   {u16 0}                                   # _reserved
-  {u64 14890}                               # lsn = the record's own position
+  {u64 14955}                               # lsn = the record's own position
   {u64 0x3141592653589793}                  # epoch
   {xxh3_64 g36.r2..g36.r2+24 g36.r2+32..g36.r2.pl}  # xxh3_64: header [0,24) and payload ([F05 §3.4])
   # payload
@@ -4295,7 +4406,7 @@ g36.r2.p:
       00                                    # eflags: deleted=0, has_message=0, pinned=0
       1b 01 73 48 72 c8 a0 d5 e3 ee 41 88 09 59 d7 b6  # tip (cid32)
       95 68 1f 62 33 5d 8f b1 3b e2 64 5d 87 39 60 83
-      {uvar 13882}                          # tip_lsn
+      {uvar 13945}                          # tip_lsn
       {uvar 0}                              # base_pin
       00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00  # fork_commit (cid32)
       00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
@@ -4319,16 +4430,16 @@ g36.tr:
 g36.end:
 g36.r2.end:
 
-# === group g37 at lsn 15018: ref group: op restore of main to seq 17 (RefUpdate reason 4) (durable)
+# === group g37 at lsn 15083: ref group: op restore of main to seq 17 (RefUpdate reason 4) (durable)
 g37:
-# --- record g37.r1: kind 2 `RefUpdate` at lsn 15018
+# --- record g37.r1: kind 2 `RefUpdate` at lsn 15083
 g37.r1:
   # RecHdr (32 B, [F05 §3.1])
   {len g37.r1..g37.r1.end}                  # len: header and payload
   02                                        # kind 2 RefUpdate
   00                                        # flags: lazy=0, group_end=0, symdefs=0
   {u16 0}                                   # _reserved
-  {u64 15018}                               # lsn = the record's own position
+  {u64 15083}                               # lsn = the record's own position
   {u64 0x3141592653589793}                  # epoch
   {xxh3_64 g37.r1..g37.r1+24 g37.r1+32..g37.r1.pl}  # xxh3_64: header [0,24) and payload ([F05 §3.4])
   # payload
@@ -4347,14 +4458,14 @@ g37.r1.p:
     {uvar 17}                               # restore_seq
 g37.r1.pl:
 g37.r1.end:
-# --- record g37.r2: kind 10 `RefTable` at lsn 15129 (group_end)
+# --- record g37.r2: kind 10 `RefTable` at lsn 15194 (group_end)
 g37.r2:
   # RecHdr (32 B, [F05 §3.1])
   {len g37.r2..g37.r2.end}                  # len: header, payload and chain trailer
   0a                                        # kind 10 RefTable
   02                                        # flags: lazy=0, group_end=1, symdefs=0
   {u16 0}                                   # _reserved
-  {u64 15129}                               # lsn = the record's own position
+  {u64 15194}                               # lsn = the record's own position
   {u64 0x3141592653589793}                  # epoch
   {xxh3_64 g37.r2..g37.r2+24 g37.r2+32..g37.r2.pl}  # xxh3_64: header [0,24) and payload ([F05 §3.4])
   # payload
@@ -4368,7 +4479,7 @@ g37.r2.p:
       00                                    # eflags: deleted=0, has_message=0, pinned=0
       a2 fc 77 06 63 d2 ea 2f 87 ef 20 f8 81 93 50 a1  # tip (cid32)
       f4 69 ce af 1f 6b ba dd 20 97 6c 86 be bf a5 eb
-      {uvar 14256}                          # tip_lsn
+      {uvar 14321}                          # tip_lsn
       {uvar 0}                              # base_pin
       00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00  # fork_commit (cid32)
       00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
@@ -4392,16 +4503,16 @@ g37.tr:
 g37.end:
 g37.r2.end:
 
-# === group g38 at lsn 15257: ref group: park (RefUpdate reason 5) creates orphans/main (ref id 5, kind orphans) (durable)
+# === group g38 at lsn 15322: ref group: park (RefUpdate reason 5) creates orphans/main (ref id 5, kind orphans) (durable)
 g38:
-# --- record g38.r1: kind 2 `RefUpdate` at lsn 15257
+# --- record g38.r1: kind 2 `RefUpdate` at lsn 15322
 g38.r1:
   # RecHdr (32 B, [F05 §3.1])
   {len g38.r1..g38.r1.end}                  # len: header and payload
   02                                        # kind 2 RefUpdate
   00                                        # flags: lazy=0, group_end=0, symdefs=0
   {u16 0}                                   # _reserved
-  {u64 15257}                               # lsn = the record's own position
+  {u64 15322}                               # lsn = the record's own position
   {u64 0x3141592653589793}                  # epoch
   {xxh3_64 g38.r1..g38.r1+24 g38.r1+32..g38.r1.pl}  # xxh3_64: header [0,24) and payload ([F05 §3.4])
   # payload
@@ -4416,14 +4527,14 @@ g38.r1.p:
     95 68 1f 62 33 5d 8f b1 3b e2 64 5d 87 39 60 83
 g38.r1.pl:
 g38.r1.end:
-# --- record g38.r2: kind 10 `RefTable` at lsn 15364 (group_end)
+# --- record g38.r2: kind 10 `RefTable` at lsn 15429 (group_end)
 g38.r2:
   # RecHdr (32 B, [F05 §3.1])
   {len g38.r2..g38.r2.end}                  # len: header, payload and chain trailer
   0a                                        # kind 10 RefTable
   06                                        # flags: lazy=0, group_end=1, symdefs=1
   {u16 0}                                   # _reserved
-  {u64 15364}                               # lsn = the record's own position
+  {u64 15429}                               # lsn = the record's own position
   {u64 0x3141592653589793}                  # epoch
   {xxh3_64 g38.r2..g38.r2+24 g38.r2+32..g38.r2.pl}  # xxh3_64: header [0,24) and payload ([F05 §3.4])
   # payload
@@ -4443,7 +4554,7 @@ g38.r2.p:
       00                                    # eflags: deleted=0, has_message=0, pinned=0
       1b 01 73 48 72 c8 a0 d5 e3 ee 41 88 09 59 d7 b6  # tip (cid32)
       95 68 1f 62 33 5d 8f b1 3b e2 64 5d 87 39 60 83
-      {uvar 13882}                          # tip_lsn
+      {uvar 13945}                          # tip_lsn
       {uvar 0}                              # base_pin
       00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00  # fork_commit (cid32)
       00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
@@ -4465,16 +4576,16 @@ g38.tr:
 g38.end:
 g38.r2.end:
 
-# === group g39 at lsn 15505: ref group: tag tags/v1 --pin (ref id 6; RefTable eflags pinned and has_message; Pin holder 4); Idem ref-move (durable)
+# === group g39 at lsn 15570: ref group: tag tags/v1 --pin (ref id 6; RefTable eflags pinned and has_message; Pin holder 4); Idem ref-move (durable)
 g39:
-# --- record g39.r1: kind 2 `RefUpdate` at lsn 15505
+# --- record g39.r1: kind 2 `RefUpdate` at lsn 15570
 g39.r1:
   # RecHdr (32 B, [F05 §3.1])
   {len g39.r1..g39.r1.end}                  # len: header and payload
   02                                        # kind 2 RefUpdate
   00                                        # flags: lazy=0, group_end=0, symdefs=0
   {u16 0}                                   # _reserved
-  {u64 15505}                               # lsn = the record's own position
+  {u64 15570}                               # lsn = the record's own position
   {u64 0x3141592653589793}                  # epoch
   {xxh3_64 g39.r1..g39.r1+24 g39.r1+32..g39.r1.pl}  # xxh3_64: header [0,24) and payload ([F05 §3.4])
   # payload
@@ -4490,14 +4601,14 @@ g39.r1.p:
     {uvar 0}                                # n_absorbed
 g39.r1.pl:
 g39.r1.end:
-# --- record g39.r2: kind 10 `RefTable` at lsn 15613
+# --- record g39.r2: kind 10 `RefTable` at lsn 15678
 g39.r2:
   # RecHdr (32 B, [F05 §3.1])
   {len g39.r2..g39.r2.end}                  # len: header and payload
   0a                                        # kind 10 RefTable
   04                                        # flags: lazy=0, group_end=0, symdefs=1
   {u16 0}                                   # _reserved
-  {u64 15613}                               # lsn = the record's own position
+  {u64 15678}                               # lsn = the record's own position
   {u64 0x3141592653589793}                  # epoch
   {xxh3_64 g39.r2..g39.r2+24 g39.r2+32..g39.r2.pl}  # xxh3_64: header [0,24) and payload ([F05 §3.4])
   # payload
@@ -4517,7 +4628,7 @@ g39.r2.p:
       06                                    # eflags: deleted=0, has_message=1, pinned=1
       a2 fc 77 06 63 d2 ea 2f 87 ef 20 f8 81 93 50 a1  # tip (cid32)
       f4 69 ce af 1f 6b ba dd 20 97 6c 86 be bf a5 eb
-      {uvar 14256}                          # tip_lsn
+      {uvar 14321}                          # tip_lsn
       {uvar 0}                              # base_pin
       00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00  # fork_commit (cid32)
       00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
@@ -4537,14 +4648,14 @@ g39.r2.p:
       {uvar 0}                              # trunk_mark_bytes
 g39.r2.pl:
 g39.r2.end:
-# --- record g39.r3: kind 8 `Pin` at lsn 15765
+# --- record g39.r3: kind 8 `Pin` at lsn 15830
 g39.r3:
   # RecHdr (32 B, [F05 §3.1])
   {len g39.r3..g39.r3.end}                  # len: header and payload
   08                                        # kind 8 Pin
   00                                        # flags: lazy=0, group_end=0, symdefs=0
   {u16 0}                                   # _reserved
-  {u64 15765}                               # lsn = the record's own position
+  {u64 15830}                               # lsn = the record's own position
   {u64 0x3141592653589793}                  # epoch
   {xxh3_64 g39.r3..g39.r3+24 g39.r3+32..g39.r3.pl}  # xxh3_64: header [0,24) and payload ([F05 §3.4])
   # payload
@@ -4552,7 +4663,7 @@ g39.r3.p:
     01                                      # op 1 (pin)
     04                                      # holder (PinHolder.kind)
     {uvar 6}                                # ref_id
-    {uvar 11264}                            # set_lsn
+    {uvar 11321}                            # set_lsn
     {uvar 4}                                # n
     04                                      # file.family 4 seg-delta
     {uvar 1}                                # file.file_no
@@ -4564,14 +4675,14 @@ g39.r3.p:
     {uvar 4}                                # file.file_no
 g39.r3.pl:
 g39.r3.end:
-# --- record g39.r4: kind 6 `Idem` at lsn 15811 (group_end)
+# --- record g39.r4: kind 6 `Idem` at lsn 15876 (group_end)
 g39.r4:
   # RecHdr (32 B, [F05 §3.1])
   {len g39.r4..g39.r4.end}                  # len: header, payload and chain trailer
   06                                        # kind 6 Idem
   02                                        # flags: lazy=0, group_end=1, symdefs=0
   {u16 0}                                   # _reserved
-  {u64 15811}                               # lsn = the record's own position
+  {u64 15876}                               # lsn = the record's own position
   {u64 0x3141592653589793}                  # epoch
   {xxh3_64 g39.r4..g39.r4+24 g39.r4+32..g39.r4.pl}  # xxh3_64: header [0,24) and payload ([F05 §3.4])
   # payload
@@ -4599,16 +4710,16 @@ g39.tr:
 g39.end:
 g39.r4.end:
 
-# === group g40 at lsn 15979: gc: RefTable remove entry of the expired deleted staging ref (op 2) (durable)
+# === group g40 at lsn 16044: gc: RefTable remove entry of the expired deleted staging ref (op 2) (durable)
 g40:
-# --- record g40.r1: kind 10 `RefTable` at lsn 15979 (group_end)
+# --- record g40.r1: kind 10 `RefTable` at lsn 16044 (group_end)
 g40.r1:
   # RecHdr (32 B, [F05 §3.1])
   {len g40.r1..g40.r1.end}                  # len: header, payload and chain trailer
   0a                                        # kind 10 RefTable
   02                                        # flags: lazy=0, group_end=1, symdefs=0
   {u16 0}                                   # _reserved
-  {u64 15979}                               # lsn = the record's own position
+  {u64 16044}                               # lsn = the record's own position
   {u64 0x3141592653589793}                  # epoch
   {xxh3_64 g40.r1..g40.r1+24 g40.r1+32..g40.r1.pl}  # xxh3_64: header [0,24) and payload ([F05 §3.4])
   # payload
@@ -4623,16 +4734,16 @@ g40.tr:
 g40.end:
 g40.r1.end:
 
-# === group g41 at lsn 16022: client-head group: ClientHead remove (op 2) of the lane binding (durable)
+# === group g41 at lsn 16087: client-head group: ClientHead remove (op 2) of the lane binding (durable)
 g41:
-# --- record g41.r1: kind 3 `ClientHead` at lsn 16022 (group_end)
+# --- record g41.r1: kind 3 `ClientHead` at lsn 16087 (group_end)
 g41.r1:
   # RecHdr (32 B, [F05 §3.1])
   {len g41.r1..g41.r1.end}                  # len: header, payload and chain trailer
   03                                        # kind 3 ClientHead
   02                                        # flags: lazy=0, group_end=1, symdefs=0
   {u16 0}                                   # _reserved
-  {u64 16022}                               # lsn = the record's own position
+  {u64 16087}                               # lsn = the record's own position
   {u64 0x3141592653589793}                  # epoch
   {xxh3_64 g41.r1..g41.r1+24 g41.r1+32..g41.r1.pl}  # xxh3_64: header [0,24) and payload ([F05 §3.4])
   # payload
@@ -4647,16 +4758,16 @@ g41.tr:
 g41.end:
 g41.r1.end:
 
-# === group g42 at lsn 16088: lease group: role lease L-2 (lkind 2, session_role, anchor session-ttl) (durable)
+# === group g42 at lsn 16153: lease group: role lease L-2 (lkind 2, session_role, anchor session-ttl) (durable)
 g42:
-# --- record g42.r1: kind 4 `Lease` at lsn 16088 (group_end)
+# --- record g42.r1: kind 4 `Lease` at lsn 16153 (group_end)
 g42.r1:
   # RecHdr (32 B, [F05 §3.1])
   {len g42.r1..g42.r1.end}                  # len: header, payload and chain trailer
   04                                        # kind 4 Lease
   02                                        # flags: lazy=0, group_end=1, symdefs=0
   {u16 0}                                   # _reserved
-  {u64 16088}                               # lsn = the record's own position
+  {u64 16153}                               # lsn = the record's own position
   {u64 0x3141592653589793}                  # epoch
   {xxh3_64 g42.r1..g42.r1+24 g42.r1+32..g42.r1.pl}  # xxh3_64: header [0,24) and payload ([F05 §3.4])
   # payload
@@ -4701,16 +4812,16 @@ g42.tr:
 g42.end:
 g42.r1.end:
 
-# === group g43 at lsn 16277: lease group: renew L-2 (event 4) (durable)
+# === group g43 at lsn 16342: lease group: renew L-2 (event 4) (durable)
 g43:
-# --- record g43.r1: kind 4 `Lease` at lsn 16277 (group_end)
+# --- record g43.r1: kind 4 `Lease` at lsn 16342 (group_end)
 g43.r1:
   # RecHdr (32 B, [F05 §3.1])
   {len g43.r1..g43.r1.end}                  # len: header, payload and chain trailer
   04                                        # kind 4 Lease
   02                                        # flags: lazy=0, group_end=1, symdefs=0
   {u16 0}                                   # _reserved
-  {u64 16277}                               # lsn = the record's own position
+  {u64 16342}                               # lsn = the record's own position
   {u64 0x3141592653589793}                  # epoch
   {xxh3_64 g43.r1..g43.r1+24 g43.r1+32..g43.r1.pl}  # xxh3_64: header [0,24) and payload ([F05 §3.4])
   # payload
@@ -4732,16 +4843,16 @@ g43.tr:
 g43.end:
 g43.r1.end:
 
-# === group g44 at lsn 16394: lease group: release L-2 (event 2, reason 1 `release`; a role lease never ends with reason 4, [F05 §9.4]) (durable)
+# === group g44 at lsn 16459: lease group: release L-2 (event 2, reason 1 `release`; a role lease never ends with reason 4, [F05 §9.4]) (durable)
 g44:
-# --- record g44.r1: kind 4 `Lease` at lsn 16394 (group_end)
+# --- record g44.r1: kind 4 `Lease` at lsn 16459 (group_end)
 g44.r1:
   # RecHdr (32 B, [F05 §3.1])
   {len g44.r1..g44.r1.end}                  # len: header, payload and chain trailer
   04                                        # kind 4 Lease
   02                                        # flags: lazy=0, group_end=1, symdefs=0
   {u16 0}                                   # _reserved
-  {u64 16394}                               # lsn = the record's own position
+  {u64 16459}                               # lsn = the record's own position
   {u64 0x3141592653589793}                  # epoch
   {xxh3_64 g44.r1..g44.r1+24 g44.r1+32..g44.r1.pl}  # xxh3_64: header [0,24) and payload ([F05 §3.4])
   # payload
@@ -4757,16 +4868,16 @@ g44.tr:
 g44.end:
 g44.r1.end:
 
-# === group g45 at lsn 16453: lease group: claim #11 on lane/l5np (lease L-3, token 3, anchor session-ttl); it stays live (durable)
+# === group g45 at lsn 16518: lease group: claim #11 on lane/l5np (lease L-3, token 3, anchor session-ttl); it stays live (durable)
 g45:
-# --- record g45.r1: kind 4 `Lease` at lsn 16453 (group_end)
+# --- record g45.r1: kind 4 `Lease` at lsn 16518 (group_end)
 g45.r1:
   # RecHdr (32 B, [F05 §3.1])
   {len g45.r1..g45.r1.end}                  # len: header, payload and chain trailer
   04                                        # kind 4 Lease
   02                                        # flags: lazy=0, group_end=1, symdefs=0
   {u16 0}                                   # _reserved
-  {u64 16453}                               # lsn = the record's own position
+  {u64 16518}                               # lsn = the record's own position
   {u64 0x3141592653589793}                  # epoch
   {xxh3_64 g45.r1..g45.r1+24 g45.r1+32..g45.r1.pl}  # xxh3_64: header [0,24) and payload ([F05 §3.4])
   # payload
@@ -4814,16 +4925,16 @@ g45.tr:
 g45.end:
 g45.r1.end:
 
-# === group g46 at lsn 16660: checkpoint group: a delta checkpoint (seg.d7) over [ck1, ck2) with the per-ref lists of main and import/1; next_id - 1 = 16 reaches store.fts.tier2-nodes (16, the test profile), so seg.d7 is the first segment with tier 2 and the record carries fts_tier2 (bit 7) (durable)
+# === group g46 at lsn 16725: checkpoint group: a delta checkpoint (seg.d7) over [ck1, ck2) with the per-ref lists of main and import/1; next_id - 1 = 16 reaches store.fts.tier2-nodes (16, the test profile), so seg.d7 is the first segment with tier 2 and the record carries fts_tier2 (bit 7) (durable)
 g46:
-# --- record g46.r1: kind 9 `Checkpoint` at lsn 16660 (group_end)
+# --- record g46.r1: kind 9 `Checkpoint` at lsn 16725 (group_end)
 g46.r1:
   # RecHdr (32 B, [F05 §3.1])
   {len g46.r1..g46.r1.end}                  # len: header, payload and chain trailer
   09                                        # kind 9 Checkpoint
   02                                        # flags: lazy=0, group_end=1, symdefs=0
   {u16 0}                                   # _reserved
-  {u64 16660}                               # lsn = the record's own position
+  {u64 16725}                               # lsn = the record's own position
   {u64 0x3141592653589793}                  # epoch
   {xxh3_64 g46.r1..g46.r1+24 g46.r1+32..g46.r1.pl}  # xxh3_64: header [0,24) and payload ([F05 §3.4])
   # payload
@@ -4831,32 +4942,32 @@ g46.r1.p:
     {u16 131}                               # ckflags
     {u64 0x1a0c45419680000}                 # append_hlc
     {uvar 8}                                # next_file_no
-    {uvar 16660}                            # upto_lsn
+    {uvar 16725}                            # upto_lsn
     {uvar 1}                                # active_log
     02                                      # n_segments
     {u32 1}                                 # segments[0].file_no
     02                                      # segments[0].kind (delta)
-    {u64 11264}                             # segments[0].upto_lsn
-    61 2c 35 04 b4 11 8b 61 69 0a 82 f9 cf 77 55 aa  # segments[0].blake3_16
+    {u64 11321}                             # segments[0].upto_lsn
+    3c 68 56 bc de 51 65 90 98 3e a0 0f 55 82 9c 28  # segments[0].blake3_16
     {u32 7}                                 # segments[1].file_no
     02                                      # segments[1].kind (delta)
-    {u64 16660}                             # segments[1].upto_lsn
-    89 26 30 9c 0e bd 6f a4 b4 43 fe 76 55 42 d6 bb  # segments[1].blake3_16
-    {uvar 11264}                            # window_start
+    {u64 16725}                             # segments[1].upto_lsn
+    5e f3 f4 72 bf 57 9e e7 dc 4d 14 84 aa a4 24 7f  # segments[1].blake3_16
+    {uvar 11321}                            # window_start
     {uvar 2}                                # n_refs
     {uvar 0}                                # RefList.ref_id
     {uvar 4}                                # RefList.n
-    {uvar 1024}                             # dlsn (lsn 12288)
+    {uvar 1024}                             # dlsn (lsn 12345)
     {uvar 117309449240576000}               # dhlc (append_hlc 0x1a0c45292c80000)
-    {uvar 1366}                             # dlsn (lsn 13654)
+    {uvar 1368}                             # dlsn (lsn 13713)
     {uvar 2555904000}                       # dhlc (append_hlc 0x1a0c4532b200000)
-    {uvar 228}                              # dlsn (lsn 13882)
+    {uvar 232}                              # dlsn (lsn 13945)
     {uvar 65536000}                         # dhlc (append_hlc 0x1a0c4532f080000)
-    {uvar 374}                              # dlsn (lsn 14256)
+    {uvar 376}                              # dlsn (lsn 14321)
     {uvar 589824000}                        # dhlc (append_hlc 0x1a0c45352300000)
     {uvar 4}                                # RefList.ref_id
     {uvar 1}                                # RefList.n
-    {uvar 2034}                             # dlsn (lsn 13298)
+    {uvar 2036}                             # dlsn (lsn 13357)
     {uvar 117309451141120000}               # dhlc (append_hlc 0x1a0c45304100000)
 g46.r1.pl:
 g46.tr:
@@ -4864,16 +4975,16 @@ g46.tr:
 g46.end:
 g46.r1.end:
 
-# === group g47 at lsn 16823: lazy group: a settle's TreeReg records (register, full-tree and lane-owned epochs, dirty row, forget) (lazy)
+# === group g47 at lsn 16888: lazy group: a settle's TreeReg records (register, full-tree and lane-owned epochs, dirty row, forget) (lazy)
 g47:
-# --- record g47.r1: kind 23 `TreeReg` at lsn 16823
+# --- record g47.r1: kind 23 `TreeReg` at lsn 16888
 g47.r1:
   # RecHdr (32 B, [F05 §3.1])
   {len g47.r1..g47.r1.end}                  # len: header and payload
   17                                        # kind 23 TreeReg
   01                                        # flags: lazy=1, group_end=0, symdefs=0
   {u16 0}                                   # _reserved
-  {u64 16823}                               # lsn = the record's own position
+  {u64 16888}                               # lsn = the record's own position
   {u64 0x3141592653589793}                  # epoch
   {xxh3_64 g47.r1..g47.r1+24 g47.r1+32..g47.r1.pl}  # xxh3_64: header [0,24) and payload ([F05 §3.4])
   # payload
@@ -4908,14 +5019,14 @@ g47.r1.p:
     "vendor/Mixed"
 g47.r1.pl:
 g47.r1.end:
-# --- record g47.r2: kind 23 `TreeReg` at lsn 17004
+# --- record g47.r2: kind 23 `TreeReg` at lsn 17069
 g47.r2:
   # RecHdr (32 B, [F05 §3.1])
   {len g47.r2..g47.r2.end}                  # len: header and payload
   17                                        # kind 23 TreeReg
   01                                        # flags: lazy=1, group_end=0, symdefs=0
   {u16 0}                                   # _reserved
-  {u64 17004}                               # lsn = the record's own position
+  {u64 17069}                               # lsn = the record's own position
   {u64 0x3141592653589793}                  # epoch
   {xxh3_64 g47.r2..g47.r2+24 g47.r2+32..g47.r2.pl}  # xxh3_64: header [0,24) and payload ([F05 §3.4])
   # payload
@@ -4930,14 +5041,14 @@ g47.r2.p:
       {u64 0x1a0c4541d500000}               # hlc
 g47.r2.pl:
 g47.r2.end:
-# --- record g47.r3: kind 23 `TreeReg` at lsn 17085
+# --- record g47.r3: kind 23 `TreeReg` at lsn 17150
 g47.r3:
   # RecHdr (32 B, [F05 §3.1])
   {len g47.r3..g47.r3.end}                  # len: header and payload
   17                                        # kind 23 TreeReg
   01                                        # flags: lazy=1, group_end=0, symdefs=0
   {u16 0}                                   # _reserved
-  {u64 17085}                               # lsn = the record's own position
+  {u64 17150}                               # lsn = the record's own position
   {u64 0x3141592653589793}                  # epoch
   {xxh3_64 g47.r3..g47.r3+24 g47.r3+32..g47.r3.pl}  # xxh3_64: header [0,24) and payload ([F05 §3.4])
   # payload
@@ -4952,14 +5063,14 @@ g47.r3.p:
       {u64 0x1a0c4541d500001}               # hlc
 g47.r3.pl:
 g47.r3.end:
-# --- record g47.r4: kind 23 `TreeReg` at lsn 17166
+# --- record g47.r4: kind 23 `TreeReg` at lsn 17231
 g47.r4:
   # RecHdr (32 B, [F05 §3.1])
   {len g47.r4..g47.r4.end}                  # len: header and payload
   17                                        # kind 23 TreeReg
   01                                        # flags: lazy=1, group_end=0, symdefs=0
   {u16 0}                                   # _reserved
-  {u64 17166}                               # lsn = the record's own position
+  {u64 17231}                               # lsn = the record's own position
   {u64 0x3141592653589793}                  # epoch
   {xxh3_64 g47.r4..g47.r4+24 g47.r4+32..g47.r4.pl}  # xxh3_64: header [0,24) and payload ([F05 §3.4])
   # payload
@@ -4973,14 +5084,14 @@ g47.r4.p:
     {u64 0x1a0c4541d500002}                 # dirty_hlc
 g47.r4.pl:
 g47.r4.end:
-# --- record g47.r5: kind 23 `TreeReg` at lsn 17248 (group_end)
+# --- record g47.r5: kind 23 `TreeReg` at lsn 17313 (group_end)
 g47.r5:
   # RecHdr (32 B, [F05 §3.1])
   {len g47.r5..g47.r5.end}                  # len: header, payload and chain trailer
   17                                        # kind 23 TreeReg
   03                                        # flags: lazy=1, group_end=1, symdefs=0
   {u16 0}                                   # _reserved
-  {u64 17248}                               # lsn = the record's own position
+  {u64 17313}                               # lsn = the record's own position
   {u64 0x3141592653589793}                  # epoch
   {xxh3_64 g47.r5..g47.r5+24 g47.r5+32..g47.r5.pl}  # xxh3_64: header [0,24) and payload ([F05 §3.4])
   # payload
@@ -4993,16 +5104,16 @@ g47.tr:
 g47.end:
 g47.r5.end:
 
-# === group g48 at lsn 17305: lazy group: FileObs, Pending, FPrint, DirMap, PrefixEv, GitFacts and AnchorRes row batches (lazy)
+# === group g48 at lsn 17370: lazy group: FileObs, Pending, FPrint, DirMap, PrefixEv, GitFacts and AnchorRes row batches (lazy)
 g48:
-# --- record g48.r1: kind 18 `FileObs` at lsn 17305
+# --- record g48.r1: kind 18 `FileObs` at lsn 17370
 g48.r1:
   # RecHdr (32 B, [F05 §3.1])
   {len g48.r1..g48.r1.end}                  # len: header and payload
   12                                        # kind 18 FileObs
   01                                        # flags: lazy=1, group_end=0, symdefs=0
   {u16 0}                                   # _reserved
-  {u64 17305}                               # lsn = the record's own position
+  {u64 17370}                               # lsn = the record's own position
   {u64 0x3141592653589793}                  # epoch
   {xxh3_64 g48.r1..g48.r1+24 g48.r1+32..g48.r1.pl}  # xxh3_64: header [0,24) and payload ([F05 §3.4])
   # payload
@@ -5131,14 +5242,14 @@ g48.r1.p:
         {u32 0}                             # var: HeapRef.len
 g48.r1.pl:
 g48.r1.end:
-# --- record g48.r2: kind 19 `Pending` at lsn 18076
+# --- record g48.r2: kind 19 `Pending` at lsn 18141
 g48.r2:
   # RecHdr (32 B, [F05 §3.1])
   {len g48.r2..g48.r2.end}                  # len: header and payload
   13                                        # kind 19 Pending
   01                                        # flags: lazy=1, group_end=0, symdefs=0
   {u16 0}                                   # _reserved
-  {u64 18076}                               # lsn = the record's own position
+  {u64 18141}                               # lsn = the record's own position
   {u64 0x3141592653589793}                  # epoch
   {xxh3_64 g48.r2..g48.r2+24 g48.r2+32..g48.r2.pl}  # xxh3_64: header [0,24) and payload ([F05 §3.4])
   # payload
@@ -5203,14 +5314,14 @@ g48.r2.p:
         "docs/b.md"
 g48.r2.pl:
 g48.r2.end:
-# --- record g48.r3: kind 20 `FPrint` at lsn 18434
+# --- record g48.r3: kind 20 `FPrint` at lsn 18499
 g48.r3:
   # RecHdr (32 B, [F05 §3.1])
   {len g48.r3..g48.r3.end}                  # len: header and payload
   14                                        # kind 20 FPrint
   01                                        # flags: lazy=1, group_end=0, symdefs=0
   {u16 0}                                   # _reserved
-  {u64 18434}                               # lsn = the record's own position
+  {u64 18499}                               # lsn = the record's own position
   {u64 0x3141592653589793}                  # epoch
   {xxh3_64 g48.r3..g48.r3+24 g48.r3+32..g48.r3.pl}  # xxh3_64: header [0,24) and payload ([F05 §3.4])
   # payload
@@ -5242,14 +5353,14 @@ g48.r3.p:
       91 5c 31 10
 g48.r3.pl:
 g48.r3.end:
-# --- record g48.r4: kind 22 `DirMap` at lsn 18546
+# --- record g48.r4: kind 22 `DirMap` at lsn 18611
 g48.r4:
   # RecHdr (32 B, [F05 §3.1])
   {len g48.r4..g48.r4.end}                  # len: header and payload
   16                                        # kind 22 DirMap
   01                                        # flags: lazy=1, group_end=0, symdefs=0
   {u16 0}                                   # _reserved
-  {u64 18546}                               # lsn = the record's own position
+  {u64 18611}                               # lsn = the record's own position
   {u64 0x3141592653589793}                  # epoch
   {xxh3_64 g48.r4..g48.r4+24 g48.r4+32..g48.r4.pl}  # xxh3_64: header [0,24) and payload ([F05 §3.4])
   # payload
@@ -5293,14 +5404,14 @@ g48.r4.p:
         {u32 0}                             # path: HeapRef.len
 g48.r4.pl:
 g48.r4.end:
-# --- record g48.r5: kind 24 `PrefixEv` at lsn 18777
+# --- record g48.r5: kind 24 `PrefixEv` at lsn 18842
 g48.r5:
   # RecHdr (32 B, [F05 §3.1])
   {len g48.r5..g48.r5.end}                  # len: header and payload
   18                                        # kind 24 PrefixEv
   01                                        # flags: lazy=1, group_end=0, symdefs=0
   {u16 0}                                   # _reserved
-  {u64 18777}                               # lsn = the record's own position
+  {u64 18842}                               # lsn = the record's own position
   {u64 0x3141592653589793}                  # epoch
   {xxh3_64 g48.r5..g48.r5+24 g48.r5+32..g48.r5.pl}  # xxh3_64: header [0,24) and payload ([F05 §3.4])
   # payload
@@ -5346,14 +5457,14 @@ g48.r5.p:
         "b/"                                # to
 g48.r5.pl:
 g48.r5.end:
-# --- record g48.r6: kind 25 `GitFacts` at lsn 18950
+# --- record g48.r6: kind 25 `GitFacts` at lsn 19015
 g48.r6:
   # RecHdr (32 B, [F05 §3.1])
   {len g48.r6..g48.r6.end}                  # len: header and payload
   19                                        # kind 25 GitFacts
   01                                        # flags: lazy=1, group_end=0, symdefs=0
   {u16 0}                                   # _reserved
-  {u64 18950}                               # lsn = the record's own position
+  {u64 19015}                               # lsn = the record's own position
   {u64 0x3141592653589793}                  # epoch
   {xxh3_64 g48.r6..g48.r6+24 g48.r6+32..g48.r6.pl}  # xxh3_64: header [0,24) and payload ([F05 §3.4])
   # payload
@@ -5404,14 +5515,14 @@ g48.r6.p:
       {svar 1789999000}                     # author_time
 g48.r6.pl:
 g48.r6.end:
-# --- record g48.r7: kind 26 `AnchorRes` at lsn 19194 (group_end)
+# --- record g48.r7: kind 26 `AnchorRes` at lsn 19259 (group_end)
 g48.r7:
   # RecHdr (32 B, [F05 §3.1])
   {len g48.r7..g48.r7.end}                  # len: header, payload and chain trailer
   1a                                        # kind 26 AnchorRes
   03                                        # flags: lazy=1, group_end=1, symdefs=0
   {u16 0}                                   # _reserved
-  {u64 19194}                               # lsn = the record's own position
+  {u64 19259}                               # lsn = the record's own position
   {u64 0x3141592653589793}                  # epoch
   {xxh3_64 g48.r7..g48.r7+24 g48.r7+32..g48.r7.pl}  # xxh3_64: header [0,24) and payload ([F05 §3.4])
   # payload
@@ -5474,16 +5585,16 @@ g48.tr:
 g48.end:
 g48.r7.end:
 
-# === group g49 at lsn 19475: checkpoint group: a runtime-only fold (delta seg.d8, fingerprint blobs.9; bits set_change, runtime_fold, files_added, quiet_bounded) (durable)
+# === group g49 at lsn 19540: checkpoint group: a runtime-only fold (delta seg.d8, fingerprint blobs.9; bits set_change, runtime_fold, files_added, quiet_bounded) (durable)
 g49:
-# --- record g49.r1: kind 9 `Checkpoint` at lsn 19475 (group_end)
+# --- record g49.r1: kind 9 `Checkpoint` at lsn 19540 (group_end)
 g49.r1:
   # RecHdr (32 B, [F05 §3.1])
   {len g49.r1..g49.r1.end}                  # len: header, payload and chain trailer
   09                                        # kind 9 Checkpoint
   02                                        # flags: lazy=0, group_end=1, symdefs=0
   {u16 0}                                   # _reserved
-  {u64 19475}                               # lsn = the record's own position
+  {u64 19540}                               # lsn = the record's own position
   {u64 0x3141592653589793}                  # epoch
   {xxh3_64 g49.r1..g49.r1+24 g49.r1+32..g49.r1.pl}  # xxh3_64: header [0,24) and payload ([F05 §3.4])
   # payload
@@ -5491,22 +5602,22 @@ g49.r1.p:
     {u16 293}                               # ckflags
     {u64 0x1a0c45429080000}                 # append_hlc
     {uvar 10}                               # next_file_no
-    {uvar 16660}                            # upto_lsn
+    {uvar 16725}                            # upto_lsn
     {uvar 1}                                # active_log
     03                                      # n_segments
     {u32 1}                                 # segments[0].file_no
     02                                      # segments[0].kind (delta)
-    {u64 11264}                             # segments[0].upto_lsn
-    61 2c 35 04 b4 11 8b 61 69 0a 82 f9 cf 77 55 aa  # segments[0].blake3_16
+    {u64 11321}                             # segments[0].upto_lsn
+    3c 68 56 bc de 51 65 90 98 3e a0 0f 55 82 9c 28  # segments[0].blake3_16
     {u32 7}                                 # segments[1].file_no
     02                                      # segments[1].kind (delta)
-    {u64 16660}                             # segments[1].upto_lsn
-    89 26 30 9c 0e bd 6f a4 b4 43 fe 76 55 42 d6 bb  # segments[1].blake3_16
+    {u64 16725}                             # segments[1].upto_lsn
+    5e f3 f4 72 bf 57 9e e7 dc 4d 14 84 aa a4 24 7f  # segments[1].blake3_16
     {u32 8}                                 # segments[2].file_no
     02                                      # segments[2].kind (delta)
-    {u64 16660}                             # segments[2].upto_lsn
-    ed 9c 01 a6 82 2d c6 f1 b0 67 d3 2c 6e 45 28 49  # segments[2].blake3_16
-    {uvar 19475}                            # rt_upto_lsn
+    {u64 16725}                             # segments[2].upto_lsn
+    b8 bd 0a 3c b5 7e 62 22 e2 c6 31 67 c7 54 ce fa  # segments[2].blake3_16
+    {uvar 19540}                            # rt_upto_lsn
     {uvar 1}                                # n_added
     06                                      # added.family 6 blobs
     {uvar 9}                                # added.file_no
@@ -5518,16 +5629,16 @@ g49.tr:
 g49.end:
 g49.r1.end:
 
-# === group g50 at lsn 19642: checkpoint group: a rollup (base seg.base.10 replaces seg.d1, seg.d7 and seg.d8; bits files_released, rollup); the merge pin is unpinned (Pin op 2) (durable)
+# === group g50 at lsn 19707: checkpoint group: a rollup (base seg.base.10 replaces seg.d1, seg.d7 and seg.d8; bits files_released, rollup); the merge pin is unpinned (Pin op 2) (durable)
 g50:
-# --- record g50.r1: kind 9 `Checkpoint` at lsn 19642
+# --- record g50.r1: kind 9 `Checkpoint` at lsn 19707
 g50.r1:
   # RecHdr (32 B, [F05 §3.1])
   {len g50.r1..g50.r1.end}                  # len: header and payload
   09                                        # kind 9 Checkpoint
   00                                        # flags: lazy=0, group_end=0, symdefs=0
   {u16 0}                                   # _reserved
-  {u64 19642}                               # lsn = the record's own position
+  {u64 19707}                               # lsn = the record's own position
   {u64 0x3141592653589793}                  # epoch
   {xxh3_64 g50.r1..g50.r1+24 g50.r1+32..g50.r1.pl}  # xxh3_64: header [0,24) and payload ([F05 §3.4])
   # payload
@@ -5535,13 +5646,13 @@ g50.r1.p:
     {u16 577}                               # ckflags
     {u64 0x1a0c4542cf00000}                 # append_hlc
     {uvar 11}                               # next_file_no
-    {uvar 16660}                            # upto_lsn
+    {uvar 16725}                            # upto_lsn
     {uvar 1}                                # active_log
     01                                      # n_segments
     {u32 10}                                # segments[0].file_no
     01                                      # segments[0].kind (base)
-    {u64 16660}                             # segments[0].upto_lsn
-    e0 4b 2b e3 ea 64 08 5f 49 75 39 e5 b6 35 62 7d  # segments[0].blake3_16
+    {u64 16725}                             # segments[0].upto_lsn
+    35 15 5b 09 b6 1c b9 12 f3 4d cc b7 72 00 5d 4f  # segments[0].blake3_16
     {uvar 3}                                # n_released
     04                                      # released.family 4 seg-delta
     {uvar 1}                                # released.file_no
@@ -5551,14 +5662,14 @@ g50.r1.p:
     {uvar 8}                                # released.file_no
 g50.r1.pl:
 g50.r1.end:
-# --- record g50.r2: kind 8 `Pin` at lsn 19726 (group_end)
+# --- record g50.r2: kind 8 `Pin` at lsn 19791 (group_end)
 g50.r2:
   # RecHdr (32 B, [F05 §3.1])
   {len g50.r2..g50.r2.end}                  # len: header, payload and chain trailer
   08                                        # kind 8 Pin
   02                                        # flags: lazy=0, group_end=1, symdefs=0
   {u16 0}                                   # _reserved
-  {u64 19726}                               # lsn = the record's own position
+  {u64 19791}                               # lsn = the record's own position
   {u64 0x3141592653589793}                  # epoch
   {xxh3_64 g50.r2..g50.r2+24 g50.r2+32..g50.r2.pl}  # xxh3_64: header [0,24) and payload ([F05 §3.4])
   # payload
@@ -5566,7 +5677,7 @@ g50.r2.p:
     02                                      # op 2 (unpin)
     03                                      # holder (PinHolder.kind)
     {uvar 0}                                # ref_id
-    {uvar 11264}                            # set_lsn
+    {uvar 11321}                            # set_lsn
     {uvar 4}                                # n
     04                                      # file.family 4 seg-delta
     {uvar 1}                                # file.file_no
@@ -5582,16 +5693,16 @@ g50.tr:
 g50.end:
 g50.r2.end:
 
-# === group g51 at lsn 19780: lazy group: Lazy heartbeat, cursor (feed 1), pack cursor (feed 2), SessionMark (lazy)
+# === group g51 at lsn 19845: lazy group: Lazy heartbeat, cursor (feed 1), pack cursor (feed 2), SessionMark (lazy)
 g51:
-# --- record g51.r1: kind 11 `Lazy` at lsn 19780
+# --- record g51.r1: kind 11 `Lazy` at lsn 19845
 g51.r1:
   # RecHdr (32 B, [F05 §3.1])
   {len g51.r1..g51.r1.end}                  # len: header and payload
   0b                                        # kind 11 Lazy
   01                                        # flags: lazy=1, group_end=0, symdefs=0
   {u16 0}                                   # _reserved
-  {u64 19780}                               # lsn = the record's own position
+  {u64 19845}                               # lsn = the record's own position
   {u64 0x3141592653589793}                  # epoch
   {xxh3_64 g51.r1..g51.r1+24 g51.r1+32..g51.r1.pl}  # xxh3_64: header [0,24) and payload ([F05 §3.4])
   # payload
@@ -5607,14 +5718,14 @@ g51.r1.p:
     {u64 0x1a0c4543c900000}                 # hlc
 g51.r1.pl:
 g51.r1.end:
-# --- record g51.r2: kind 11 `Lazy` at lsn 19855
+# --- record g51.r2: kind 11 `Lazy` at lsn 19920
 g51.r2:
   # RecHdr (32 B, [F05 §3.1])
   {len g51.r2..g51.r2.end}                  # len: header and payload
   0b                                        # kind 11 Lazy
   01                                        # flags: lazy=1, group_end=0, symdefs=0
   {u16 0}                                   # _reserved
-  {u64 19855}                               # lsn = the record's own position
+  {u64 19920}                               # lsn = the record's own position
   {u64 0x3141592653589793}                  # epoch
   {xxh3_64 g51.r2..g51.r2+24 g51.r2+32..g51.r2.pl}  # xxh3_64: header [0,24) and payload ([F05 §3.4])
   # payload
@@ -5627,14 +5738,14 @@ g51.r2.p:
     {u64 0x1a0c4543c900001}                 # hlc
 g51.r2.pl:
 g51.r2.end:
-# --- record g51.r3: kind 11 `Lazy` at lsn 19930
+# --- record g51.r3: kind 11 `Lazy` at lsn 19995
 g51.r3:
   # RecHdr (32 B, [F05 §3.1])
   {len g51.r3..g51.r3.end}                  # len: header and payload
   0b                                        # kind 11 Lazy
   01                                        # flags: lazy=1, group_end=0, symdefs=0
   {u16 0}                                   # _reserved
-  {u64 19930}                               # lsn = the record's own position
+  {u64 19995}                               # lsn = the record's own position
   {u64 0x3141592653589793}                  # epoch
   {xxh3_64 g51.r3..g51.r3+24 g51.r3+32..g51.r3.pl}  # xxh3_64: header [0,24) and payload ([F05 §3.4])
   # payload
@@ -5648,14 +5759,14 @@ g51.r3.p:
     {u64 0x1a0c4543c900002}                 # hlc
 g51.r3.pl:
 g51.r3.end:
-# --- record g51.r4: kind 14 `SessionMark` at lsn 20006 (group_end)
+# --- record g51.r4: kind 14 `SessionMark` at lsn 20071 (group_end)
 g51.r4:
   # RecHdr (32 B, [F05 §3.1])
   {len g51.r4..g51.r4.end}                  # len: header, payload and chain trailer
   0e                                        # kind 14 SessionMark
   03                                        # flags: lazy=1, group_end=1, symdefs=0
   {u16 0}                                   # _reserved
-  {u64 20006}                               # lsn = the record's own position
+  {u64 20071}                               # lsn = the record's own position
   {u64 0x3141592653589793}                  # epoch
   {xxh3_64 g51.r4..g51.r4+24 g51.r4+32..g51.r4.pl}  # xxh3_64: header [0,24) and payload ([F05 §3.4])
   # payload
@@ -5673,16 +5784,16 @@ g51.tr:
 g51.end:
 g51.r4.end:
 
-# === group g52 at lsn 20090: durable group: a cursor record made durable by durability.lazy-kinds without `cursor` (flags bit 0 = 0) (durable)
+# === group g52 at lsn 20155: durable group: a cursor record made durable by durability.lazy-kinds without `cursor` (flags bit 0 = 0) (durable)
 g52:
-# --- record g52.r1: kind 11 `Lazy` at lsn 20090 (group_end)
+# --- record g52.r1: kind 11 `Lazy` at lsn 20155 (group_end)
 g52.r1:
   # RecHdr (32 B, [F05 §3.1])
   {len g52.r1..g52.r1.end}                  # len: header, payload and chain trailer
   0b                                        # kind 11 Lazy
   02                                        # flags: lazy=0, group_end=1, symdefs=0
   {u16 0}                                   # _reserved
-  {u64 20090}                               # lsn = the record's own position
+  {u64 20155}                               # lsn = the record's own position
   {u64 0x3141592653589793}                  # epoch
   {xxh3_64 g52.r1..g52.r1+24 g52.r1+32..g52.r1.pl}  # xxh3_64: header [0,24) and payload ([F05 §3.4])
   # payload

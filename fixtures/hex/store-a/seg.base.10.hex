@@ -1,6 +1,6 @@
 # fixtures/hex/store-a/seg.base.10.hex: store A's base segment ([F09 §16.1]), written by the rollup at
-# lsn 19642: main's state at upto_lsn 16660 (rows #1-#16; #13-#15 absent), frozen bitsets, promoted fields,
-# STATS, the view's schema, SYMTAB [1, ...), and every store-level table (runtime window up to 19475).
+# lsn 19707: main's state at upto_lsn 16725 (rows #1-#16; #13-#15 absent), frozen bitsets, promoted fields,
+# STATS, the view's schema, SYMTAB [1, ...), and every store-level table (runtime window up to 19540).
 # Full-text tier 2 over every document of the view (the rollup builds it for the base, [F17 §6.4]): TERMS in
 # front-coded blocks of 16, POST, DOCLEN for rows #1-#16 and FTSSTAT (candidate `kept` of HOLE(F09-doclen)).
 # A base carries every FCOL and FIDX its FPROMO rows imply: no row holds assignee, so FCOL.assignee (0x4002) has
@@ -23,8 +23,8 @@ seghdr:
   {u32 0}                                   # _reserved
   {u64 17}                                  # base_seq
   {u64 0}                                   # from_lsn
-  {u64 16660}                               # upto_lsn
-  {u64 19475}                               # rt_upto_lsn
+  {u64 16725}                               # upto_lsn
+  {u64 19540}                               # rt_upto_lsn
   {len 0..end u64}                          # total_len
   {blake3_256 data..end}                    # seg_digest: BLAKE3-256 over [data_off, total_len)
   {xxh3_64 table..data}                     # table_xxh3 over the section table
@@ -713,7 +713,7 @@ s_0002:
     {u32 3}                                 # parent
     {u32 1}                                 # created_tx
     {u32 3}                                 # updated_tx
-    {u64 7551}                              # last_op_lsn
+    {u64 7580}                              # last_op_lsn
     {u16 0}                                 # open_blockers
     {u16 0}                                 # open_blockers_exo
     {u16 0}                                 # children_total
@@ -801,7 +801,7 @@ s_0002:
     {u32 0}                                 # parent
     {u32 1}                                 # created_tx
     {u32 15}                                # updated_tx
-    {u64 13654}                             # last_op_lsn
+    {u64 13713}                             # last_op_lsn
     {u16 0}                                 # open_blockers
     {u16 0}                                 # open_blockers_exo
     {u16 0}                                 # children_total
@@ -823,7 +823,7 @@ s_0002:
     {u32 0}                                 # parent
     {u32 1}                                 # created_tx
     {u32 9}                                 # updated_tx
-    {u64 8544}                              # last_op_lsn
+    {u64 8582}                              # last_op_lsn
     {u16 0}                                 # open_blockers
     {u16 0}                                 # open_blockers_exo
     {u16 0}                                 # children_total
@@ -845,7 +845,7 @@ s_0002:
     {u32 0}                                 # parent
     {u32 1}                                 # created_tx
     {u32 16}                                # updated_tx
-    {u64 13882}                             # last_op_lsn
+    {u64 13945}                             # last_op_lsn
     {u16 0}                                 # open_blockers
     {u16 0}                                 # open_blockers_exo
     {u16 0}                                 # children_total
@@ -933,7 +933,7 @@ s_0002:
     {u32 0}                                 # parent
     {u32 6}                                 # created_tx
     {u32 7}                                 # updated_tx
-    {u64 8077}                              # last_op_lsn
+    {u64 8112}                              # last_op_lsn
     {u16 0}                                 # open_blockers
     {u16 0}                                 # open_blockers_exo
     {u16 0}                                 # children_total
@@ -955,7 +955,7 @@ s_0002:
     {u32 0}                                 # parent
     {u32 6}                                 # created_tx
     {u32 6}                                 # updated_tx
-    {u64 7551}                              # last_op_lsn
+    {u64 7580}                              # last_op_lsn
     {u16 0}                                 # open_blockers
     {u16 0}                                 # open_blockers_exo
     {u16 0}                                 # children_total
@@ -983,7 +983,7 @@ s_0002:
     {u32 0}                                 # parent
     {u32 17}                                # created_tx
     {u32 17}                                # updated_tx
-    {u64 14256}                             # last_op_lsn
+    {u64 14321}                             # last_op_lsn
     {u16 0}                                 # open_blockers
     {u16 0}                                 # open_blockers_exo
     {u16 0}                                 # children_total
@@ -3566,9 +3566,9 @@ s_0102:
     00                                      # flags (bit 0 reserved)
     {u32 0}                                 # _reserved
     {u64 0}                                 # from_lsn
-    {u64 9284}                              # upto_lsn
+    {u64 9328}                              # upto_lsn
     {u64 2812}                              # total_len
-    9f bf dd 27 9a 7b d5 9b c4 31 86 a5 d2 24 76 3a  # digest16
+    97 e0 c9 fc f6 0b 79 bc b5 2d 3b 7b 05 9a 51 1d  # digest16
   # row 1
     06                                      # file.family
     {u32 0}                                 # file.ref_id
@@ -3614,7 +3614,7 @@ s_0102:
     00                                      # flags (bit 0 reserved)
     {u32 0}                                 # _reserved
     {u64 0}                                 # from_lsn
-    {u64 13298}                             # upto_lsn
+    {u64 13357}                             # upto_lsn
     {u64 2172}                              # total_len
     20 94 6d ca 13 70 06 f9 2d 7a b6 4c 70 63 41 af  # digest16
 s_0102.e:
@@ -3637,7 +3637,7 @@ s_0201:
     00                                      # flags
     00 00                                   # _reserved
     a2 fc 77 06 63 d2 ea 2f 87 ef 20 f8 81 93 50 a1  # tip (id16)
-    {u64 14256}                             # tip_lsn
+    {u64 14321}                             # tip_lsn
     {u32 12}                                # gen
     {u32 11}                                # ref_seq_next
     {u64 0}                                 # base_pin
@@ -3667,12 +3667,12 @@ s_0201:
     00                                      # flags
     00 00                                   # _reserved
     e0 a1 b3 60 bc d0 91 9c 42 5d cc 24 f3 af e3 a9  # tip (id16)
-    {u64 8962}                              # tip_lsn
+    {u64 9003}                              # tip_lsn
     {u32 9}                                 # gen
     {u32 5}                                 # ref_seq_next
-    {u64 11264}                             # base_pin
+    {u64 11321}                             # base_pin
     84 7e 4f a7 1e 40 e5 0a 8e e2 af d2 4b 34 70 75  # fork_commit (id16)
-    {u64 5745}                              # fork_lsn
+    {u64 5767}                              # fork_lsn
     {u64 3}                                 # fork_seq
     {u32 0}                                 # fork_ref_id
     {u32 6}                                 # ops_since_fork
@@ -3697,12 +3697,12 @@ s_0201:
     00                                      # flags
     00 00                                   # _reserved
     7a fa 19 80 f3 3d 31 fe 48 0f d1 13 cf 4b 9e 03  # tip (id16)
-    {u64 8544}                              # tip_lsn
+    {u64 8582}                              # tip_lsn
     {u32 8}                                 # gen
     {u32 1}                                 # ref_seq_next
-    {u64 11264}                             # base_pin
+    {u64 11321}                             # base_pin
     7a fa 19 80 f3 3d 31 fe 48 0f d1 13 cf 4b 9e 03  # fork_commit (id16)
-    {u64 8544}                              # fork_lsn
+    {u64 8582}                              # fork_lsn
     {u64 9}                                 # fork_seq
     {u32 0}                                 # fork_ref_id
     {u32 0}                                 # ops_since_fork
@@ -3727,7 +3727,7 @@ s_0201:
     00                                      # flags
     00 00                                   # _reserved
     68 a5 ae 89 1f aa a4 92 f7 59 56 4f ac 10 c2 4e  # tip (id16)
-    {u64 13298}                             # tip_lsn
+    {u64 13357}                             # tip_lsn
     {u32 1}                                 # gen
     {u32 2}                                 # ref_seq_next
     {u64 0}                                 # base_pin
@@ -3757,7 +3757,7 @@ s_0201:
     00                                      # flags
     00 00                                   # _reserved
     1b 01 73 48 72 c8 a0 d5 e3 ee 41 88 09 59 d7 b6  # tip (id16)
-    {u64 13882}                             # tip_lsn
+    {u64 13945}                             # tip_lsn
     {u32 11}                                # gen
     {u32 1}                                 # ref_seq_next
     {u64 0}                                 # base_pin
@@ -3787,7 +3787,7 @@ s_0201:
     02                                      # flags
     00 00                                   # _reserved
     a2 fc 77 06 63 d2 ea 2f 87 ef 20 f8 81 93 50 a1  # tip (id16)
-    {u64 14256}                             # tip_lsn
+    {u64 14321}                             # tip_lsn
     {u32 12}                                # gen
     {u32 1}                                 # ref_seq_next
     {u64 0}                                 # base_pin
@@ -3824,16 +3824,16 @@ s_0201:
   {u32 10}                                  # AbsorbedEntry.ref_seq
   {u32 1}                                   # AbsorbedEntry.ref_id
   {u32 2}                                   # AbsorbedEntry.ref_seq
-  {u64 15018}                               # moves: lsn
-  {u64 14779}                               # moves: lsn
-  {u64 14256}                               # moves: lsn
-  {u64 13882}                               # moves: lsn
-  {u64 13654}                               # moves: lsn
-  {u64 12288}                               # moves: lsn
-  {u64 8544}                                # moves: lsn
-  {u64 8077}                                # moves: lsn
-  {u64 7551}                                # moves: lsn
-  {u64 5745}                                # moves: lsn
+  {u64 15083}                               # moves: lsn
+  {u64 14844}                               # moves: lsn
+  {u64 14321}                               # moves: lsn
+  {u64 13945}                               # moves: lsn
+  {u64 13713}                               # moves: lsn
+  {u64 12345}                               # moves: lsn
+  {u64 8582}                                # moves: lsn
+  {u64 8112}                                # moves: lsn
+  {u64 7580}                                # moves: lsn
+  {u64 5767}                                # moves: lsn
   {u64 4244}                                # moves: lsn
   {u64 601}                                 # moves: lsn
   {u64 138}                                 # moves: lsn
@@ -3842,11 +3842,11 @@ s_0201:
   {u32 5}                                   # AbsorbedEntry.ref_seq
   {u32 1}                                   # AbsorbedEntry.ref_id
   {u32 4}                                   # AbsorbedEntry.ref_seq
-  {u64 8962}                                # moves: lsn
-  {u64 8312}                                # moves: lsn
-  {u64 7248}                                # moves: lsn
-  {u64 6630}                                # moves: lsn
-  {u64 6090}                                # moves: lsn
+  {u64 9003}                                # moves: lsn
+  {u64 8350}                                # moves: lsn
+  {u64 7274}                                # moves: lsn
+  {u64 6656}                                # moves: lsn
+  {u64 6116}                                # moves: lsn
   "lane/b2"                                 # name
   {u32 0}                                   # AbsorbedEntry.ref_id
   {u32 6}                                   # AbsorbedEntry.ref_seq
@@ -3855,11 +3855,11 @@ s_0201:
   "import/1"                                # name
   {u32 4}                                   # AbsorbedEntry.ref_id
   {u32 1}                                   # AbsorbedEntry.ref_seq
-  {u64 13298}                               # moves: lsn
+  {u64 13357}                               # moves: lsn
   "orphans/main"                            # name
-  {u64 15257}                               # moves: lsn
+  {u64 15322}                               # moves: lsn
   "tags/v1"                                 # name
-  {u64 15505}                               # moves: lsn
+  {u64 15570}                               # moves: lsn
   "first storage milestone"                 # message
 s_0201.e:
 {align 8}                                   # sections start at multiples of 8 ([F09 §2.2] P-2)
@@ -3906,52 +3906,52 @@ s_0202:
   # heap (208 B): the slices in row order, then field order
   01                                        # PinHolder.kind
   {u32 3}                                   # PinHolder.ref_id
-  {u64 11264}                               # PinHolder.set_lsn
+  {u64 11321}                               # PinHolder.set_lsn
   02                                        # PinHolder.kind
   {u32 1}                                   # PinHolder.ref_id
-  {u64 11264}                               # PinHolder.set_lsn
+  {u64 11321}                               # PinHolder.set_lsn
   03                                        # PinHolder.kind
   {u32 0}                                   # PinHolder.ref_id
-  {u64 11264}                               # PinHolder.set_lsn
+  {u64 11321}                               # PinHolder.set_lsn
   04                                        # PinHolder.kind
   {u32 6}                                   # PinHolder.ref_id
-  {u64 11264}                               # PinHolder.set_lsn
+  {u64 11321}                               # PinHolder.set_lsn
   01                                        # PinHolder.kind
   {u32 3}                                   # PinHolder.ref_id
-  {u64 11264}                               # PinHolder.set_lsn
+  {u64 11321}                               # PinHolder.set_lsn
   02                                        # PinHolder.kind
   {u32 1}                                   # PinHolder.ref_id
-  {u64 11264}                               # PinHolder.set_lsn
+  {u64 11321}                               # PinHolder.set_lsn
   03                                        # PinHolder.kind
   {u32 0}                                   # PinHolder.ref_id
-  {u64 11264}                               # PinHolder.set_lsn
+  {u64 11321}                               # PinHolder.set_lsn
   04                                        # PinHolder.kind
   {u32 6}                                   # PinHolder.ref_id
-  {u64 11264}                               # PinHolder.set_lsn
+  {u64 11321}                               # PinHolder.set_lsn
   01                                        # PinHolder.kind
   {u32 3}                                   # PinHolder.ref_id
-  {u64 11264}                               # PinHolder.set_lsn
+  {u64 11321}                               # PinHolder.set_lsn
   02                                        # PinHolder.kind
   {u32 1}                                   # PinHolder.ref_id
-  {u64 11264}                               # PinHolder.set_lsn
+  {u64 11321}                               # PinHolder.set_lsn
   03                                        # PinHolder.kind
   {u32 0}                                   # PinHolder.ref_id
-  {u64 11264}                               # PinHolder.set_lsn
+  {u64 11321}                               # PinHolder.set_lsn
   04                                        # PinHolder.kind
   {u32 6}                                   # PinHolder.ref_id
-  {u64 11264}                               # PinHolder.set_lsn
+  {u64 11321}                               # PinHolder.set_lsn
   01                                        # PinHolder.kind
   {u32 3}                                   # PinHolder.ref_id
-  {u64 11264}                               # PinHolder.set_lsn
+  {u64 11321}                               # PinHolder.set_lsn
   02                                        # PinHolder.kind
   {u32 1}                                   # PinHolder.ref_id
-  {u64 11264}                               # PinHolder.set_lsn
+  {u64 11321}                               # PinHolder.set_lsn
   03                                        # PinHolder.kind
   {u32 0}                                   # PinHolder.ref_id
-  {u64 11264}                               # PinHolder.set_lsn
+  {u64 11321}                               # PinHolder.set_lsn
   04                                        # PinHolder.kind
   {u32 6}                                   # PinHolder.ref_id
-  {u64 11264}                               # PinHolder.set_lsn
+  {u64 11321}                               # PinHolder.set_lsn
 s_0202.e:
 {align 8}                                   # sections start at multiples of 8 ([F09 §2.2] P-2)
 
@@ -4109,7 +4109,7 @@ s_0205:
     00 00 00                                # _reserved
     {u64 0x1a0c45108400001}                 # hlc
     {u64 3}                                 # seq
-    {u64 8861}                              # emit_lsn
+    {u64 8902}                              # emit_lsn
     {u32 0}                                 # holders: HeapRef.off
     {u32 8}                                 # holders: HeapRef.len
   # row 1
@@ -4126,7 +4126,7 @@ s_0205:
     00 00 00                                # _reserved
     {u64 0x1a0c4515e300001}                 # hlc
     {u64 5}                                 # seq
-    {u64 7970}                              # emit_lsn
+    {u64 8005}                              # emit_lsn
     {u32 8}                                 # holders: HeapRef.off
     {u32 8}                                 # holders: HeapRef.len
   # heap (16 B): the slices in row order, then field order
@@ -4162,7 +4162,7 @@ s_0206:
     00 00 00                                # _reserved
     {u64 0x1a0c451cb900001}                 # hlc
     {u64 4}                                 # seq
-    {u64 8861}                              # emit_lsn
+    {u64 8902}                              # emit_lsn
     {u32 0}                                 # holders: HeapRef.off
     {u32 0}                                 # holders: HeapRef.len
 s_0206.e:
@@ -4196,7 +4196,7 @@ s_0207:
     05                                      # flags: used, default_key, result_inline
     00 00 00                                # _reserved
     {u64 0x1a0c453a0500001}                 # append_hlc
-    {u64 15811}                             # origin_lsn
+    {u64 15876}                             # origin_lsn
     {u32 0}                                 # result: HeapRef.off
     {u32 69}                                # result: HeapRef.len
   # row 5
@@ -4457,7 +4457,7 @@ s_020c:
   {u32 0}                                   # index_len
   {u64 20}                                  # heap_len
   # row 0
-    {u64 11264}                             # committed_lsn
+    {u64 11321}                             # committed_lsn
     {u64 0x1a0c45267d00000}                 # hlc
     8b ae c9 87 83 5d 26 6d 0a bb 1d 4c f5 28 7f fc  # digest
     fc c8 27 c8 b0 14 90 01 e6 28 aa a6 55 6b c8 aa
@@ -4729,7 +4729,7 @@ s_0213:
       {u64 0x11664ea5e49d74e1}              # boot_hash
       {u64 0}                               # pidns
     {u64 0x1a0c4528ee00000}                 # hlc
-    {u64 12670}                             # closed_lsn
+    {u64 12729}                             # closed_lsn
     {u64 0x1a0c45292c80001}                 # closed_hlc
     {u32 1}                                 # n_items
     {u32 0}                                 # items: HeapRef.off
@@ -4759,7 +4759,7 @@ s_0213:
       {u64 0x11664ea5e49d74e1}              # boot_hash
       {u64 0}                               # pidns
     {u64 0x1a0c452b5f00000}                 # hlc
-    {u64 12869}                             # closed_lsn
+    {u64 12928}                             # closed_lsn
     {u64 0x1a0c452c9780000}                 # closed_hlc
     {u32 1}                                 # n_items
     {u32 72}                                # items: HeapRef.off
