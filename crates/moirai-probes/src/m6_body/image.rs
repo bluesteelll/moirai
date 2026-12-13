@@ -51,6 +51,16 @@ pub(super) struct Emitted {
     pub(super) references: Vec<Reference>,
 }
 
+impl Emitted {
+    pub(super) fn image_for(&self, file: u8) -> Option<&Image> {
+        match file {
+            PRIOR_FILE => Some(&self.prior),
+            NEW_FILE => Some(&self.fresh),
+            _ => None,
+        }
+    }
+}
+
 pub(super) struct ImageAudit {
     file: u8,
     index_base: u64,

@@ -6,6 +6,9 @@
 
 mod image;
 
+/// Resident verified fetch timing over the same sealed-body images.
+pub mod fetch;
+
 use crate::arm::{Arm, ArmError, Ticker, ValueFn};
 use crate::host::{CommandRunner, HostKind};
 use crate::m1::driver::{self, Args, EXIT_DONE, EXIT_FAILED, EXIT_USAGE};
