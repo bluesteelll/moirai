@@ -111,6 +111,13 @@ path = "src/bin/m14.rs"
 test = false
 bench = false
 
+# Measurement 21's opt-in analyzer of one staged evidence packet (docs/m0/PLAN.md WP-57).
+[[bin]]
+name = "m21-analyze"
+path = "src/bin/m21-analyze.rs"
+test = false
+bench = false
+
 [dependencies]
 moirai-probes.workspace = true
 moirai-os.workspace = true
