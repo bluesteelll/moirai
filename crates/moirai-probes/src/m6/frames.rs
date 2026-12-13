@@ -5,7 +5,8 @@
 //!   threshold P07 (4 MiB in production), N = 1e6, seeds `xxh3_64("m6.hist.<j>")` for j = 0 to 3.
 //! - **The records**: each tail is walked from its first byte one `RecHdr` at a time, and its `Noop` records (the
 //!   rotation pads) are dropped, since retirement keeps every record but the pad ([F10 §4.1]).
-//! - **The cut**: each tail is one retired extent. Before a record joins the current frame, the frame is closed if it
+//! - **The cut**: `m6` cuts each tail together, and `m6-hist` cuts each physical source extent independently.
+//!   Before a record joins the current frame, the frame is closed if it
 //!   is not empty and its raw bytes plus the record's would exceed P04, or the record is a `Commit` and the frame
 //!   already holds P03 of them. A record longer than P04 is a split frame of its own, of ⌈len / P04⌉ blocks, all but
 //!   the last of exactly P04 bytes. Every other frame is one block. P03 and P04 are 256 and 1 MiB in production, 4 and
@@ -97,16 +98,20 @@ impl Frames {
             .into_iter()
             .enumerate()
         {
-            let first = self.blocks.len();
-            for (b, block) in frame.into_iter().enumerate() {
-                self.blocks.push(Input {
-                    id: format!("hist/{j}/{f:06}.{b:04}"),
-                    bytes: block,
-                });
-            }
-            self.frames.push(first..self.blocks.len());
+            self.push_frame(j, f, frame);
         }
         Ok(())
+    }
+
+    fn push_frame(&mut self, tail: u64, frame: usize, blocks: Vec<Vec<u8>>) {
+        let first = self.blocks.len();
+        for (block, bytes) in blocks.into_iter().enumerate() {
+            self.blocks.push(Input {
+                id: format!("hist/{tail}/{frame:06}.{block:04}"),
+                bytes,
+            });
+        }
+        self.frames.push(first..self.blocks.len());
     }
 }
 
@@ -126,12 +131,151 @@ pub fn target(j: u64, p: Params) -> Target {
 /// The `hist` corpus at `p`: the frames of [`TAILS`] tails.
 pub fn hist(p: Params) -> Result<Frames, String> {
     let mut f = Frames::default();
-    for j in 0..TAILS {
-        let tail = generate(&target(j, p), false)?;
-        let len = usize::try_from(tail.end - tail.start).map_err(|e| e.to_string())?;
-        f.push_tail(j, &tail.bytes[..len], &p)?;
-    }
+    each_tail(p, |j, _, _, bytes| f.push_tail(j, bytes, &p))?;
     Ok(f)
+}
+
+/// Counts kept records, including the extent head and excluding rotation pads.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(super) struct Counts {
+    pub records: usize,
+    pub commits: usize,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub(super) struct SourceTail {
+    pub seed: u64,
+    pub extents: Range<usize>,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub(super) struct SourceExtent {
+    pub lsn: u64,
+    pub frames: Range<usize>,
+    pub counts: Counts,
+}
+
+#[derive(Debug, Default, Eq, PartialEq)]
+pub(super) struct HistGeometry {
+    pub tails: Vec<SourceTail>,
+    pub extents: Vec<SourceExtent>,
+    pub frame_counts: Vec<Counts>,
+}
+
+impl HistGeometry {
+    /// Append the kept records of one tail, cutting each physical source extent independently.
+    fn push_tail(
+        &mut self,
+        dst: &mut Frames,
+        j: u64,
+        seed: u64,
+        start: u64,
+        bytes: &[u8],
+        p: &Params,
+    ) -> Result<(), String> {
+        let kept = records(bytes)?;
+        if !start.is_multiple_of(p.e) || kept.first().is_none_or(|r| r[4] != kind::EXTENT_HEAD) {
+            return Err(format!("hist/{j}: missing aligned initial extent head"));
+        }
+        let first = self.extents.len();
+        let mut frame_index = 0;
+        let mut extent_start = start;
+        // Split before each retained ExtentHead. The original LSNs still span the discarded pad.
+        let ends = (1..kept.len())
+            .filter(|&i| kept[i][4] == kind::EXTENT_HEAD)
+            .chain(std::iter::once(kept.len()));
+        let mut begin = 0;
+        for end in ends {
+            let extent_end = extent_start
+                .checked_add(p.e)
+                .ok_or("HIST extent end overflow")?;
+            let recs = &kept[begin..end];
+            let mut last_end = extent_start;
+            for (i, &r) in recs.iter().enumerate() {
+                let hdr = RecHdr::decode(r[..REC_HDR_LEN].try_into().unwrap());
+                // The record bytes are subslices of the original committed tail.
+                let offset = r.as_ptr() as usize - bytes.as_ptr() as usize;
+                let expected_lsn = start
+                    .checked_add(offset as u64)
+                    .ok_or("HIST LSN overflow")?;
+                let end = hdr
+                    .lsn
+                    .checked_add(u64::from(hdr.len))
+                    .ok_or("HIST record end overflow")?;
+                if hdr.lsn != expected_lsn
+                    || (i == 0 && hdr.lsn != extent_start)
+                    || hdr.lsn < last_end
+                    || end > extent_end
+                {
+                    return Err(format!(
+                        "hist/{j}: record at LSN {} outside its ordered extent [{extent_start}, {extent_end})",
+                        hdr.lsn
+                    ));
+                }
+                last_end = end;
+            }
+            let first_frame = dst.frames.len();
+            let mut rest = recs;
+            let mut total = Counts::default();
+            for frame in cut(recs, p.hist_frame_commits, p.hist_frame_bytes) {
+                let mut remaining = frame.iter().map(Vec::len).sum::<usize>();
+                let mut counts = Counts::default();
+                while remaining > 0 {
+                    let (r, next) = rest
+                        .split_first()
+                        .ok_or("HIST frame exceeds extent records")?;
+                    remaining = remaining
+                        .checked_sub(r.len())
+                        .ok_or("HIST frame divides a record")?;
+                    counts.records += 1;
+                    counts.commits += usize::from(r[4] == kind::COMMIT);
+                    rest = next;
+                }
+                total.records += counts.records;
+                total.commits += counts.commits;
+                self.frame_counts.push(counts);
+                dst.push_frame(j, frame_index, frame);
+                frame_index += 1;
+            }
+            if !rest.is_empty() {
+                return Err("HIST extent records missing from frames".into());
+            }
+            self.extents.push(SourceExtent {
+                lsn: extent_start,
+                frames: first_frame..dst.frames.len(),
+                counts: total,
+            });
+            begin = end;
+            extent_start = extent_end;
+        }
+        self.tails.push(SourceTail {
+            seed,
+            extents: first..self.extents.len(),
+        });
+        Ok(())
+    }
+}
+
+fn each_tail(
+    p: Params,
+    mut append: impl FnMut(u64, u64, u64, &[u8]) -> Result<(), String>,
+) -> Result<(), String> {
+    for j in 0..TAILS {
+        let t = target(j, p);
+        let tail = generate(&t, false)?;
+        let len = usize::try_from(tail.end - tail.start).map_err(|e| e.to_string())?;
+        append(j, t.seed, tail.start, &tail.bytes[..len])?;
+    }
+    Ok(())
+}
+
+pub(super) fn hist_extents(p: Params) -> Result<(Frames, HistGeometry), String> {
+    let mut frames = Frames::default();
+    let mut geometry = HistGeometry::default();
+    each_tail(p, |j, seed, start, bytes| {
+        geometry.push_tail(&mut frames, j, seed, start, bytes, &p)
+    })?;
+    Ok((frames, geometry))
 }
 
 #[cfg(test)]
@@ -278,5 +422,157 @@ mod tests {
         let h = hist(p).unwrap();
         assert!(h.blocks.iter().any(|b| b.id.starts_with("hist/3/")));
         assert_eq!(h.frames.last().unwrap().end, h.blocks.len());
+    }
+
+    #[test]
+    fn hist_decision_geometry_matches_profiles_and_stops_at_extent_heads() {
+        let at = |kind, len, fill, lsn| {
+            let mut r = rec(kind, len, fill);
+            let mut h = RecHdr::decode(r[..REC_HDR_LEN].try_into().unwrap());
+            h.lsn = lsn;
+            r[..REC_HDR_LEN].copy_from_slice(&h.encode());
+            r
+        };
+        let p = Params::TEST;
+        let e = p.e;
+        let planted = [
+            at(kind::EXTENT_HEAD, 138, 1, e),
+            at(kind::COMMIT, 64, 2, e + 138),
+            at(kind::NOOP, u32::try_from(e - 202).unwrap(), 0, e + 202),
+            at(kind::EXTENT_HEAD, 138, 3, 2 * e),
+            at(kind::COMMIT, 72, 4, 2 * e + 138),
+        ];
+        let bytes = planted.concat();
+        let mut frames = Frames::default();
+        let mut geometry = HistGeometry::default();
+        geometry
+            .push_tail(&mut frames, 0, 7, e, &bytes, &p)
+            .unwrap();
+        assert_eq!(
+            frames.frames,
+            [0..1, 1..2],
+            "a physical extent head must start a new frame"
+        );
+        assert_eq!(
+            geometry.tails,
+            [SourceTail {
+                seed: 7,
+                extents: 0..2
+            }]
+        );
+        let counts = Counts {
+            records: 2,
+            commits: 1,
+        };
+        assert_eq!(geometry.frame_counts, [counts, counts]);
+        assert_eq!(
+            geometry.extents,
+            [
+                SourceExtent {
+                    lsn: e,
+                    frames: 0..1,
+                    counts
+                },
+                SourceExtent {
+                    lsn: 2 * e,
+                    frames: 1..2,
+                    counts
+                },
+            ]
+        );
+        assert_eq!(frames.blocks[0].bytes, planted[..2].concat());
+        assert_eq!(frames.blocks[1].bytes, planted[3..].concat());
+        let mut legacy = Frames::default();
+        legacy.push_tail(0, &bytes, &p).unwrap();
+        assert_eq!(legacy.frames.len(), 1);
+        let mut broken = bytes.clone();
+        broken[e as usize + 8] ^= 1;
+        assert!(
+            HistGeometry::default()
+                .push_tail(&mut Frames::default(), 0, 7, e, &broken, &p)
+                .is_err()
+        );
+
+        let mut raised = target(1, p);
+        raised.threshold = 160 * 1_024;
+        raised.rt_bound = Some(u64::MAX);
+        let tail = generate(&raised, false).unwrap();
+        let bytes = &tail.bytes[..usize::try_from(tail.end - tail.start).unwrap()];
+        let mut frames = Frames::default();
+        let mut geometry = HistGeometry::default();
+        geometry
+            .push_tail(&mut frames, 1, raised.seed, tail.start, bytes, &p)
+            .unwrap();
+        assert!(geometry.extents.len() > 1);
+        for (i, extent) in geometry.extents.iter().enumerate() {
+            let first = &frames.blocks[frames.frames[extent.frames.start].start].bytes;
+            let h = RecHdr::decode(first[..REC_HDR_LEN].try_into().unwrap());
+            assert_eq!(h.kind, kind::EXTENT_HEAD);
+            assert_eq!(h.lsn, tail.start + i as u64 * p.e);
+        }
+        assert_eq!(
+            frames
+                .blocks
+                .iter()
+                .flat_map(|b| b.bytes.iter().copied())
+                .collect::<Vec<_>>(),
+            records(bytes).unwrap().concat()
+        );
+
+        let snapshot = |profile, frames: Frames, geo: &HistGeometry| {
+            let p = crate::m6::Prepared {
+                max_input: frames.blocks.iter().map(|b| b.bytes.len()).max().unwrap(),
+                inputs: frames.blocks,
+                frames: frames.frames,
+                ..Default::default()
+            };
+            crate::m6::hist_geometry_snapshot(profile, &p, geo)
+        };
+        for profile in [crate::m6::Profile::Test, crate::m6::Profile::Production] {
+            let p = profile.params();
+            let (frames, geo) = hist_extents(p).unwrap();
+            assert_eq!(
+                frames,
+                hist(p).unwrap(),
+                "{profile:?}: legacy/named block bytes and frame ranges"
+            );
+            assert_eq!(geo.tails.len(), 4, "{profile:?}");
+            assert_eq!(geo.extents.len(), 4, "{profile:?}");
+            assert_eq!(geo.frame_counts.len(), frames.frames.len());
+            let mut first_frame = 0;
+            for (j, t) in geo.tails.iter().enumerate() {
+                assert_eq!(t.extents, j..j + 1);
+                assert_eq!(
+                    t.seed,
+                    xxhash_rust::xxh3::xxh3_64(format!("m6.hist.{j}").as_bytes())
+                );
+                let extent = &geo.extents[j];
+                assert_eq!(extent.lsn, p.e);
+                assert_eq!(extent.frames.start, first_frame);
+                let mut total = Counts::default();
+                for f in extent.frames.clone() {
+                    let raw: Vec<u8> = frames.blocks[frames.frames[f].clone()]
+                        .iter()
+                        .flat_map(|b| b.bytes.iter().copied())
+                        .collect();
+                    let recs = records(&raw).unwrap();
+                    let counts = Counts {
+                        records: recs.len(),
+                        commits: recs.iter().filter(|r| r[4] == kind::COMMIT).count(),
+                    };
+                    assert_eq!(geo.frame_counts[f], counts);
+                    total.records += counts.records;
+                    total.commits += counts.commits;
+                }
+                assert_eq!(extent.counts, total);
+                first_frame = extent.frames.end;
+            }
+            assert_eq!(first_frame, frames.frames.len());
+            let (fresh, fresh_geo) = hist_extents(p).unwrap();
+            assert_eq!(
+                snapshot(profile, frames, &geo),
+                snapshot(profile, fresh, &fresh_geo)
+            );
+        }
     }
 }

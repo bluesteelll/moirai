@@ -81,6 +81,12 @@ path = "src/bin/m6.rs"
 test = false
 bench = false
 
+[[bin]]
+name = "m6-hist"
+path = "src/bin/m6-hist.rs"
+test = false
+bench = false
+
 # Measurement 10's driver: full-tail replay at the candidate checkpoint thresholds and the open floor
 # (docs/m0/PLAN.md §3.2 WP-53d; docs/spec/measurement-protocol.md §9.7).
 [[bin]]

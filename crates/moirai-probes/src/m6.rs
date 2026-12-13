@@ -61,6 +61,10 @@
 //!   night's readiness smoke reads the owner's notes only from a release build made in the main checkout (R-35 Q5).
 //! - Every file but the records lies below the working directory ([`work_dir`]; R-34 B-1): the CLI's stage.
 //!
+//! **The `m6-hist` driver** ([`hist_cli`]) compares resident decode of one verified F10 frame and encode of one
+//! physical source extent. Its dictionary-free LZ4 and zstd arms use whole-frame raw fallback. Its three payload
+//! controls use the same physical geometry, with a content-free attempt snapshot for every recording.
+//!
 //! Exit 0 done, 1 a run or arm failed or a record could not be written, 2 a usage error.
 
 pub mod codec;
@@ -83,6 +87,7 @@ use std::io::Write;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use xxhash_rust::xxh3::Xxh3;
 
 /// The measurement's row number.
 pub const MEASUREMENT: u32 = 6;
@@ -255,7 +260,10 @@ pub struct Prepared {
 /// The setup of `q` (before any arm exists): the corpus, the split (not for `hist`), the dictionary trained on the
 /// training side, and for an in-process codec a round trip of every measured input.
 pub fn prepare(q: &Quantity, seams: &Seams<'_>) -> Result<Prepared, String> {
-    let loaded = (seams.load)(q.corpus)?;
+    prepare_loaded(q, seams, (seams.load)(q.corpus)?)
+}
+
+fn prepare_loaded(q: &Quantity, seams: &Seams<'_>, loaded: Frames) -> Result<Prepared, String> {
     let (inputs, frames, training) = if q.corpus == Corpus::Hist {
         (loaded.blocks, loaded.frames, Vec::new())
     } else {
@@ -390,6 +398,10 @@ fn stored_size<'a>(c: &mut dyn Codec<'a>, p: &'a Prepared) -> Result<u64, ArmErr
     Ok(total)
 }
 
+fn raw_size(p: &Prepared) -> u64 {
+    p.inputs.iter().map(|i| i.bytes.len() as u64).sum()
+}
+
 /// The arm of `q` over `p` (made before any sample, untimed): a value arm for `raw` and `size`, a [`Batched`] time
 /// arm for `enc` and `dec`. Of the seams it uses only the codecs: the corpus and the dictionary are `p`'s.
 pub fn arm<'a, T: Ticker + 'a>(
@@ -402,7 +414,7 @@ pub fn arm<'a, T: Ticker + 'a>(
     let name = q.arm_name();
     match q.measure {
         Measure::Raw => {
-            let raw: u64 = p.inputs.iter().map(|i| i.bytes.len() as u64).sum();
+            let raw = raw_size(p);
             Ok(Box::new(ValueFn::new(name, Unit::Bytes, move || Ok(raw))))
         }
         Measure::Size(kind) => {
@@ -543,6 +555,667 @@ A notes, plan or size.cli quantity reads its corpus from --out's private root an
 quantity takes any --out. A size.cli quantity needs a zstd executable on PATH.
 ";
 
+#[derive(Clone, Copy)]
+enum HistOperation {
+    Decode(CodecKind),
+    Encode(CodecKind),
+    Value(Measure),
+}
+
+#[derive(Clone, Copy)]
+struct HistQuantity {
+    name: &'static str,
+    operation: HistOperation,
+}
+
+const HIST_QUANTITIES: [HistQuantity; 7] = [
+    HistQuantity {
+        name: "frame-decode.lz4.hist",
+        operation: HistOperation::Decode(CodecKind::Lz4),
+    },
+    HistQuantity {
+        name: "frame-decode.zstd.hist",
+        operation: HistOperation::Decode(CodecKind::Zstd),
+    },
+    HistQuantity {
+        name: "extent-encode.lz4.hist",
+        operation: HistOperation::Encode(CodecKind::Lz4),
+    },
+    HistQuantity {
+        name: "extent-encode.zstd.hist",
+        operation: HistOperation::Encode(CodecKind::Zstd),
+    },
+    HistQuantity {
+        name: "raw.hist.extents",
+        operation: HistOperation::Value(Measure::Raw),
+    },
+    HistQuantity {
+        name: "size.lz4.hist.extents",
+        operation: HistOperation::Value(Measure::Size(CodecKind::Lz4)),
+    },
+    HistQuantity {
+        name: "size.zstd.hist.extents",
+        operation: HistOperation::Value(Measure::Size(CodecKind::Zstd)),
+    },
+];
+
+impl HistQuantity {
+    fn arm_name(self) -> &'static str {
+        match self.operation {
+            HistOperation::Decode(_) => "frame-decode",
+            HistOperation::Encode(_) => "extent-encode",
+            HistOperation::Value(Measure::Raw) => "raw",
+            HistOperation::Value(_) => "size",
+        }
+    }
+}
+
+fn hist_value_quantity(q: HistQuantity, measure: Measure) -> Quantity {
+    Quantity {
+        name: q.name.into(),
+        measure,
+        corpus: Corpus::Hist,
+    }
+}
+
+const HIST_ROW_BYTES: usize = 8;
+const HIST_MAX_RAW_BLOCK: usize = 1_048_576;
+
+fn hist_codec_id(kind: CodecKind) -> Result<u8, String> {
+    match kind {
+        CodecKind::Lz4 => Ok(1),
+        CodecKind::Zstd => Ok(3),
+        CodecKind::Lz4Dict => Err("HIST does not admit a dictionary codec".into()),
+    }
+}
+
+/// The fields needed to locate and verify one frame in an extent's resident HDATA.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct HistFrame {
+    offset: u64,
+    stored_len: u32,
+    raw_len: u32,
+    n_blocks: u16,
+    codec: u8,
+    raw_xxh3: u64,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+struct ImageCapacity {
+    hdata: usize,
+    frames: usize,
+}
+
+#[derive(Default)]
+struct HistImage {
+    hdata: Vec<u8>,
+    frames: Vec<HistFrame>,
+    // Preparation can grow the image. Samples use the measured preparation high-water.
+    limit: Option<ImageCapacity>,
+}
+
+impl HistImage {
+    fn bounded(limit: ImageCapacity) -> Self {
+        Self {
+            hdata: Vec::with_capacity(limit.hdata),
+            frames: Vec::with_capacity(limit.frames),
+            limit: Some(limit),
+        }
+    }
+
+    fn append_space(&mut self, n: usize) -> Result<Range<usize>, String> {
+        let start = self.hdata.len();
+        let end = start.checked_add(n).ok_or("HIST HDATA size overflow")?;
+        if self.limit.is_some_and(|limit| end > limit.hdata) {
+            return Err("HIST HDATA exceeds preflight capacity".into());
+        }
+        Ok(start..end)
+    }
+
+    fn append(&mut self, bytes: &[u8]) -> Result<(), String> {
+        self.append_space(bytes.len())?;
+        self.hdata.extend_from_slice(bytes);
+        Ok(())
+    }
+
+    fn write<'a>(
+        &mut self,
+        input: &'a Prepared,
+        frames: Range<usize>,
+        candidate: &mut dyn Codec<'a>,
+    ) -> Result<usize, String> {
+        let id = hist_codec_id(candidate.kind())?;
+        if frames.is_empty() || self.limit.is_some_and(|limit| frames.len() > limit.frames) {
+            return Err("HIST extent frame count outside preflight capacity".into());
+        }
+        self.hdata.clear();
+        self.frames.clear();
+        let mut high = 0;
+        for f in &input.frames[frames] {
+            let n_blocks = u16::try_from(f.len()).map_err(|_| "HIST frame block count overflow")?;
+            if n_blocks == 0 {
+                return Err("HIST frame has no blocks".into());
+            }
+            let table = self.append_space(HIST_ROW_BYTES * usize::from(n_blocks))?;
+            self.hdata.resize(table.end, 0);
+            let blocks = &input.inputs[f.clone()];
+            let mut raw_len = 0u32;
+            let mut hash = Xxh3::new();
+            for (i, block) in blocks.iter().enumerate() {
+                let raw = &block.bytes;
+                if raw.is_empty() || raw.len() > HIST_MAX_RAW_BLOCK {
+                    return Err("HIST raw block length outside F10 bounds".into());
+                }
+                let n = u32::try_from(raw.len()).map_err(|_| "HIST raw block width overflow")?;
+                raw_len = raw_len
+                    .checked_add(n)
+                    .ok_or("HIST raw frame length overflow")?;
+                let enc = candidate.encode(raw)?;
+                let stored =
+                    u32::try_from(enc.len()).map_err(|_| "HIST stored block length overflow")?;
+                if stored == 0 {
+                    return Err("HIST candidate encoded an empty block".into());
+                }
+                self.append(enc)?;
+                hash.update(raw);
+                let row = table.start + i * HIST_ROW_BYTES;
+                self.hdata[row..row + 4].copy_from_slice(&stored.to_le_bytes());
+                self.hdata[row + 4..row + HIST_ROW_BYTES].copy_from_slice(&n.to_le_bytes());
+            }
+            high = high.max(self.hdata.len());
+            let encoded = self.hdata.len() - table.end;
+            let codec = if encoded < raw_len as usize {
+                id
+            } else {
+                self.hdata.truncate(table.end);
+                for (i, block) in blocks.iter().enumerate() {
+                    let row = table.start + i * HIST_ROW_BYTES;
+                    self.hdata.copy_within(row + 4..row + HIST_ROW_BYTES, row);
+                    self.append(&block.bytes)?;
+                }
+                0
+            };
+            self.frames.push(HistFrame {
+                offset: u64::try_from(table.start).map_err(|_| "HIST frame offset overflow")?,
+                stored_len: u32::try_from(self.hdata.len() - table.start)
+                    .map_err(|_| "HIST stored frame length overflow")?,
+                raw_len,
+                n_blocks,
+                codec,
+                raw_xxh3: hash.digest(),
+            });
+        }
+        Ok(high)
+    }
+}
+
+/// Verify the frame's F10 lengths and checksum, visiting raw blocks in order without materializing the frame.
+fn read_hist_frame(
+    image: &HistImage,
+    frame: HistFrame,
+    candidate: &mut dyn Codec<'_>,
+    scratch: &mut [u8],
+    mut visit: impl FnMut(&[u8]) -> Result<(), String>,
+) -> Result<u64, String> {
+    let codec = frame.codec;
+    if frame.n_blocks == 0 || (codec != 0 && codec != hist_codec_id(candidate.kind())?) {
+        return Err("invalid HIST frame block count or codec".into());
+    }
+    let start = usize::try_from(frame.offset).map_err(|_| "HIST frame offset overflow")?;
+    let end = start
+        .checked_add(frame.stored_len as usize)
+        .ok_or("HIST frame end overflow")?;
+    let data = image
+        .hdata
+        .get(start..end)
+        .ok_or("HIST frame range outside HDATA")?;
+    let (table, mut payload) = data
+        .split_at_checked(usize::from(frame.n_blocks) * HIST_ROW_BYTES)
+        .ok_or("short HIST block table")?;
+    let mut total = 0u32;
+    let mut hash = Xxh3::new();
+    for row in table.as_chunks::<HIST_ROW_BYTES>().0 {
+        let stored = u32::from_le_bytes(row[..4].try_into().unwrap()) as usize;
+        let raw_len = u32::from_le_bytes(row[4..].try_into().unwrap());
+        if stored == 0 || raw_len == 0 || raw_len as usize > HIST_MAX_RAW_BLOCK {
+            return Err("HIST block length outside F10 bounds".into());
+        }
+        let (block, rest) = payload
+            .split_at_checked(stored)
+            .ok_or("short HIST block payload")?;
+        payload = rest;
+        let raw = if codec == 0 {
+            if stored != raw_len as usize {
+                return Err("HIST raw block stored and raw lengths differ".into());
+            }
+            block
+        } else {
+            let out = scratch
+                .get_mut(..raw_len as usize)
+                .ok_or("HIST block exceeds reader scratch")?;
+            if candidate.decode(block, out)? != out.len() {
+                return Err("short HIST block decode".into());
+            }
+            out
+        };
+        total = total
+            .checked_add(raw_len)
+            .ok_or("HIST raw frame length overflow")?;
+        hash.update(raw);
+        visit(raw)?;
+    }
+    if !payload.is_empty() || total != frame.raw_len {
+        return Err("HIST frame payload or raw length mismatch".into());
+    }
+    if codec != 0 && data.len() - table.len() >= total as usize {
+        return Err("HIST candidate payload did not shrink the frame".into());
+    }
+    let checksum = hash.digest();
+    if checksum != frame.raw_xxh3 {
+        return Err("HIST raw_xxh3 mismatch".into());
+    }
+    Ok(checksum)
+}
+
+#[derive(Default)]
+struct HistTimingTotals {
+    raw_frames: usize,
+    raw_blocks: usize,
+    candidate_frames: usize,
+    candidate_blocks: usize,
+    payload: usize,
+    hdata: usize,
+    high: ImageCapacity,
+}
+
+#[derive(Default)]
+struct HistRead {
+    images: Vec<HistImage>,
+    order: Vec<(usize, usize)>,
+    max_input: usize,
+}
+
+/// Preflight one image per extent and independently compare every selected block with its source.
+fn preflight_hist(
+    data: &Prepared,
+    extents: &[frames::SourceExtent],
+    kind: CodecKind,
+    factory: &dyn Factory,
+    retain: bool,
+) -> Result<(HistTimingTotals, HistRead), String> {
+    if extents.is_empty() || data.frames.is_empty() || data.inputs.is_empty() {
+        return Err("empty HIST extent geometry".into());
+    }
+    let mut encoder = factory.make(kind, &[], data.max_input);
+    let mut decoder = factory.make(kind, &[], data.max_input);
+    let mut scratch = vec![0; data.max_input];
+    let mut read = HistRead {
+        max_input: data.max_input,
+        ..HistRead::default()
+    };
+    let mut image = HistImage::default();
+    let mut totals = HistTimingTotals::default();
+    for extent in extents {
+        let high = image.write(data, extent.frames.clone(), encoder.as_mut())?;
+        totals.high.hdata = totals.high.hdata.max(high);
+        totals.high.frames = totals.high.frames.max(image.frames.len());
+        let mut end = 0u64;
+        for (i, (&f, blocks)) in image
+            .frames
+            .iter()
+            .zip(&data.frames[extent.frames.clone()])
+            .enumerate()
+        {
+            if f.offset != end || usize::from(f.n_blocks) != blocks.len() {
+                return Err("HIST preflight frame geometry mismatch".into());
+            }
+            let mut expected = data.inputs[blocks.clone()].iter();
+            read_hist_frame(&image, f, decoder.as_mut(), &mut scratch, |raw| {
+                if !expected.next().is_some_and(|i| i.bytes == raw) {
+                    return Err("HIST preflight block differs from the original".into());
+                }
+                Ok(())
+            })?;
+            end += u64::from(f.stored_len);
+            let blocks = usize::from(f.n_blocks);
+            if f.codec == 0 {
+                totals.raw_frames += 1;
+                totals.raw_blocks += blocks;
+            } else {
+                totals.candidate_frames += 1;
+                totals.candidate_blocks += blocks;
+            }
+            totals.payload += f.stored_len as usize - HIST_ROW_BYTES * blocks;
+            if retain {
+                read.order.push((read.images.len(), i));
+            }
+        }
+        if end != image.hdata.len() as u64 {
+            return Err("HIST preflight found trailing HDATA bytes".into());
+        }
+        totals.hdata += image.hdata.len();
+        if retain {
+            image.hdata.shrink_to_fit();
+            image.frames.shrink_to_fit();
+            read.images.push(std::mem::take(&mut image));
+        }
+    }
+    Ok((totals, read))
+}
+
+/// Untimed selection uses a bounded cursor even as the pilot increases the batch size.
+fn hist_selection(n: usize) -> impl FnMut(u32) -> Result<(usize, u32), ArmError> {
+    let mut next = 0;
+    move |k| {
+        let start = next;
+        next = (next + k as usize % n) % n;
+        Ok((start, k))
+    }
+}
+
+fn hist_read_arm<'a, T: Ticker + 'a>(
+    read: &'a HistRead,
+    kind: CodecKind,
+    factory: &dyn Factory,
+    ticker: T,
+) -> Result<Box<dyn Arm + 'a>, String> {
+    let n = read.order.len();
+    if n == 0 {
+        return Err("empty HIST reader geometry".into());
+    }
+    let mut decoder = factory.make(kind, &[], read.max_input);
+    let mut scratch = vec![0; read.max_input];
+    let run = move |(mut i, k): (usize, u32)| {
+        for _ in 0..k {
+            let (extent, frame) = read.order[i];
+            let image = &read.images[extent];
+            std::hint::black_box(
+                read_hist_frame(
+                    image,
+                    image.frames[frame],
+                    decoder.as_mut(),
+                    &mut scratch,
+                    |_| Ok(()),
+                )
+                .map_err(arm_err)?,
+            );
+            i = (i + 1) % n;
+        }
+        Ok(())
+    };
+    Ok(Box::new(Batched::new(
+        "frame-decode",
+        ticker,
+        hist_selection(n),
+        run,
+        |()| Ok(()),
+    )))
+}
+
+fn hist_write_arm<'a, T: Ticker + 'a>(
+    data: &'a Prepared,
+    extents: &'a [frames::SourceExtent],
+    high: ImageCapacity,
+    kind: CodecKind,
+    factory: &dyn Factory,
+    ticker: T,
+    teardown: impl FnMut(ImageCapacity) -> Result<(), ArmError> + 'a,
+) -> Result<Box<dyn Arm + 'a>, String> {
+    let n = extents.len();
+    if n == 0 {
+        return Err("empty HIST writer geometry".into());
+    }
+    let mut encoder = factory.make(kind, &[], data.max_input);
+    let mut image = HistImage::bounded(high);
+    let run = move |(mut i, k): (usize, u32)| {
+        for _ in 0..k {
+            image
+                .write(data, extents[i].frames.clone(), encoder.as_mut())
+                .map_err(arm_err)?;
+            std::hint::black_box((image.hdata.as_slice(), image.frames.as_slice()));
+            i = (i + 1) % n;
+        }
+        Ok(ImageCapacity {
+            hdata: image.hdata.capacity(),
+            frames: image.frames.capacity(),
+        })
+    };
+    Ok(Box::new(Batched::new(
+        "extent-encode",
+        ticker,
+        hist_selection(n),
+        run,
+        teardown,
+    )))
+}
+
+#[derive(Default)]
+struct GeometryTotals {
+    records: usize,
+    commits: usize,
+    frames: usize,
+    split: usize,
+    blocks: usize,
+    raw: usize,
+}
+
+impl GeometryTotals {
+    fn add(&mut self, other: &Self) {
+        self.records += other.records;
+        self.commits += other.commits;
+        self.frames += other.frames;
+        self.split += other.split;
+        self.blocks += other.blocks;
+        self.raw += other.raw;
+    }
+}
+
+impl std::fmt::Display for GeometryTotals {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "records={} commits={} frames={} split_frames={} blocks={} raw_bytes={}",
+            self.records, self.commits, self.frames, self.split, self.blocks, self.raw
+        )
+    }
+}
+
+/// The digest covers widths and hierarchy as well as payloads, with no candidate-dependent input.
+fn hist_geometry_snapshot(
+    profile: Profile,
+    data: &Prepared,
+    geometry: &frames::HistGeometry,
+) -> String {
+    use std::fmt::Write as _;
+
+    let mut hash = Xxh3::new();
+    hash.update(b"m6-hist geometry 1");
+    let number = u64::to_le_bytes;
+    hash.update(&number(geometry.tails.len() as u64));
+    let mut detail = String::new();
+    let mut all = GeometryTotals::default();
+    let (mut max_frame, mut max_extent) = (0, 0);
+    for (j, tail) in geometry.tails.iter().enumerate() {
+        hash.update(&number(tail.seed));
+        hash.update(&number(tail.extents.len() as u64));
+        let mut tail_totals = GeometryTotals::default();
+        let mut extent_lines = String::new();
+        for (i, extent) in geometry.extents[tail.extents.clone()].iter().enumerate() {
+            hash.update(&number(extent.lsn));
+            hash.update(&number(extent.frames.len() as u64));
+            let mut extent_totals = GeometryTotals {
+                records: extent.counts.records,
+                commits: extent.counts.commits,
+                frames: extent.frames.len(),
+                ..GeometryTotals::default()
+            };
+            for f in extent.frames.clone() {
+                let blocks = &data.inputs[data.frames[f].clone()];
+                let counts = geometry.frame_counts[f];
+                hash.update(&number(counts.records as u64));
+                hash.update(&number(counts.commits as u64));
+                hash.update(&number(blocks.len() as u64));
+                let mut frame_raw = 0;
+                for block in blocks {
+                    hash.update(&number(block.bytes.len() as u64));
+                    hash.update(&block.bytes);
+                    frame_raw += block.bytes.len();
+                }
+                max_frame = max_frame.max(frame_raw);
+                extent_totals.raw += frame_raw;
+                extent_totals.split += usize::from(blocks.len() > 1);
+                extent_totals.blocks += blocks.len();
+            }
+            max_extent = max_extent.max(extent_totals.raw);
+            let _ = writeln!(
+                extent_lines,
+                "m6-hist geometry tail={j} extent={i} lsn={} {extent_totals}",
+                extent.lsn
+            );
+            tail_totals.add(&extent_totals);
+        }
+        let _ = writeln!(
+            detail,
+            "m6-hist geometry tail={j} seed={:016x} extents={} {tail_totals}",
+            tail.seed,
+            tail.extents.len()
+        );
+        detail.push_str(&extent_lines);
+        all.add(&tail_totals);
+    }
+    let p = profile.params();
+    format!(
+        "m6-hist geometry digest={:016x} profile={profile:?} family=rec locator={:?} hot={} p01={} p03={} p04={} p07={} n={} multiplier=1 runtime_bound=standard tails={} extents={} {all} max_block={} max_frame={max_frame} max_extent={max_extent}\n{detail}",
+        hash.digest(),
+        p.shape.locator,
+        p.shape.hot,
+        p.e,
+        p.hist_frame_commits,
+        p.hist_frame_bytes,
+        p.p07,
+        frames::N,
+        geometry.tails.len(),
+        geometry.extents.len(),
+        data.max_input
+    )
+}
+
+enum HistReady {
+    Value(Quantity, Prepared),
+    Reader(CodecKind, HistRead),
+    Writer(
+        CodecKind,
+        Prepared,
+        Vec<frames::SourceExtent>,
+        ImageCapacity,
+    ),
+}
+
+impl HistReady {
+    fn arm<'a, T: Ticker + 'a>(
+        &'a self,
+        seams: &'a Seams<'a>,
+        ticker: T,
+    ) -> Result<Box<dyn Arm + 'a>, String> {
+        match self {
+            Self::Value(q, p) => arm(q, p, seams, &Cli::default(), ticker),
+            Self::Reader(kind, read) => hist_read_arm(read, *kind, seams.codec, ticker),
+            Self::Writer(kind, p, extents, high) => {
+                hist_write_arm(p, extents, *high, *kind, seams.codec, ticker, |_| Ok(()))
+            }
+        }
+    }
+}
+
+fn prepare_hist(
+    q: HistQuantity,
+    profile: Profile,
+    seams: &Seams<'_>,
+    snapshot: Option<&mut dyn Write>,
+) -> Result<HistReady, String> {
+    let (loaded, geometry) = frames::hist_extents(profile.params())?;
+    if geometry.extents.is_empty() || loaded.blocks.is_empty() || loaded.frames.is_empty() {
+        return Err("empty HIST corpus".into());
+    }
+    let write_geometry = |out: &mut dyn Write, data: &Prepared| {
+        out.write_all(hist_geometry_snapshot(profile, data, &geometry).as_bytes())
+    };
+    match q.operation {
+        HistOperation::Value(measure) => {
+            let q = hist_value_quantity(q, measure);
+            let p = prepare_loaded(&q, seams, loaded)?;
+            if let Some(out) = snapshot {
+                let selected = match measure {
+                    Measure::Size(kind) => {
+                        let mut codec = seams.codec.make(kind, &[], p.max_input);
+                        stored_size(codec.as_mut(), &p).map_err(|e| e.to_string())?
+                    }
+                    _ => raw_size(&p),
+                };
+                write_geometry(out, &p)
+                    .and_then(|()| writeln!(out, "m6-hist value payload_bytes={selected}"))
+                    .map_err(|e| format!("HIST snapshot: {e}"))?;
+            }
+            Ok(HistReady::Value(q, p))
+        }
+        HistOperation::Decode(kind) | HistOperation::Encode(kind) => {
+            let max_input = loaded
+                .blocks
+                .iter()
+                .map(|b| b.bytes.len())
+                .max()
+                .unwrap_or(0);
+            let p = Prepared {
+                inputs: loaded.blocks,
+                frames: loaded.frames,
+                max_input,
+                ..Prepared::default()
+            };
+            let retain = matches!(q.operation, HistOperation::Decode(_));
+            let (totals, read) = preflight_hist(&p, &geometry.extents, kind, seams.codec, retain)?;
+            if let Some(out) = snapshot {
+                write_geometry(out, &p).and_then(|()| {
+                    write!(out, "m6-hist timing candidate={} raw_frames={} raw_blocks={} candidate_frames={} candidate_blocks={} raw_bytes={} payload_bytes={} hdata_bytes={}",
+                        kind.name(), totals.raw_frames, totals.raw_blocks, totals.candidate_frames,
+                        totals.candidate_blocks, raw_size(&p), totals.payload, totals.hdata)?;
+                    if retain {
+                        writeln!(out, " residency=resident-hdata reader_scratch_bytes={}", read.max_input)
+                    } else {
+                        writeln!(out, " residency=resident-raw writer_hdata_high={} writer_descriptor_high={}", totals.high.hdata, totals.high.frames)
+                    }
+                }).map_err(|e| format!("HIST snapshot: {e}"))?;
+            }
+            if retain {
+                Ok(HistReady::Reader(kind, read))
+            } else {
+                Ok(HistReady::Writer(kind, p, geometry.extents, totals.high))
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum RunQuantity<'a> {
+    Legacy(&'a Quantity),
+    Hist(HistQuantity),
+}
+
+impl<'a> RunQuantity<'a> {
+    fn name(self) -> &'a str {
+        match self {
+            Self::Legacy(q) => &q.name,
+            Self::Hist(q) => q.name,
+        }
+    }
+
+    fn driver(self) -> &'static str {
+        match self {
+            Self::Legacy(_) => "m6",
+            Self::Hist(_) => "m6-hist",
+        }
+    }
+}
+
 /// The synthetic corpora's seed.
 const SYNTHETIC_SEED: u64 = 6;
 
@@ -642,12 +1315,14 @@ fn smoke<M, T: Ticker + Clone, R>(
 fn run_one<M: Meter, T: Ticker + Clone, R: CommandRunner>(
     sys: System<'_, M, T, R>,
     a: &Args,
-    q: &Quantity,
+    q: RunQuantity<'_>,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> u8 {
+    let name = q.name();
+    let tag = q.driver();
     let fail = |err: &mut dyn Write, code: u8, e: String| {
-        let _ = writeln!(err, "m6 {}: {e}", q.name);
+        let _ = writeln!(err, "{tag} {name}: {e}");
         code
     };
     let condition = match driver::condition(a) {
@@ -655,51 +1330,45 @@ fn run_one<M: Meter, T: Ticker + Clone, R: CommandRunner>(
         Err((code, e)) => return fail(err, code, e),
     };
     let dir = a.out.clone().unwrap_or_default();
-    if q.measure == Measure::CliSize && sys.zstd.is_none() {
-        return fail(
-            err,
-            EXIT_FAILED,
-            format!("{} needs a zstd executable on PATH", q.name),
-        );
-    }
-    let places = match q.corpus {
-        Corpus::Hist => None,
-        _ => match corpus::from_out(&dir) {
-            Ok(p) => Some(p),
-            Err(e) => return fail(err, EXIT_FAILED, e),
-        },
-    };
-    let profile = sys.profile;
-    let load = |c: Corpus| match (c, &places) {
-        (Corpus::Hist, _) => frames::hist(profile.params()),
-        (Corpus::Notes, Some(p)) => corpus::load_notes(&p.manifest).map(Frames::singles),
-        (Corpus::Plan, Some(p)) => corpus::load_plan(&p.docs).map(Frames::singles),
-        (c, None) => no_load(c),
-    };
     let seams = Seams {
-        load: &load,
+        load: &no_load,
         train: &dict::train,
         codec: &RealCodecs,
     };
     let rec = {
-        let p = match prepare(q, &seams) {
-            Ok(p) => p,
-            Err(e) => return fail(err, EXIT_FAILED, e),
+        let legacy;
+        let named;
+        let ready = match q {
+            RunQuantity::Legacy(q) => {
+                legacy = match prepare_legacy_run(q, &sys, &dir, &seams) {
+                    Ok(result) => result,
+                    Err(e) => return fail(err, EXIT_FAILED, e),
+                };
+                arm(q, &legacy.0, &seams, &legacy.1, sys.ticker.clone())
+            }
+            RunQuantity::Hist(q) => {
+                if let Err(e) = writeln!(
+                    out,
+                    "m6-hist attempt quantity={name} commit={:?} toolchain={:?}",
+                    a.commit.as_deref().unwrap_or_default(),
+                    a.toolchain.as_deref().unwrap_or_default()
+                ) {
+                    return fail(err, EXIT_FAILED, format!("HIST snapshot: {e}"));
+                }
+                named = match prepare_hist(q, sys.profile, &seams, Some(out)) {
+                    Ok(result) => result,
+                    Err(e) => return fail(err, EXIT_FAILED, e),
+                };
+                named.arm(&seams, sys.ticker.clone())
+            }
         };
-        let cli = match work_dir(sys.work.clone()) {
-            Ok(work) => Cli {
-                zstd: sys.zstd.clone(),
-                work,
-            },
-            Err(e) => return fail(err, EXIT_FAILED, e),
-        };
-        let mut arm = match arm(q, &p, &seams, &cli, sys.ticker.clone()) {
-            Ok(a) => a,
+        let mut arm = match ready {
+            Ok(arm) => arm,
             Err(e) => return fail(err, EXIT_FAILED, e),
         };
         let spec = RunSpec {
             measurement: MEASUREMENT,
-            quantity: q.name.clone(),
+            quantity: name.to_string(),
             condition,
             min_tier: None,
         };
@@ -716,7 +1385,7 @@ fn run_one<M: Meter, T: Ticker + Clone, R: CommandRunner>(
         let t1 = driver::now_ms();
         match r {
             Ok(mut rec) => {
-                driver::set_load_verdict(a, &mut rec, t0, t1, err, &format!("m6 {}", q.name));
+                driver::set_load_verdict(a, &mut rec, t0, t1, err, &format!("{tag} {name}"));
                 rec
             }
             Err(e) => return fail(err, EXIT_FAILED, e.to_string()),
@@ -724,7 +1393,7 @@ fn run_one<M: Meter, T: Ticker + Clone, R: CommandRunner>(
     };
     match driver::write_record(&rec, &dir) {
         Ok(p) => {
-            let _ = writeln!(out, "m6 {} recorded {}", q.name, p.display());
+            let _ = writeln!(out, "{tag} {name} recorded {}", p.display());
             EXIT_DONE
         }
         Err(e) => fail(
@@ -733,6 +1402,40 @@ fn run_one<M: Meter, T: Ticker + Clone, R: CommandRunner>(
             format!("the record could not be written: {e}"),
         ),
     }
+}
+
+fn prepare_legacy_run<M, T, R>(
+    q: &Quantity,
+    sys: &System<'_, M, T, R>,
+    dir: &Path,
+    seams: &Seams<'_>,
+) -> Result<(Prepared, Cli), String> {
+    if q.measure == Measure::CliSize && sys.zstd.is_none() {
+        return Err(format!("{} needs a zstd executable on PATH", q.name));
+    }
+    let places = match q.corpus {
+        Corpus::Hist => None,
+        _ => Some(corpus::from_out(dir)?),
+    };
+    let profile = sys.profile;
+    let load = |c: Corpus| match (c, &places) {
+        (Corpus::Hist, _) => frames::hist(profile.params()),
+        (Corpus::Notes, Some(p)) => corpus::load_notes(&p.manifest).map(Frames::singles),
+        (Corpus::Plan, Some(p)) => corpus::load_plan(&p.docs).map(Frames::singles),
+        (c, None) => no_load(c),
+    };
+    let p = prepare(
+        q,
+        &Seams {
+            load: &load,
+            ..*seams
+        },
+    )?;
+    let cli = Cli {
+        zstd: sys.zstd.clone(),
+        work: work_dir(sys.work.clone())?,
+    };
+    Ok((p, cli))
 }
 
 /// The driver's command line ([MP §9.7], shared with measurements 1 and 2 through [`driver`]): parses `args`
@@ -770,11 +1473,102 @@ pub fn cli<M: Meter, T: Ticker + Clone, R: CommandRunner>(
         return smoke(&sys, &qs, asked.is_some(), out, err);
     }
     if let Some(q) = asked {
-        return run_one(sys, &a, q, out, err);
+        return run_one(sys, &a, RunQuantity::Legacy(q), out, err);
     }
     let qs = quantities(sys.zstd.is_some());
     let names: Vec<&str> = qs.iter().map(|q| q.name.as_str()).collect();
     driver::each_in_own_process(args, &names, sys.spawn, out, err, "m6")
+}
+
+const HIST_USAGE: &str =
+    "usage: m6-hist --host laptop|hosted --condition idle|loaded|synthetic [--load-log <file>]
+          [--quantity <name>] --commit <sha> --toolchain <text> --out <directory>
+       m6-hist --smoke [--quantity <name>] --commit <sha> --toolchain <text>
+       m6-hist --help
+Quantities in run order:
+";
+
+fn hist_usage(out: &mut dyn Write) {
+    let _ = out.write_all(HIST_USAGE.as_bytes());
+    for q in HIST_QUANTITIES {
+        let _ = writeln!(out, "  {}", q.name);
+    }
+}
+
+fn hist_smoke<M, T: Ticker + Clone, R>(
+    sys: &System<'_, M, T, R>,
+    selected: &[HistQuantity],
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> u8 {
+    let seams = Seams {
+        load: &no_load,
+        train: &dict::train,
+        codec: &RealCodecs,
+    };
+    let mut code = EXIT_DONE;
+    for &q in selected {
+        let sample = || -> Result<(u64, Unit), String> {
+            let ready = prepare_hist(q, Profile::Test, &seams, None)?;
+            let mut a = ready.arm(&seams, sys.ticker.clone())?;
+            let value = a
+                .begin_block(1)
+                .and_then(|()| a.sample())
+                .map_err(|e| e.to_string())?;
+            Ok((value, a.unit()))
+        };
+        match sample() {
+            Ok((v, unit)) => {
+                let _ = writeln!(
+                    out,
+                    "m6-hist smoke {} {} ok {v} {}",
+                    q.name,
+                    q.arm_name(),
+                    unit.as_str()
+                );
+            }
+            Err(e) => {
+                let _ = writeln!(err, "m6-hist smoke {} FAILED: {e}", q.name);
+                code = EXIT_FAILED;
+            }
+        }
+    }
+    code
+}
+
+/// Runs the named HIST comparison driver under the measurement 6 protocol.
+/// The driver uses synthetic source extents for every quantity and accepts any output directory.
+pub fn hist_cli<M: Meter, T: Ticker + Clone, R: CommandRunner>(
+    args: &[OsString],
+    sys: System<'_, M, T, R>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> u8 {
+    let names = HIST_QUANTITIES.map(|q| q.name);
+    let a = match driver::parse(args, &names) {
+        Ok(a) => a,
+        Err(e) => {
+            let _ = writeln!(err, "m6-hist: {e}");
+            hist_usage(err);
+            return EXIT_USAGE;
+        }
+    };
+    if a.help {
+        hist_usage(out);
+        return EXIT_DONE;
+    }
+    let selected = a
+        .quantity
+        .as_ref()
+        .and_then(|n| HIST_QUANTITIES.iter().find(|q| q.name == n));
+    if a.smoke {
+        let selected = selected.map_or(HIST_QUANTITIES.as_slice(), std::slice::from_ref);
+        return hist_smoke(&sys, selected, out, err);
+    }
+    if let Some(&q) = selected {
+        return run_one(sys, &a, RunQuantity::Hist(q), out, err);
+    }
+    driver::each_in_own_process(args, &names, sys.spawn, out, err, "m6-hist")
 }
 
 #[cfg(test)]
@@ -1830,5 +2624,651 @@ mod tests {
             "no record"
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn planted_hist() -> Prepared {
+        let inputs = [60u8, 30, 40, 60, 40, 70]
+            .into_iter()
+            .enumerate()
+            .map(|(i, runs)| {
+                let mut bytes: Vec<u8> = (0..runs - 1).collect();
+                bytes.resize(100, runs - 1);
+                Input {
+                    id: i.to_string(),
+                    bytes,
+                }
+            })
+            .collect();
+        Prepared {
+            inputs,
+            frames: vec![0..2, 2..4, 4..6],
+            max_input: 100,
+            ..Prepared::default()
+        }
+    }
+
+    fn test_extent(frames: Range<usize>) -> frames::SourceExtent {
+        frames::SourceExtent {
+            lsn: 0,
+            frames,
+            counts: frames::Counts::default(),
+        }
+    }
+
+    fn independent_rows(image: &HistImage, f: HistFrame) -> Vec<(u32, u32)> {
+        let start = f.offset as usize;
+        (0..usize::from(f.n_blocks))
+            .map(|i| {
+                let row = start + 8 * i;
+                (
+                    u32::from_le_bytes(image.hdata[row..row + 4].try_into().unwrap()),
+                    u32::from_le_bytes(image.hdata[row + 4..row + 8].try_into().unwrap()),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn hist_frame_decode_obeys_whole_frame_fallback() {
+        let p = planted_hist();
+        let clock = FakeTicker::manual();
+        let factory = spies(&clock);
+        let mut encoder = factory.make(CodecKind::Lz4, &[], p.max_input);
+        let mut image = HistImage::default();
+        image.write(&p, 0..3, encoder.as_mut()).unwrap();
+        assert_eq!(
+            image.frames.iter().map(|f| f.codec).collect::<Vec<_>>(),
+            [1, 0, 0]
+        );
+        let mut decoder = factory.make(CodecKind::Lz4, &[], p.max_input);
+        let mut scratch = vec![0; p.max_input];
+        factory.log.borrow_mut().clear();
+        for (i, &f) in image.frames.iter().enumerate() {
+            let (lens, expected_bytes) = match i {
+                0 => (vec![(120, 100), (60, 100)], 196),
+                _ => (vec![(100, 100), (100, 100)], 216),
+            };
+            assert_eq!(independent_rows(&image, f), lens);
+            assert_eq!(f.stored_len, expected_bytes);
+            assert_eq!(f.raw_len, 200);
+            let source: Vec<u8> = p.inputs[p.frames[i].clone()]
+                .iter()
+                .flat_map(|b| b.bytes.iter().copied())
+                .collect();
+            let mut rebuilt = Vec::new();
+            let hash = read_hist_frame(&image, f, decoder.as_mut(), &mut scratch, |raw| {
+                rebuilt.extend_from_slice(raw);
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(rebuilt, source);
+            assert_eq!(hash, xxhash_rust::xxh3::xxh3_64(&source));
+            assert_eq!(f.raw_xxh3, hash);
+            assert_eq!(
+                factory.log.borrow().len(),
+                2,
+                "only the candidate-coded frame may call the decoder"
+            );
+        }
+        let calls = factory.log.borrow();
+        assert_eq!(
+            calls.as_slice(),
+            [
+                Call {
+                    op: Op::Decode,
+                    bytes: rle(&p.inputs[0].bytes)
+                },
+                Call {
+                    op: Op::Decode,
+                    bytes: rle(&p.inputs[1].bytes)
+                },
+            ]
+        );
+        drop(calls);
+
+        let f = image.frames[0];
+        let payload = f.offset as usize + 16;
+        image.hdata[payload + 1] ^= 1;
+        let bad =
+            read_hist_frame(&image, f, decoder.as_mut(), &mut scratch, |_| Ok(())).unwrap_err();
+        assert_eq!(bad, "HIST raw_xxh3 mismatch");
+        image.hdata[payload + 1] ^= 1;
+        let first = image.hdata[payload];
+        image.hdata[payload] = 0;
+        let bad =
+            read_hist_frame(&image, f, decoder.as_mut(), &mut scratch, |_| Ok(())).unwrap_err();
+        assert_eq!(bad, "short HIST block decode");
+        image.hdata[payload] = first;
+        let malformed = HistFrame {
+            stored_len: 15,
+            ..f
+        };
+        assert_eq!(
+            read_hist_frame(
+                &image,
+                malformed,
+                decoder.as_mut(),
+                &mut scratch,
+                |_| Ok(())
+            )
+            .unwrap_err(),
+            "short HIST block table"
+        );
+        image.hdata[..4].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert_eq!(
+            read_hist_frame(&image, f, decoder.as_mut(), &mut scratch, |_| Ok(())).unwrap_err(),
+            "short HIST block payload"
+        );
+        image.hdata[..4].copy_from_slice(&120u32.to_le_bytes());
+
+        let f = image.frames[1];
+        image.hdata[f.offset as usize + 16] ^= 1;
+        let read = HistRead {
+            images: vec![image],
+            order: vec![(0, 1)],
+            max_input: p.max_input,
+        };
+        let mut observed = clock.clone();
+        let steps = clock.with_steps(&[11, 29]);
+        let mut a = hist_read_arm(&read, CodecKind::Lz4, &factory, steps).unwrap();
+        let before = observed.now_ns();
+        assert_eq!(a.sample().unwrap_err().0, "HIST raw_xxh3 mismatch");
+        assert_eq!(
+            observed.now_ns() - before,
+            11,
+            "checksum error precedes the second clock read"
+        );
+    }
+
+    #[test]
+    fn hist_extent_encode_times_one_extent() {
+        let mut p = planted_hist();
+        p.inputs.push(Input {
+            id: "last".to_string(),
+            bytes: vec![7; 45],
+        });
+        p.frames = vec![0..2, 2..3, 3..4, 4..6, 6..7];
+        let extents = [test_extent(0..3), test_extent(3..5)];
+        let clock = FakeTicker::manual();
+        let mut observed = clock.clone();
+        let factory = spies(&clock);
+        let (totals, _) = preflight_hist(&p, &extents, CodecKind::Lz4, &factory, false).unwrap();
+        assert_eq!(
+            totals.high,
+            ImageCapacity {
+                hdata: 412,
+                frames: 3
+            }
+        );
+        let mut codec = factory.make(CodecKind::Lz4, &[], p.max_input);
+        let mut image = HistImage::bounded(totals.high);
+        for (i, e) in extents.iter().enumerate() {
+            image.write(&p, e.frames.clone(), codec.as_mut()).unwrap();
+            let expected = if i == 0 {
+                vec![
+                    (1, 0, vec![(120, 100), (60, 100)]),
+                    (1, 196, vec![(80, 100)]),
+                    (0, 284, vec![(100, 100)]),
+                ]
+            } else {
+                vec![
+                    (0, 0, vec![(100, 100), (100, 100)]),
+                    (1, 216, vec![(2, 45)]),
+                ]
+            };
+            assert_eq!(image.frames.len(), e.frames.len());
+            for (j, (&f, (codec, offset, rows))) in image.frames.iter().zip(expected).enumerate() {
+                assert_eq!((f.codec, f.offset), (codec, offset));
+                assert_eq!(independent_rows(&image, f), rows);
+                let raw: Vec<u8> = p.inputs[p.frames[e.frames.start + j].clone()]
+                    .iter()
+                    .flat_map(|b| b.bytes.iter().copied())
+                    .collect();
+                assert_eq!(f.raw_xxh3, xxhash_rust::xxh3::xxh3_64(&raw));
+                if f.codec == 0 {
+                    let first = f.offset as usize + usize::from(f.n_blocks) * 8;
+                    assert_eq!(
+                        image.hdata[first..f.offset as usize + f.stored_len as usize],
+                        raw
+                    );
+                }
+            }
+        }
+        let mut too_small = HistImage::bounded(ImageCapacity {
+            hdata: 411,
+            frames: 3,
+        });
+        assert_eq!(
+            too_small.write(&p, 0..3, codec.as_mut()).unwrap_err(),
+            "HIST HDATA exceeds preflight capacity"
+        );
+
+        let before_factory = observed.now_ns();
+        let mut capacities = Vec::new();
+        let teardown = |capacity| {
+            capacities.push(capacity);
+            clock.advance(3 * MS);
+            Ok(())
+        };
+        let mut a = hist_write_arm(
+            &p,
+            &extents,
+            totals.high,
+            CodecKind::Lz4,
+            &factory,
+            clock.clone(),
+            teardown,
+        )
+        .unwrap();
+        assert_eq!(observed.now_ns() - before_factory, 5 * MS);
+        factory.log.borrow_mut().clear();
+        let assert_encodes = |order: &[usize]| {
+            let expected: Vec<_> = order
+                .iter()
+                .map(|&i| Call {
+                    op: Op::Encode,
+                    bytes: p.inputs[i].bytes.clone(),
+                })
+                .collect();
+            assert_eq!(*factory.log.borrow(), expected);
+            factory.log.borrow_mut().clear();
+        };
+        let before = observed.now_ns();
+        assert_eq!(a.sample().unwrap(), 800);
+        assert_eq!(observed.now_ns() - before, 800 + 3 * MS);
+        assert_encodes(&[0, 1, 2, 3]);
+        a.set_batch(2);
+        let before = observed.now_ns();
+        assert_eq!(a.sample().unwrap(), (545 + 800) / 2);
+        assert_eq!(observed.now_ns() - before, 545 + 800 + 3 * MS);
+        assert_encodes(&[4, 5, 6, 0, 1, 2, 3]);
+        a.set_batch(1);
+        assert_eq!(a.sample().unwrap(), 545);
+        assert_encodes(&[4, 5, 6]);
+        drop(a);
+        assert_eq!(capacities, [totals.high; 3]);
+    }
+
+    #[test]
+    fn hist_payloads_are_f10_valid_for_both_real_codecs() {
+        let (frames, mut geo) = frames::hist_extents(Params::TEST).unwrap();
+        let mut p = Prepared {
+            inputs: frames.blocks,
+            frames: frames.frames,
+            max_input: 4096,
+            ..Prepared::default()
+        };
+        let first = p.inputs.len();
+        p.inputs.push(Input {
+            id: "split/0".into(),
+            bytes: vec![0xA7; 4096],
+        });
+        p.inputs.push(Input {
+            id: "split/1".into(),
+            bytes: vec![0x17; 100],
+        });
+        let last = p.frames.len();
+        p.frames.push(first..first + 2);
+        geo.extents.push(test_extent(last..last + 1));
+        for (kind, id) in [(CodecKind::Lz4, 1), (CodecKind::Zstd, 3)] {
+            let (totals, read) = preflight_hist(&p, &geo.extents, kind, &RealCodecs, true).unwrap();
+            let mut c = RealCodecs.make(kind, &[], p.max_input);
+            let mut scratch = vec![0; p.max_input];
+            let mut payload_total = 0;
+            let mut emitted = 0;
+            for (extent, image) in geo.extents.iter().zip(&read.images) {
+                let mut offset = 0;
+                assert_eq!(image.frames.len(), extent.frames.len());
+                for (&f, frame) in image.frames.iter().zip(extent.frames.clone()) {
+                    let source = &p.inputs[p.frames[frame].clone()];
+                    let raw: Vec<u8> = source
+                        .iter()
+                        .flat_map(|b| b.bytes.iter().copied())
+                        .collect();
+                    assert_eq!(f.offset as usize, offset);
+                    assert_eq!(f.n_blocks as usize, source.len());
+                    assert_eq!(f.raw_len as usize, raw.len());
+                    assert_eq!(f.raw_xxh3, xxhash_rust::xxh3::xxh3_64(&raw));
+                    let rows = independent_rows(image, f);
+                    let stored = rows.iter().map(|&(n, _)| n as usize).sum::<usize>();
+                    assert_eq!(f.stored_len as usize, 8 * rows.len() + stored);
+                    payload_total += stored;
+                    let mut at = offset + 8 * rows.len();
+                    for ((stored, raw_len), block) in rows.into_iter().zip(source) {
+                        assert_eq!(raw_len as usize, block.bytes.len());
+                        assert!(stored > 0);
+                        let payload = &image.hdata[at..at + stored as usize];
+                        at += stored as usize;
+                        if f.codec == 0 {
+                            assert_eq!(payload, block.bytes);
+                        } else {
+                            assert_eq!(f.codec, id);
+                            emitted += 1;
+                            if id == 3 {
+                                assert_eq!(payload[..4], [0x28, 0xb5, 0x2f, 0xfd]);
+                                let dict_width = [0, 1, 2, 4][usize::from(payload[4] & 3)];
+                                let dict_offset = if payload[4] & 0x20 == 0 { 6 } else { 5 };
+                                assert!(
+                                    payload[dict_offset..dict_offset + dict_width]
+                                        .iter()
+                                        .all(|&b| b == 0)
+                                );
+                            }
+                        }
+                    }
+                    offset += f.stored_len as usize;
+                    assert_eq!(at, offset);
+                    let mut next = source.iter();
+                    read_hist_frame(image, f, c.as_mut(), &mut scratch, |raw| {
+                        assert_eq!(next.next().unwrap().bytes, raw);
+                        Ok(())
+                    })
+                    .unwrap();
+                    assert!(next.next().is_none());
+                }
+                assert_eq!(offset, image.hdata.len());
+            }
+            assert!(emitted > 0, "{kind:?} must have candidate-coded frames");
+            assert_eq!(payload_total, totals.payload);
+            assert_eq!(payload_total as u64, stored_size(c.as_mut(), &p).unwrap());
+        }
+    }
+
+    const NAMED_HIST: [(&str, &str, Unit); 7] = [
+        ("frame-decode.lz4.hist", "frame-decode", Unit::Ns),
+        ("frame-decode.zstd.hist", "frame-decode", Unit::Ns),
+        ("extent-encode.lz4.hist", "extent-encode", Unit::Ns),
+        ("extent-encode.zstd.hist", "extent-encode", Unit::Ns),
+        ("raw.hist.extents", "raw", Unit::Bytes),
+        ("size.lz4.hist.extents", "size", Unit::Bytes),
+        ("size.zstd.hist.extents", "size", Unit::Bytes),
+    ];
+
+    fn run_hist_test(
+        args: &[&str],
+        profile: Profile,
+        spawn: &mut dyn FnMut(&[OsString]) -> Result<u8, String>,
+    ) -> (u8, String, String) {
+        let meter = crate::testkit::FakeMeter::new(8_000_000_000);
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let mut steps = vec![60 * MS; 997];
+        steps[0] = 1;
+        let code = hist_cli(
+            &os(args),
+            System {
+                meter: &meter,
+                ticker: FakeTicker::stepping(&steps),
+                runner: crate::host::tests::Canned::good(),
+                spawn,
+                profile,
+                zstd: None,
+                work: None,
+                checkout: None,
+            },
+            &mut out,
+            &mut err,
+        );
+        (
+            code,
+            String::from_utf8(out).unwrap(),
+            String::from_utf8(err).unwrap(),
+        )
+    }
+
+    fn snapshot_number(line: &str, field: &str) -> u64 {
+        line.split_whitespace()
+            .filter_map(|pair| pair.split_once('='))
+            .find_map(|(k, v)| (k == field).then_some(v))
+            .unwrap_or_else(|| panic!("missing {field} in {line}"))
+            .parse()
+            .unwrap()
+    }
+
+    #[test]
+    fn hist_decision_quantities_write_one_record_each() {
+        let root = scratch_dir("hist-receipts");
+        let mut geometry = Vec::new();
+        let mut quantities = Vec::new();
+        let mut values = Vec::new();
+        for (i, (name, arm, unit)) in NAMED_HIST.into_iter().enumerate() {
+            let dest = root.join(format!("pair-{i}"));
+            assert!(!dest.exists());
+            let args = [
+                &CT[..],
+                &[
+                    "--quantity",
+                    name,
+                    "--host",
+                    "laptop",
+                    "--condition",
+                    "idle",
+                    "--out",
+                    dest.to_str().unwrap(),
+                ],
+            ]
+            .concat();
+            let (code, out, err) = run_hist_test(&args, Profile::Test, &mut no_spawn);
+            assert_eq!(code, EXIT_DONE, "{name}: {err}");
+            assert!(err.is_empty(), "{err}");
+            let rec = one_record(&dest);
+            assert_eq!((rec.measurement, rec.quantity.as_str()), (6, name));
+            assert_eq!(
+                (rec.commit.as_str(), rec.toolchain.as_str()),
+                (CT[1], CT[3])
+            );
+            assert_eq!(rec.host.kind, HostKind::Laptop);
+            assert_eq!(rec.condition, crate::condition::Condition::Idle);
+            assert_eq!(rec.arms.len(), 1);
+            assert_eq!((rec.arms[0].name.as_str(), rec.arms[0].unit), (arm, unit));
+            assert!(rec.valid(), "{name}: {:?}", rec.disqualifications());
+            let file = std::fs::read_dir(&dest)
+                .unwrap()
+                .next()
+                .unwrap()
+                .unwrap()
+                .file_name();
+            let file = file.to_str().unwrap();
+            assert!(file.starts_with(&format!("{name}.idle.")), "{file}");
+            assert_eq!(file, rec.raw_file_name().unwrap());
+            assert!(out.starts_with(&format!(
+                "m6-hist attempt quantity={name} commit=\"{}\" toolchain=\"{}\"\n",
+                CT[1], CT[3]
+            )));
+            assert_eq!(
+                out.lines().last().unwrap(),
+                format!("m6-hist {name} recorded {}", dest.join(file).display())
+            );
+            let raw: Vec<String> = out
+                .lines()
+                .filter(|l| l.starts_with("m6-hist geometry "))
+                .map(str::to_string)
+                .collect();
+            assert_eq!(raw.len(), 9);
+            assert!(raw[0].contains("profile=Test family=rec"), "{}", raw[0]);
+            assert!(raw[0].starts_with("m6-hist geometry digest="));
+            if i == 0 {
+                geometry = raw;
+            } else {
+                assert_eq!(raw, geometry, "{name} raw geometry");
+            }
+            let row = out
+                .lines()
+                .find(|l| l.starts_with("m6-hist timing ") || l.starts_with("m6-hist value "))
+                .unwrap();
+            quantities.push(row.to_string());
+            values.push(rec.arms[0].reps[0].summary.p50);
+        }
+        assert_eq!(values[4], snapshot_number(&geometry[0], "raw_bytes"));
+        assert_eq!(values[4], snapshot_number(&quantities[4], "payload_bytes"));
+        for i in 0..2 {
+            let read = &quantities[i];
+            let write = &quantities[i + 2];
+            let codec = ["lz4", "zstd"][i];
+            assert!(read.starts_with(&format!("m6-hist timing candidate={codec} ")));
+            assert!(write.starts_with(&format!("m6-hist timing candidate={codec} ")));
+            assert!(read.contains("residency=resident-hdata"));
+            assert!(write.contains("residency=resident-raw"));
+            assert!(snapshot_number(read, "reader_scratch_bytes") > 0);
+            assert!(snapshot_number(write, "writer_hdata_high") > 0);
+            assert!(snapshot_number(write, "writer_descriptor_high") > 0);
+            for field in [
+                "raw_frames",
+                "raw_blocks",
+                "candidate_frames",
+                "candidate_blocks",
+                "raw_bytes",
+                "payload_bytes",
+                "hdata_bytes",
+            ] {
+                assert_eq!(
+                    snapshot_number(read, field),
+                    snapshot_number(write, field),
+                    "{field}"
+                );
+            }
+            assert_eq!(snapshot_number(read, "raw_bytes"), values[4]);
+            assert_eq!(values[5 + i], snapshot_number(read, "payload_bytes"));
+            assert_eq!(
+                values[5 + i],
+                snapshot_number(&quantities[5 + i], "payload_bytes")
+            );
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn hist_driver_runs_its_exact_disjoint_grid() {
+        let expected = NAMED_HIST.map(|q| q.0);
+        assert_eq!(HIST_QUANTITIES.map(|q| q.name), expected);
+        assert!(expected.iter().all(|name| valid_name(name)));
+        assert_eq!(expected.into_iter().collect::<BTreeSet<_>>().len(), 7);
+        assert!(
+            quantities(true)
+                .iter()
+                .all(|q| !expected.contains(&q.name.as_str()))
+        );
+
+        let root = scratch_dir("hist-grid");
+        let dest = root.join("arbitrary");
+        let args = [
+            &CT[..],
+            &[
+                "--host",
+                "laptop",
+                "--condition",
+                "idle",
+                "--out",
+                dest.to_str().unwrap(),
+            ],
+        ]
+        .concat();
+        let mut children = Vec::new();
+        let mut spawn = |args: &[OsString]| {
+            children.push(args.to_vec());
+            Ok(EXIT_DONE)
+        };
+        let (code, out, err) = run_hist_test(&args, Profile::Test, &mut spawn);
+        assert_eq!(code, EXIT_DONE, "{err}");
+        assert_eq!(children.len(), 7);
+        for (child, name) in children.iter().zip(expected) {
+            assert_eq!(child, &os(&[&args[..], &["--quantity", name]].concat()));
+        }
+        assert_eq!(
+            out.lines().collect::<Vec<_>>(),
+            expected.map(|n| format!("m6-hist {n} exit 0"))
+        );
+        assert!(!dest.exists());
+
+        let (code, out, err) = run_hist_test(&smoke_args(None), Profile::Production, &mut no_spawn);
+        assert_eq!(code, EXIT_DONE, "{err}");
+        assert_eq!(out.lines().count(), 7, "{out}");
+        for (line, (name, arm, unit)) in out.lines().zip(NAMED_HIST) {
+            let words: Vec<_> = line.split_whitespace().collect();
+            assert_eq!(words.len(), 7);
+            assert_eq!(&words[..5], ["m6-hist", "smoke", name, arm, "ok"]);
+            let v: u64 = words[5].parse().unwrap();
+            assert!(v > 0);
+            if name == "raw.hist.extents" {
+                let expected_raw: u64 = frames::hist(Params::TEST)
+                    .unwrap()
+                    .blocks
+                    .iter()
+                    .map(|b| b.bytes.len() as u64)
+                    .sum();
+                assert_eq!(v, expected_raw, "the smoke uses the test profile");
+            }
+            assert_eq!(words[6], unit.as_str());
+        }
+        let (code, out, err) = run_hist_test(
+            &smoke_args(Some("extent-encode.zstd.hist")),
+            Profile::Production,
+            &mut no_spawn,
+        );
+        assert_eq!(code, EXIT_DONE, "{err}");
+        assert_eq!(out.lines().count(), 1);
+        assert!(out.starts_with("m6-hist smoke extent-encode.zstd.hist extent-encode ok "));
+        assert!(out.ends_with(" ns\n"));
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
+
+        for name in [
+            "size.lz4d.hist",
+            "size.cli.notes",
+            "raw.notes",
+            "size.zstd.plan",
+            "raw.hist",
+            "size.lz4.hist",
+            "size.zstd.hist",
+        ] {
+            let (code, out, err) =
+                run_hist_test(&smoke_args(Some(name)), Profile::Test, &mut no_spawn);
+            assert_eq!(code, EXIT_USAGE);
+            assert!(out.is_empty());
+            assert!(
+                err.starts_with(&format!(
+                    "m6-hist: unknown quantity '{name}'\nusage: m6-hist"
+                )),
+                "{err}"
+            );
+        }
+        for name in expected {
+            let (code, out, err) = run_cli(&smoke_args(Some(name)), None, &root, None);
+            assert_eq!(code, EXIT_USAGE);
+            assert!(out.is_empty());
+            assert!(
+                err.starts_with(&format!("m6: unknown quantity '{name}'\nusage: m6 ")),
+                "{err}"
+            );
+        }
+        let (code, out, err) = run_hist_test(&["--help"], Profile::Test, &mut no_spawn);
+        assert_eq!(code, EXIT_DONE);
+        assert!(err.is_empty());
+        assert!(out.starts_with("usage: m6-hist "));
+        assert_eq!(
+            out.split_once("Quantities in run order:\n")
+                .unwrap()
+                .1
+                .lines()
+                .map(str::trim)
+                .collect::<Vec<_>>(),
+            expected
+        );
+        for (args, reason) in [
+            (vec!["--smoke"], "--commit and --toolchain are required"),
+            (
+                smoke_args(None)
+                    .into_iter()
+                    .chain(["--out", dest.to_str().unwrap()])
+                    .collect(),
+                "takes no --out",
+            ),
+            (CT.to_vec(), "needs --out"),
+        ] {
+            let (code, out, err) = run_hist_test(&args, Profile::Test, &mut no_spawn);
+            assert_eq!(code, EXIT_USAGE, "{err}");
+            assert!(out.is_empty());
+            assert!(err.contains(reason), "{err}");
+        }
+        assert!(!dest.exists());
+        std::fs::remove_dir(&root).unwrap();
     }
 }
