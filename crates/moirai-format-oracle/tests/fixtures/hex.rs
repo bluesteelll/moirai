@@ -1295,6 +1295,93 @@ fn item_1a_known_locator_witness() {
     }
 }
 
+// [F13 §3.3 I10] on Store A's ordinary commit c2.
+#[test]
+fn store_a_g6_pins_commit_provenance_and_ordered_frames() {
+    use moirai_format_oracle::commit::{Op, kind};
+    use moirai_format_oracle::prim::Oid;
+    use moirai_format_oracle::value::Value;
+
+    const START: usize = 4244;
+    const END: usize = 5641;
+    let (_, log, extents) =
+        scan_of("head/two-slot/new-new.bin", "store-a/log.1.bin", &[]).expect("decode Store A log");
+    let group = log
+        .scan
+        .groups
+        .iter()
+        .find(|group| group.lsn == START as u64)
+        .expect("Store A group g6");
+    assert_eq!(group.lsn + group.len, END as u64, "g6 end");
+    let [record] = group.records.as_slice() else {
+        panic!("g6 must contain exactly one record");
+    };
+    assert_eq!(record.hdr.lsn, START as u64, "g6 record start");
+    assert_eq!(
+        record.hdr.lsn + u64::from(record.hdr.len),
+        END as u64,
+        "g6 record end"
+    );
+    assert_eq!(
+        (record.hdr.kind, record.hdr.flags),
+        (1, 0x06),
+        "g6 raw header"
+    );
+    let Payload::Commit(commit) = &record.payload else {
+        panic!("g6 must be a Commit");
+    };
+
+    assert_eq!((commit.seq, commit.kind), (2, kind::ORDINARY));
+    assert_eq!((commit.actor, commit.role, commit.session), (2, 2, 1));
+    assert_eq!((commit.ref_sym, commit.ref_id), (1, 0));
+    let git = commit.git.as_ref().expect("c2 Git provenance");
+    assert_eq!(git.algo, 1);
+    assert_eq!(
+        git.head,
+        Some(Oid::Sha1([
+            0x9e, 0x8d, 0x7c, 0x6b, 0x5a, 0x49, 0x38, 0x27, 0x16, 0x05, 0x1f, 0x2e, 0x3d, 0x4c,
+            0x5b, 0x6a, 0x79, 0x88, 0x12, 0x03,
+        ])),
+        "c2 Git HEAD",
+    );
+    assert_eq!((git.branch, git.worktree), (1, 1));
+    assert_eq!(
+        commit.idem.map(|(key, _)| key),
+        Some([
+            0x6d, 0xfd, 0xa6, 0xc3, 0xb6, 0xa4, 0x9e, 0x6a, 0xa9, 0x37, 0x60, 0xf8, 0x3a, 0x53,
+            0xd3, 0x9d,
+        ]),
+    );
+    assert_eq!(commit.msg.as_deref(), Some("retune the flush path"));
+
+    assert_eq!(commit.ops.len(), 20);
+    assert!(matches!(
+        commit.ops[0].op,
+        Op::SetStatus {
+            id: 1,
+            old: (0, 0),
+            new: (1, 0),
+            ..
+        }
+    ));
+    assert!(matches!(
+        commit.ops[1].op,
+        Op::SetField {
+            id: 1,
+            name: 4,
+            old: Value::Int(3),
+            new: Value::Int(-3),
+            ..
+        }
+    ));
+    let [(1, extent)] = extents.as_slice() else {
+        panic!("expected Store A log.1 extent");
+    };
+    let ranges = fixture::commit_frame_ranges(record, &extent[START..END])
+        .expect("byte-identical g6 Commit record");
+    assert_eq!(ranges[..2], [342..355, 355..365]);
+}
+
 #[test]
 fn store_a_creator_survives_updates_and_rollup() {
     use moirai_format_oracle::commit::{Op, OpFrame};
