@@ -1125,9 +1125,12 @@ commit; for `sync` it is the residue ([AR §4.6] "Net changeset = state diff").
 - **NF-10 Markers** follow each node's net hold and origin ([AR §4.5] step 4, [F16]). When a task is reopened and
   reclosed in one TX to its original status/resolution pair, its `SetStatus` folds away and its `Incr` of
   `reopen_count` remains. If the task's hold and origin are unchanged, the task emits no marker for that sequence.
-  A reclose with a different resolution retains the `SetStatus` even if the hold and origin are unchanged. Reclosing
-  the child alone leaves each automatically reopened ancestor's status change and counter increment. Any resulting
-  ancestor marker follows that ancestor's own net hold and origin.
+  A reclose with a different resolution retains the `SetStatus` even if the hold and origin are unchanged.
+  For an automatically reopened ancestor with a live committed base and a plain status key, a `SetStatus` survives
+  only if its final full status/resolution pair differs from its committed base pair (NF-2, NF-3). An ancestor that
+  starts at `reopened/none`, closes, and returns to `reopened/none` in the same TX has no net status change. Its
+  `reopen_count` increment still participates in counter folding. A `Create` or `Undelete` of the ancestor folds
+  the final pair and counter into its image (NF-4). Any ancestor marker follows that ancestor's own net hold and origin.
 - **NF-11 Absent to deleted** (C; pass 1, S1-6). A record holds a `CreateDeleted` of node n exactly when n's existence
   key is `absent` in the base state and `deleted` at the commit. A local write never produces that transition (NF-6), so
   only `merge`, `sync` and `cherry-pick` commits and imported commits hold the op. The record holds no `SetField`,
