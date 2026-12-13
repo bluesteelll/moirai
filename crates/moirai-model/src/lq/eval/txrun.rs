@@ -850,12 +850,13 @@ impl<'s> Runner<'s, '_, '_> {
             for row in rows {
                 let env = Env::of(row, &[]);
                 let reason = ev.eval(reason, &env)?;
-                let reason = reason.as_str().unwrap_or("");
-                bindings.extend(
-                    nodes(&ev.eval(target, &env)?)
-                        .into_iter()
-                        .map(|n| (Target::Id(n), reason.to_owned())),
-                );
+                let targets: Vec<_> = nodes(&ev.eval(target, &env)?)
+                    .into_iter()
+                    .map(Target::Id)
+                    .collect();
+                if !targets.is_empty() {
+                    bindings.push((targets, reason));
+                }
             }
             bindings
         };
@@ -865,11 +866,10 @@ impl<'s> Runner<'s, '_, '_> {
         self.cand.stmt = i;
         self.cand.sub = 0;
         self.cand
-            .reopen_many(
-                bindings
-                    .iter()
-                    .map(|(target, reason)| (target, reason.as_str())),
-            )
+            .reopen_many(bindings.iter().flat_map(|(targets, reason)| {
+                let reason = reason.as_str().unwrap_or("");
+                targets.iter().map(move |target| (target, reason))
+            }))
             .map_err(|e| e.finish(Some(self.cand.lq_stmt())))
     }
 
