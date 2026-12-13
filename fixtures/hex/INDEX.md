@@ -76,6 +76,12 @@ extent ([F05 §2.4]). It holds every record kind but 12 `Noop` (store B) and 21 
 kind and import provenance, every presence bit but `pruned` (store B) and `stage` (§6), every `stmt_origin` and `actor_src` value, and
 every op tag.
 
+**[F13 §3.3] I10.** The ordinary local `Commit` c2 is the sole record in group g6, at bytes `[4244, 5641)` of
+`hex/store-a/log.1.bin` (source `hex/store-a/log.1.hex`). It carries actor `dev#2`, role `developer`, session 1,
+ref `main` (`ref_id` 0), the SHA-1 Git head, Git branch `main`, Git worktree `/w/store-a`, the stored
+idempotency-key hash and the message `retune the flush path`. The same record contains all 20 ordered inline
+operation frames, beginning with `SetStatus` followed by `SetField`.
+
 The valid log ends at lsn 20,238. In c3, the singleton `SetStatus #1` follows `prev` to c2 at lsn 4,244.
 Its locator `(342, 199)` covers c2 ops 1–10, all of owner #1's frames, at bytes [4586, 4785).
 This starts at the op byte of c2's first frame (`more`) and ends after its last frame (`cont`),
