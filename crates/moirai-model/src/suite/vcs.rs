@@ -1840,27 +1840,92 @@ fn criss_crossed(ra: Option<Take>, rb: Option<Take>) -> S {
     s
 }
 
-/// VBC-2 ([F12 §5.8]'s example): the sides resolved the criss-cross differently: a conflict whose base is the inner
-/// base's value.
+/// VBC-2 ([F12 §5.8]): different resolutions land a conflict whose base is the common root's value. This also
+/// holds when one side resolves back to the root's value, since that side still changed the virtual base.
 #[test]
 fn vbc_2_resolved_differently_conflicts() {
-    let (s, r) = criss_cross(Some(Take::Ours), Some(Take::Ours));
-    let d = data(&r);
-    assert_eq!(d.lca.len(), 2);
-    assert!(d.virtual_base);
-    assert_eq!(
-        d.conflicts,
-        vec![("#1.priority".to_string(), "FieldEdit".to_string())]
+    let mut unresolved = S::base();
+    unresolved.ok(
+        tx(vec![node(
+            "k",
+            "task",
+            &[("title", t("task k")), ("priority", P::Int(1))],
+        )]),
+        orch(),
     );
-    match field(&s, "lane/a", 1, "priority") {
-        KState::Conflict(c) => {
-            assert_eq!(c.base, None, "the inner base R has the default priority");
-            assert_eq!(c.ours, Some(KVal::Value(Value::Enum("P0".into()))));
-            assert_eq!(c.theirs, Some(KVal::Value(Value::Enum("P4".into()))));
-        }
-        other => panic!("{other:?}"),
+    assert_eq!(field(&unresolved, "main", 1, "priority"), prio("P1"));
+    for (name, lane, priority) in [("a", "lane/a", 0), ("b", "lane/b", 4)] {
+        unresolved.ok(branch(name, "main"), orch());
+        unresolved.ok(
+            tx(vec![set(1, &[("priority", P::Int(priority))])]),
+            orch_on(lane),
+        );
     }
-    ids_verify(&s);
+
+    // The reciprocal merges make these two incomparable commits the maximal common ancestors.
+    let mut expected_lcas = [
+        tip(&unresolved, "lane/a").unwrap(),
+        tip(&unresolved, "lane/b").unwrap(),
+    ];
+    expected_lcas.sort_by_key(|seq| {
+        let c = &unresolved.st.dag.commits[seq];
+        (c.generation, c.id)
+    });
+    unresolved.ok(branch("a1", "lane/a"), orch());
+    unresolved.ok(branch("b1", "lane/b"), orch());
+    unresolved.ok(merge("lane/b1", "lane/a"), orch());
+    unresolved.ok(merge("lane/a1", "lane/b"), orch());
+
+    let key = Key::Node(Nid(1), Aspect::Field("priority".into()));
+    let value = |p: &str| Some(KVal::Value(Value::Enum(p.into())));
+    for (take, ours) in [(Take::Ours, "P0"), (Take::Base, "P1")] {
+        let mut s = S {
+            st: unresolved.st.clone(),
+        };
+        s.ok(resolve("#1.priority", take), fresh_on("lane/a"));
+        s.ok(resolve("#1.priority", Take::Ours), fresh_on("lane/b"));
+        assert_eq!(field(&s, "lane/a", 1, "priority"), prio(ours));
+        assert_eq!(field(&s, "lane/b", 1, "priority"), prio("P4"));
+        let dst = tip(&s, "lane/a").unwrap();
+        let src = tip(&s, "lane/b").unwrap();
+
+        let r = s.ok(merge("lane/b", "lane/a"), orch());
+        let d = data(&r);
+        assert_eq!(d.lca, expected_lcas, "ordered Store reply LCAs");
+        assert!(d.virtual_base);
+        assert_eq!(r.outcome, Outcome::Ok);
+        assert_eq!(
+            (d.src.as_str(), d.into.as_str(), d.outcome),
+            ("lane/b", "lane/a", "landed")
+        );
+        assert!(d.sync.is_none() && d.staging_ref.is_none() && d.violations.is_empty());
+        let landed = tip(&s, "lane/a").unwrap();
+        assert_ne!(landed, dst);
+        assert_eq!(tip(&s, "lane/b"), Some(src));
+        assert_eq!(r.commit, Some(landed));
+        assert_eq!(r.rev_new, Some(landed));
+        assert_eq!(s.st.dag.commits[&landed].parents, [dst, src]);
+        assert_eq!(
+            d.conflicts,
+            [("#1.priority".to_string(), "FieldEdit".to_string())],
+            "Store reply must report the virtual-base conflict for {ours} versus P4"
+        );
+
+        let folded = s.st.dag.state_from_scratch(Some(landed), &s.st.alloc);
+        assert_eq!(
+            folded.kstate(&key),
+            KState::Conflict(Box::new(Conflict {
+                class: "FieldEdit".into(),
+                base: value("P1"),
+                ours: value(ours),
+                theirs: value("P4"),
+                prov: None,
+                images: [None, None, None],
+            })),
+            "folded merge must preserve the conflict for {ours} versus P4"
+        );
+        ids_verify(&s);
+    }
 }
 
 /// VBC-1: both sides resolved identically: clean.
