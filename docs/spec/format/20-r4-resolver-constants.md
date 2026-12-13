@@ -100,23 +100,26 @@ No value of this chapter is a configuration key, an environment variable or a fl
 
 ### 1.4 Fixed values and named holes
 
-[60 §3.1] lists "R4's resolver constants (R-14) and anchor layout (replay corpora)" among the decisions fixed at M0
-exit, and [PLAN §3.2] has WP-76 propose them to this chapter and WP-81a fill them. [40 §4.4–§4.5] states values for
-them as "resolver v1 constants". This chapter reconciles the two (open point 1):
+The earlier schedule in [60 §3.1] listed "R4's resolver constants (R-14) and anchor layout (replay corpora)" among
+the decisions fixed at M0 exit. [PLAN §5] sets the staged deadlines, and [Holes](#holes) gives the timing for each
+scheduled row. [PLAN §3.2] assigns WP-76 the proposal and WP-81a the fill. [40 §4.4–§4.5] states values for them as
+"resolver v1 constants".
 
-- **Named holes** (§2.5 of [F01]) are the values an M0 measurement can decide:
+- **Named holes** (§2.5 of [F01]) are the values that deciding measurements and benchmarks can settle under the M0
+  evidence program, including work that [PLAN §5] stages beyond the tag.
   - the anchor capture and anchor cascade constants, which replay row 2 of [40 §8.3.4] (the citation sample, WP-76)
     exercises — their first candidate is [40]'s value;
   - the winnowing k and w, which [40] leaves unnamed — decided by WP-66's measurements and WP-76;
   - the NTFS creation-time class, the ChangeTime-on-rename fact and the clock-skew margin — decided by measurements 15
     and 22 (WP-55, WP-52).
-- **Draft values.** Until WP-81a fills a hole, its first candidate is the draft value that WP-62, WP-64, WP-66, WP-77 and
-  WP-92 implement. No fixture depends on a draft value ([F01 §2.5]). A fill that differs is a specification change
-  those WPs follow.
+- **Draft values.** Until WP-81a fills a hole, the relevant WPs among WP-62, WP-64, WP-66, WP-77 and WP-92 use a
+  provisional value only where [Holes](#holes) designates a draft candidate. No fixture depends on a draft value
+  ([F01 §2.5]). The relevant WPs follow the filled specification. See §1.3 for whether a fill changes the resolver
+  version.
 - **Fixed values.** Every other number is written. The file-level thresholds of [40 §4.4] are exercised by replay rows
   5–7, which gate M6, not M0; they keep [40]'s values, measured in [10 §5.8, §7]. The E6 bounds, the quiescence delay
-  and the pattern lists are [40]'s. If a replay target at M0 fails because of a fixed value, that is a specification
-  finding for WP-81a, not a fill.
+  and the pattern lists are [40]'s. If a replay target due before M2 fails because of a fixed value, WP-81a
+  handles it as a specification finding.
 
 ### 1.5 Evidence classes and unavailable inputs
 
@@ -1425,37 +1428,36 @@ normative here; citations of its sections resolve through this map:
 
 | id | what | decided by (measurement n / WP) | candidates | constraint the value must meet |
 |---|---|---|---|---|
-| F20-window-lines | `WIN`: non-trivial lines hashed on each side of an anchor's quote span | replay row 2 of [40 §8.3.4] (WP-76), filled by WP-81a | 16 (draft, [40 §2.7]); 8 | window tie-break agrees with full histogram-diff mapping on ≥ 99 % of duplicate-quote cases; `4 + 4 × WIN ≤ 68` ([40 §2.7]'s bound, so WIN ≤ 16); §2.7.3's decoder bound stays 16 whatever the fill (CH-6 of the plan critique of 2026-10-12, as the owner's ruling R-23 of 2026-10-12, item 1, amends it) |
-| F20-quote-lines | most non-trivial lines a `quote` span may have before it becomes a `range` | replay row 2 (WP-76) | 4 (draft, [40 §2.7]); 2; 6 | row 2: ≥ 96 % resolved, 0 silent wrong at the exact class |
-| F20-quote-max | most bytes of a `quote` span, and of a header quote | replay row 2 (WP-76) | 128 (draft, [40 §2.7]); 96 | as above; [11 §2.7]: longer quotes need fuzzy matching more often |
-| F20-quote-default | length of the start and end quotes of a `range` | replay row 2 (WP-76) | 64 (draft, [40 §2.7]); 32; 128 | as above; [11 §2.7] measured 32 B as ambiguous in 8 % of Rust cases and 256 B as fragile |
-| F20-context | prefix and suffix length at capture | replay row 2 (WP-76) | 32 (draft, [40 §2.7], [11 §2.7]); 16 | as above |
-| F20-context-max | widened prefix and suffix length | replay row 2 (WP-76) | 64 (draft, [40 §2.7]); 48 | ≥ F20-context; as above |
-| F20-context-margin | margin of the context score that breaks a duplicate-quote tie | replay row 2 (WP-76) | 1/10 (draft, [40 §4.5], [11 §4.3]) | 0 silent wrong at the exact class |
-| F20-window-margin | margin of the window score (duplicate quotes, `lines` anchors) | replay row 2 (WP-76) | 15/100 (draft, [40 §4.5]); 1/10; 1/5 | window tie-break ≥ 99 % agreement with the full diff; 0 silent wrong |
-| F20-range-spread | how far after its start quote a range's end quote may lie, in multiples of the captured hint length | replay row 2 (WP-76) | 2 (draft, [40 §4.5]); 3 | as above |
-| F20-fuzzy-budget | Myers error budget per quote byte | replay row 2 (WP-76) | 1/4 (draft, [40 §4.5], [11 §2.7]); 1/5 | ≤ 1/4 ([11 §2.7]: a `len/2` budget turned orphans into silent matches); 0 silent wrong |
-| F20-fuzzy-accept | least quote similarity of a fuzzy match | replay row 2 (WP-76) | 3/4 (draft, [40 §4.5]); 4/5 | ≥ 1 − F20-fuzzy-budget (otherwise inert) |
-| F20-fuzzy-span | bytes searched on each side of the hint before the scope and the whole file | replay row 2 (WP-76) | 16,384 (draft, [40 §4.5] "±16 KB", [11 §2.8]); 16,000 | the chosen value is part of the definition of the first region, so it changes results; row 2 targets |
-| F20-fuzzy-weights | weights (quote, prefix, suffix, window) of the fuzzy score | replay row 2 (WP-76) | (50, 20, 20, 10) (draft, [40 §4.5]); (50, 20, 20, 2) ([11 §0.1], position weight) | non-negative integers, sum > 0; row 2 targets |
-| F20-fuzzy-margin | top-2 margin of an accepted fuzzy match | replay row 2 (WP-76) | 2/100 (draft, [40 §4.5], [11 §4.3]) | 0 silent wrong at the exact class |
-| F20-header-margin | top-2 margin for a same-kind header match when the scope did not resolve | replay row 2 (WP-76) | 1/10 (draft, [40 §4.5], [41 m8]) | a renamed item with a same-prefix sibling ends `ambiguous` ([41 m8]) |
-| F20-lines-min | least window score for aligning a `lines` anchor | replay row 2 (WP-76) and P11's generated cases (WP-77) | 1/2 (draft, this chapter); 3/4 | 0 silent wrong for `lines` anchors; P11 subset-consistent |
-| F20-winnow-k | winnowing k-gram length in tokens | WP-66 (stage-2 measurements on synthetic rename, reflow and identifier-rename sets, [10 §5.8b]'s method) with WP-76 | 5 (draft, [10 §5.8b]); 4; 6 | on [10 §5.8b]'s variants, the true file ranks first and the pair score (the maximum of lines and tokens) stays ≥ 1/2 for the reflow and identifier-rename variants; WP-66's recall@10 target holds |
-| F20-winnow-w | winnowing window in k-grams | as F20-winnow-k | 4 (draft, [10 §5.8b]); 8 | as above; the guarantee threshold `K + W − 1` tokens |
-| F20-btime-ntfs | `VolumeCaps.btime` class of NTFS volumes on Windows 11 | measurement 15 ([40 §8.3.6]: creation-time behaviour of `mv`, `cp`, `cp -p`, Claude Code's tools, Codex `apply_patch`, NTFS tunneling, on the project volume; WP-55), with the copy paths an agent machine runs added (pass 1, S1-31, lens S decision D-1): `robocopy /COPY:DAT`, PowerShell `Copy-Item`, Explorer copy and paste, archive extraction (`tar -x`, `Expand-Archive`), and `git checkout` of a moved file | `TunneledNotCopied` (draft, [80 §2.11.1]); `Unforgeable` (copy-rule line 2 never applies on Windows); `Absent` — some measured tool gives a copy its source's creation time, so creation times identify nothing and line 2 never applies on NTFS, as for `CopiedByClones` on macOS (the value [OS/project §4.3] gives ReFS) | `TunneledNotCopied` only if no measured tool gives a new file its source's creation time; if one does, `Absent` |
-| F20-ctime-rename | whether copy-rule line 2 requires q's ChangeTime clearly after V | measurement 15 (a same-volume rename by `MoveFileExW` with and without `MOVEFILE_WRITE_THROUGH`, `mv`, `Move-Item`, `os.rename`, on the project volume; WP-55) | required (draft, review S-16; [80 §2.11.1] "ChangeTime, set by rename", [10 §5.5]); line 2 never `exact` on Windows | "required" only if every measured rename sets the moved file's ChangeTime to a value not before the rename's start minus the volume's granularity |
+| F20-window-lines | `WIN`: non-trivial lines hashed on each side of an anchor's quote span | replay row 2 of [40 §8.3.4] (WP-76), filled by WP-81a, before M2 | 16 (draft, [40 §2.7]); 8 | window tie-break agrees with full histogram-diff mapping on ≥ 99 % of duplicate-quote cases; `4 + 4 × WIN ≤ 68` ([40 §2.7]'s bound, so WIN ≤ 16); §2.7.3's decoder bound stays 16 whatever the fill (CH-6 of the plan critique of 2026-10-12, as the owner's ruling R-23 of 2026-10-12, item 1, amends it) |
+| F20-quote-lines | most non-trivial lines a `quote` span may have before it becomes a `range` | replay row 2 (WP-76), before M2 | 4 (draft, [40 §2.7]); 2; 6 | row 2: ≥ 96 % resolved, 0 silent wrong at the exact class |
+| F20-quote-max | most bytes of a `quote` span, and of a header quote | replay row 2 (WP-76), before M2 | 128 (draft, [40 §2.7]); 96 | as above; [11 §2.7]: longer quotes need fuzzy matching more often |
+| F20-quote-default | length of the start and end quotes of a `range` | replay row 2 (WP-76), before M2 | 64 (draft, [40 §2.7]); 32; 128 | as above; [11 §2.7] measured 32 B as ambiguous in 8 % of Rust cases and 256 B as fragile |
+| F20-context | prefix and suffix length at capture | replay row 2 (WP-76), before M2 | 32 (draft, [40 §2.7], [11 §2.7]); 16 | as above |
+| F20-context-max | widened prefix and suffix length | replay row 2 (WP-76), before M2 | 64 (draft, [40 §2.7]); 48 | ≥ F20-context; as above |
+| F20-context-margin | margin of the context score that breaks a duplicate-quote tie | replay row 2 (WP-76), before M2 | 1/10 (draft, [40 §4.5], [11 §4.3]) | 0 silent wrong at the exact class |
+| F20-window-margin | margin of the window score (duplicate quotes, `lines` anchors) | replay row 2 (WP-76), before M2 | 15/100 (draft, [40 §4.5]); 1/10; 1/5 | window tie-break ≥ 99 % agreement with the full diff; 0 silent wrong |
+| F20-range-spread | how far after its start quote a range's end quote may lie, in multiples of the captured hint length | replay row 2 (WP-76), before M2 | 2 (draft, [40 §4.5]); 3 | as above |
+| F20-fuzzy-budget | Myers error budget per quote byte | replay row 2 (WP-76), before M2 | 1/4 (draft, [40 §4.5], [11 §2.7]); 1/5 | ≤ 1/4 ([11 §2.7]: a `len/2` budget turned orphans into silent matches); 0 silent wrong |
+| F20-fuzzy-accept | least quote similarity of a fuzzy match | replay row 2 (WP-76), before M2 | 3/4 (draft, [40 §4.5]); 4/5 | ≥ 1 − F20-fuzzy-budget (otherwise inert) |
+| F20-fuzzy-span | bytes searched on each side of the hint before the scope and the whole file | replay row 2 (WP-76), before M2 | 16,384 (draft, [40 §4.5] "±16 KB", [11 §2.8]); 16,000 | the chosen value is part of the definition of the first region, so it changes results; row 2 targets |
+| F20-fuzzy-weights | weights (quote, prefix, suffix, window) of the fuzzy score | replay row 2 (WP-76), before M2 | (50, 20, 20, 10) (draft, [40 §4.5]); (50, 20, 20, 2) ([11 §0.1], position weight) | non-negative integers, sum > 0; row 2 targets |
+| F20-fuzzy-margin | top-2 margin of an accepted fuzzy match | replay row 2 (WP-76), before M2 | 2/100 (draft, [40 §4.5], [11 §4.3]) | 0 silent wrong at the exact class |
+| F20-header-margin | top-2 margin for a same-kind header match when the scope did not resolve | replay row 2 (WP-76), before M2 | 1/10 (draft, [40 §4.5], [41 m8]) | a renamed item with a same-prefix sibling ends `ambiguous` ([41 m8]) |
+| F20-lines-min | least window score for aligning a `lines` anchor | replay row 2 (WP-76) and P11's generated cases (WP-77), before M2 | 1/2 (draft, this chapter); 3/4 | 0 silent wrong for `lines` anchors; P11 subset-consistent |
+| F20-winnow-k | winnowing k-gram length in tokens | WP-66 (stage-2 measurements on synthetic rename, reflow and identifier-rename sets, [10 §5.8b]'s method) with WP-76 for the joint fill, before M2 | 5 (draft, [10 §5.8b]); 4; 6 | on [10 §5.8b]'s variants, the true file ranks first and the pair score (the maximum of lines and tokens) stays ≥ 1/2 for the reflow and identifier-rename variants; WP-66's recall@10 target holds |
+| F20-winnow-w | winnowing window in k-grams | WP-66 (stage-2 measurements on synthetic rename, reflow and identifier-rename sets, [10 §5.8b]'s method) with WP-76 for the joint fill, before M2 | 4 (draft, [10 §5.8b]); 8 | as above; the guarantee threshold `K + W − 1` tokens |
+| F20-btime-ntfs | `VolumeCaps.btime` class of NTFS volumes on Windows 11 | measurement 15 ([40 §8.3.6]: creation-time behaviour of `mv`, `cp`, `cp -p`, Claude Code's tools, Codex `apply_patch`, NTFS tunneling, on the project volume; WP-55), with the copy paths an agent machine runs added (pass 1, S1-31, lens S decision D-1): `robocopy /COPY:DAT`, PowerShell `Copy-Item`, Explorer copy and paste, archive extraction (`tar -x`, `Expand-Archive`), and `git checkout` of a moved file, before M6 | `TunneledNotCopied` (draft, [80 §2.11.1]); `Unforgeable` (copy-rule line 2 never applies on Windows); `Absent` — some measured tool gives a copy its source's creation time, so creation times identify nothing and line 2 never applies on NTFS, as for `CopiedByClones` on macOS (the value [OS/project §4.3] gives ReFS) | `TunneledNotCopied` only if no measured tool gives a new file its source's creation time; if one does, `Absent` |
+| F20-ctime-rename | whether copy-rule line 2 requires q's ChangeTime clearly after V | measurement 15 (a same-volume rename by `MoveFileExW` with and without `MOVEFILE_WRITE_THROUGH`, `mv`, `Move-Item`, `os.rename`, on the project volume; WP-55), before M6 | required (draft, review S-16; [80 §2.11.1] "ChangeTime, set by rename", [10 §5.5]); line 2 never `exact` on Windows | "required" only if every measured rename sets the moved file's ChangeTime to a value not before the rename's start minus the volume's granularity |
 | F20-clock-skew | `SKEW`: the largest difference between a file timestamp and the `hlc` wall time of the same moment on one machine | measurement 15 (fresh-file timestamps against the process `hlc`, idle and loaded, on the project and system volumes; WP-55) and measurement 22 (clock step, sleep, hibernation rows; WP-52) | the smallest whole number of milliseconds ≥ the measured maximum plus the volume's recorded granularity; no draft (at M0 only WP-92 uses it, as a parameter) | ≥ the measured maximum; every rule of §5.1 stays on its conservative side |
 
 ## Open points for the review
 
-1. **Conflict: [40 §4.4–§4.5] versus [60 §3.1] on who fixes R-14's values.** [40] states the anchor and file-level
-   constants as "resolver v1 constants"; [60 §3.1] fixes "R4's resolver constants (R-14) and anchor layout (replay
-   corpora)" at M0 exit; [F01 §2.5] makes a value a hole when [60 §3.1] lists it. Resolution (§1.4): holes for the values
-   an M0 measurement can decide — the anchor constants that replay row 2 exercises, winnowing k and w, and the three
-   measurement-15/22 facts — each with [40]'s value as draft; the file-level thresholds, E6 bounds, quiescence and
-   pattern lists stay at [40]'s values, because the replay rows that exercise them (5–7) gate M6, not M0. The
-   precedence rule ([40] for its own reservations) is honoured: every draft is [40]'s value.
+1. **Resolved scheduling conflict for R-14.** [40 §4.4–§4.5] stated the anchor and file-level values as
+   "resolver v1 constants", while [60 §3.1] originally scheduled the resolver constants and anchor layout for M0
+   exit. The resolution under [F01 §2.5] treated the anchor constants exercised by replay row 2, winnowing k and w,
+   and the measurement-15/22 facts as measured holes. It kept the file-level thresholds, E6 bounds, quiescence
+   delay and pattern lists at [40]'s fixed values. See §1.4 for current timing and [Holes](#holes) for the candidates
+   in each row. `F20-clock-skew` has no draft.
 2. **Resolved gap ([PLAN §3.3]): the window hash** is `low(XXH3-64(nl(l)), 16)` over the trimmed line (§2.7.1).
 3. **Resolved gap: the sketch line hash** is `low(XXH3-64(f), 32)` over the collapsed fingerprint line (§2.6.2); the
    sketch is the bottom 64 of the set of these values.
