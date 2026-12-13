@@ -111,6 +111,74 @@ fn check(s: &Store) -> Result<(), TestCaseError> {
     Ok(())
 }
 
+#[test]
+fn i12_detects_an_invalid_non_selected_branch_head() {
+    use crate::dag::{Commit, RefKind};
+    use crate::state::{Aspect, KState, Key};
+
+    let mut s = S::base();
+    let create = s.ok(tx(vec![task("task", "main title")]), orch());
+    assert_eq!(create.branch.as_deref(), Some("main"));
+    for name in ["lane/a", "lane/b"] {
+        s.ok(
+            Cmd::BranchCreate {
+                name: name.into(),
+                from: Some("main".into()),
+                kind: None,
+            },
+            orch(),
+        );
+        s.ok(tx(vec![set(1, &[("title", t(name))])]), orch_on(name));
+    }
+    let [main, lane_a, lane_b] = LANES.map(|name| {
+        let branch = s.st.dag.live(name).unwrap();
+        assert_eq!(branch.kind, RefKind::Work);
+        branch.tip.unwrap()
+    });
+    assert!(main != lane_a && main != lane_b && lane_a != lane_b);
+    check(&s.st).unwrap();
+
+    // Insert the bad title edit without remembering a candidate so check must fold it from the DAG.
+    let branch = s.st.dag.live("lane/b").unwrap();
+    let lane_b_id = branch.id;
+    let parent = s.st.dag.state_at(Some(lane_b), &s.st.alloc);
+    let title = Key::Node(Nid(1), Aspect::Field("title".into()));
+    let before = parent.kstate(&title);
+    let bad_tip = s.st.commit_seq + 1;
+    s.st.dag.insert(Commit::new(
+        bad_tip,
+        lane_b_id,
+        branch.ref_seq_next,
+        "ordinary",
+        vec![lane_b],
+        s.st.dag.commits[&lane_b].hlc + 1,
+        [(title, (before, KState::ABSENT))].into(),
+    ));
+    s.st.dag.live_mut("lane/b").unwrap().tip = Some(bad_tip);
+    // The title edit leaves marker facts alone; only the tip's absorbed vector changes.
+    let vector = s.st.dag.absorbed(Some(bad_tip));
+    let prior_vector = s.st.markers.absorbed.insert(lane_b_id, vector).unwrap();
+    for (name, tip) in [("main", main), ("lane/a", lane_a)] {
+        let branch = s.st.dag.live(name).unwrap();
+        assert_eq!(branch.tip, Some(tip));
+        let state = s.st.dag.state_at(branch.tip, &s.st.alloc);
+        crate::inv::i12_heads_valid(&state).unwrap();
+    }
+
+    let invalid = check(&s.st);
+    s.st.dag.live_mut("lane/b").unwrap().tip = Some(lane_b);
+    s.st.markers.absorbed.insert(lane_b_id, prior_vector);
+    check(&s.st).unwrap();
+    let failure = invalid.expect_err("check accepted the invalid lane/b tip");
+    let TestCaseError::Fail(reason) = failure else {
+        panic!("expected a failure for lane/b");
+    };
+    assert_eq!(
+        reason.message(),
+        "I12 on lane/b: #1: the required field title is absent"
+    );
+}
+
 /// The random streams: every case keeps the invariants and the op expectations; over all cases at least a quarter
 /// of the writes land, so a model that refuses valid writes fails.
 #[test]
