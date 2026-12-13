@@ -2574,6 +2574,8 @@ fn committed_moves(cx: &Cx<'_>, window: Option<&[String]>) -> Vec<(String, Strin
 mod tests {
     use super::*;
     use crate::r4::git::{Commit, Head};
+    use crate::r4::inv::if4_no_machine_local_in_canonical;
+    use crate::r4::settle::{Binding, Rebind, designation, settle, writer_tree};
     use crate::r4::tree::{TreeOp, VolumeCaps};
 
     const R: &str = "C:/work/repo";
@@ -2694,6 +2696,456 @@ mod tests {
         assert!(r.proposals.is_empty());
         assert!(r.candidates.is_empty());
         assert!(r.sibling_exact.is_empty());
+    }
+
+    fn set_linux_content_unreadable(fs: &mut Fs, disk_path: &str, unreadable: bool) {
+        fs.trees
+            .get_mut(LINUX_ROOT)
+            .unwrap()
+            .set_content_unreadable(disk_path, unreadable)
+            .unwrap();
+    }
+
+    #[track_caller]
+    fn stat_linux_original(tree: &Tree, id: &FileId, obs: &FileObs, same_mtime: bool) -> Stat {
+        assert_eq!(tree.stat(OBSERVED_PATH), StatOut::Absent);
+        let StatOut::Present(stat) = tree.stat(ORIGINAL_AWAY) else {
+            panic!("the moved original must stat successfully");
+        };
+        assert_eq!(stat.disk_path, ORIGINAL_AWAY);
+        assert_eq!(&stat.id, id);
+        assert_eq!(stat.size, obs.size);
+        assert_eq!(
+            teq(stat.mtime_ns, obs.mtime_ns, tree.caps.granularity()),
+            same_mtime
+        );
+        *stat
+    }
+
+    #[track_caller]
+    fn assert_e3_exact(r: &FileResult) {
+        assert_eq!(
+            (r.state, codes(r), r.at.as_deref(), r.evidence),
+            (
+                State::MovedAuto,
+                vec![5, 8],
+                Some(ORIGINAL_AWAY),
+                Some((3, "lazy"))
+            )
+        );
+    }
+
+    #[test]
+    fn e3_read_denial_after_stat_applies_only_when_content_is_required() {
+        let mut fs = Fs::default();
+        fs.ensure_tree(LINUX_ROOT, LINUX_VOLUME, VolumeCaps::EXT4, Os::Linux);
+        let (f, mut obs, id) = linux_observed_file(&mut fs);
+        obs.parent_dir = None;
+        let view = view1(&f);
+        let mut rt = Runtime::default();
+        rt.fileobs.insert((f.n, LINUX_ROOT.into()), obs.clone());
+        let resolve =
+            |fs: &Fs, p: &Params| resolve_file(&f, &view, fs, &Git::default(), &rt, LINUX_ROOT, p);
+        let p = Params::default();
+        let at_original = fs.trees[LINUX_ROOT].stat(OBSERVED_PATH);
+        assert!(matches!(at_original, StatOut::Present(_)));
+        set_linux_content_unreadable(&mut fs, OBSERVED_PATH, true);
+        let present = resolve(&fs, &p);
+        assert_eq!(
+            (present.state, codes(&present), present.at.as_deref()),
+            (State::Ok, Vec::new(), Some(OBSERVED_PATH))
+        );
+        assert_eq!(fs.trees[LINUX_ROOT].stat(OBSERVED_PATH), at_original);
+
+        move_linux_original(&mut fs);
+        stat_linux_original(&fs.trees[LINUX_ROOT], &id, &obs, true);
+        assert_e3_exact(&resolve(&fs, &p));
+
+        write_linux_body(&mut fs, ORIGINAL_AWAY, 3_000);
+        stat_linux_original(&fs.trees[LINUX_ROOT], &id, &obs, false);
+        let denied = resolve(&fs, &p);
+        let limited = Params {
+            max_read_bytes: Some(obs.size - 1),
+            ..p.clone()
+        };
+        assert_no_target(&resolve(&fs, &limited), State::Unverified, &[58]);
+
+        set_linux_content_unreadable(&mut fs, ORIGINAL_AWAY, false);
+        assert_e3_exact(&resolve(&fs, &p));
+        assert_no_target(&denied, State::Unverified, &[59]);
+    }
+
+    #[test]
+    fn e3_read_denial_allows_independent_exact_e5() {
+        const ARCHIVE: &str = "archive/a.md";
+        let mut fs = Fs::default();
+        fs.ensure_tree(LINUX_ROOT, LINUX_VOLUME, VolumeCaps::EXT4, Os::Linux);
+        write_linux_body(&mut fs, ARCHIVE, 100);
+        let (f, mut obs, id) = linux_observed_file(&mut fs);
+        let StatOut::Present(archive_stat) = fs.trees[LINUX_ROOT].stat(ARCHIVE) else {
+            panic!("archive file must be present");
+        };
+        assert!(!archive_stat.id.same(&id));
+        assert!(archive_stat.btime_ns < obs.creation_ns.unwrap());
+        obs.parent_dir = None;
+        let mut view = view1(&f);
+        let mut rt = Runtime::default();
+        rt.fileobs.insert((f.n, LINUX_ROOT.into()), obs.clone());
+        move_linux_original(&mut fs);
+        write_linux_body(&mut fs, ORIGINAL_AWAY, 3_000);
+        let resolve = |fs: &Fs, view: &View| {
+            resolve_file(
+                &f,
+                view,
+                fs,
+                &Git::default(),
+                &rt,
+                LINUX_ROOT,
+                &Params::default(),
+            )
+        };
+        view.moves.insert(
+            f.root.clone(),
+            vec![PathMove {
+                hlc: 1,
+                class: MoveClass::Explicit,
+                from: crate::value::PathVal {
+                    root: f.root.clone(),
+                    text: "src/".into(),
+                },
+                to: crate::value::PathVal {
+                    root: f.root.clone(),
+                    text: "archive/".into(),
+                },
+                git: None,
+            }],
+        );
+        assert_e3_exact(&resolve(&fs, &view));
+        set_linux_content_unreadable(&mut fs, ORIGINAL_AWAY, true);
+        stat_linux_original(&fs.trees[LINUX_ROOT], &id, &obs, false);
+        let with_prefix = resolve(&fs, &view);
+        let moves = std::mem::take(&mut view.moves);
+        let without_prefix = resolve(&fs, &view);
+        view.moves = moves;
+        write_linux_body(&mut fs, OBSERVED_PATH, 4_000);
+        let StatOut::Present(replacement) = fs.trees[LINUX_ROOT].stat(OBSERVED_PATH) else {
+            panic!("replacement file must be present");
+        };
+        assert!(!replacement.id.same(&id));
+        fs.apply(
+            LINUX_ROOT,
+            &TreeOp::Deny {
+                path: OBSERVED_PATH.into(),
+                on: true,
+            },
+            5_000,
+        )
+        .unwrap();
+        assert_eq!(fs.trees[LINUX_ROOT].stat(OBSERVED_PATH), StatOut::Denied);
+        assert_no_target(&resolve(&fs, &view), State::Unverified, &[59]);
+
+        let outcome = |r: &FileResult| (r.state, codes(r), r.at.clone(), r.evidence);
+        assert_eq!(
+            [outcome(&with_prefix), outcome(&without_prefix)],
+            [
+                (
+                    State::MovedAuto,
+                    vec![5, 8],
+                    Some(ARCHIVE.into()),
+                    Some((6, "lazy"))
+                ),
+                (State::Unverified, vec![59], None, None),
+            ],
+            "with and without the recorded prefix"
+        );
+        assert!(with_prefix.candidates.is_empty());
+        assert!(with_prefix.proposals.is_empty());
+        assert!(with_prefix.sibling_exact.is_empty());
+        assert_no_target(&without_prefix, State::Unverified, &[59]);
+    }
+
+    #[test]
+    fn e3_read_denial_is_scoped_to_the_resolving_tree() {
+        const OTHER: &str = "/work/other";
+        let mut fs = Fs::default();
+        fs.ensure_tree(LINUX_ROOT, LINUX_VOLUME, VolumeCaps::EXT4, Os::Linux);
+        let (f, mut obs, id) = linux_observed_file(&mut fs);
+        obs.parent_dir = None;
+        let view = view1(&f);
+        let mut rt = Runtime::default();
+        rt.fileobs.insert((f.n, LINUX_ROOT.into()), obs.clone());
+        rt.fileobs.insert((f.n, OTHER.into()), obs.clone());
+        let resolve = |fs: &Fs, root: &str| {
+            resolve_file(
+                &f,
+                &view,
+                fs,
+                &Git::default(),
+                &rt,
+                root,
+                &Params::default(),
+            )
+        };
+        move_linux_original(&mut fs);
+        write_linux_body(&mut fs, ORIGINAL_AWAY, 3_000);
+        set_linux_content_unreadable(&mut fs, ORIGINAL_AWAY, true);
+        let original = stat_linux_original(&fs.trees[LINUX_ROOT], &id, &obs, false);
+        let denied = resolve(&fs, LINUX_ROOT);
+
+        fs.ensure_tree(OTHER, LINUX_VOLUME, VolumeCaps::EXT4, Os::Linux);
+        fs.apply(
+            LINUX_ROOT,
+            &TreeOp::Mv {
+                from: ORIGINAL_AWAY.into(),
+                to: format!("{OTHER}/{ORIGINAL_AWAY}"),
+            },
+            4_000,
+        )
+        .unwrap();
+        let moved = stat_linux_original(&fs.trees[OTHER], &id, &obs, false);
+        assert_eq!(
+            (moved.id, moved.size, moved.mtime_ns),
+            (original.id, original.size, original.mtime_ns)
+        );
+        assert_e3_exact(&resolve(&fs, OTHER));
+        assert_no_target(&denied, State::Unverified, &[59]);
+    }
+
+    #[test]
+    fn writer_settle_rebinds_metadata_exact_e3_without_oid() {
+        const HEAD: &str = "c1";
+        const DESTINATION_BLOB: &str = "destination-blob";
+        const BRANCH: &str = "lane/test";
+        let mut fs = Fs::default();
+        fs.ensure_tree(LINUX_ROOT, LINUX_VOLUME, VolumeCaps::EXT4, Os::Linux);
+        let (mut f, mut obs, id) = linux_observed_file(&mut fs);
+        obs.parent_dir = None;
+        f.observed_git = Some(HEAD.into());
+        let mut git = repo_with(
+            vec![commit(
+                HEAD,
+                &[],
+                &[
+                    (OBSERVED_PATH, "original-blob"),
+                    (ORIGINAL_AWAY, DESTINATION_BLOB),
+                ],
+            )],
+            HEAD,
+        );
+        let head = git.heads.remove(R).unwrap();
+        git.heads.insert(LINUX_ROOT.into(), head);
+        let designated = designation(
+            &[Binding {
+                dir: LINUX_ROOT.into(),
+                branch: BRANCH.into(),
+                designated: true,
+                expected_ref: Some("main".into()),
+                base: None,
+            }],
+            None,
+            None,
+        );
+        let writer = writer_tree(BRANCH, LINUX_ROOT, &designated, &git);
+        assert!(writer);
+        let p = Params {
+            settle: true,
+            writer,
+            main: BRANCH == "main",
+            ..Params::default()
+        };
+        let view = view1(&f);
+        let mut rt = Runtime::default();
+        rt.fileobs.insert((f.n, LINUX_ROOT.into()), obs.clone());
+        let settle_rebind = |fs: &Fs| {
+            let out = settle(&[f.n], &view, fs, &git, &rt, LINUX_ROOT, &p, 2 << 16);
+            let [rebind] = out.rebinds.try_into().expect("expected exactly one rebind");
+            rebind
+        };
+        let validates = |rb: &Rebind, fs: &Fs| {
+            if4_no_machine_local_in_canonical(rb, fs, &git, LINUX_ROOT, p.algo)
+        };
+        move_linux_original(&mut fs);
+        let stat = stat_linux_original(&fs.trees[LINUX_ROOT], &id, &obs, true);
+        let readable = settle_rebind(&fs);
+        let expected = Rebind {
+            n: f.n,
+            from: OBSERVED_PATH.into(),
+            to: ORIGINAL_AWAY.into(),
+            relink: "lazy/file-id".into(),
+            oid: Some(oid(p.algo, BODY)),
+            bytes: stat.size,
+            observed_git: Some(HEAD.into()),
+            observed_blob: Some(DESTINATION_BLOB.into()),
+        };
+        assert_eq!(readable, expected);
+        assert!(
+            validates(&readable, &fs),
+            "I-F4 accepts the readable rebind"
+        );
+        assert!(!validates(
+            &Rebind {
+                oid: None,
+                ..readable.clone()
+            },
+            &fs
+        ));
+        assert!(!validates(
+            &Rebind {
+                oid: Some(oid(p.algo, b"different content")),
+                ..readable.clone()
+            },
+            &fs,
+        ));
+
+        set_linux_content_unreadable(&mut fs, ORIGINAL_AWAY, true);
+        assert_eq!(
+            stat_linux_original(&fs.trees[LINUX_ROOT], &id, &obs, true),
+            stat
+        );
+        let denied = settle_rebind(&fs);
+        assert_eq!(
+            denied,
+            Rebind {
+                oid: None,
+                ..expected
+            },
+            "metadata-exact settle records a rebind with an absent oid"
+        );
+        assert!(
+            validates(&denied, &fs),
+            "I-F4 accepts the genuine absent-oid rebind after content denial"
+        );
+
+        for (field, forged) in [
+            (
+                "oid",
+                Rebind {
+                    oid: readable.oid,
+                    ..denied.clone()
+                },
+            ),
+            (
+                "bytes",
+                Rebind {
+                    bytes: denied.bytes + 1,
+                    ..denied.clone()
+                },
+            ),
+            (
+                "HEAD",
+                Rebind {
+                    observed_git: Some("wrong-head".into()),
+                    ..denied.clone()
+                },
+            ),
+            (
+                "blob",
+                Rebind {
+                    observed_blob: Some("wrong-blob".into()),
+                    ..denied.clone()
+                },
+            ),
+            (
+                "relink",
+                Rebind {
+                    relink: "lazy/invalid-evidence".into(),
+                    ..denied.clone()
+                },
+            ),
+        ] {
+            assert!(!validates(&forged, &fs), "I-F4 rejects forged {field}");
+        }
+
+        let mut missing = fs.clone();
+        missing
+            .apply(
+                LINUX_ROOT,
+                &TreeOp::Rm {
+                    path: ORIGINAL_AWAY.into(),
+                },
+                3_000,
+            )
+            .unwrap();
+        assert_eq!(
+            missing.trees[LINUX_ROOT].stat(ORIGINAL_AWAY),
+            StatOut::Absent
+        );
+        assert!(
+            !validates(&denied, &missing),
+            "I-F4 rejects a missing destination"
+        );
+
+        let mut denied_stat = fs.clone();
+        denied_stat
+            .apply(
+                LINUX_ROOT,
+                &TreeOp::Deny {
+                    path: ORIGINAL_AWAY.into(),
+                    on: true,
+                },
+                3_000,
+            )
+            .unwrap();
+        assert_eq!(
+            denied_stat.trees[LINUX_ROOT].stat(ORIGINAL_AWAY),
+            StatOut::Denied
+        );
+        assert!(
+            !validates(&denied, &denied_stat),
+            "I-F4 rejects a denied stat"
+        );
+
+        let mut cloud = fs.clone();
+        cloud.trees.get_mut(LINUX_ROOT).unwrap().caps.cloud = true;
+        cloud
+            .apply(
+                LINUX_ROOT,
+                &TreeOp::Attrs {
+                    path: ORIGINAL_AWAY.into(),
+                    set: vec!["cloud-only".into()],
+                    clear: Vec::new(),
+                },
+                3_000,
+            )
+            .unwrap();
+        stat_linux_original(&cloud.trees[LINUX_ROOT], &id, &obs, true);
+        assert_eq!(cloud.trees[LINUX_ROOT].read(ORIGINAL_AWAY), Err(54));
+        assert!(
+            !validates(&denied, &cloud),
+            "I-F4 rejects a cloud-only destination"
+        );
+
+        let mut equivalent = fs.clone();
+        equivalent
+            .apply(
+                LINUX_ROOT,
+                &TreeOp::Mkdir {
+                    path: "vault/deep".into(),
+                    case_sensitive: Some(false),
+                },
+                3_000,
+            )
+            .unwrap();
+        let alternate = "vault/deep/Original.md";
+        assert_eq!(
+            equivalent.trees[LINUX_ROOT].stat(alternate),
+            StatOut::Present(Box::new(stat))
+        );
+        let (repo, head) = git.of_tree(LINUX_ROOT).unwrap();
+        let blob = repo
+            .tau(repo.head_commit(head).unwrap())
+            .get(alternate)
+            .cloned();
+        assert_eq!(blob, None);
+        let wrong_spelling = Rebind {
+            to: alternate.into(),
+            observed_blob: blob,
+            ..denied
+        };
+        assert!(
+            !validates(&wrong_spelling, &equivalent),
+            "I-F4 requires the exact spelling"
+        );
     }
 
     #[test]
