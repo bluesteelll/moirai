@@ -1,6 +1,7 @@
 # fixtures/hex/fragments/ops/variants.hex: op frames ([F06 §7.1]: tag, body length, body) of variants that store A's
-# commits do not carry, back to back; decode as op frames to the end of the file. Every `prev` is taken as if the
-# ops were in a Commit record at lsn 30000 (each comment gives the earlier lsn). Store A carries every op tag, a
+# commits do not carry. Decode these adjacent bytes as independent singleton samples, one frame at a time.
+# A nonzero prev is relative to the hypothetical Commit at lsn 30000 and is followed by an unknown locator.
+# Each comment gives the earlier lsn. Store A carries every op tag, a
 # TextHunk and a DeleteVsModify conflict, a DanglingEdge and an ImageParse violation, the choices `value` and
 # `ours`, and a DEFINE QUERY (fixtures/hex/store-a/log.1.hex). Here: the value-conflict classes FieldEdit,
 # StatusFork, OwnerFieldEdited and PathClaim, conflicts on the status, observation, body, edge and schema key
@@ -21,11 +22,14 @@
 # Conflict FieldEdit (1) on a field key
 # op 1: Conflict
   0d                                        # op tag 13 Conflict
-  {uvar 15}                                 # len of the body
+  {len op1.body..op1.end uvar}          # len of the body
+op1.body:
   04                                        # key: ckey class 4 field
   {uvar 1}                                  # key: node #1
   {uvar 1}                                  # key: name `estimate`
   {uvar 1000}                               # prev: 1000 (lsn 30000 - 29000)
+  {uvar 0}                                  # prev_at (unknown)
+  {uvar 0}                                  # prev_len (unknown)
   00                                        # old: cs 0 plain
   02                                        # old: type 2 int
   {svar 3}                                  # old: int 3
@@ -36,14 +40,18 @@
   {svar 5}                                  # ours: int 5
   02                                        # theirs: type 2 int
   {svar 8}                                  # theirs: int 8
+op1.end:
 
 # Conflict StatusFork (2) on a status key: done against deferred (a side state)
 # op 2: Conflict
   0d                                        # op tag 13 Conflict
-  {uvar 18}                                 # len of the body
+  {len op2.body..op2.end uvar}          # len of the body
+op2.body:
   02                                        # key: ckey class 2 status
   {uvar 1}                                  # key: node #1
   {uvar 1000}                               # prev: 1000 (lsn 30000 - 29000)
+  {uvar 0}                                  # prev_at (unknown)
+  {uvar 0}                                  # prev_len (unknown)
   00                                        # old: cs 0 plain
   01                                        # old: st 1 present
   01                                        # old: status
@@ -58,14 +66,18 @@
   01                                        # theirs: st 1 present
   03                                        # theirs: status
   00                                        # theirs: resolution
+op2.end:
 
 # Conflict TextHunk (3) on a body key
 # op 3: Conflict
   0d                                        # op tag 13 Conflict
-  {uvar 74}                                 # len of the body
+  {len op3.body..op3.end uvar}          # len of the body
+op3.body:
   08                                        # key: ckey class 8 body
   {uvar 2}                                  # key: node #2
   {uvar 2000}                               # prev: 2000 (lsn 30000 - 28000)
+  {uvar 0}                                  # prev_at (unknown)
+  {uvar 0}                                  # prev_len (unknown)
   00                                        # old: cs 0 plain
   01                                        # old: bf 1 present
   22 22 45 1b d7 41 aa 1e d6 40 bb bf 92 38 d9 b2  # old: body hash
@@ -76,15 +88,19 @@
   c4 2a 41 1e e7 75 8c bb f3 22 77 aa 39 eb 68 05  # ours: body hash
   01                                        # theirs: bf 1 present
   e5 18 ac 5c 97 d1 76 79 63 fc c9 ce aa 44 6f 52  # theirs: body hash
+op3.end:
 
 # Conflict OwnerFieldEdited (6) on a field key
 # op 4: Conflict
   0d                                        # op tag 13 Conflict
-  {uvar 72}                                 # len of the body
+  {len op4.body..op4.end uvar}          # len of the body
+op4.body:
   04                                        # key: ckey class 4 field
   {uvar 3}                                  # key: node #3
   {uvar 2}                                  # key: name `owner_quote`
   {uvar 3000}                               # prev: 3000 (lsn 30000 - 27000)
+  {uvar 0}                                  # prev_at (unknown)
+  {uvar 0}                                  # prev_len (unknown)
   00                                        # old: cs 0 plain
   06                                        # old: type 6 text
   {uvar 9}                                  # old: text: length 9
@@ -99,14 +115,18 @@
   06                                        # theirs: type 6 text
   {uvar 20}                                 # theirs: text: length 20
   "as agreed on Tuesday"
+op4.end:
 
 # Conflict PathClaim (7) on an observation key (the six observation values per side)
 # op 5: Conflict
   0d                                        # op tag 13 Conflict
-  {uvar 149}                                # len of the body
+  {len op5.body..op5.end uvar}          # len of the body
+op5.body:
   05                                        # key: ckey class 5 observation
   {uvar 5}                                  # key: node #5
   {uvar 4000}                               # prev: 4000 (lsn 30000 - 26000)
+  {uvar 0}                                  # prev_at (unknown)
+  {uvar 0}                                  # prev_len (unknown)
   00                                        # old: cs 0 plain
   0b                                        # old.path: type 11 path
   {u16 1}                                   # old.path: path root symbol `project`
@@ -156,17 +176,21 @@
   00                                        # theirs.observed_git: type 0 absent
   00                                        # theirs.observed_blob: type 0 absent
   00                                        # theirs.relink: type 0 absent
+op5.end:
 
 # Conflict FieldEdit (1) on an edge key: a `pinned_commit` property changed on both sides
 # op 6: Conflict
   0d                                        # op tag 13 Conflict
-  {uvar 145}                                # len of the body
+  {len op6.body..op6.end uvar}          # len of the body
+op6.body:
   07                                        # key: ckey class 7 edge
   {uvar 7}                                  # key: src #7
   0c                                        # key: ekind 12
   {uvar 8}                                  # key: dst #8
   00                                        # key: dflag
   {uvar 5000}                               # prev: 5000 (lsn 30000 - 25000)
+  {uvar 0}                                  # prev_at (unknown)
+  {uvar 0}                                  # prev_len (unknown)
   00                                        # old: cs 0 plain
   01                                        # old: ef 1 present
   01                                        # old.pflags: has_pin=1, flagged=0, anchor=0
@@ -185,6 +209,7 @@
   01                                        # theirs.pflags: has_pin=1, flagged=0, anchor=0
   b8 c3 6f 2e d4 2d a5 02 3a 56 a9 d6 b0 38 6e 78  # theirs.pinned_commit (32 B)
   74 7a 00 83 2b 78 71 46 3b e7 a3 e8 8d bb 2d c9
+op6.end:
 
 # Conflict DeleteVsModify (4) on a schema key: a named query dropped on one side and changed on the other
 # op 7: Conflict
@@ -268,11 +293,14 @@
 # Resolve choice 1 `theirs` of the FieldEdit above
 # op 10: Resolve
   0f                                        # op tag 15 Resolve
-  {uvar 16}                                 # len of the body
+  {len op10.body..op10.end uvar}        # len of the body
+op10.body:
   04                                        # key: ckey class 4 field
   {uvar 1}                                  # key: node #1
   {uvar 1}                                  # key: name `estimate`
   {uvar 500}                                # prev: 500 (lsn 30000 - 29500)
+  {uvar 0}                                  # prev_at (unknown)
+  {uvar 0}                                  # prev_len (unknown)
   01                                        # choice (0 ours, 1 theirs, 2 base, 3 value, 4 repoint, 5 drop)
   01                                        # old: cs 1 conflict
   01                                        # old: class 1
@@ -284,14 +312,18 @@
   {svar 8}                                  # old.theirs: int 8
   02                                        # new: type 2 int
   {svar 8}                                  # new: int 8
+op10.end:
 
 # Resolve choice 2 `base` of the StatusFork above
 # op 11: Resolve
   0f                                        # op tag 15 Resolve
-  {uvar 19}                                 # len of the body
+  {len op11.body..op11.end uvar}        # len of the body
+op11.body:
   02                                        # key: ckey class 2 status
   {uvar 1}                                  # key: node #1
   {uvar 500}                                # prev: 500 (lsn 30000 - 29500)
+  {uvar 0}                                  # prev_at (unknown)
+  {uvar 0}                                  # prev_len (unknown)
   02                                        # choice (0 ours, 1 theirs, 2 base, 3 value, 4 repoint, 5 drop)
   01                                        # old: cs 1 conflict
   02                                        # old: class 2
@@ -307,23 +339,28 @@
   01                                        # new: st 1 present
   01                                        # new: status
   00                                        # new: resolution
+op11.end:
 
 # Resolve choice 4 `repoint` of a dangling edge: its key becomes absent (target #9)
 # op 12: Resolve
   0f                                        # op tag 15 Resolve
-  {uvar 13}                                 # len of the body
+  {len op12.body..op12.end uvar}        # len of the body
+op12.body:
   07                                        # key: ckey class 7 edge
   {uvar 1}                                  # key: src #1
   02                                        # key: ekind 2
   {uvar 2}                                  # key: dst #2
   00                                        # key: dflag
   {uvar 500}                                # prev: 500 (lsn 30000 - 29500)
+  {uvar 0}                                  # prev_at (unknown)
+  {uvar 0}                                  # prev_len (unknown)
   04                                        # choice (0 ours, 1 theirs, 2 base, 3 value, 4 repoint, 5 drop)
   {uvar 9}                                  # target
   00                                        # old: cs 0 plain
   01                                        # old: ef 1 present
   00                                        # old.pflags: has_pin=0, flagged=0, anchor=0
   00                                        # new: ef 0 absent
+op12.end:
 
 # Schema: a changed named query (mode 0 `weaken`, sflags old and new)
 # op 13: Schema
@@ -389,18 +426,22 @@
 # `flagged` (pflags bit 1, [F08 §10.2]), no target, new absent; prev from #10's delete at lsn 29200
 # op 15: Resolve
   0f                                        # op tag 15 Resolve
-  {uvar 12}                                 # len of the body
+  {len op15.body..op15.end uvar}        # len of the body
+op15.body:
   07                                        # key: ckey class 7 edge
   {uvar 10}                                 # key: src #10
   02                                        # key: ekind 2
   {uvar 11}                                 # key: dst #11
   00                                        # key: dflag
   {uvar 800}                                # prev: 800 (lsn 30000 - 29200)
+  {uvar 0}                                  # prev_at (unknown)
+  {uvar 0}                                  # prev_len (unknown)
   05                                        # choice (0 ours, 1 theirs, 2 base, 3 value, 4 repoint, 5 drop)
   00                                        # old: cs 0 plain
   01                                        # old: ef 1 present
   02                                        # old.pflags: has_pin=0, flagged=1, anchor=0
   00                                        # new: ef 0 absent
+op15.end:
 
 # Schema: a project kind added (mode 0 `weaken`, class 1, sflags new only; item_key `incident`); its new
 # item carries the store-local kind_id 64 ([F08 §8.3])

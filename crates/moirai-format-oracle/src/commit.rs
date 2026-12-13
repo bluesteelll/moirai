@@ -829,6 +829,102 @@ fn decode_item_opt(present: bool, r: &mut Reader<'_>) -> Result<Option<Item>> {
     }
 }
 
+/// A typed op and its physical frame prefix ([F06 §7.1–§7.3.1]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpFrame {
+    /// The typed operation.
+    pub op: Op,
+    /// Another frame follows in this owner run.
+    pub more: bool,
+    /// This frame continues the previous frame's owner run.
+    pub cont: bool,
+    /// The encoded (record-relative offset, byte length), if the pair is present.
+    /// `Some((0, 0))` is the explicit unknown locator.
+    pub locator: Option<(u32, u32)>,
+}
+
+fn has_locator(prev: u64, cont: bool) -> bool {
+    prev != 0 && !cont
+}
+
+struct FramePrefix {
+    cont: bool,
+    locator: Option<(u32, u32)>,
+}
+
+impl FramePrefix {
+    fn read_prev(&mut self, r: &mut Reader<'_>) -> Result<u64> {
+        let prev = r.uvar64()?;
+        if has_locator(prev, self.cont) {
+            let at = r.offset();
+            let offset = r.uvar32()?;
+            let len = r.uvar32()?;
+            if (offset, len) != (0, 0)
+                && (offset < 32 || len == 0 || u64::from(offset) + u64::from(len) > prev)
+            {
+                return err(at, "invalid prev locator [F06 §7.3.1 LV-1]");
+            }
+            self.locator = Some((offset, len));
+        }
+        Ok(prev)
+    }
+}
+
+impl OpFrame {
+    /// Decodes one length-bounded op frame, including its flags and locator.
+    pub fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        let at = r.offset();
+        let byte = r.u8()?;
+        let tag = byte & 0x3F;
+        if !(1..=16).contains(&tag) {
+            return err(at, format!("op tag {tag} invalid [F06 §7.2]"));
+        }
+        let more = byte & 0x40 != 0;
+        let cont = byte & 0x80 != 0;
+        let len = r.uvar32()? as usize;
+        let mut b = r.sub(len)?;
+        let raw = b.rest();
+        let mut prefix = FramePrefix {
+            cont,
+            locator: None,
+        };
+        let op = Op::decode_body(tag, &mut b, at, raw, &mut prefix)?;
+        b.finish("an op body")?;
+        if op.prev().is_none() && (more || cont) {
+            return err(at, "op without prev has owner-run flags [F06 §7.1.1]");
+        }
+        Ok(Self {
+            op,
+            more,
+            cont,
+            locator: prefix.locator,
+        })
+    }
+
+    /// The node whose prev run this frame belongs to, if any.
+    pub fn prev_owner(&self) -> Option<u32> {
+        self.op.prev().and_then(|_| self.op.key()?.owner())
+    }
+
+    /// Re-encodes the typed frame with exactly its flags and locator form.
+    pub fn encode(&self, w: &mut Writer) {
+        let mut b = Writer::new();
+        self.encode_body(&mut b);
+        w.u8(self.op.tag() | (u8::from(self.more) << 6) | (u8::from(self.cont) << 7));
+        w.uvar(b.len() as u64);
+        w.bytes(b.as_slice());
+    }
+
+    fn write_prev(&self, w: &mut Writer, prev: u64) {
+        w.uvar(prev);
+        if has_locator(prev, self.cont) {
+            let (at, len) = self.locator.expect("positive first prev has a locator");
+            w.uvar(u64::from(at));
+            w.uvar(u64::from(len));
+        }
+    }
+}
+
 impl Op {
     /// The op tag ([F06 §7.2]).
     pub fn tag(&self) -> u8 {
@@ -948,23 +1044,17 @@ impl Op {
         }
     }
 
-    /// Decodes one op frame and its body ([F06 §7.1]).
-    pub fn decode(r: &mut Reader<'_>) -> Result<Op> {
-        let at = r.offset();
-        let tag = r.u8()?;
-        let len = r.uvar32()? as usize;
-        let mut b = r.sub(len)?;
-        let body_raw = b.rest().to_vec();
-        let op = Self::decode_body(tag, &mut b, at, body_raw)?;
-        b.finish("an op body")?;
-        Ok(op)
-    }
-
-    fn decode_body(tag: u8, r: &mut Reader<'_>, at: usize, raw: Vec<u8>) -> Result<Op> {
+    fn decode_body(
+        tag: u8,
+        r: &mut Reader<'_>,
+        at: usize,
+        raw: &[u8],
+        prefix: &mut FramePrefix,
+    ) -> Result<Op> {
         Ok(match tag {
             1 => {
                 let id = r.uvar32()?;
-                let prev = r.uvar64()?;
+                let prev = prefix.read_prev(r)?;
                 let uid = r.b16()?;
                 let k_at = r.offset();
                 let kind = check_node_kind(r.u8()?, k_at)?;
@@ -980,21 +1070,21 @@ impl Op {
             }
             2 => Op::Delete {
                 id: r.uvar32()?,
-                prev: r.uvar64()?,
+                prev: prefix.read_prev(r)?,
                 reason: r.uvar32()?,
                 replaced_by: r.uvar32()?,
                 before: decode_image(r)?,
             },
             3 => Op::Undelete {
                 id: r.uvar32()?,
-                prev: r.uvar64()?,
+                prev: prefix.read_prev(r)?,
                 reason: r.uvar32()?,
                 replaced_by: r.uvar32()?,
                 image: decode_image(r)?,
             },
             4 => {
                 let id = r.uvar32()?;
-                let prev = r.uvar64()?;
+                let prev = prefix.read_prev(r)?;
                 let name = r.uvar32()?;
                 let o_at = r.offset();
                 let old = Value::decode(r, true)?;
@@ -1012,7 +1102,7 @@ impl Op {
             }
             5 => {
                 let id = r.uvar32()?;
-                let prev = r.uvar64()?;
+                let prev = prefix.read_prev(r)?;
                 let o_at = r.offset();
                 let old = (r.u8()?, r.u8()?);
                 let new = (r.u8()?, r.u8()?);
@@ -1023,7 +1113,7 @@ impl Op {
             }
             6 => {
                 let id = r.uvar32()?;
-                let prev = r.uvar64()?;
+                let prev = prefix.read_prev(r)?;
                 let name = r.uvar32()?;
                 let d_at = r.offset();
                 let delta = r.svar64()?;
@@ -1039,7 +1129,7 @@ impl Op {
             }
             7 => {
                 let id = r.uvar32()?;
-                let prev = r.uvar64()?;
+                let prev = prefix.read_prev(r)?;
                 let f_at = r.offset();
                 let bflags = r.u8()?;
                 if bflags & 0xFC != 0 || bflags == 0 {
@@ -1054,7 +1144,7 @@ impl Op {
             }
             8 | 9 => {
                 let src = r.uvar32()?;
-                let prev = r.uvar64()?;
+                let prev = prefix.read_prev(r)?;
                 let (ekind, dst, disc) = EdgeKey::decode_after_src(r)?;
                 let p_at = r.offset();
                 let props = EdgeProps::decode(r)?;
@@ -1095,7 +1185,7 @@ impl Op {
             }
             10 => {
                 let src = r.uvar32()?;
-                let prev = r.uvar64()?;
+                let prev = prefix.read_prev(r)?;
                 let (ekind, dst, disc) = EdgeKey::decode_after_src(r)?;
                 let o_at = r.offset();
                 let old = EdgeProps::decode(r)?;
@@ -1137,7 +1227,7 @@ impl Op {
             }
             11 => {
                 let id = r.uvar32()?;
-                let prev = r.uvar64()?;
+                let prev = prefix.read_prev(r)?;
                 let op_ = r.uvar32()?;
                 let np = r.uvar32()?;
                 let o_at = r.offset();
@@ -1195,7 +1285,7 @@ impl Op {
             13 => {
                 let key = CKey::decode(r)?;
                 let prev = if key.owner().is_some() {
-                    Some(r.uvar64()?)
+                    Some(prefix.read_prev(r)?)
                 } else {
                     None
                 };
@@ -1229,13 +1319,13 @@ impl Op {
                     key,
                     description: r.vstr()?.to_owned(),
                     suggested: r.vstr()?.to_owned(),
-                    body: raw,
+                    body: raw.to_vec(),
                 }
             }
             15 => {
                 let key = CKey::decode(r)?;
                 let prev = if key.owner().is_some() {
-                    Some(r.uvar64()?)
+                    Some(prefix.read_prev(r)?)
                 } else {
                     None
                 };
@@ -1258,7 +1348,7 @@ impl Op {
             }
             16 => {
                 let id = r.uvar32()?;
-                let prev = r.uvar64()?;
+                let prev = prefix.read_prev(r)?;
                 let uid = r.b16()?;
                 let k_at = r.offset();
                 let kind = check_node_kind(r.u8()?, k_at)?;
@@ -1277,19 +1367,12 @@ impl Op {
             t => return err(at, format!("op tag {t} invalid [F06 §7.2]")),
         })
     }
+}
 
-    /// Encodes the op frame.
-    pub fn encode(&self, w: &mut Writer) {
-        let mut b = Writer::new();
-        self.encode_body(&mut b);
-        w.u8(self.tag());
-        w.uvar(b.len() as u64);
-        w.bytes(b.as_slice());
-    }
-
+impl OpFrame {
     fn encode_body(&self, w: &mut Writer) {
         let u = |w: &mut Writer, v: u32| w.uvar(u64::from(v));
-        match self {
+        match &self.op {
             Op::Create {
                 id,
                 prev,
@@ -1300,7 +1383,7 @@ impl Op {
                 image,
             } => {
                 u(w, *id);
-                w.uvar(*prev);
+                self.write_prev(w, *prev);
                 w.bytes(uid);
                 w.u8(*kind);
                 u(w, *c_actor);
@@ -1322,7 +1405,7 @@ impl Op {
                 image,
             } => {
                 u(w, *id);
-                w.uvar(*prev);
+                self.write_prev(w, *prev);
                 u(w, *reason);
                 u(w, *replaced_by);
                 encode_image(image, w);
@@ -1335,14 +1418,14 @@ impl Op {
                 new,
             } => {
                 u(w, *id);
-                w.uvar(*prev);
+                self.write_prev(w, *prev);
                 u(w, *name);
                 old.encode(w);
                 new.encode(w);
             }
             Op::SetStatus { id, prev, old, new } => {
                 u(w, *id);
-                w.uvar(*prev);
+                self.write_prev(w, *prev);
                 w.u8(old.0);
                 w.u8(old.1);
                 w.u8(new.0);
@@ -1355,13 +1438,13 @@ impl Op {
                 delta,
             } => {
                 u(w, *id);
-                w.uvar(*prev);
+                self.write_prev(w, *prev);
                 u(w, *name);
                 w.svar(*delta);
             }
             Op::SetBody { id, prev, old, new } => {
                 u(w, *id);
-                w.uvar(*prev);
+                self.write_prev(w, *prev);
                 w.u8(u8::from(old.is_some()) | (u8::from(new.is_some()) << 1));
                 if let Some(h) = old {
                     w.bytes(h);
@@ -1378,7 +1461,7 @@ impl Op {
                 ..
             } => {
                 u(w, key.src);
-                w.uvar(*prev);
+                self.write_prev(w, *prev);
                 key.encode_after_src(w);
                 props.encode(w);
                 if let Some(n) = anchor_no {
@@ -1392,14 +1475,14 @@ impl Op {
                 new,
             } => {
                 u(w, key.src);
-                w.uvar(*prev);
+                self.write_prev(w, *prev);
                 key.encode_after_src(w);
                 old.encode(w);
                 new.encode(w);
             }
             Op::Move { id, prev, old, new } => {
                 u(w, *id);
-                w.uvar(*prev);
+                self.write_prev(w, *prev);
                 u(w, old.0);
                 u(w, new.0);
                 w.vstr(&old.1);
@@ -1428,7 +1511,7 @@ impl Op {
             } => {
                 key.encode(w);
                 if let Some(p) = prev {
-                    w.uvar(*p);
+                    self.write_prev(w, *p);
                 }
                 old.encode(w);
                 value.encode(w);
@@ -1444,7 +1527,7 @@ impl Op {
             } => {
                 key.encode(w);
                 if let Some(p) = prev {
-                    w.uvar(*p);
+                    self.write_prev(w, *p);
                 }
                 w.u8(*choice);
                 if let Some(t) = target {
@@ -1465,7 +1548,7 @@ impl Op {
                 image,
             } => {
                 u(w, *id);
-                w.uvar(*prev);
+                self.write_prev(w, *prev);
                 w.bytes(uid);
                 w.u8(*kind);
                 u(w, *c_actor);
@@ -1479,12 +1562,12 @@ impl Op {
 }
 
 /// [F06 §7.8], §7.9 V-rules over a record's op list: NF-1, NF-4, NF-5, the op order and one `prev` per owner.
-pub fn check_ops(ops: &[Op], at: usize) -> Result<()> {
+pub fn check_ops(ops: &[OpFrame], at: usize) -> Result<()> {
     use std::collections::{HashMap, HashSet};
     let mut keys = HashSet::new();
     let mut prev_of: HashMap<u32, u64> = HashMap::new();
     let mut folded: HashSet<u32> = HashSet::new();
-    for op in ops {
+    for OpFrame { op, .. } in ops {
         if let Some(k) = op.key()
             && !keys.insert(k)
         {
@@ -1500,7 +1583,7 @@ pub fn check_ops(ops: &[Op], at: usize) -> Result<()> {
             return err(at, "ops of one owner carry different prev [F06 §7.3]");
         }
     }
-    for op in ops {
+    for OpFrame { op, .. } in ops {
         if let Op::SetField { id, .. }
         | Op::SetStatus { id, .. }
         | Op::Incr { id, .. }
@@ -1514,11 +1597,24 @@ pub fn check_ops(ops: &[Op], at: usize) -> Result<()> {
         }
     }
     for w in ops.windows(2) {
-        let (a, b) = (w[0].order_key(), w[1].order_key());
-        let violations = w[0].tag() == 14 && w[1].tag() == 14;
+        let (a, b) = (w[0].op.order_key(), w[1].op.order_key());
+        let violations = w[0].op.tag() == 14 && w[1].op.tag() == 14;
         if a > b || (a == b && !violations) {
             return err(at, "ops out of (owner, rank, detail) order [F06 §7.9]");
         }
+    }
+    let mut previous = None;
+    for (i, frame) in ops.iter().enumerate() {
+        let owner = frame.prev_owner();
+        let more = owner.is_some() && owner == ops.get(i + 1).and_then(OpFrame::prev_owner);
+        let cont = owner.is_some() && owner == previous;
+        if (frame.more, frame.cont) != (more, cont) {
+            return err(
+                at,
+                format!("op {i} has incorrect owner-run flags [F06 §7.1.1, §7.3]"),
+            );
+        }
+        previous = owner;
     }
     Ok(())
 }
@@ -1725,7 +1821,7 @@ pub struct Commit {
     /// Bulk changeset file (file, len, b3).
     pub cs_ref: Option<(u32, u64, [u8; 16])>,
     /// Ops.
-    pub ops: Vec<Op>,
+    pub ops: Vec<OpFrame>,
     /// Carried bodies.
     pub bodies: Vec<BodyEntry>,
     /// Import-checkpoint image-only data.
@@ -2071,7 +2167,7 @@ impl Commit {
         let n_ops = r.count(2)?;
         let mut ops = Vec::with_capacity(n_ops);
         for _ in 0..n_ops {
-            ops.push(Op::decode(r)?);
+            ops.push(OpFrame::decode(r)?);
         }
         let n_bodies = r.count(18)?;
         let mut bodies: Vec<BodyEntry> = Vec::with_capacity(n_bodies);
@@ -2283,6 +2379,11 @@ impl Commit {
 
     /// Re-encodes the payload.
     pub fn encode(&self, w: &mut Writer) {
+        self.encode_with_op_span(w);
+    }
+
+    /// The payload encoder's exact byte interval for the frames, after their count.
+    pub(crate) fn encode_with_op_span(&self, w: &mut Writer) -> std::ops::Range<usize> {
         let u = |w: &mut Writer, v: u32| w.uvar(u64::from(v));
         w.u32(self.presence);
         w.bytes(&self.commit_id);
@@ -2400,9 +2501,11 @@ impl Commit {
             w.bytes(b);
         }
         w.uvar(self.ops.len() as u64);
+        let first = w.len();
         for op in &self.ops {
             op.encode(w);
         }
+        let frames = first..w.len();
         w.uvar(self.bodies.len() as u64);
         for b in &self.bodies {
             w.bytes(&b.hash);
@@ -2419,6 +2522,7 @@ impl Commit {
         if let Some(st) = &self.stage {
             st.encode(w);
         }
+        frames
     }
 
     /// Every symbol reference of the payload as (class code of [F05 §8.1], id), for SD-3: the header (`ref`, `actor`,
@@ -2443,7 +2547,7 @@ impl Commit {
             v.push((sym::MODEL, pv.model));
         }
         for op in &self.ops {
-            op.symbol_refs(&mut v);
+            op.op.symbol_refs(&mut v);
         }
         if let Some(c) = &self.ckimg {
             for e in c {
@@ -2632,66 +2736,308 @@ impl Op {
 pub(crate) mod tests {
     use super::*;
 
-    /// [F06 §11]: the informative `claim --start` commit, 205 payload bytes, with digests filled as 0xC1…/0xB2….
-    pub(super) fn example_payload() -> Vec<u8> {
-        let mut b = vec![0x43, 0x70, 0x00, 0x00];
+    pub(crate) const EXAMPLE_HLC: u64 = 0x01A0_C450_6C00_0003;
+    pub(crate) const KNOWN: &[u8] = &[0x05, 10, 12, 0xC0, 0x25, 0xE3, 1, 11, 0, 0, 1, 0];
+    pub(crate) const UNKNOWN: &[u8] = &[0x05, 9, 12, 0xC0, 0x25, 0, 0, 0, 0, 1, 0];
+
+    /// The F06 §11 envelope, using literal fields and supplied raw frames.
+    pub(crate) fn example_with_frames(parent: &[u8], frames: &[&[u8]]) -> Vec<u8> {
+        let mut b = vec![0x43, 0x70, 0, 0];
         b.extend_from_slice(&[0xC1; 32]);
-        b.push(0x01);
+        b.push(1);
         b.extend_from_slice(&[0xB2; 16]);
-        b.extend_from_slice(&[0xB4, 0x24]);
-        b.push(0x07);
-        b.extend_from_slice(&[0xF7, 0x22]);
-        b.extend_from_slice(&[0x01, 0x00]);
+        b.extend_from_slice(parent);
+        b.extend_from_slice(&[7, 0xF7, 0x22, 1, 0]);
         b.extend_from_slice(&[0xB2; 16]);
-        b.extend_from_slice(&[0xB4, 0x24]);
-        b.push(0x07);
-        b.extend_from_slice(&[0x00, 0x00]);
-        b.extend_from_slice(&[0x03, 0x00, 0x00, 0x6C, 0x50, 0xC4, 0xA0, 0x01]);
-        b.extend_from_slice(&[0x05, 0x02, 0x03]);
-        b.push(0x01);
+        b.extend_from_slice(parent);
+        b.extend_from_slice(&[7, 0, 0]);
+        b.extend_from_slice(&EXAMPLE_HLC.to_le_bytes());
+        b.extend_from_slice(&[5, 2, 3, 1]);
         b.extend_from_slice(&[0x4B; 16]);
         b.extend_from_slice(&[0x51; 16]);
-        b.extend_from_slice(&[0x01, 0x01, 0x04]);
+        b.extend_from_slice(&[1, 1, 4]);
         b.extend_from_slice(&[0x53; 16]);
-        b.push(0x00);
-        b.push(0x0D);
+        b.extend_from_slice(&[0, 13]);
         b.extend_from_slice(b"claim --start");
-        b.extend_from_slice(&[0x01, 0x01, 0x0C]);
+        b.extend_from_slice(&[1, 1, 12]);
         b.extend_from_slice(&[0xD4; 32]);
-        b.push(0x01);
-        b.extend_from_slice(&[0x05, 0x07, 0x0C, 0xC0, 0x25, 0x00, 0x00, 0x01, 0x00]);
-        b.push(0x00);
+        b.push(frames.len() as u8);
+        for f in frames {
+            b.extend_from_slice(f);
+        }
+        b.push(0);
         b
     }
 
-    /// [F06 §11]: the worked payload decodes to the fields the example names.
-    #[test]
-    fn example_commit() {
-        let b = example_payload();
-        assert_eq!(b.len(), 205, "the payload is 205 bytes [F06 §11]");
-        let mut r = Reader::new(&b);
+    pub(super) const EXAMPLE_LEN: usize = 208;
+    const LEGACY: &[u8] = &[5, 7, 12, 0xC0, 0x25, 0, 0, 1, 0];
+
+    pub(super) fn example_payload() -> Vec<u8> {
+        example_with_frames(&[0xB4, 0x24], &[KNOWN])
+    }
+
+    fn decode_commit_round_trip(b: &[u8]) -> Commit {
+        let mut r = Reader::new(b);
         let c = Commit::decode(&mut r).unwrap();
-        assert_eq!(c.presence, 0x7043);
-        assert_eq!(c.seq, 4471);
-        assert_eq!(c.parents[0].1, 4660);
-        assert_eq!(c.hlc, 0x01A0_C450_6C00_0003);
-        assert_eq!(c.msg.as_deref(), Some("claim --start"));
-        assert_eq!(c.affected, Some((vec![12], true)));
-        assert_eq!(
-            c.ops,
-            vec![Op::SetStatus {
-                id: 12,
-                prev: 4800,
-                old: (0, 0),
-                new: (1, 0)
-            }]
-        );
+        r.finish("Commit payload").unwrap();
         let mut w = Writer::new();
         c.encode(&mut w);
-        assert_eq!(w.as_slice(), &b[..]);
-        let mut bad = b.clone();
-        bad[3] = 0x04;
-        assert!(Commit::decode(&mut Reader::new(&bad)).is_err());
+        assert_eq!(w.as_slice(), b);
+        c
+    }
+
+    /// [F06 §11]: both locator forms preserve the informative example's typed fields and exact bytes.
+    #[test]
+    fn example_commit() {
+        for (frame, len, locator) in [(KNOWN, EXAMPLE_LEN, (227, 11)), (UNKNOWN, 207, (0, 0))] {
+            let b = example_with_frames(&[0xB4, 0x24], &[frame]);
+            assert_eq!(b.len(), len);
+            let c = decode_commit_round_trip(&b);
+            assert_eq!(c.presence, 0x7043);
+            assert_eq!(c.seq, 4471);
+            assert_eq!(c.parents[0].1, 4660);
+            assert_eq!(c.hlc, EXAMPLE_HLC);
+            assert_eq!(c.msg.as_deref(), Some("claim --start"));
+            assert_eq!(c.affected, Some((vec![12], true)));
+            assert_eq!(
+                c.ops,
+                [OpFrame {
+                    op: Op::SetStatus {
+                        id: 12,
+                        prev: 4800,
+                        old: (0, 0),
+                        new: (1, 0)
+                    },
+                    more: false,
+                    cont: false,
+                    locator: Some(locator),
+                }]
+            );
+            let mut bad = b;
+            bad[3] = 0x04;
+            assert!(Commit::decode(&mut Reader::new(&bad)).is_err());
+        }
+        let legacy = example_with_frames(&[0xB4, 0x24], &[LEGACY]);
+        assert_eq!(legacy.len(), 205);
+        assert!(Commit::decode(&mut Reader::new(&legacy)).is_err());
+    }
+
+    fn frame_round_trip(bytes: &[u8]) -> OpFrame {
+        let mut r = Reader::new(bytes);
+        let frame = OpFrame::decode(&mut r).unwrap();
+        r.finish("frame").unwrap();
+        let mut w = Writer::new();
+        frame.encode(&mut w);
+        assert_eq!(w.as_slice(), bytes);
+        frame
+    }
+
+    #[test]
+    fn item_1a_locator_forms() {
+        let at_bound = [5, 8, 12, 33, 32, 1, 0, 0, 1, 0];
+        let long = [5, 10, 12, 0x80, 0x40, 32, 0x81, 0x20, 0, 0, 1, 0];
+        let wide = [
+            5, 16, 12, 0x9F, 0x80, 0x80, 0x80, 0x10, 32, 0xFF, 0xFF, 0xFF, 0xFF, 0x0F, 0, 0, 1, 0,
+        ];
+        let wide_prev = u64::from(u32::MAX) + 32;
+        let zero = [5, 6, 12, 0, 0, 0, 1, 0];
+        let continued = [0x85, 7, 12, 0xC0, 0x25, 0, 0, 1, 0];
+        for (bytes, prev, cont, locator) in [
+            (UNKNOWN, 4800, false, Some((0, 0))),
+            (at_bound.as_slice(), 33, false, Some((32, 1))),
+            (long.as_slice(), 8192, false, Some((32, 4097))),
+            (wide.as_slice(), wide_prev, false, Some((32, u32::MAX))),
+            (zero.as_slice(), 0, false, None),
+            (continued.as_slice(), 4800, true, None),
+        ] {
+            assert_eq!(
+                frame_round_trip(bytes),
+                OpFrame {
+                    op: Op::SetStatus {
+                        id: 12,
+                        prev,
+                        old: (0, 0),
+                        new: (1, 0)
+                    },
+                    more: false,
+                    cont,
+                    locator,
+                }
+            );
+        }
+
+        let edge = frame_round_trip(&[8, 8, 12, 33, 32, 1, 2, 13, 0, 0]);
+        assert_eq!((edge.prev_owner(), edge.locator), (Some(12), Some((32, 1))));
+        assert!(!edge.more && !edge.cont);
+        assert!(matches!(
+            edge.op,
+            Op::Edge {
+                key: EdgeKey {
+                    src: 12,
+                    dst: 13,
+                    ..
+                },
+                prev: 33,
+                ..
+            }
+        ));
+
+        let node_conflict = [13, 11, 2, 12, 33, 32, 1, 0, 0, 1, 0, 0, 0];
+        let node_resolve = [15, 9, 2, 12, 33, 32, 1, 0, 0, 0, 0];
+        let schema_conflict = [13, 10, 9, 5, 1, b'q', 0, 0, 1, 0, 0, 0];
+        let schema_resolve = [15, 8, 9, 5, 1, b'q', 0, 0, 0, 0];
+        for (bytes, tag, node_key) in [
+            (node_conflict.as_slice(), 13, true),
+            (node_resolve.as_slice(), 15, true),
+            (schema_conflict.as_slice(), 13, false),
+            (schema_resolve.as_slice(), 15, false),
+        ] {
+            let frame = frame_round_trip(bytes);
+            assert_eq!(frame.op.tag(), tag);
+            assert_eq!(
+                frame.op.key(),
+                Some(if node_key {
+                    CKey::Status(12)
+                } else {
+                    CKey::Schema(5, vec![b'q'])
+                })
+            );
+            assert_eq!(frame.op.prev(), node_key.then_some(33));
+            assert_eq!(frame.locator, node_key.then_some((32, 1)));
+            assert!(!frame.more && !frame.cont);
+        }
+
+        let mut wide_over = wide;
+        wide_over[3] -= 1;
+        let bad: &[(&[u8], &str)] = &[
+            (&[5, 3, 12, 33, 32], "varint cut off"),
+            (&[5, 8, 12, 33, 0, 1, 0, 0, 1, 0], "LV-1"),
+            (&[5, 8, 12, 33, 32, 0, 0, 0, 1, 0], "LV-1"),
+            (&[5, 8, 12, 33, 31, 1, 0, 0, 1, 0], "LV-1"),
+            (&[5, 8, 12, 33, 32, 2, 0, 0, 1, 0], "LV-1"),
+            (&wide_over, "LV-1"),
+            (
+                &[5, 9, 12, 33, 0xA0, 0, 1, 0, 0, 1, 0],
+                "non-canonical varint",
+            ),
+            (
+                &[5, 12, 12, 33, 0x80, 0x80, 0x80, 0x80, 0x10, 1, 0, 0, 1, 0],
+                "above its bound",
+            ),
+            (&[5, 8, 12, 0, 32, 1, 0, 0, 1, 0], "bytes left after"),
+            (&[0x85, 8, 12, 33, 32, 1, 0, 0, 1, 0], "bytes left after"),
+            (&[5, 9, 12, 33, 32, 1, 0, 0, 1, 0], "needs 9 bytes"),
+            (&[0xC0, 0], "op tag 0 invalid"),
+            (&[0x51, 0], "op tag 17 invalid"),
+            (&[0xBF, 0], "op tag 63 invalid"),
+        ];
+        for (bytes, reason) in bad {
+            let e = OpFrame::decode(&mut Reader::new(bytes)).unwrap_err();
+            assert!(e.reason.contains(reason), "{bytes:?}: {e}");
+        }
+    }
+
+    #[test]
+    fn item_1a_prev_run_flags() {
+        let schema = [15, 8, 9, 5, 1, b'q', 0, 0, 0, 0];
+        let first = [0x45, 10, 12, 0xC0, 0x25, 0xE3, 1, 11, 0, 0, 1, 0];
+        let middle = [0xC4, 7, 12, 0xC0, 0x25, 1, 0, 2, 2];
+        let last = [0x88, 7, 12, 0xC0, 0x25, 2, 13, 0, 0];
+        let single = [5, 6, 13, 0, 0, 0, 1, 0];
+        let violation = [14, 6, 64, 1, 2, 13, 0, 0];
+        let frames: [&[u8]; 6] = [&schema, &first, &middle, &last, &single, &violation];
+        let payload = |frames: &[&[u8]]| example_with_frames(&[0xB4, 0x24], frames);
+        let good = decode_commit_round_trip(&payload(&frames));
+        let run: Vec<_> = good
+            .ops
+            .iter()
+            .map(|f| (f.prev_owner(), f.op.prev(), f.more, f.cont, f.locator))
+            .collect();
+        assert_eq!(
+            run,
+            [
+                (None, None, false, false, None),
+                (Some(12), Some(4800), true, false, Some((227, 11))),
+                (Some(12), Some(4800), true, true, None),
+                (Some(12), Some(4800), false, true, None),
+                (Some(13), Some(0), false, false, None),
+                (None, None, false, false, None),
+            ]
+        );
+        assert_eq!(good.ops[5].op.order_key().0, 13);
+        assert!(matches!(
+            good.ops[3].op,
+            Op::Edge {
+                key: EdgeKey { dst: 13, .. },
+                ..
+            }
+        ));
+
+        let zero_first = [0x45, 6, 12, 0, 0, 0, 1, 0];
+        let zero_middle = [0xC4, 6, 12, 0, 1, 0, 2, 2];
+        let zero_last = [0x86, 4, 12, 0, 2, 2];
+        let zero = decode_commit_round_trip(&payload(&[&zero_first, &zero_middle, &zero_last]));
+        for (i, frame) in zero.ops.iter().enumerate() {
+            assert_eq!(
+                (frame.prev_owner(), frame.op.prev(), frame.locator),
+                (Some(12), Some(0), None)
+            );
+            assert_eq!((frame.more, frame.cont), (i != 2, i != 0));
+        }
+
+        let mut short_run = first;
+        short_run[0] = 5;
+        let mut crosses_owner = last;
+        crosses_owner[0] |= 0x40;
+        let mut orphan = single;
+        orphan[0] |= 0x40;
+        let mut joins_other_owner = single;
+        joins_other_owner[0] |= 0x80;
+        let mut flagged_schema = schema;
+        flagged_schema[0] |= 0x80;
+        let mut flagged_violation = violation;
+        flagged_violation[0] |= 0x40;
+        let mut wrong_prev = middle;
+        wrong_prev[3] += 1;
+        let faults: &[(usize, &[u8], &str)] = &[
+            (1, &short_run, "incorrect owner-run flags"),
+            (
+                2,
+                &[0x44, 9, 12, 0xC0, 0x25, 0, 0, 1, 0, 2, 2],
+                "incorrect owner-run flags",
+            ),
+            (
+                3,
+                &[8, 9, 12, 0xC0, 0x25, 0, 0, 2, 13, 0, 0],
+                "incorrect owner-run flags",
+            ),
+            (
+                1,
+                &[0xC5, 7, 12, 0xC0, 0x25, 0, 0, 1, 0],
+                "incorrect owner-run flags",
+            ),
+            (4, &joins_other_owner, "incorrect owner-run flags"),
+            (3, &crosses_owner, "incorrect owner-run flags"),
+            (4, &orphan, "incorrect owner-run flags"),
+            (0, &flagged_schema, "without prev has owner-run flags"),
+            (5, &flagged_violation, "without prev has owner-run flags"),
+            (2, &wrong_prev, "different prev"),
+        ];
+        for &(i, bad, reason) in faults {
+            let mut changed = frames;
+            changed[i] = bad;
+            let e = Commit::decode(&mut Reader::new(&payload(&changed))).unwrap_err();
+            assert!(e.reason.contains(reason), "{bad:?}: {e}");
+        }
+    }
+
+    pub(crate) fn unknown_frame(op: Op) -> OpFrame {
+        OpFrame {
+            locator: op.prev().filter(|&p| p > 0).map(|_| (0, 0)),
+            op,
+            more: false,
+            cont: false,
+        }
     }
 
     pub(crate) fn base_commit() -> Commit {
@@ -2758,7 +3104,7 @@ pub(crate) mod tests {
         let h = blake3_128(&body);
         let mut c = base_commit();
         c.presence = 1 << 12;
-        c.ops = vec![
+        c.ops = [
             Op::Schema {
                 mode: 0,
                 item_class: 5,
@@ -2882,7 +3228,18 @@ pub(crate) mod tests {
                 old: None,
                 new: Some(h),
             },
-        ];
+        ]
+        .into_iter()
+        .map(unknown_frame)
+        .collect();
+        for first in [2, 5] {
+            c.ops[first].more = true;
+            c.ops[first + 1].more = true;
+            for op in &mut c.ops[first + 1..first + 3] {
+                op.cont = true;
+                op.locator = None;
+            }
+        }
         c.bodies = vec![BodyEntry {
             hash: h,
             codec: 0,
@@ -2906,7 +3263,7 @@ pub(crate) mod tests {
     fn net_form_refusals() {
         let mut c = base_commit();
         c.presence = 1 << 12;
-        c.ops = vec![
+        c.ops = [
             Op::Create {
                 id: 5,
                 prev: 0,
@@ -2922,7 +3279,12 @@ pub(crate) mod tests {
                 old: (0, 0),
                 new: (1, 0),
             },
-        ];
+        ]
+        .into_iter()
+        .map(unknown_frame)
+        .collect();
+        c.ops[0].more = true;
+        c.ops[1].cont = true;
         let mut w = Writer::new();
         c.encode(&mut w);
         assert!(Commit::decode(&mut Reader::new(w.as_slice())).is_err());
@@ -2989,8 +3351,8 @@ pub(crate) mod tests {
     /// Encodes `op` and decodes it back.
     fn op_rt(op: &Op) -> Result<Op> {
         let mut w = Writer::new();
-        op.encode(&mut w);
-        Op::decode(&mut Reader::new(w.as_slice()))
+        unknown_frame(op.clone()).encode(&mut w);
+        OpFrame::decode(&mut Reader::new(w.as_slice())).map(|frame| frame.op)
     }
 
     /// [F06 §6.1] class 9, §7.6, [F08 §8.5] "Stored key form": `item_class` 1–6 and `item_key` of its class's form (the
@@ -3132,7 +3494,7 @@ pub(crate) mod tests {
         assert_eq!(op_rt(&kept).unwrap(), kept);
         let bytes = |choice: u8| {
             let mut w = Writer::new();
-            resolve(choice, plain(), KVal::Status(None)).encode(&mut w);
+            unknown_frame(resolve(choice, plain(), KVal::Status(None))).encode(&mut w);
             w.into_vec()
         };
         let (drop, ours) = (bytes(5), bytes(0));
@@ -3143,7 +3505,7 @@ pub(crate) mod tests {
             .expect("the choice byte");
         let mut six = drop.clone();
         six[at] = 6;
-        assert!(Op::decode(&mut Reader::new(&six)).is_err());
+        assert!(OpFrame::decode(&mut Reader::new(&six)).is_err());
     }
 
     /// A local staged merge with its `stage` group ([F06 §4.4.16]): every `sgflags` form round-trips; `sgflags` 0,
@@ -3345,7 +3707,7 @@ mod props {
             prop_assert_eq!(w.as_slice(), &b[..used]);
         }
         let mut r = Reader::new(b);
-        if let Ok(op) = Op::decode(&mut r) {
+        if let Ok(op) = OpFrame::decode(&mut r) {
             let used = b.len() - r.remaining();
             let mut w = Writer::new();
             op.encode(&mut w);
@@ -3365,7 +3727,7 @@ mod props {
         /// [F06 §11] with damage: the worked payload with up to three bytes changed is refused or read canonically.
         #[test]
         fn damaged_example_is_canonical_or_refused(
-            edits in proptest::collection::vec((0usize..205, any::<u8>()), 1..4),
+            edits in proptest::collection::vec((0usize..super::tests::EXAMPLE_LEN, any::<u8>()), 1..4),
         ) {
             let mut b = super::tests::example_payload();
             for (at, v) in edits {
