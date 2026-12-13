@@ -158,15 +158,19 @@ impl<V: Vfs, T: Tap> Toy<V, T> {
 
 /// Recovery on the in-memory `Vfs`.
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::bugs::Bugs;
     use crate::config::Config;
-    use crate::format::{COMMIT_DETACHED, CommitRec, kind};
-    use crate::ops::{CommitOp, RuntimeOp};
+    use crate::format::{
+        COMMIT_DETACHED, COMMIT_IMPORTED, CommitRec, IdemRec, REASON_PARK, RefTableRec,
+        RefUpdateRec, encode_group, kind,
+    };
+    use crate::ops::{Alloc, ClaimOp, CommitOp, Decision, Hlc, ORPHANS_BASE, RuntimeOp, build};
+    use crate::state::Group;
     use crate::state::MAIN;
     use crate::testing::{open, sim_store};
-    use moirai_vfs_sim::CrashPlan;
+    use moirai_vfs_sim::{CrashPlan, SimVfs};
 
     fn commit(op: u64) -> Op {
         Op::Commit(CommitOp {
@@ -178,6 +182,349 @@ mod tests {
             filler: 200,
             ..CommitOp::default()
         })
+    }
+
+    fn keyed(op: u64, key: u64, import_old: Option<u64>) -> Op {
+        Op::Commit(CommitOp {
+            op,
+            digest: op + 100,
+            ref_name: MAIN,
+            key: Some(key),
+            import_old,
+            ..CommitOp::default()
+        })
+    }
+
+    /// Write a real builder group above HEAD without letting the writer intercept its key or change its CAS.
+    pub(crate) fn flush_commit_above_head(
+        writer: &mut Toy<SimVfs>,
+        op: &Op,
+        ref_old: u64,
+    ) -> Group {
+        let state = writer.read().unwrap().clone();
+        let ref_id = state.ref_id(MAIN).unwrap();
+        let (slot, _) = writer.read_head().unwrap();
+        let start = slot.committed_lsn;
+        assert_eq!(start, slot.durable_lsn);
+        let ctx = ScanCtx::of(&slot);
+        let chain = writer.chain_at(&ctx, start, slot.durable_lsn).unwrap();
+        let mut alloc = Alloc::new(&slot.counters, &slot.counters, Bugs::NONE);
+        let mut hlc = Hlc::new(
+            writer.stamp().wall as i64,
+            slot.counters.hlc_seq,
+            slot.counters.hlc_commit,
+            Bugs::NONE,
+        );
+        let built = build(
+            op,
+            &Decision::Commit { ref_id, ref_old },
+            &state,
+            &mut alloc,
+            &mut hlc,
+            Bugs::NONE,
+        )
+        .unwrap();
+        let [recs] = built.groups.as_slice() else {
+            panic!("expected one keyed COMMIT group");
+        };
+        let mut raw = Vec::new();
+        let chain_out = encode_group(recs, start, ctx.epoch, chain, &mut raw);
+        let end = start + raw.len() as u64;
+        assert_eq!(ctx.extent(start), ctx.extent(end - 1));
+        writer.write_log(&ctx, start, &raw).unwrap();
+        writer.flush_range(&ctx, start, end).unwrap();
+
+        let scan = writer.scan_opt(&ctx, start, chain, None, true).unwrap();
+        let [group] = scan.groups.as_slice() else {
+            panic!("expected one surviving tail group");
+        };
+        assert_eq!((group.start, group.end), (start, end));
+        assert_eq!((group.chain_in, group.chain_out), (chain, chain_out));
+        assert_eq!(group.raw, raw);
+        assert!(group.durable());
+        assert_eq!(writer.read_head().unwrap().0.committed_lsn, start);
+        group.clone()
+    }
+
+    fn keyed_group(group: &Group) -> (CommitRec, IdemRec) {
+        let [c, i] = group.recs.as_slice() else {
+            panic!("expected COMMIT and IDEM only");
+        };
+        assert_eq!((c.kind, i.kind), (kind::COMMIT, kind::IDEM));
+        let commit = CommitRec::decode(c.payload().unwrap()).unwrap();
+        let idem = IdemRec::decode(i.payload().unwrap()).unwrap();
+        assert_eq!(idem.op, commit.op);
+        assert_eq!(idem.iflags, 0, "commit-backed IDEM");
+        (commit, idem)
+    }
+
+    #[test]
+    fn boot_recovery_keeps_a_parked_import_out_of_idempotency() {
+        let c = Config::test_profile();
+        let (world, process, _) = sim_store(&c, 48);
+        let mut writer = open(&process, &c);
+        let anchor = writer.run(&commit(1)).unwrap();
+        let main = writer.read().unwrap().ref_id(MAIN).unwrap();
+        writer.set_quiet(false).unwrap();
+        let (published, index) = writer.read_head().unwrap();
+        assert_eq!(published.committed_lsn, anchor.end);
+        assert_eq!(published.durable_lsn, anchor.end);
+        let candidate = writer.run(&keyed(2, 20, Some(99))).unwrap();
+        assert_eq!(candidate.start, anchor.end);
+        drop(writer);
+        world.crash(&CrashPlan::baseline()).unwrap();
+
+        let process = world.process_with("park observer", None, Some(false));
+        let mut observer = open(&process, &c);
+        assert!(matches!(observer.boot(), BootIdentity::Unknown(_)));
+        let (old, old_index) = observer.read_head().unwrap();
+        assert_eq!(old_index, index);
+        assert_eq!(old.slot_seq, published.slot_seq);
+        assert_eq!(
+            (old.committed_lsn, old.durable_lsn),
+            (anchor.end, anchor.end)
+        );
+        assert_eq!(observer.read().unwrap().refs[&main].tip, 1);
+        let ctx = ScanCtx::of(&old);
+        let chain = observer
+            .chain_at(&ctx, anchor.end, old.durable_lsn)
+            .unwrap();
+        let scan = observer.scan(&ctx, anchor.end, chain, None).unwrap();
+        let [group] = scan.groups.as_slice() else {
+            panic!("expected exactly the flushed imported group");
+        };
+        assert!(group.durable());
+        assert_eq!(
+            (group.start, group.end, scan.end),
+            (candidate.start, candidate.end, candidate.end)
+        );
+        assert_eq!(
+            (group.chain_in, group.chain_out),
+            (candidate.chain_in, candidate.chain_out)
+        );
+        let (import, receipt) = keyed_group(group);
+        assert_eq!((import.op, import.ref_id, import.ref_old), (2, main, 99));
+        assert_eq!(
+            import.flags & (COMMIT_IMPORTED | COMMIT_DETACHED),
+            COMMIT_IMPORTED
+        );
+        assert_eq!((receipt.key, receipt.result), (20, 2));
+        drop(observer);
+
+        let process = world.process_with("first park boot", None, Some(true));
+        let mut recovered = open(&process, &c);
+        let slot = recovered.head_for_read().unwrap();
+        assert_ne!(slot.boot_id, old.boot_id);
+        assert_eq!(slot.boot_id, world.boot().1.0);
+        assert_eq!(
+            (slot.committed_lsn, slot.durable_lsn),
+            (group.end, group.end)
+        );
+        let probe = keyed(3, 20, None);
+        let state = recovered.read().unwrap();
+        assert_eq!(state.refs[&main].tip, 1);
+        assert_eq!(state.commits[&2].lsn, group.recs[0].lsn);
+        assert!(state.commits[&2].parked);
+        assert_eq!(state.unparked.get(&2), Some(&main));
+        assert_eq!(
+            probe.lookup(state),
+            None,
+            "parked import must miss before parking"
+        );
+        recovered.recover_writer(99).unwrap();
+
+        let after = recovered.head_for_read().unwrap();
+        let ctx = ScanCtx::of(&after);
+        let scan = recovered
+            .scan(&ctx, group.end, group.chain_out, Some(after.durable_lsn))
+            .unwrap();
+        let [park, writer_probe] = scan.groups.as_slice() else {
+            panic!("expected a durable park before the no-key recovery probe");
+        };
+        assert!(park.durable());
+        assert_eq!(park.start, group.end);
+        assert_eq!(park.end, writer_probe.start);
+        let [update, table] = park.recs.as_slice() else {
+            panic!("expected paired park update and ref table");
+        };
+        assert_eq!(
+            (update.kind, table.kind),
+            (kind::REF_UPDATE, kind::REF_TABLE)
+        );
+        let update = RefUpdateRec::decode(update.payload().unwrap()).unwrap();
+        let table = RefTableRec::decode(table.payload().unwrap()).unwrap();
+        assert_eq!((update.reason, update.old, update.new), (REASON_PARK, 0, 2));
+        let orphan = update.ref_id;
+        assert_ne!(orphan, main);
+        let [entry] = table.entries.as_slice() else {
+            panic!("one new orphans ref");
+        };
+        let name = ORPHANS_BASE + u64::from(main);
+        assert_eq!((entry.ref_id, entry.name, entry.rkind), (orphan, name, 6));
+        let state = recovered.read().unwrap();
+        assert_eq!(state.refs[&orphan].tip, 2);
+        assert!(!state.unparked.contains_key(&2));
+        let ck = recovered.checkpoint().unwrap().unwrap();
+        assert!(ck.upto > park.end);
+        drop(recovered);
+        world.crash(&CrashPlan::baseline()).unwrap();
+
+        let process = world.process_with("second park boot", None, Some(true));
+        let mut writer = open(&process, &c);
+        let before = writer.head_for_read().unwrap();
+        assert_ne!(before.boot_id, slot.boot_id);
+        assert_eq!(before.boot_id, world.boot().1.0);
+        assert_eq!(before.checkpoint_lsn, ck.upto);
+        let state = writer.read().unwrap();
+        assert_eq!(state.ref_id(name), Some(orphan));
+        assert_eq!(state.refs[&orphan].tip, 2);
+        assert_eq!(state.refs[&main].tip, 1);
+        assert!(state.commits[&2].parked);
+        assert!(state.unparked.is_empty());
+        assert_eq!(state.refs.values().filter(|r| r.rkind == 6).count(), 1);
+        assert_eq!(writer.view().unwrap().base, ck.upto);
+        let fresh = writer.run(&probe).unwrap();
+        assert_eq!((fresh.replayed, fresh.result), (false, 3));
+        assert_eq!(fresh.start, before.committed_lsn);
+        assert!(fresh.end > fresh.start);
+        let ctx = ScanCtx::of(&before);
+        let scan = writer
+            .scan(&ctx, fresh.start, fresh.chain_in, Some(fresh.end))
+            .unwrap();
+        let [group] = scan.groups.as_slice() else {
+            panic!("the fresh commit must not append a second park");
+        };
+        assert_eq!((group.end, group.chain_out), (fresh.end, fresh.chain_out));
+        let (local, receipt) = keyed_group(group);
+        assert_eq!((local.op, local.ref_old, receipt.key), (3, 1, 20));
+        assert!(!writer.read().unwrap().unparked.contains_key(&2));
+        assert_eq!(writer.read_head().unwrap().0.committed_lsn, fresh.end);
+        let retry = writer.run(&commit(1)).unwrap();
+        assert_eq!((retry.replayed, retry.result), (true, 1));
+        assert_eq!(writer.read_head().unwrap().0.committed_lsn, fresh.end);
+    }
+
+    #[test]
+    fn matching_import_leaves_its_key_for_a_local_commit() {
+        let c = Config::test_profile();
+        let mut observed = Vec::new();
+        for imported in [2, 0] {
+            let (_world, process, _) = sim_store(&c, 49 + imported);
+            let mut writer = open(&process, &c);
+            writer.run(&commit(1)).unwrap();
+            let slot = writer.head_for_read().unwrap();
+            let done = writer.run(&keyed(imported, 20, Some(1))).unwrap();
+            assert!(!done.replayed);
+            let state = writer.read().unwrap();
+            let main = state.ref_id(MAIN).unwrap();
+            assert_eq!(state.refs[&main].tip, imported);
+            assert!(!state.commits[&imported].parked);
+            let ctx = ScanCtx::of(&slot);
+            let scan = writer
+                .scan(&ctx, done.start, done.chain_in, Some(done.end))
+                .unwrap();
+            let [group] = scan.groups.as_slice() else {
+                panic!("expected one imported group");
+            };
+            let (raw, receipt) = keyed_group(group);
+            assert_eq!((raw.op, raw.ref_old), (imported, 1));
+            assert_ne!(raw.flags & COMMIT_IMPORTED, 0);
+            assert_eq!((receipt.key, receipt.result), (20, imported));
+            let fresh = writer.run(&keyed(3, 20, None)).unwrap();
+            let after = writer.head_for_read().unwrap().committed_lsn;
+            observed.push((imported, fresh.replayed, fresh.result, after > done.end));
+            if imported == 0 {
+                let claim = Op::Claim(ClaimOp {
+                    op: 4,
+                    uid: 40,
+                    holder: 9,
+                    ttl_ms: 60_000,
+                    key: Some(40),
+                });
+                let first = writer.run(&claim).unwrap();
+                assert!(!first.replayed);
+                assert_ne!(first.result, 0);
+                assert_eq!(writer.read().unwrap().commits[&0].lsn, group.recs[0].lsn);
+                let retry = writer.run(&claim).unwrap();
+                assert_eq!((retry.replayed, retry.result), (true, first.result));
+                assert_eq!(writer.head_for_read().unwrap().committed_lsn, first.end);
+            }
+        }
+        let (_world, process, _) = sim_store(&c, 59);
+        let mut writer = open(&process, &c);
+        let local = keyed(0, 30, None);
+        let first = writer.run(&local).unwrap();
+        assert_eq!((first.replayed, first.result), (false, 0));
+        let retry = writer.run(&local).unwrap();
+        assert_eq!((retry.replayed, retry.result), (true, 0));
+        assert_eq!(writer.head_for_read().unwrap().committed_lsn, first.end);
+        assert_eq!(
+            observed,
+            [(2, false, 3, true), (0, false, 3, true)],
+            "matching imported receipts must miss ordinary lookups"
+        );
+    }
+
+    #[test]
+    fn parked_local_receipt_misses_in_the_pending_scan() {
+        let c = Config::test_profile();
+        let mut observed = Vec::new();
+        for parked in [2, 0] {
+            let (world, process, _) = sim_store(&c, 61 + parked);
+            let mut writer = open(&process, &c);
+            let anchor = writer.run(&commit(1)).unwrap();
+            let main = writer.read().unwrap().ref_id(MAIN).unwrap();
+            let group = flush_commit_above_head(&mut writer, &keyed(parked, 20, None), 99);
+            let (raw, receipt) = keyed_group(&group);
+            assert_eq!(
+                (raw.op, raw.ref_id, raw.ref_old, raw.flags),
+                (parked, main, 99, 0)
+            );
+            assert_eq!((receipt.key, receipt.result), (20, parked));
+            assert_eq!(group.start, anchor.end);
+
+            let process = world.process_with("pending local writer", None, Some(true));
+            let mut writer = open(&process, &c);
+            let slot = writer.head_for_read().unwrap();
+            assert_eq!(
+                (slot.committed_lsn, slot.durable_lsn),
+                (anchor.end, anchor.end)
+            );
+            let local = keyed(3, 20, None);
+            assert_eq!(local.lookup(writer.read().unwrap()), None, "phase 1 misses");
+            let fresh = writer.run(&local).unwrap();
+            let after = writer.head_for_read().unwrap();
+            observed.push((
+                parked,
+                fresh.replayed,
+                fresh.result,
+                after.committed_lsn > group.end,
+            ));
+            if !fresh.replayed {
+                let ctx = ScanCtx::of(&after);
+                let scan = writer
+                    .scan(&ctx, group.end, group.chain_out, Some(fresh.end))
+                    .unwrap();
+                let [park, applied] = scan.groups.as_slice() else {
+                    panic!("expected a park followed by the local write");
+                };
+                assert!(park.durable());
+                assert_eq!(park.end, applied.start);
+                let raw = &park.recs[0];
+                assert_eq!(raw.kind, kind::REF_UPDATE);
+                let update = RefUpdateRec::decode(raw.payload().unwrap()).unwrap();
+                assert_eq!((update.reason, update.new), (REASON_PARK, parked));
+                let state = writer.read().unwrap();
+                assert!(state.commits[&parked].parked);
+                assert!(!state.unparked.contains_key(&parked));
+                assert_eq!(state.refs[&main].tip, 3);
+            }
+        }
+        assert_eq!(
+            observed,
+            [(2, false, 3, true), (0, false, 3, true)],
+            "parked local receipts must miss phase 2a lookups"
+        );
     }
 
     #[test]
