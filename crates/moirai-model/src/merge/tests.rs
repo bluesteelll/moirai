@@ -461,6 +461,142 @@ fn a_cycle_closing_move_is_skipped() {
     assert_eq!(m.st.nodes[&Nid(2)].parent, None);
 }
 
+/// V01 repairs the candidate first, then V03 attaches its implied cycle witness to the stored blocker that generates it.
+#[test]
+fn i37p_validator_order_uses_the_repaired_hierarchy_and_exogenous_witness() {
+    let [x, p, q, d] = [Nid(1), Nid(2), Nid(3), Nid(4)];
+    let blocks = |dst| EdgeKey {
+        kind: "blocks".into(),
+        dst,
+        disc: None,
+    };
+    let mut b = base();
+    b.nodes.remove(&Nid(5)).unwrap();
+    b.nodes.get_mut(&x).unwrap().parent = Some(p);
+    b.nodes.get_mut(&q).unwrap().parent = Some(p);
+
+    let mut o = b.clone();
+    o.nodes.get_mut(&p).unwrap().parent = Some(d);
+    let out = &mut o.nodes.get_mut(&x).unwrap().out;
+    out.insert(blocks(p), EdgeProps::default());
+    out.insert(blocks(q), EdgeProps::default());
+
+    let mut t = b.clone();
+    t.nodes.get_mut(&d).unwrap().parent = Some(q);
+    t.nodes
+        .get_mut(&d)
+        .unwrap()
+        .out
+        .insert(blocks(x), EdgeProps::default());
+
+    for (st, order, expected_edges) in [
+        (&b, [x, q, p, d], &[(x, p, "parent"), (q, p, "parent")][..]),
+        (
+            &o,
+            [x, q, p, d],
+            &[
+                (x, p, "parent"),
+                (x, p, "blocks"),
+                (x, q, "blocks"),
+                (p, d, "parent"),
+                (q, p, "parent"),
+            ],
+        ),
+        (
+            &t,
+            [d, x, q, p],
+            &[
+                (x, p, "parent"),
+                (q, p, "parent"),
+                (d, q, "parent"),
+                (d, x, "blocks"),
+            ],
+        ),
+    ] {
+        let edges = crate::derived::precedence_edges(&crate::derived::Index::new(st));
+        assert_eq!(edges.len(), expected_edges.len());
+        assert_eq!(
+            edges.iter().copied().collect::<BTreeSet<_>>(),
+            expected_edges.iter().copied().collect()
+        );
+        for (src, dst, kind) in edges {
+            let from = st.live(src).unwrap();
+            let to = st.live(dst).unwrap();
+            let edge = st.schema.edge(kind).unwrap();
+            assert!(edge.src.allows(&from.kind) && edge.dst.allows(&to.kind));
+            let position = |n| order.iter().position(|&id| id == n).unwrap();
+            assert!(position(src) < position(dst));
+        }
+    }
+
+    let auto = BTreeMap::new();
+    let origin = |side: usize, n: Nid, _: bool, _: &Option<KVal>| match (side, n) {
+        (1, n) if n == p => (20, [2; 32]),
+        (2, n) if n == d => (10, [1; 32]),
+        _ => (0, [0; 32]),
+    };
+    let mut cx = ctx(&auto, Op::Merge);
+    cx.origin = Some(&origin);
+    let carrier = Key::Node(x, Aspect::Edge(blocks(q)));
+
+    for (removed, label) in [
+        (Some(q), "endogenous blocker only"),
+        (Some(p), "exogenous blocker only"),
+        (None, "both blockers"),
+    ] {
+        let mut dst = o.clone();
+        if let Some(target) = removed {
+            dst.nodes
+                .get_mut(&x)
+                .unwrap()
+                .out
+                .remove(&blocks(target))
+                .unwrap();
+        }
+        let m = merge(&b, &dst, &t, &cx, &mut Fresh::default());
+        assert_eq!(m.st.nodes.len(), 4, "{label}");
+        assert_eq!(
+            [x, p, q, d].map(|n| m.st.live(n).unwrap().parent),
+            [Some(p), None, Some(p), Some(q)],
+            "{label}"
+        );
+        assert!(m.conflicts.is_empty() && m.hints.is_empty(), "{label}");
+        let mut expected = vec![(64, "HierarchyCycle")];
+        if removed != Some(q) {
+            expected.push((65, "Cycle"));
+        }
+        let classes: Vec<_> = m.violations.iter().map(|v| (v.code, v.class)).collect();
+        assert_eq!(classes, expected, "{label}");
+        let hierarchy = &m.violations[0];
+        assert_eq!(hierarchy.key, Some(Key::Node(p, Aspect::Hierarchy)));
+        assert_eq!(
+            hierarchy.description,
+            "moving #2 would make it its own ancestor; the move was skipped"
+        );
+        assert_eq!(
+            hierarchy.suggested,
+            "moirai resolve '#2.parent' --take ours"
+        );
+        if let Some(cycle) = m.violations.get(1) {
+            assert_eq!(
+                cycle.description, "#1 implied #4 closes a cycle of the precedence graph (I5')",
+                "{label}"
+            );
+            assert_eq!(cycle.suggested, "moirai resolve the edge with --take ours");
+            assert_eq!(
+                cycle.key.as_ref(),
+                Some(&carrier),
+                "{label}: V03 key {}",
+                cycle
+                    .key
+                    .as_ref()
+                    .map(|k| key_text(k, &uid))
+                    .unwrap_or_default()
+            );
+        }
+    }
+}
+
 /// RS-007's step (1) resets a one-sided key before a key both sides set alike ([RULES/merge-table] RS-007, MR-039,
 /// MR-040, CS-013). Ours puts #3 under #2 and #1 under #3; theirs puts #1 under #3 too and #2 under #1. #1 is
 /// both-same, #2 one-sided (theirs) and #3 one-sided (ours), and they close the cycle #2 → #1 → #3 → #2. Ours' values
