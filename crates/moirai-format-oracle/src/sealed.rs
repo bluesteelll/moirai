@@ -949,6 +949,99 @@ pub(crate) mod tests {
         assert_eq!(encode_hist(&d), b);
     }
 
+    #[test]
+    fn hist_codec_none_retains_item_1a_frames() {
+        use crate::commit::{
+            Op,
+            tests::{EXAMPLE_HLC, KNOWN, UNKNOWN},
+        };
+        use crate::fixture::{Kind, check_file, check_hist_records};
+        use crate::log::tests::{E, item_1a_raw_commit, item_1a_retained_head};
+
+        let build = |status: &[u8], raw_len| {
+            let mut first = status.to_vec();
+            first[0] |= 0x40;
+            let head = item_1a_retained_head(0x0123_4567_89AB_CDEF);
+            let seed = u64::from_le_bytes(head[130..138].try_into().unwrap());
+            let record =
+                item_1a_raw_commit(&[&first, &[0x84, 7, 12, 0xC0, 0x25, 1, 0, 2, 2]], seed);
+            let raw = [head, record].concat();
+            assert_eq!(raw.len(), raw_len as usize);
+            let mut hist = one_frame(
+                vec![(raw_len, raw)],
+                2,
+                (E, E + 138),
+                0,
+                (E, E + u64::from(raw_len)),
+            );
+            hist.hdr.n_rows = 1;
+            hist.hdr.base_seq = 4471;
+            let header = &mut hist.frames[0].hdr;
+            header.n_commits = 1;
+            header.first_seq = 4471;
+            header.last_seq = 4471;
+            header.first_append_hlc = EXAMPLE_HLC;
+            header.last_append_hlc = EXAMPLE_HLC;
+            hist.index = vec![([0xC1; 16], E + 138)];
+            encode_hist(&hist)
+        };
+        let mut positives =
+            [(KNOWN, 397, (227, 11)), (UNKNOWN, 396, (0, 0))].map(|(frame, len, locator)| {
+                let bytes = build(frame, len);
+                let decoded = decode_hist(&bytes).unwrap();
+                let records = decoded.frames[0].records.as_ref().unwrap();
+                let [head, record] = records.as_slice() else {
+                    panic!("expected two typed records");
+                };
+                assert!(matches!(head.payload, Payload::ExtentHead(_)));
+                assert_eq!((head.hdr.lsn, head.hdr.len), (E, 138));
+                assert_eq!((record.hdr.lsn, record.hdr.len), (E + 138, len - 138));
+                let Payload::Commit(c) = &record.payload else {
+                    panic!("expected a typed Commit");
+                };
+                let [first, last] = c.ops.as_slice() else {
+                    panic!("expected a two-frame owner run");
+                };
+                assert_eq!(
+                    (first.more, first.cont, first.locator),
+                    (true, false, Some(locator))
+                );
+                assert_eq!((last.more, last.cont, last.locator), (false, true, None));
+                assert!(matches!(
+                    first.op,
+                    Op::SetStatus {
+                        id: 12,
+                        prev: 4800,
+                        old: (0, 0),
+                        new: (1, 0)
+                    }
+                ));
+                assert!(matches!(
+                    last.op,
+                    Op::SetField {
+                        id: 12,
+                        prev: 4800,
+                        name: 1,
+                        ..
+                    }
+                ));
+                check_hist_records(&decoded).unwrap();
+                assert_eq!(check_file(&bytes, None).unwrap(), Kind::Hist);
+                assert_eq!(encode_hist(&decoded), bytes);
+                (bytes, decoded)
+            });
+
+        let (bytes, known) = &mut positives[0];
+        let records = known.frames[0].records.as_mut().unwrap();
+        let Payload::Commit(commit) = &mut records[1].payload else {
+            unreachable!();
+        };
+        commit.ops[0].locator = Some((228, 11));
+        assert_eq!(encode_hist(known), *bytes);
+        let e = check_hist_records(known).unwrap_err();
+        assert!(e.reason.contains("HIST frame 0 record at lsn 65674"), "{e}");
+    }
+
     /// A `hist` file of one frame of `blocks` (raw length, payload) holding `n_records` records from `first` to `last`
     /// lsn, with `codec`; the `SegHdr` bounds are `from` and `upto`.
     pub(super) fn one_frame(
@@ -1012,6 +1105,7 @@ pub(crate) mod tests {
         for ok in [&[40][..], &[24, 16], &[16, 16, 8], &[20, 20]] {
             let b = encode_hist(&frame(ok));
             let d = decode_hist(&b).unwrap_or_else(|e| panic!("{ok:?}: {e}"));
+            crate::fixture::check_hist_records(&d).unwrap();
             assert_eq!(encode_hist(&d), b);
         }
         for bad in [&[16, 24][..], &[8, 16, 16], &[16, 8, 16]] {
