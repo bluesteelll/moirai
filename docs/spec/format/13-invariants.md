@@ -380,7 +380,8 @@ ME-013 write none). The labels below are kept for citation; each points at the r
 
 Under MC-1, `TX { REOPEN t REASON $r; SET t.done = true }` on a done task keeps that task's hold and origin. If the
 re-close restores the original status **and** resolution and there is no propagated ancestor effect, the net change
-is the counter increment and there is no marker change ([F06 §7.8] NF-2, NF-3 and NF-10). A re-close with a different
+is the counter increment, and the re-close leaves that holder set unchanged ([F06 §7.8] NF-2, NF-3 and NF-10).
+ME-011 still governs nonlinear flags after a ref move. A re-close with a different
 resolution retains a status-pair change even when the hold and origin agree. Re-closing only the child leaves any
 ancestor's net reopen effects in place. The work ref drops its hold of each ancestor that remains reopened. ME-004
 writes `cleared` when the last holder leaves that origin, and the marker stays active if another ref still holds it.
