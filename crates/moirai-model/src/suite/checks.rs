@@ -1071,6 +1071,7 @@ fn leases_record_their_own_hlc_and_root_session() {
     assert_eq!(s.st.leases[&2].root_session, None);
 }
 
+// spec: [F13 §3.6] I43′
 #[test]
 fn append_hlc_follows_global_seq_under_wall_steps() {
     use crate::clock::EnvClock;
