@@ -43,7 +43,7 @@
 5. **Content identity is moirai's own `oid`**: a git-blob-shaped hash over bytes normalised with git's own binary test. Git evidence always uses git's blob ids read from git trees (`observed_blob`); correctness never assumes `oid` equals a git blob id.
 6. **The OS file id is a per-tree hint, never identity.** Every Claude Code `Edit`/`Write`, every atomic save and every git rewrite of a changed file gives the file a new id [M, 09 §3]. The id of the file's **parent directory** survives a rename or move of any ancestor directory [M, §0.3]. One `OpenFileById` therefore resolves every linked file under a moved directory.
 7. **Reads never write.** `show`, `pack`, `brief`, `get`, `links check` and queries compute link states live. A moved or vanished file is visible to every referrer at its next read, without any write; that is how the "node 40" rule applies to files. Versioned re-binds are written only at **settle points**, after a ≥ 50 ms quiescence re-check that drops re-binds whose source path came back (§4.2).
-8. **Only exact evidence re-binds automatically, and equal content is not exact by itself.** An equal-`oid` candidate is exact only when a same-volume creation time, a git rename inside one commit, or captured intent corroborates it. A candidate that coexisted with the original is a copy and never a target. Deletion is never inferred from absence. A path reused by unrelated content is flagged `replaced` (§4.4).
+8. **Automatic re-binds require exact evidence by default.** Equal content alone does not establish identity. The ordered copy rule in [F20 §5.9] governs corroboration, coexisting copies and non-automatic identical-copy proposals (§4.3, I-F13). Deletion is never inferred from absence. A path reused by unrelated content is flagged `replaced` (§4.4).
 9. **Anchors are selector bundles captured from what agents already write** (`path:L-M`, `path::Type/fn`, `path#Heading`). A bundle holds a quote with context, a ±16-line context window, a scope and a position hint. A bare line number is never an identity. An anchor uid is derived from a length-prefixed capture digest that is stored with it (§2.7).
 10. **Resolution is per tree, and the tree's own committed content is the first gate.** An in-process read of git's HEAD tree decides "this tree moved it", "this tree has not received the move" and "this tree is behind" before any search; ancestry comes second (§5.2). **Only a branch's single designated tree, with HEAD on the lane's git line, writes re-binds.** Every other tree is a reader, and its observations stay `pending` (§5.3).
 11. **The in-process git object reader is a hard dependency** ([60] M4): ancestry over split commit-graph chains, HEAD-tree lookups and per-commit exact renames. R4 never spawns a git process.
@@ -262,7 +262,7 @@ Scores: `similarity` and `weak` carry stage 2's score (§4.3), `git-pair` git's 
 
 ```
 lp(x)          = u32-le(len x) ‖ x                                   (every field length-prefixed)
-uid(file node) = BLAKE3-128( lp("moirai-file-v1") ‖ lp(root name) ‖ lp(origin_path) ‖ lp(origin_pred or empty) )
+uid(file node) = BLAKE3-128( lp("klotho-file-v1") ‖ lp(root name) ‖ lp(origin_path) ‖ lp(origin_pred or empty) )  (F08 §11.2, PLAN §5 KX)
 uid(root node) = BLAKE3-128( lp("moirai-root-v1") ‖ lp(root name) )
 ```
 
@@ -274,7 +274,7 @@ uid(root node) = BLAKE3-128( lp("moirai-root-v1") ‖ lp(root name) )
 - **`created` of a node created on both sides** is the creating commit with the least (generation, commit id) among the creating commits the view's history holds. `.moi` carries one `created` commit, so the rule must be fixed [41 B1]. It is provenance only — no identity, merge rule or hashed item depends on it — so where a checkpoint-granularity import has folded the creating commits, the importing store shows the commit its own history holds (S-01).
 - **Exceptions to [AR].** The import rule `IdCollision` ("a uid live with a different `created` commit", [AR §5b.6 step 4]) does not apply to derived-uid kinds. For them, a Create of an existing uid is equal existence plus a field merge.
 - **Verification.** The derivation inputs are stored (`origin_path`, `origin_pred`), so `doctor --verify` and image import can recompute every file uid. A foreign node whose uid does not match is accepted as foreign, flagged in `image doctor`, and treated as random.
-- **The residual case.** One file can be registered at *different* paths on two branches whose trees were at different git commits. This yields two nodes for one file. The cascade reports it (§4.3: the candidate path is bound to another node with the same `oid`), and `links fix A --same-as B` unifies the two: A becomes `removed{reason: same-as, replaced_by: B}` and its anchors are re-pointed, in one commit. When git shows an exact rename from A's path to B's inside one commit of the writer tree's history, settle performs the unification itself (evidence `git/r100`).
+- **The residual case.** One file can be registered at *different* paths on two branches whose trees were at different git commits. This yields two nodes for one file. The cascade reports it (§4.3: the candidate path is bound to another node with the same `oid`), and `links fix A --same-as B` unifies the two: A becomes `removed{reason: same-as, replaced_by: B}` and its anchors are re-pointed, in one commit. Automatic unification is reserved for the two claimants of an unresolved `PathClaim`, when an exact E6 rename in a writer tree fresh for both identifies the claimant whose alias is the rename source. That claimant becomes `removed{reason: same-as}` and the other survives (§5.5, I-F7, [F18 §§2.1, 2.7]). The distinct-path diagnostic alone records no removal.
 - **Known limit.** Two lanes that register *unrelated* new files at the same new path create one node, exactly as git sees one path; git's own add/add conflict decides the content, and §4.4's `replaced` check flags the node if the merged content is unrelated to either observation.
 
 Anchor uids are also derived (§2.7), so identical captures made on two lanes merge into one anchor.
@@ -383,7 +383,7 @@ These tables are store-level runtime state, like leases and markers [AR §5d.1].
 |---|---|---|---|---|
 | `TREES` | tree key = BLAKE3-16(canonical top-level, or the canonical bound directory: per component with on-disk names, looked up by the root's `OsFileId` first; [80] P9) | canonical root path, the root directory's `OsFileId`, `os` tag, a 16-byte `VolumeCaps` snapshot (incl. the measured mtime granularity), case- and normalization-sensitivity map, cloud-root flag, last HEAD seen, last settle `hlc`, first-settle-done flag, journal cursor ref (`JOURNALCUR`; reserved; E2 is not built); the **settle epoch list** — each epoch `{scope_kind u8 (0 full-tree, 1 lane-owned, 2 partial), _ [3], scope_ref u32 (the lane's `ref_id` for lane-owned, else 0), scope digest [16], hlc u64}` (32 B; the `TreeReg` record carries the 16-byte tree key before it, 48 B), of which only the newest per (scope_kind, scope_ref) is kept, a checkpoint folding the older ones and those of deleted refs away (A1 re-review A1P-04) — and the **dirty row** `{count, HEAD, hlc}` written only by settles, `links sync`, git hook blocks and the edit-evidence hook, never by a read ([70 S5, S8]) | lazy | ~110 B per tree + 32 B per retained epoch (one full-tree, one partial, one per lane that settled there) |
 | binding rows (in [AR]'s `HEADS` bindings) | tree key | moirai branch, `designated` flag, **expected git ref** and **base commit** (R-15) | durable, like every [AR] binding | ~60 B per binding |
-| `FILEOBS` | (`#F`, tree) | `path_seen` (when it differs from the branch value), the tagged `OsFileId` (57 B: kind, volume key, id, **parent-directory id**, document id; on Linux the id is the inode plus a file-handle digest that carries the generation; [80 §2.11.2]), size, mtime, ctime, **creation time** and added time (i64 ns + granularity), attributes (incl. the cloud bits of §4.6), `last_oid`, **`verified_at`** (hlc of the last settle that saw F present at its path in this tree; a settle writes the row only when the quadruple, state or proposals changed, so the effective value is max(row, the newest `TREES` epoch whose scope covered F and saw it unchanged), [70 S8]; an epoch covers F when it is `full-tree`, or `lane-owned` with F matching the lane's current `files_owned` globs whose digest equals the epoch's scope digest; a `partial` epoch — the brief's items, a `--scope` or `--path` settle — never advances `verified_at`, which only turns some "a copy: never a candidate" outcomes of the copy rule into `identical copy` proposals, never into a re-bind, A1P-04), state (incl. `ambiguous (path reused; original at q)`, [72 M13]), ≤ 3 proposals `{path, evidence, score}`, `missing_since`, `resolver_version` | lazy | 96–150 B |
+| `FILEOBS` | (`#F`, tree) | `path_seen` (when it differs from the branch value), the tagged `OsFileId` (57 B: kind, volume key, id, **parent-directory id**, document id; on Linux the id is the inode plus a file-handle digest that carries the generation; [80 §2.11.2]), size, mtime, ctime, **creation time** and added time (i64 ns + granularity), attributes (incl. the cloud bits of §4.6), `last_oid`, **`verified_at`** (hlc of the last settle that saw F present at its path in this tree; a settle writes the row only when the quadruple, state or proposals changed, so the effective value is max(row, the newest `TREES` epoch whose scope covered F and saw it unchanged), [70 S8]; an epoch covers F when it is `full-tree`, or `lane-owned` with F matching the lane's current `files_owned` globs whose digest equals the epoch's scope digest; a `partial` epoch — the brief's items, a `--scope` or `--path` settle — never advances `verified_at`, A1P-04. See [F20 §5.9] for the use of effective `verified_at` in copy-rule lines 2 and 3), state (incl. `ambiguous (path reused; original at q)`, [72 M13]), ≤ 3 proposals `{path, evidence, score}`, `missing_since`, `resolver_version` | lazy | 96–150 B |
 | `PENDING` | (`#F`, tree, from, to) | evidence class, captured `oid`, captured creation time, git HEAD of the observing tree, hlc, source (evidence hook, reader-tree settle) | lazy; 30-day retention (evidence only, never intent: §3.4) | ~100 B |
 | `FSINTENT` | intent id | `FsIntent{op, items[(src, dst, oid \| dir)], branch, tree, holder anchor of kind `intent` (the CLI's own liveness slot and nonce, [AR §6.2], [80 §2.7.2]; `ProcId` as diagnostics), hlc}`, then `FsIntentDone` or `FsIntentAborted` | **durable** | ~70 B + items |
 | `FPRINT` | `oid` | §2.5 | lazy (derivable) | ~300 B |
@@ -509,13 +509,13 @@ A scope never replaces the quote. It narrows the search and names the anchor. If
 | `moved-auto` | found elsewhere with exact evidence. Details: `recorded c4474`, `not yet recorded`, `reader tree: not recorded`, `uncommitted in the main tree: not recorded` | written at the next settle in the branch's writer tree, when that tree is fresh (§5.3) |
 | `moved-needs-confirm` | one strong or weak candidate. Details: `identical copy`, `edited+moved`, `similar 0.81`, `split`, `merged`, `moved differently on this line` | proposal kept in `FILEOBS` only |
 | `ambiguous` | ≥ 2 candidates. Details: `rename-over`, `swap`, `merge conflict` (a composite conflict value, §5.5), `case collision`, `PathClaim` | proposal only |
-| `deleted` | status `removed` (`file rm`, `links fix --drop`), with reason and `replaced_by` | versioned |
+| `deleted` | status `removed` (originating doors in I-F7), with reason and `replaced_by` | versioned |
 | `replaced` | path present, but the file there was re-created with content unrelated to the last observed content (§4.4) | no; `FILEOBS` |
 | `missing` | absent, no candidate, including "moved outside the root, into ignored output, or into the Recycle Bin" and "deleted in git c…" | no; `missing_since` in `FILEOBS` |
 | `absent-in-tree` | this tree cannot contain the observation. Detail `behind` (the tree is a strict ancestor of the observation: folded into the header count) or `diverged` (marked per link, §5.2) | no |
 | `pending` | this tree still has an alias; the move happened on a line it has not received. Rendered per link, with its age once older than `files.pending-escalate` (14 days) | no |
 | `planned` | linked with `--planned`; binds when the file appears (§3.2) | versioned status |
-| `unverified` | not determinable now. Details (a closed set, R-16): `budget`, `cloud-only`, `commit not in this repository`, `no tree`, `git` (a read's capped git work ran out; the next step names `moirai links sync` or `moirai check`), `size` (a window-only anchor in a file beyond `files.max-line-hashes`) (A1 re-review S-08) | no |
+| `unverified` | not determinable now. Closed set of details (R-16, [F18 §4.6], codes 53–61 in order): `budget`, `cloud-only`, `commit not in this repository`, `no tree`, `git`, `size`, `unreadable`, `unmapped root`, `oid algorithm differs`. If a read exhausts the git cap, `git` names `moirai links sync` or `moirai check` as the next step. `size` includes window-only anchors in files beyond `files.max-line-hashes` (A1 re-review S-08) | no |
 
 **Anchor level.** Derived and cached per (anchor uid, file `oid`, resolver version). Never versioned [11 §4.4].
 
@@ -526,20 +526,22 @@ A scope never replaces the quote. It narrows the search and names the anchor. If
 | `edited` | the best match is fuzzy (quote similarity ≥ 0.75 with a margin), or only the scope survived |
 | `ambiguous` | ≥ 2 candidates within the margin |
 | `orphaned` | nothing found |
+| `unverified` | the cascade could not decide, for example when content or required line hashes are unavailable ([F18 §4.3]) |
 
-**The link state an agent sees** is the file state, refined by the anchor state when the file resolved (`ok` or `moved-auto`). The owner asked for six primary states; [41 M5] adds a seventh, `replaced`:
+**The link state an agent sees** is the file state, refined by the anchor state for an eligible live anchor of an `ok` or `moved-auto` file. A pinned anchor or a `file` anchor with `watch = header` keeps the file state, as does a link for which the anchor cascade is inapplicable ([F18 §§4.3–4.4]). The owner asked for six primary states; [41 M5] adds a seventh, `replaced`:
 
 | Primary state | File × anchor |
 |---|---|
-| `ok` | file `ok`, anchor `fresh`/`moved` (or a `file` anchor) |
-| `moved-auto` | file `moved-auto`, anchor `fresh`/`moved` |
+| `ok` | file `ok` with a `fresh`/`moved` anchor or with no anchor refinement |
+| `moved-auto` | file `moved-auto` with a `fresh`/`moved` anchor or with no anchor refinement |
 | `moved-needs-confirm` | file `moved-needs-confirm` (all details) |
 | `ambiguous` | file `ambiguous` |
 | `deleted` | file `removed` |
 | `replaced` | file `replaced` (anchors are not resolved against unrelated content) |
 | `stale-anchor` | file `ok`/`moved-auto`, anchor `edited`/`ambiguous`/`orphaned` (the sub-reason is shown) |
+| `unverified` | file `ok`/`moved-auto`, eligible live anchor `unverified` (the anchor’s reason is shown) |
 
-The tree-relative states `missing`, `absent-in-tree`, `pending`, `planned` and `unverified` complete the vocabulary. In LQ (§6.5) two more values keep the built-ins total (A1 re-review S-05): `link_state(n)` of a node with no `at` edge is `none`, and `a.state` of an anchor whose file did not resolve to `ok` or `moved-auto` (or resolved to `replaced` content) is `unresolved`. The strings, the details, `none`, `unresolved` and the header strings `files: no tree bound` and `reading only: tree on <ref>, branch expects <ref>` (printed on line 2 of a result, [AR §7.1]) are frozen in the output contract (R-16); the examples of this document are illustrative, and chapter 18 lists the closed set.
+The tree-relative states `missing`, `absent-in-tree`, `pending`, `planned` and `unverified` complete the vocabulary. In LQ (§6.5) two more values keep the built-ins total (A1 re-review S-05): `link_state(n)` of a node with no `at` edge is `none`, and `a.state` is `unresolved` when the anchor cascade did not run, including for pinned anchors or `replaced` content. [F18 §4.4] also limits `unverified (no tree)` to packs, briefs and `links check`. A tree-derived LQ built-in with no eligible tree returns E302 with the `--tree` hint. The strings, the details, `none`, `unresolved` and the header strings `files: no tree bound` and `reading only: tree on <ref>, branch expects <ref>` (printed on line 2 of a result, [AR §7.1]) are frozen in the output contract (R-16); the examples of this document are illustrative, and chapter 18 lists the closed set.
 
 **Severity order** (adopted from [50 §2.6] at the integration of 2026-09-26, with `replaced` placed by this design). Where one state must summarise several anchors — `link_state(n)` of a node, the pack header, `brief` — the most severe wins, in the order `missing, replaced, deleted, ambiguous, moved-needs-confirm, stale-anchor, unverified, pending, planned, absent-in-tree, moved-auto, ok`. `replaced` ranks just below `missing` and above `deleted`: a deletion is recorded intent that every referrer already sees as `suspect`, whereas a replaced path shows unrelated content that a reader could mistake for the cited file.
 
@@ -560,13 +562,13 @@ Removing a file on purpose (`deleted`) is therefore visible to the engine's deri
 | I-F4 | OS file ids, volume serials, mtimes, creation times, stat caches, resolution states, proposals, `PENDING`, `FSINTENT`, `FPRINT`, `PREFIXEV`, `GITFACTS`, `TREES` and USN cursors never appear in versioned, hashed or exported data |
 | I-F5 | Read verbs (`show`, `pack`, `brief`, `get`, `find`, `q`, `links check`, MCP reads) append nothing to the log |
 | I-F6 | An automatic re-bind is written only with exact evidence (or under owner policy B, §9.2 decision 1), only by the branch's writer tree, only when that tree is fresh for the node, only after the quiescence re-check (§4.2), and, on `main`, only for an observation committed in the writer tree's HEAD (§5.3) |
-| I-F7 | `removed` is never inferred from absence. It is written only by `file rm`, `links fix --drop`, `links fix --same-as`, or (policy §9.2 decision 6) a deletion commit seen on the main tree |
+| I-F7 | `removed` is never inferred from absence. It originates only from `file rm`, `links fix --drop`, `links fix --same-as`, `links fix --split` (which writes `removed{reason: split}` on the old node), or one of two settles. An exact E6 rename can unify the two claimants of an unresolved `PathClaim` in a writer tree fresh for both, making the claimant whose alias is the rename source `removed{reason: same-as}` and leaving the other live. With `files.deletion-inference = main-tree-commits`, a settle in the writer tree of `main` can remove a file whose deletion is committed in that tree’s HEAD. Under the default `explicit` policy a Git deletion leaves versioned status unchanged. Merges, syncs, imports and history verbs can carry a prior removal from its originating commit. [F18 §§2.1, 2.7] and [F13 I-F7] govern these doors. |
 | I-F8 | Path rules of §2.4; the root of an artifact's `path` and `origin_path` values is its `root` field (A1 re-review S-19) |
 | I-F9 | No live span anchor has a bare line number as its only selector. Every `quote`, `range`, `symbol` and `heading` anchor carries a quote, and every `lines` anchor carries a window |
 | I-F10 | `resolve(versioned link, tree snapshot with its git objects, the tree's runtime rows — FILEOBS, PENDING, FSINTENT, TREES —, resolver_version, budget)` is a pure function. Thresholds and pattern lists are constants of the resolver version, and a version bump is a visible event (results carry the version). Caches (`ANCHORRES`, `GITFACTS`, `FPRINT`, the MCP LRU) never change an answer, and `unverified` is the only output that depends on the budget (A1 re-review S-13) |
 | I-F11 | moirai opens project files only with `FILE_SHARE_READ\|WRITE\|DELETE`, never maps or locks them, closes each handle before touching the next file, and never opens the content of a cloud-only entry in an automatic path |
 | I-F12 | **Binding uniqueness.** Each moirai branch has at most one designated tree, and each tree is designated for at most one branch. Trees are identified by their exact git top-level; a binding of a directory never covers a nested worktree inside it |
-| I-F13 | **No content-only re-bind.** An automatic re-bind never rests on equal content alone: an equal-`oid` candidate needs corroboration by creation time, by a git rename inside one commit, or by captured intent, and a candidate that coexisted with the original is never a target (§4.4) |
+| I-F13 | **No content-only re-bind.** An automatic re-bind never rests on equal content alone. The ordered copy rule in [F20 §5.9] governs what corroborates an equal-`oid` candidate and rejects one that coexisted with the original under its line-3 test (§4.3). Its `copy` outcome is a proposal under either policy |
 | I-F14 | **No resurrection.** A derived uid that is removed or deleted on a branch view is never live again on that view through registration or merge; only explicit, recorded doors bring it back: `links fix --restore`, `Undelete`, and a `revert`, `undo`, `cherry-pick` or `op restore` of the commit that removed or deleted it, which re-apply history through the ordinary rules ([AR §5a.5]; A1 re-review S-14) |
 
 ### 2.11 Format reservations: in format spec v1, before the first byte
@@ -588,7 +590,7 @@ Early adoption is not a goal, and the format is frozen at [60] M0's exit, so eve
 | R-11 | `.moi` grammar: `anchor` lines (§5.7) with the digests (`end_h` included) on every line, the text in `full` mode and `pred=` when the anchor has one, artifact field names, `planned`/`removed` status values, the block encoding of `pathmove` sets, the `text-unavailable` anchor sub-state (covering `end`) | [AR §5b.2]; [60 §2.5] image format v1 |
 | R-12 | invariants I-F1…I-F14 | [AR §3.4] |
 | R-13 | config keys `roots.<name>`, `files.main-tree`, `files.main-ref`, `files.max-read-bytes` (default 16 MiB), `files.ignore` (defaults `target/`, `node_modules/`, `build/` when a root has no ignore file), `files.policy.auto` (`exact` \| `strong`), `files.hooks.evidence` (`on`), `files.hooks.edit-evidence` (`auto`: on when hooks run as spawn-free `mcp_tool` handlers, [70 S3, S7]), `files.read-budget-ms`, `files.session-start-cap-ms`, `files.links-sync-ms` (time budgets only; on every read path LQ's `fs` units are the budget and `files.read-budget-ms` is only the wall-clock safety net, reported like E503, [50 §5.10], A1 re-review A1P-15; the E6 window bound is an R-14 constant), `files.pending-escalate` (14 d), `files.max-line-hashes` (65,536), `files.settle.others-after` (24 h), `files.read.max-uncached-ancestry` (1), `files.read.max-e6-commits` (32), `files.deep.threads` (8), `files.deep.content-readers` (2), `files.cloud` (`metadata-only` \| `refuse`), `files.scratchpads` (`refuse` \| `allow`), `files.deletion-inference` (`explicit` \| `main-tree-commits`), `files.mv-git` (`false` \| `true`), `files.confirm-roles` (`orchestrator,owner`), `files.portable-names` (`refuse` \| `warn`, [80] P5), `image.dest.<name>.anchor-text` (`full` \| `hash-only`). The keys after `files.pending-escalate` were added at the integration and by the priority audits (2026-09-26) so that every operational call of §9.2 is a documented key rather than an owner decision; `files.hooks.nudge` and `files.usn` were dropped with the features they switched ([74 A13, A17]; a later E2 build would bring the OS-neutral `files.journal = auto \| off`, [AR §11] #41); types, scopes and reload classes are in [AR §13] | [AR §4.1] `config`, [AR §11] |
-| R-14 | the resolver-version constant table as a spec appendix: thresholds (§4.4, §4.5), the `is_text` rule (§2.5), the case fold `fold_v1` (full case folding and NFD at Unicode 17.0.0), the window-hash function, the never-candidate pattern list (§4.3), the quiescence delay (50 ms), the E6 window bounds (§4.3, incl. the 2,000-commit bound formerly called `files.budget.window`), the E3d identity rule and the path-reuse check of §4.3 ([72 M13]); the per-root `oid` algorithm (§2.5, S-18); the clock-domain conversion of §4.3 with its skew margin, a hole decided by measurements 15 and 22 (S-17); and the per-OS rules of [80 §2.11.4]: the copy rule's creation-time line only for `VolumeCaps.btime = TunneledNotCopied`, with no clone indicator and a creation time unique in the E4 scope; the twin rule and "spelling differs on disk" with the normalization rule; reads with ids; candidates sorted by exact bytes; the never-candidate additions and per-OS trash locations; `EXDEV` as cross-volume; Unix busy states; an inode number alone never identity; denials as `Unknown`; the frontier's racy threshold from a file-system timestamp | new |
+| R-14 | the resolver-version constant table as a spec appendix: thresholds (§4.4, §4.5), the `is_text` rule (§2.5), the case fold `fold_v1` (full case folding and NFD at Unicode 17.0.0), the window-hash function, the never-candidate pattern list (§4.3), the quiescence delay (50 ms), the E6 window bounds (§4.3, incl. the 2,000-commit bound formerly called `files.budget.window`), the E3d identity rule and the path-reuse check of §4.3 ([72 M13]); the per-root `oid` algorithm (§2.5, S-18); the clock-domain conversion of §4.3 with its skew margin, a hole decided by measurements 15 and 22 (S-17); and the per-OS rules of [80 §2.11.4]: the E4-only creation-time line of the ordered copy rule, with all qualifications and the open hole dispositions in [F20 §5.9]; the twin rule and "spelling differs on disk" with the normalization rule; reads with ids; candidates sorted by exact bytes; the never-candidate additions and per-OS trash locations; `EXDEV` as cross-volume; Unix busy states; an inode number alone never identity; denials as `Unknown`; the frontier's racy threshold from a file-system timestamp | new |
 | R-15 | binding-row extension: expected git ref and base commit per designated tree; the binding-uniqueness invariant I-F12 | [AR §5a.4] bindings |
 | R-16 | frozen state, detail and header strings of §2.9 (incl. `replaced`; the closed `unverified` detail set; LQ's `none` and `unresolved`; the reader note on line 2); `spelling differs on disk` (replacing `case differs on disk`), `normalization differs on disk`, `ambiguous (normalization collision)`, `unrepresentable path`, `missing (not representable on this OS)` ([80 §2.10–§2.11]) | [AR §7.1] output contract |
 | R-17 | the closed `relink` provenance vocabulary of §2.2 — the `how` set, the evidence tokens, the two-decimal score, the `--confirm` mapping — with `agent/*` and `policy/*` distinct from `owner/*` and `confirmed/*` (A1 re-review A-M1) | new |
@@ -911,11 +913,15 @@ Inputs:
    E3d dir id   p's parent directory is absent at its path: OpenFileById(FILEOBS.parent_dir_id) (Linux: frontier over DIRMAP, a hit counting only with the stored
                 handle digest; macOS: fsgetpath) → D′ (0.17-0.40 ms
                 [M §0.3]; once per distinct parent per command) → q = D′/basename(p) present → exact only if q has
-                FILEOBS.file_id, or equal size and mtime, or oid(q) ∈ {o, last_oid}; otherwise the REPLACED test of
-                §4.4 runs at q → replaced, or moved-needs-confirm (directory moved, file replaced) [72 M13]
+                FILEOBS.file_id, or equal size and teq mtime, or oid(q) ∈ {o, last_oid}. A candidate file q with more
+                than one hard link is at most STRONG on any of these verification routes (F20 §§5.3, 5.7).
+                If verification fails, the REPLACED test of §4.4 runs at q → replaced, or
+                moved-needs-confirm (directory moved, file replaced) [72 M13]
    E3  file id  OpenFileById(FILE_ID_128) + GetFinalPathNameByHandleW (0.24-0.57 ms [M 09 §8]; Linux: frontier, a d_ino
-                hit counting only with the stored handle digest; macOS: fsgetpath) → q; identity = the whole OsFileId; exact if size and
-                mtime equal FILEOBS, or oid(q) ∈ {o, last_oid}; otherwise STRONG (moved and edited in place)
+                hit counting only with the stored handle digest; macOS: fsgetpath) → q; identity = the whole OsFileId.
+                Equal size and teq mtime against FILEOBS, or oid(q) ∈ {o, last_oid}, can give exact.
+                Otherwise STRONG (moved and edited in place).
+                A candidate file q with more than one hard link is at most STRONG (F20 §§5.3, 5.8).
    E4  near     enumerate dirname(p), its parent, and the targets of p's aliases and path_moves entries; hash only
                 size-compatible files; oid(q) ∈ {o, last_oid} → COPY RULE
    E5  prefix   path_moves entries of class explicit, confirmed or committed that cover p: Y/rest present with
@@ -933,25 +939,21 @@ Inputs:
    E8  edited   (settle) a file with p's basename that appeared since T's last settle, with sketch containment ≥ 0.8 in
                 both directions against FPRINT(last_oid or o) → STRONG: moved-needs-confirm (edited+moved)
 
-   COPY RULE for an equal-oid candidate q from E4 or E7 [41 B3]. The first matching line wins:
-     E6 shows p → q inside one commit of the window, or E1/E2 names q           → exact
-     q came from E4 and q.creation = FILEOBS.creation (a same-volume move keeps
-       it [M 41 §1]; a MoveFileEx(REPLACE_EXISTING) rewrite tunnels it
-       [M 09 §2.3], Claude Code's Edit/Write do not), VolumeCaps.btime =
-       TunneledNotCopied, q shows no clone indicator, and q.creation is unique
-       among the files E4 enumerated and differs from the recorded creation
-       time of every other file node in that scope [80 §2.11.4 rule 1]         → exact
-     q.creation ≠ FILEOBS.creation and q.creation < FILEOBS.verified_at
-       (q existed while F was verified at p)                                    → a copy: never a candidate
-     otherwise, including "no FILEOBS row for F in T" and a tree-wide (E7)
-       candidate with an equal creation time                                    → STRONG: moved-needs-confirm (identical copy)
-   Creation-time equality counts only for near candidates (E4), because a copy tool that preserves creation times
-   defeats it [I]. E4 searches only p's directory, its parent and alias targets, where a same-name backup is
-   already a never-candidate; a same-volume move keeps the file id anyway, so E3 finds most such moves first.
-   It also counts only where it is unique: creation times are tick-granular, and a checkout creates
-   many files per tick, so identical siblings (pkg/LICENSE, pkg/sub/LICENSE) share one [81 M5]; this fixes
-   the line on Windows too. On Linux, where birth times are never unique, and on macOS, where clones copy
-   them, the line never makes a candidate exact: at most STRONG.
+   COPY RULE for an eligible equal-oid candidate q from E4 or E7 (F20 §5.9, [41 B3]). The first matching line decides:
+     1. E6 shows p → q inside one commit of the window, or E1 names q → exact.
+        An admissible same-tree hook/argv PENDING row may name q while its standalone E1 class is STRONG.
+     2. q came from E4 and meets every F20 §5.9 qualification → exact. The volume must be TunneledNotCopied,
+        q must show no clone indicator, and its creation time must be teq to FILEOBS.creation and unique
+        both among all files enumerated by E4 before filtering and among recorded node observations in E4's
+        directories. The draft under HOLE(F20-ctime-rename) requires q's ChangeTime clearly after effective
+        verified_at V. Under the alternative hole disposition this line is never exact on Windows.
+        F20 §5.9 governs the open volume-capability and ChangeTime dispositions.
+     3. q's creation time is not teq to FILEOBS.creation and is possibly before effective verified_at V
+        → a coexisting copy, never a candidate.
+     4. Otherwise, including no FILEOBS or any E7 candidate reaching this line → copy:
+        moved-needs-confirm (identical copy). A copy remains a proposal under both auto policies.
+   Effective verified_at V is the larger of the FILEOBS row and its newest eligible covering TREES epoch
+   (§2.6, F20 §5.9). V is used in the draft line-2 ChangeTime test and in line 3.
 
 4. SIMILARITY (links sync --deep / links check --deep only; never on reads or hooks):
    candidates C = unbound text files, ordered by same basename (148 of 150 exact renames kept it [M 10 §5.7])
@@ -970,7 +972,7 @@ Inputs:
 6. WRITE (settles only; §5.3): writer tree, fresh for F, quiescence re-check passed, committed on main.
 ```
 
-**Clock domains** (R-14; A1 re-review S-17). Every comparison between a file-system timestamp, an HLC and a git committer time is made in nanoseconds since the Unix epoch — an HLC as `(hlc >> 16) × 10^6`, a committer time (seconds) × 10^9 — and takes the conservative side by one skew margin, which chapter 20 names as a hole decided by measurements 15 and 22: copy-rule line 3 treats q as a copy when `q.creation < verified_at + margin`; E7 admits files whose change or creation time is later than `last settle − margin`; G4's window reaches `1 day + margin` back from the observation's hlc; and a `planned` node binds by creation time only when the file's creation time exceeds the planning commit's time by more than the margin (§3.2).
+**Clock domains** (R-14; A1 re-review S-17). Every comparison between a file-system timestamp, an HLC and a git committer time is made in nanoseconds since the Unix epoch — an HLC as `(hlc >> 16) × 10^6`, a committer time (seconds) × 10^9 — and takes the conservative side by one skew margin, which chapter 20 names as a hole decided by measurements 15 and 22: copy-rule line 3 requires both non-equivalent creation times and q’s creation time possibly before effective `verified_at` ([F20 §§5.1, 5.9]); E7 admits files whose change or creation time is later than `last settle − margin`; G4's window reaches `1 day + margin` back from the observation's hlc; and a `planned` node binds by creation time only when the file's creation time exceeds the planning commit's time by more than the margin (§3.2).
 
 **Never-candidate patterns** (resolver constants, R-14): `*.tmp`, `*.tmp.*`, `*___jb_tmp___`, `*___jb_old___`, `*~`, `*.bak`, `*.orig`, `*.old`, `*.rej`, `*.swp`, `*.swo`, `4913`, `.#*`, `~$*`, `sed??????` (MSYS `sed -i` temporaries), and, in a cloud sync root, `<stem>-<X>.<ext>` beside a linked `<stem>.<ext>` (§4.6). A candidate whose name is p's basename plus any suffix is never a target either [41 M10].
 
@@ -978,16 +980,17 @@ Inputs:
 - For `moved-auto`: one `SetField(observation)` with path q, current `oid`, bytes, `observed_git` = H, `observed_blob` = git's blob id at q in τ(H) (empty if q is not committed), and `relink` from §2.2's closed vocabulary (`lazy/…`, `git/…` or `hook/…` by the evidence; `policy/…` for a strong re-bind under policy B), plus `aliases += p`.
 - For `planned` → present: the first observation (§3.2 rule).
 - For a qualifying directory (§4.4): a `path_moves` entry, plus glob rewrites for the `committed` class.
+- The only originating removals a settle writes are exact E6 `PathClaim` unification and opted-in committed deletion in the writer tree of `main` (I-F7, [F18 §2.7]).
 - Nothing else is versioned. States, proposals, `missing_since`, `last_oid`, file ids and `PREFIXEV` counts go to runtime tables.
 
 ### 4.4 Classification and thresholds (resolver v1 constants)
 
 | Evidence | Condition | State | Auto-applied |
 |---|---|---|---|
-| exact: E1, E2, E3 unchanged, E3d, E5 via a recorded entry, E6 exact, E4/E7 passing the copy rule | exactly one candidate | `moved-auto` | **yes** |
+| exact: E1 evidence classified `exact` at E1, E2, E3/E3d passing verification with the candidate hard-link cap (§4.3, [F20 §5.3]), E5 via a recorded entry, E6 exact, E4/E7 classified `exact` by the copy rule | exactly one candidate | `moved-auto` | **yes** |
 | exact, tie | ≥ 2 exact candidates | `ambiguous` (≤ 3 candidates listed) | no |
-| identical copy | equal `oid`, no corroboration, not a copy by the copy rule | `moved-needs-confirm (identical copy)` | no |
-| strong | unique: E3 moved and edited in place; E5 with changed content or from an `observed` entry or sibling inference; E6 per-commit pair ≥ 90 %; E8 edited+moved; similarity ≥ 0.5 with margin ≥ 0.2 and one directory or basename corroboration | `moved-needs-confirm` | only under policy B (§9.2 decision 1) |
+| identical copy | eligible E4/E7 candidate classified `copy` by line 4 of the copy rule (§4.3) | `moved-needs-confirm (identical copy)` | no |
+| strong | unique under [F20 §5.5]: E1 evidence classified `strong` at E1, including an admissible `hook/argv` row; E3 moved and edited in place; E5 with changed content or from an `observed` entry or sibling inference; E6 per-commit pair ≥ 90 %; E8 edited+moved; similarity ≥ 0.5 with margin ≥ 0.2 and one directory or basename corroboration | `moved-needs-confirm` | only as an eligible marked guess under policy B (§9.2 decision 1) |
 | split | at settle: an E6 inexact pair whose commit also added ≥ 1 other file, where ≥ 2 added files have new-in-old ≥ 0.8 and their old-in-new shares sum to ≥ 0.6 (old blob from git); or the same test in stage 4 | `moved-needs-confirm (split)` | no; `links fix --split` |
 | merged | old-in-new ≥ 0.8 and new-in-old < 0.5 in a host file | `moved-needs-confirm (merged)` | no |
 | weak | best in [0.3, 0.5) or margin < 0.2; git pair 20–49 % confirmed by containment | `moved-needs-confirm` or `ambiguous` | no |
@@ -1230,7 +1233,7 @@ These extend [AR §5a.7]. **The merge engine never reads the filesystem or git**
 | `status` | one side changed (for example `file rm` → `removed`) | take it; the other side's composite change is kept as data on the removed node | clean |
 | | `planned` vs `present` | lattice join → `present` | clean |
 | | both changed to incomparable values (`present` vs `removed`) | `StatusFork` conflict value. It is **never** resolved by path presence in the merged tree, because the file at that path may be an unrelated one [41 B1] | `links fix --drop` or `--restore` |
-| (root, exact path) | two live present nodes with different uids at one exact path after the merge | `PathClaim` conflict value on both | settle unifies when E6 in a fresh writer tree shows an exact rename from one node's path to the other's; else `links fix --same-as` |
+| (root, exact path) | two live present nodes with different uids at one exact path after the merge | `PathClaim` conflict value on both | settle unifies the two claimants only by an exact E6 rename in a writer tree fresh for both. The claimant whose alias is the rename source becomes `removed{reason: same-as}` (I-F7, [F18 §§2.1, 2.7]). Otherwise use `links fix --same-as` |
 | anchor existence | add/remove | add-wins set on (src, dst, anchor uid); identical captures share a uid | clean |
 | anchor selectors | one side repinned | take it | clean |
 | | both repinned differently | `FieldEdit` | settle keeps the candidate that resolves `fresh` in the merged tree; if both or neither do, the conflict stays |
