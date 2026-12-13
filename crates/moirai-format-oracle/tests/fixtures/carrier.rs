@@ -534,27 +534,35 @@ const KNOWN: &[&str] = &[];
 fn carrier_cases() {
     let mut cases = Cases::load();
     let sync = cases.get("sync").expect("sync carrier case");
-    let [(first_oid, _), (second_oid, second_name)] = sync.parents.as_slice() else {
+    let [(first_oid, first_name), (second_oid, second_name)] = sync.parents.as_slice() else {
         panic!("sync must have two Git parents");
     };
     assert_ne!(first_oid, second_oid, "sync must have distinct Git parents");
-    let second_name = second_name.clone();
-    let second_index = cases
-        .list
-        .iter()
-        .position(|c| c.name == second_name)
-        .expect("sync's second parent case");
-    assert_eq!(&cases.list[second_index].git_commit, second_oid);
-    let first_oid = *first_oid;
+    let controls = [
+        (first_name.clone(), *first_oid, *second_oid),
+        (second_name.clone(), *second_oid, *first_oid),
+    ];
+    for (index, (name, oid, other_oid)) in controls.into_iter().enumerate() {
+        let row = index + 1;
+        let parent = cases
+            .list
+            .iter()
+            .position(|c| c.name == name)
+            .expect("sync parent case");
+        assert_eq!(cases.list[parent].git_commit, oid);
 
-    // Keep the named case and its reconstruction inputs, but give it the other row's OID.
-    let original = std::mem::replace(&mut cases.list[second_index].git_commit, first_oid);
-    let result = check(cases.get("sync").expect("sync carrier case"), &cases);
-    cases.list[second_index].git_commit = original;
-    assert_eq!(
-        result.expect_err("sync accepted the wrong Git OID for its second named parent"),
-        format!("git-parent row 2 OID does not match the git-commit of {second_name}")
-    );
+        // Preserve the case and its reconstruction inputs, but give it the other row's OID.
+        cases.list[parent].git_commit = other_oid;
+        let result = check(cases.get("sync").expect("sync carrier case"), &cases);
+        cases.list[parent].git_commit = oid;
+        let Err(error) = result else {
+            panic!("sync accepted the wrong Git OID for parent row {row} ({name})");
+        };
+        assert_eq!(
+            error,
+            format!("git-parent row {row} OID does not match the git-commit of {name}")
+        );
+    }
 
     assert_eq!(
         cases.list.len(),
