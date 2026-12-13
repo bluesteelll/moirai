@@ -832,51 +832,100 @@ fn sync_lands_mains_window_as_a_sync_commit() {
     assert_eq!(field(&s, "lane/x", 2, "priority"), prio("P0"));
     assert_eq!(field(&s, "lane/x", 1, "priority"), prio("P4"));
 
-    // F07 §§6–7 and 10: the lane-to-sync delta sets the second task's priority.
-    let mut expected_entry = vec![1];
-    expected_entry.extend_from_slice(&task_2_uid.0);
-    expected_entry.extend_from_slice(b"\x04\x08\0\0\0priority\0\x06\x02\0\0\0P0");
+    // F07 §§6–7 and 10: each diff sets one priority on the other parent's task.
+    let encode_entry = |uid: crate::value::Uid, priority: &[u8; 2]| {
+        let mut entry = vec![1];
+        entry.extend_from_slice(&uid.0);
+        entry.extend_from_slice(b"\x04\x08\0\0\0priority\0\x06\x02\0\0\0");
+        entry.extend_from_slice(priority);
+        entry
+    };
+    let hash_digest = |entry: &[u8]| {
+        let mut input = b"\x13\0\0\0klotho-changeset-v1".to_vec();
+        input.extend_from_slice(entry);
+        input.extend_from_slice(&1u64.to_le_bytes());
+        *blake3::hash(&input).as_bytes()
+    };
+    // F07 §§3.1 and 12.1: frame the recorded metadata and the two stated IDs in the given order.
+    let encode_c = |first: &[u8; 32], second: &[u8; 32], digest: &[u8; 32]| {
+        let mut input = b"\x10\0\0\0klotho-commit-v1\x04\0\0\0sync\x02\0\0\0".to_vec();
+        input.extend_from_slice(first);
+        input.extend_from_slice(second);
+        input.extend_from_slice(&c.hlc.to_le_bytes());
+        for text in [&c.actor, &c.role, &c.session] {
+            let len = u32::try_from(text.len()).unwrap();
+            input.extend_from_slice(&len.to_le_bytes());
+            input.extend_from_slice(text.as_bytes());
+        }
+        input.extend_from_slice(&[0; 24]); // Five empty Git fields and the empty message.
+        input.extend_from_slice(&1u32.to_le_bytes()); // Schema version.
+        input.extend_from_slice(&[0; 12]); // Empty origin and foreign provenance.
+        input.extend_from_slice(digest);
+        input
+    };
+
+    let lane_entry = encode_entry(task_2_uid, b"P0");
+    let lane_digest = hash_digest(&lane_entry);
+    let lane_c = encode_c(&lane_id, &main_id, &lane_digest);
+    let expected_lane_id = *blake3::hash(&lane_c).as_bytes();
 
     let landed = s.st.dag.state_at(Some(c.seq), &s.st.alloc);
     let uid = |nid| s.st.alloc.uid(nid);
-    let before = canon::canonical_state(&lane_state, &uid);
+    let lane = canon::canonical_state(&lane_state, &uid);
+    let main = canon::canonical_state(&main_state, &uid);
     let after = canon::canonical_state(&landed, &uid);
+    let header = s.st.dag.header(c);
+    let (entries, digest, input, id) = canon::i38p_gate0(&header, &lane, &after);
     assert_eq!(
-        canon::entries(&before, &after).as_slice(),
-        std::slice::from_ref(&expected_entry),
+        entries.as_slice(),
+        std::slice::from_ref(&lane_entry),
         "lane-to-sync canonical entries"
     );
-
-    let mut digest_input = b"\x13\0\0\0klotho-changeset-v1".to_vec();
-    digest_input.extend_from_slice(&expected_entry);
-    digest_input.extend_from_slice(&1u64.to_le_bytes());
-    let expected_digest = blake3::hash(&digest_input);
-    assert_eq!(c.digest, *expected_digest.as_bytes(), "stored sync digest");
-
-    // F07 §§3.1 and 12.1: frame the raw metadata and the captured parent IDs in lane/main order.
-    let mut expected_c = b"\x10\0\0\0klotho-commit-v1\x04\0\0\0sync\x02\0\0\0".to_vec();
-    expected_c.extend_from_slice(&lane_id);
-    expected_c.extend_from_slice(&main_id);
-    expected_c.extend_from_slice(&c.hlc.to_le_bytes());
-    for text in [&c.actor, &c.role, &c.session] {
-        let len = u32::try_from(text.len()).unwrap();
-        expected_c.extend_from_slice(&len.to_le_bytes());
-        expected_c.extend_from_slice(text.as_bytes());
-    }
-    expected_c.extend_from_slice(&[0; 24]); // Five empty Git fields and the empty message.
-    expected_c.extend_from_slice(&1u32.to_le_bytes()); // Schema version.
-    expected_c.extend_from_slice(&[0; 12]); // Empty origin and foreign provenance.
-    expected_c.extend_from_slice(expected_digest.as_bytes());
+    assert_eq!(digest, lane_digest, "lane-to-sync canonical digest");
+    assert_eq!(input, lane_c, "lane-to-sync canonical input C");
+    assert_eq!(id, expected_lane_id, "lane-to-sync native ID");
+    assert_eq!(c.digest, lane_digest, "stored sync digest");
     assert_eq!(
-        canon::commit_input(&s.st.dag.header(c), &c.digest),
-        expected_c,
+        canon::commit_input(&header, &c.digest),
+        lane_c,
         "complete sync canonical input"
     );
+    assert_eq!(c.id, expected_lane_id, "stored sync commit ID");
+
+    let main_entry = encode_entry(task_1_uid, b"P4");
+    let main_digest = hash_digest(&main_entry);
+    let main_c = encode_c(&lane_id, &main_id, &main_digest);
+    let expected_main_id = *blake3::hash(&main_c).as_bytes();
+    let (wrong_entries, wrong_digest, wrong_c, wrong_id) =
+        canon::i38p_gate0(&header, &main, &after);
     assert_eq!(
-        c.id,
-        *blake3::hash(&expected_c).as_bytes(),
-        "stored sync commit ID"
+        wrong_entries,
+        [main_entry],
+        "main-to-sync canonical entries"
     );
+    assert_eq!(wrong_digest, main_digest, "main-to-sync canonical digest");
+    assert_eq!(wrong_c, main_c, "main-to-sync canonical input C");
+    assert_eq!(wrong_id, expected_main_id, "main-to-sync native ID");
+    assert_ne!(wrong_entries, entries, "first parent affects entries");
+    assert_ne!(wrong_digest, digest, "first parent affects digest");
+    assert_ne!(wrong_c, input, "first parent affects C");
+    assert_ne!(wrong_id, id, "first parent affects native ID");
+
+    let reordered_c = encode_c(&main_id, &lane_id, &lane_digest);
+    let expected_reordered_id = *blake3::hash(&reordered_c).as_bytes();
+    let mut reordered = header.clone();
+    reordered.parents.swap(0, 1);
+    let (reordered_entries, reordered_digest, actual_c, reordered_id) =
+        canon::i38p_gate0(&reordered, &lane, &after);
+    assert_eq!(reordered_entries, entries, "parent order preserves entries");
+    assert_eq!(reordered_digest, digest, "parent order preserves digest");
+    assert_eq!(actual_c, reordered_c, "reordered sync canonical input C");
+    assert_eq!(
+        reordered_id, expected_reordered_id,
+        "reordered sync native ID"
+    );
+    assert_ne!(actual_c, input, "parent order affects C");
+    assert_ne!(reordered_id, id, "parent order affects native ID");
 
     s.refused(
         Cmd::Sync {

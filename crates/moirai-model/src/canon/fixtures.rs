@@ -1077,11 +1077,23 @@ pub fn states(c: &Case) -> (Cs, Cs, Ids) {
     (cp, cq, ids)
 }
 
-/// Checks one commit case (INDEX §5.1 items 1, 2, 4): the entries, the digest, C and the id; the derived items of a
-/// `git-commit` block; N of a `message-input-hex`. Returns the case's `c` bytes.
-pub fn check_commit_case(c: &Case) -> Vec<u8> {
-    let (cp, cq, _) = states(c);
-    let es = entries(&cp, &cq);
+type CommitComputation = (Vec<Vec<u8>>, [u8; 32], Vec<u8>, [u8; 32]);
+
+fn legacy_commit_computation(h: &Header, p: &Cs, q: &Cs) -> CommitComputation {
+    let es = entries(p, q);
+    let digest = digest_of(&es);
+    let input = commit_input(h, &digest);
+    let id = commit_id(h, &digest);
+    (es, digest, input, id)
+}
+
+fn check_commit_goldens(
+    c: &Case,
+    computed: &CommitComputation,
+    native: bool,
+    observation: Option<(&mut Vec<(String, usize)>, usize)>,
+) -> Vec<u8> {
+    let (es, digest, input, id) = computed;
     let want = hex_groups(c.block("digest-input"));
     // want[0] is the domain; want[1..n+1] the entries; the last group the count.
     let want_entries: Vec<&(String, Vec<u8>)> =
@@ -1091,16 +1103,15 @@ pub fn check_commit_case(c: &Case) -> Vec<u8> {
         assert_eq!(got, crate::value::hex(&w.1), "{}: {} differs", c.id, w.0);
     }
     assert_eq!(es.len(), want_entries.len(), "{}: the entry count", c.id);
-    let input = digest_input(&es);
+    let digest_bytes = digest_input(es);
     assert_eq!(
-        input,
+        digest_bytes,
         hex_bytes(c.block("digest-input")),
         "{}: digest-input",
         c.id
     );
-    let digest = digest_of(&es);
     assert_eq!(
-        crate::value::hex(&digest),
+        crate::value::hex(digest),
         c.line("changeset-digest").expect("a digest"),
         "{}: changeset-digest",
         c.id
@@ -1111,21 +1122,46 @@ pub fn check_commit_case(c: &Case) -> Vec<u8> {
         "{}",
         c.id
     );
-    let h = header(c.block("commit"));
-    let input = commit_input(&h, &digest);
     let want_c = hex_bytes(c.block("c"));
     assert_eq!(
-        crate::value::hex(&input),
+        crate::value::hex(input),
         crate::value::hex(&want_c),
         "{}: the commit input C",
         c.id
     );
+    let id = crate::value::hex(id);
     assert_eq!(
-        crate::value::hex(&commit_id(&h, &digest)),
+        id,
         c.line("commit-id").expect("an id"),
         "{}: commit-id",
         c.id
     );
+    if native {
+        assert_eq!(
+            id,
+            c.line("trailer-commit").expect("a native trailer id"),
+            "{}: a native commit verifies",
+            c.id
+        );
+    }
+    if let Some((observations, before)) = observation {
+        observations.push((c.id.clone(), I38P_ENDPOINT_CALLS.get() - before));
+    }
+    want_c
+}
+
+/// Checks one commit case (INDEX §5.1 items 1, 2, 4): the entries, the digest, C and the id; the derived items of a
+/// `git-commit` block; N of a `message-input-hex`. Returns the case's `c` bytes.
+pub fn check_commit_case(c: &Case) -> Vec<u8> {
+    let (p, q, _) = states(c);
+    let h = header(c.block("commit"));
+    let computed = legacy_commit_computation(&h, &p, &q);
+    let want_c = check_commit_goldens(c, &computed, false, None);
+    check_commit_header(c, &h);
+    want_c
+}
+
+fn check_commit_header(c: &Case, h: &Header) {
     if !c.block("git-commit").is_empty() {
         let g = git_commit(c.block("git-commit"));
         let derived = if h.kind == "checkpoint" {
@@ -1135,7 +1171,7 @@ pub fn check_commit_case(c: &Case) -> Vec<u8> {
         }
         .unwrap_or_else(|| panic!("{}: the git commit derives no header", c.id));
         assert_eq!(
-            derived, h,
+            &derived, h,
             "{}: the items derived from the git commit",
             c.id
         );
@@ -1145,7 +1181,6 @@ pub fn check_commit_case(c: &Case) -> Vec<u8> {
             .unwrap_or_else(|e| panic!("{}: N refused the message: {e:?}", c.id));
         assert_eq!(m, h.message, "{}: N of the input message", c.id);
     }
-    want_c
 }
 
 const COMMIT_FILES: [&str; 5] = [
@@ -1753,37 +1788,98 @@ fn marker_schema_version(name: &str, all: &BTreeMap<String, Carrier>) -> u32 {
     marker_schema_version(&parent, all)
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum ParentBindingError {
+    Count,
+    Position(usize),
+    Declaration(usize),
+}
+
+fn check_parent_bindings<'a>(
+    directives: &[(&str, &str)],
+    parents: &[String],
+    declared_oid: impl Fn(&str) -> &'a str,
+) -> Result<(), ParentBindingError> {
+    if directives.len() != parents.len() {
+        return Err(ParentBindingError::Count);
+    }
+    for (i, ((oid, _), parent)) in directives.iter().zip(parents).enumerate() {
+        if oid != parent {
+            return Err(ParentBindingError::Position(i + 1));
+        }
+    }
+    for (i, (oid, case)) in directives.iter().enumerate() {
+        if *oid != declared_oid(case) {
+            return Err(ParentBindingError::Declaration(i + 1));
+        }
+    }
+    Ok(())
+}
+
+fn check_sync_parent_binding_controls<'a>(
+    directives: &[(&str, &str)],
+    parents: &[String],
+    declared_oid: impl Fn(&str) -> &'a str,
+) {
+    let [lane, main] = directives else {
+        panic!("sync: two git parents");
+    };
+    assert_eq!(
+        (lane.1, main.1),
+        ("lane-y-1", "main-c3"),
+        "sync: parent cases"
+    );
+    assert_ne!(lane.0, main.0, "sync: distinct git parent ids");
+    let swapped = [(main.0, lane.1), (lane.0, main.1)];
+    let swapped_oids = check_parent_bindings(&swapped, parents, &declared_oid);
+    let wrong_declaration = check_parent_bindings(directives, parents, |case| {
+        declared_oid(if case == lane.1 { main.1 } else { case })
+    });
+    assert_eq!(
+        [swapped_oids, wrong_declaration],
+        [
+            Err(ParentBindingError::Position(1)),
+            Err(ParentBindingError::Declaration(1))
+        ],
+        "sync: parent-binding controls (swapped directive OIDs, wrong named declaration)"
+    );
+}
+
 /// Checks one carrier case beyond [`check_commit_case`]'s entries, digest, C and id (`fixtures/carrier/INDEX.md` §4
 /// items 4–6): its stated parents, the items 1–9 a foreign, checkpoint or demoted commit derives from its git commit,
 /// the typed merge of `foreign-merge`, a demoted commit's failed native reconstruction, and `same-id`,
 /// `same-changeset` and `canonical`.
-fn check_carrier_case(name: &str, all: &BTreeMap<String, Carrier>) {
+fn check_carrier_case(
+    name: &str,
+    all: &BTreeMap<String, Carrier>,
+    observations: Option<&mut Vec<(String, usize)>>,
+) {
     let Carrier { case: c, commit } = &all[name];
-    check_commit_case(c);
     let class = c.line("class").expect("a class");
     let h = header(c.block("commit"));
+    let (p, q, _) = states(c);
+    let observation = observations.map(|records| (records, I38P_ENDPOINT_CALLS.get()));
+    let computed = if class == "native" {
+        i38p_gate0(&h, &p, &q)
+    } else {
+        legacy_commit_computation(&h, &p, &q)
+    };
+    check_commit_goldens(c, &computed, class == "native", observation);
+    check_commit_header(c, &h);
     let digest = id32(c.line("changeset-digest").expect("a digest"));
     let id = c.line("commit-id").expect("an id");
     let g = git_object(commit);
-    // The parents' cases, in git order.
-    let parent_cases: Vec<&str> = c
+    let parent_directives: Vec<_> = c
         .lines
         .get("git-parent")
-        .map(|v| {
-            v.iter()
-                .map(|l| {
-                    let (oid, case) = l.split_once(' ').expect("an object id and a case");
-                    assert!(g.parents.iter().any(|p| p == oid), "{name}: parent {oid}");
-                    case
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    assert_eq!(
-        parent_cases.len(),
-        g.parents.len(),
-        "{name}: the git parents"
-    );
+        .into_iter()
+        .flatten()
+        .map(|line| line.split_once(' ').expect("an object id and a case"))
+        .collect();
+    let declared_oid = |case: &str| all[case].case.line("git-commit").expect("a git object id");
+    check_parent_bindings(&parent_directives, &g.parents, declared_oid)
+        .unwrap_or_else(|e| panic!("{name}: git parent binding {e:?}"));
+    let parent_cases: Vec<_> = parent_directives.iter().map(|&(_, case)| case).collect();
     let own = |case: &str| id32(all[case].case.line("commit-id").expect("an id"));
     // Item 2: a native commit states its parents (its `Klotho-Parent` trailers, else each parent's `Klotho-Commit`);
     // a foreign or checkpoint commit, and a demoted one by its foreign derivation, names the ids this store holds.
@@ -1802,17 +1898,8 @@ fn check_carrier_case(name: &str, all: &BTreeMap<String, Carrier>) {
         .collect();
     assert_eq!(h.parents, want, "{name}: item 2");
     match class {
-        "native" => assert_eq!(
-            Some(id),
-            c.line("trailer-commit"),
-            "{name}: a native commit verifies"
-        ),
+        "native" => check_native_contrasts(c, all, &h, (&p, &q), &computed, &parent_cases, &stated),
         "foreign" | "checkpoint" | "demoted" => {
-            let dest: Vec<&str> = c
-                .line("destination")
-                .expect("a destination")
-                .split(' ')
-                .collect();
             let gc = GitCommit {
                 parents: parent_cases
                     .iter()
@@ -1826,10 +1913,7 @@ fn check_carrier_case(name: &str, all: &BTreeMap<String, Carrier>) {
                     g.message.clone()
                 },
                 schema_version: marker_schema_version(name, all),
-                oid: oid_of(
-                    dest[1],
-                    c.line("git-commit").expect("the commit's object id"),
-                ),
+                oid: declared_git_oid(c),
             };
             let derived = if class == "checkpoint" {
                 checkpoint_header(&gc)
@@ -1887,6 +1971,182 @@ fn check_carrier_case(name: &str, all: &BTreeMap<String, Carrier>) {
             .find(|x| x.id == w[1])
             .unwrap_or_else(|| panic!("{name}: no canonical case {l}"));
         assert_eq!(twin.line(w[2]), c.line(w[2]), "{name}: canonical {l}");
+    }
+    if name == "sync" {
+        check_sync_parent_binding_controls(&parent_directives, &g.parents, declared_oid);
+    }
+}
+
+fn declared_git_oid(c: &Case) -> Oid {
+    let algo = c
+        .line("destination")
+        .and_then(|dest| dest.split_whitespace().nth(1))
+        .expect("the destination format");
+    oid_of(algo, c.line("git-commit").expect("the commit's object id"))
+}
+
+fn check_native_contrasts(
+    c: &Case,
+    all: &BTreeMap<String, Carrier>,
+    header: &Header,
+    (p, q): (&Cs, &Cs),
+    positive: &CommitComputation,
+    parent_cases: &[&str],
+    stated: &BTreeMap<usize, [u8; 32]>,
+) {
+    let name = &c.id;
+    let mut alternate = header.clone();
+    match name.as_str() {
+        "merge" => {
+            let [first, second] = header.parents.as_slice() else {
+                panic!("{name}: two stated IDs");
+            };
+            assert_ne!(first, second, "{name}: distinct stated IDs");
+            alternate.parents.swap(0, 1);
+        }
+        "sync" => {
+            let (_, lane, _) = states(&all["lane-y-1"].case);
+            let (_, main, _) = states(&all["main-c3"].case);
+            assert!(lane == *p, "{name}: first parent's Q equals P");
+            assert!(main != *p, "{name}: second parent's Q differs from P");
+            let (entries, digest, input, id) = i38p_gate0(header, &main, q);
+            assert_ne!(entries, positive.0, "{name}: main-to-sync entries");
+            assert_ne!(digest, positive.1, "{name}: main-to-sync digest");
+            assert_ne!(input, positive.2, "{name}: main-to-sync commit input C");
+            assert_ne!(id, positive.3, "{name}: main-to-sync commit ID");
+            return;
+        }
+        "demoted-child" => {
+            assert_eq!(parent_cases, ["demoted"], "{name}: named git parent");
+            let parent = &all["demoted"].case;
+            let trailer = id32(parent.line("trailer-commit").expect("the declared trailer"));
+            let held = id32(parent.line("commit-id").expect("the held ID"));
+            assert!(!stated.contains_key(&1), "{name}: no index-1 override");
+            assert_ne!(trailer, held, "{name}: distinct trailer and held IDs");
+            assert_eq!(header.parents, [trailer], "{name}: the parent's trailer");
+            alternate.parents[0] = held;
+        }
+        "b-demoted-child" => {
+            assert_eq!(parent_cases, ["b-demoted"], "{name}: named git parent");
+            let parent = &all["b-demoted"].case;
+            let trailer = id32(parent.line("trailer-commit").expect("the declared trailer"));
+            let held = id32(parent.line("commit-id").expect("the held ID"));
+            let override_id = *stated.get(&1).expect("an explicit index-1 override");
+            assert_eq!(
+                trailer, held,
+                "{name}: a common declared trailer and held ID"
+            );
+            assert_ne!(override_id, held, "{name}: a distinct override ID");
+            assert_eq!(
+                header.parents,
+                [override_id],
+                "{name}: the index-1 override"
+            );
+            alternate.parents[0] = held;
+        }
+        "b-checkpoint-first" | "b-foreign-root" => {
+            let source = if name == "b-checkpoint-first" {
+                "checkpoint-first"
+            } else {
+                "foreign-root"
+            };
+            check_foreign_oid_contrasts(c, &all[source].case, header, (p, q), positive);
+            return;
+        }
+        "b-root" => {
+            assert_eq!(header.foreign, None, "{name}: empty item 9");
+            return;
+        }
+        _ => return,
+    }
+    check_header_only_contrast(name, positive, &i38p_gate0(&alternate, p, q));
+}
+
+fn check_header_only_contrast(
+    context: &str,
+    positive: &CommitComputation,
+    alternate: &CommitComputation,
+) {
+    assert_eq!(alternate.0, positive.0, "{context}: unchanged entries");
+    assert_eq!(alternate.1, positive.1, "{context}: unchanged digest");
+    assert_ne!(
+        alternate.2, positive.2,
+        "{context}: distinct commit input C"
+    );
+    assert_ne!(alternate.3, positive.3, "{context}: distinct commit ID");
+}
+
+fn check_foreign_oid_contrasts(
+    c: &Case,
+    source: &Case,
+    header: &Header,
+    (p, q): (&Cs, &Cs),
+    positive: &CommitComputation,
+) {
+    let name = &c.id;
+    let source_oid = declared_git_oid(source);
+    let destination_oid = declared_git_oid(c);
+    assert_eq!((source_oid.algo, source_oid.digest.len()), (Algo::Sha1, 20));
+    assert_eq!(
+        (destination_oid.algo, destination_oid.digest.len()),
+        (Algo::Sha256, 32)
+    );
+    assert_eq!(
+        header.foreign.as_ref(),
+        Some(&source_oid),
+        "{name}: retained item 9"
+    );
+    assert_ne!(
+        source_oid, destination_oid,
+        "{name}: distinct typed object IDs"
+    );
+
+    let pinned_c = hex_bytes(c.block("c"));
+    let pinned_digest = id32(c.line("changeset-digest").expect("a digest"));
+    let (prefix, suffix) = pinned_c.split_at(pinned_c.len() - 64);
+    let mut sha1_suffix = 4u32.to_le_bytes().to_vec();
+    sha1_suffix.extend_from_slice(b"sha1");
+    sha1_suffix.extend_from_slice(&20u32.to_le_bytes());
+    sha1_suffix.extend_from_slice(&source_oid.digest);
+    sha1_suffix.extend_from_slice(&pinned_digest);
+    assert_eq!(
+        suffix, sha1_suffix,
+        "{name}: pinned SHA-1 item 9 and digest"
+    );
+
+    let mut cleared_c = prefix.to_vec();
+    cleared_c.extend_from_slice(&0u32.to_le_bytes());
+    cleared_c.extend_from_slice(&0u32.to_le_bytes());
+    cleared_c.extend_from_slice(&pinned_digest);
+
+    let mut sha256_c = prefix.to_vec();
+    sha256_c.extend_from_slice(&6u32.to_le_bytes());
+    sha256_c.extend_from_slice(b"sha256");
+    sha256_c.extend_from_slice(&32u32.to_le_bytes());
+    sha256_c.extend_from_slice(&destination_oid.digest);
+    sha256_c.extend_from_slice(&pinned_digest);
+
+    let mut alternate_header = header.clone();
+    for (label, foreign, expected) in [
+        ("empty item-9", None, cleared_c),
+        ("SHA-256 item-9", Some(destination_oid), sha256_c),
+    ] {
+        alternate_header.foreign = foreign;
+        let alternate = i38p_gate0(&alternate_header, p, q);
+        let context = format!("{name}: {label}");
+        assert_eq!(alternate.0, positive.0, "{context}: unchanged entries");
+        assert_eq!(alternate.1, positive.1, "{context}: unchanged digest");
+        assert_eq!(alternate.2, expected, "{context} commit input C");
+        assert_eq!(
+            alternate.3,
+            *blake3::hash(&expected).as_bytes(),
+            "{context} commit ID"
+        );
+        assert_ne!(
+            alternate.2, positive.2,
+            "{context}: distinct commit input C"
+        );
+        assert_ne!(alternate.3, positive.3, "{context}: distinct commit ID");
     }
 }
 
@@ -1949,8 +2209,18 @@ fn every_carrier_case_reproduces_its_id() {
         "INDEX §5's case names against the case directories: (rows with no directory, directories with no row)"
     );
     for name in all.keys() {
-        check_carrier_case(name, &all);
+        check_carrier_case(name, &all, None);
     }
+}
+
+#[test]
+fn i38p_native_checkpoint_reaches_endpoint_comparator() {
+    let name = "b-checkpoint-first";
+    let mut reached = Vec::new();
+    check_carrier_case(name, &carrier_cases(), Some(&mut reached));
+    assert_eq!(reached.len(), 1, "{name}: single reached golden comparator");
+    assert_eq!(reached[0].0, name, "{name}: reached comparator case");
+    assert_eq!(reached[0].1, 1, "{name}: reached comparator endpoint calls");
 }
 
 /// base64url decodes the anchor texts of the image ([F14 §2.6]), and a text written that way hashes its bytes.
