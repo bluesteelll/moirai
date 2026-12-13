@@ -1,6 +1,6 @@
 # fixtures/hex/chain/re-roll/HEAD.hex: the restored store's HEAD after c18: the new epoch, epoch_lsn =
 # checkpoint_lsn = 65,536 (the set folds only lsns below epoch_lsn, [F04 §5.3]), active_log 2, the main set
-# {seg.base.11} with upto_lsn 20173 (the backup's committed_lsn; its digest is a stand-in, INDEX.md
+# {seg.base.11} with upto_lsn 20238 (the backup's committed_lsn; its digest is a stand-in, INDEX.md
 # §3.6), next_file_no 13 (restore used 11 for the base and 12 for log.1's hist file), and the counters, table
 # pointers, image cursors and seq_ring carried from store A, plus c18.
 
@@ -26,7 +26,7 @@ slotA:
   # segments: [8]SegRef (29 B each)
   {u32 11}                                  # segments[0].file_no
   01                                        # segments[0].kind (base)
-  {u64 20173}                               # segments[0].upto_lsn
+  {u64 20238}                               # segments[0].upto_lsn
   93 42 5c ff 3c b6 0d 13 50 87 f7 42 c6 02 62 ad  # segments[0].blake3_16
   00*29                                     # segments[1]: empty
   00*29                                     # segments[2]: empty
@@ -35,10 +35,10 @@ slotA:
   00*29                                     # segments[5]: empty
   00*29                                     # segments[6]: empty
   00*29                                     # segments[7]: empty
-  {u64 15979}                               # refs_lsn
-  {u64 19726}                               # pins_lsn
-  {u64 16022}                               # heads_lsn
-  {u64 8861}                                # markers_lsn
+  {u64 16044}                               # refs_lsn
+  {u64 19791}                               # pins_lsn
+  {u64 16087}                               # heads_lsn
+  {u64 8902}                                # markers_lsn
   # image_cursor: [4]ImageCursor (10 B each)
   01                                        # image_cursor[0].dest
   01                                        # image_cursor[0].algo
@@ -55,35 +55,35 @@ slotA:
   {u64 2}                                   # seq_ring[2].seq
   {u64 4244}                                # seq_ring[2].lsn
   {u64 3}                                   # seq_ring[3].seq
-  {u64 5745}                                # seq_ring[3].lsn
+  {u64 5767}                                # seq_ring[3].lsn
   {u64 4}                                   # seq_ring[4].seq
-  {u64 6630}                                # seq_ring[4].lsn
+  {u64 6656}                                # seq_ring[4].lsn
   {u64 5}                                   # seq_ring[5].seq
-  {u64 7248}                                # seq_ring[5].lsn
+  {u64 7274}                                # seq_ring[5].lsn
   {u64 6}                                   # seq_ring[6].seq
-  {u64 7551}                                # seq_ring[6].lsn
+  {u64 7580}                                # seq_ring[6].lsn
   {u64 7}                                   # seq_ring[7].seq
-  {u64 8077}                                # seq_ring[7].lsn
+  {u64 8112}                                # seq_ring[7].lsn
   {u64 8}                                   # seq_ring[8].seq
-  {u64 8312}                                # seq_ring[8].lsn
+  {u64 8350}                                # seq_ring[8].lsn
   {u64 9}                                   # seq_ring[9].seq
-  {u64 8544}                                # seq_ring[9].lsn
+  {u64 8582}                                # seq_ring[9].lsn
   {u64 10}                                  # seq_ring[10].seq
-  {u64 8962}                                # seq_ring[10].lsn
+  {u64 9003}                                # seq_ring[10].lsn
   {u64 11}                                  # seq_ring[11].seq
-  {u64 9555}                                # seq_ring[11].lsn
+  {u64 9599}                                # seq_ring[11].lsn
   {u64 12}                                  # seq_ring[12].seq
-  {u64 10098}                               # seq_ring[12].lsn
+  {u64 10148}                               # seq_ring[12].lsn
   {u64 13}                                  # seq_ring[13].seq
-  {u64 12288}                               # seq_ring[13].lsn
+  {u64 12345}                               # seq_ring[13].lsn
   {u64 14}                                  # seq_ring[14].seq
-  {u64 13298}                               # seq_ring[14].lsn
+  {u64 13357}                               # seq_ring[14].lsn
   {u64 15}                                  # seq_ring[15].seq
-  {u64 13654}                               # seq_ring[15].lsn
+  {u64 13713}                               # seq_ring[15].lsn
   {u64 16}                                  # seq_ring[16].seq
-  {u64 13882}                               # seq_ring[16].lsn
+  {u64 13945}                               # seq_ring[16].lsn
   {u64 17}                                  # seq_ring[17].seq
-  {u64 14256}                               # seq_ring[17].lsn
+  {u64 14321}                               # seq_ring[17].lsn
   {u64 18}                                  # seq_ring[18].seq
   {u64 65674}                               # seq_ring[18].lsn
   00*16                                     # seq_ring[19]: empty
@@ -136,7 +136,7 @@ slotB:
   # segments: [8]SegRef (29 B each)
   {u32 11}                                  # segments[0].file_no
   01                                        # segments[0].kind (base)
-  {u64 20173}                               # segments[0].upto_lsn
+  {u64 20238}                               # segments[0].upto_lsn
   93 42 5c ff 3c b6 0d 13 50 87 f7 42 c6 02 62 ad  # segments[0].blake3_16
   00*29                                     # segments[1]: empty
   00*29                                     # segments[2]: empty
@@ -145,10 +145,10 @@ slotB:
   00*29                                     # segments[5]: empty
   00*29                                     # segments[6]: empty
   00*29                                     # segments[7]: empty
-  {u64 15979}                               # refs_lsn
-  {u64 19726}                               # pins_lsn
-  {u64 16022}                               # heads_lsn
-  {u64 8861}                                # markers_lsn
+  {u64 16044}                               # refs_lsn
+  {u64 19791}                               # pins_lsn
+  {u64 16087}                               # heads_lsn
+  {u64 8902}                                # markers_lsn
   # image_cursor: [4]ImageCursor (10 B each)
   01                                        # image_cursor[0].dest
   01                                        # image_cursor[0].algo
@@ -165,35 +165,35 @@ slotB:
   {u64 2}                                   # seq_ring[2].seq
   {u64 4244}                                # seq_ring[2].lsn
   {u64 3}                                   # seq_ring[3].seq
-  {u64 5745}                                # seq_ring[3].lsn
+  {u64 5767}                                # seq_ring[3].lsn
   {u64 4}                                   # seq_ring[4].seq
-  {u64 6630}                                # seq_ring[4].lsn
+  {u64 6656}                                # seq_ring[4].lsn
   {u64 5}                                   # seq_ring[5].seq
-  {u64 7248}                                # seq_ring[5].lsn
+  {u64 7274}                                # seq_ring[5].lsn
   {u64 6}                                   # seq_ring[6].seq
-  {u64 7551}                                # seq_ring[6].lsn
+  {u64 7580}                                # seq_ring[6].lsn
   {u64 7}                                   # seq_ring[7].seq
-  {u64 8077}                                # seq_ring[7].lsn
+  {u64 8112}                                # seq_ring[7].lsn
   {u64 8}                                   # seq_ring[8].seq
-  {u64 8312}                                # seq_ring[8].lsn
+  {u64 8350}                                # seq_ring[8].lsn
   {u64 9}                                   # seq_ring[9].seq
-  {u64 8544}                                # seq_ring[9].lsn
+  {u64 8582}                                # seq_ring[9].lsn
   {u64 10}                                  # seq_ring[10].seq
-  {u64 8962}                                # seq_ring[10].lsn
+  {u64 9003}                                # seq_ring[10].lsn
   {u64 11}                                  # seq_ring[11].seq
-  {u64 9555}                                # seq_ring[11].lsn
+  {u64 9599}                                # seq_ring[11].lsn
   {u64 12}                                  # seq_ring[12].seq
-  {u64 10098}                               # seq_ring[12].lsn
+  {u64 10148}                               # seq_ring[12].lsn
   {u64 13}                                  # seq_ring[13].seq
-  {u64 12288}                               # seq_ring[13].lsn
+  {u64 12345}                               # seq_ring[13].lsn
   {u64 14}                                  # seq_ring[14].seq
-  {u64 13298}                               # seq_ring[14].lsn
+  {u64 13357}                               # seq_ring[14].lsn
   {u64 15}                                  # seq_ring[15].seq
-  {u64 13654}                               # seq_ring[15].lsn
+  {u64 13713}                               # seq_ring[15].lsn
   {u64 16}                                  # seq_ring[16].seq
-  {u64 13882}                               # seq_ring[16].lsn
+  {u64 13945}                               # seq_ring[16].lsn
   {u64 17}                                  # seq_ring[17].seq
-  {u64 14256}                               # seq_ring[17].lsn
+  {u64 14321}                               # seq_ring[17].lsn
   {u64 18}                                  # seq_ring[18].seq
   {u64 65674}                               # seq_ring[18].lsn
   00*16                                     # seq_ring[19]: empty

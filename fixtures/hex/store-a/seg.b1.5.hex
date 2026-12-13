@@ -19,8 +19,8 @@ seghdr:
   {u32 0}                                   # dict_no
   {u32 0}                                   # _reserved
   {u64 10}                                  # base_seq
-  {u64 11264}                               # from_lsn
-  {u64 9284}                                # upto_lsn
+  {u64 11321}                               # from_lsn
+  {u64 9328}                                # upto_lsn
   {u64 0}                                   # rt_upto_lsn
   {len 0..end u64}                          # total_len
   {blake3_256 data..end}                    # seg_digest: BLAKE3-256 over [data_off, total_len)
@@ -320,7 +320,7 @@ s_0002:
     {u32 3}                                 # parent
     {u32 1}                                 # created_tx
     {u32 10}                                # updated_tx
-    {u64 8962}                              # last_op_lsn
+    {u64 9003}                              # last_op_lsn
     {u16 0}                                 # open_blockers
     {u16 0}                                 # open_blockers_exo
     {u16 0}                                 # children_total
@@ -342,7 +342,7 @@ s_0002:
     {u32 0}                                 # parent
     {u32 1}                                 # created_tx
     {u32 4}                                 # updated_tx
-    {u64 6630}                              # last_op_lsn
+    {u64 6656}                              # last_op_lsn
     {u16 0}                                 # open_blockers
     {u16 0}                                 # open_blockers_exo
     {u16 0}                                 # children_total
@@ -364,7 +364,7 @@ s_0002:
     {u32 0}                                 # parent
     {u32 4}                                 # created_tx
     {u32 8}                                 # updated_tx
-    {u64 6630}                              # last_op_lsn
+    {u64 6656}                              # last_op_lsn
     {u16 0}                                 # open_blockers
     {u16 0}                                 # open_blockers_exo
     {u16 0}                                 # children_total
@@ -386,7 +386,7 @@ s_0002:
     {u32 0}                                 # parent
     {u32 4}                                 # created_tx
     {u32 5}                                 # updated_tx
-    {u64 7248}                              # last_op_lsn
+    {u64 7274}                              # last_op_lsn
     {u16 0}                                 # open_blockers
     {u16 0}                                 # open_blockers_exo
     {u16 0}                                 # children_total
