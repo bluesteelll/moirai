@@ -82,6 +82,7 @@ pub mod m10;
 pub mod m14;
 pub mod m2;
 pub mod m6;
+pub mod m6_body;
 pub mod noise;
 pub mod overlay;
 pub mod record;
