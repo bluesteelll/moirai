@@ -1357,8 +1357,9 @@ bindings. Its `targets` include the changed ancestors. The TX diff shows their n
 7. **Markers follow net holds and their origins** (I26′, [AR §4.5 step 4]). A reopen followed by a close to the
    original status/resolution pair folds away that task's status op and preserves the counter increment. Its hold
    and origin remain, so that task emits no marker. Re-closing with a different resolution leaves a net status pair
-   change even if the hold and origin remain. A propagated parent left reopened ends its own hold and emits
-   `cleared` if it was the last holder of that origin.
+   change even if the hold and origin remain. When a propagated parent is left reopened, this ref leaves a
+   qualifying hold only if it held that origin in the base view. Emit `cleared` when the last holder leaves.
+   A parent first closed in the candidate and then left reopened acquires no committed close hold.
 8. **Idempotency.** `KEY 'k'` (or `--idempotency-key`, MCP `idempotency_key`) binds the key to BLAKE3-128 of the **canonical bound AST** and the branch: formatting, comments, keyword case, Cypher-versus-GQL spellings, reverse aliases, parameter order and variable names are normalised away, and parameter *values* are included. A replay with an equal payload returns the original result (`replayed`, exit 0); a different payload is exit 9; another branch is exit 9 unless the original branch was merged into the caller's (N13e) [AR §6.4]. Only committed results are recorded, so a refused block can be retried with the same key [16 §5.9].
 9. **Dry run.** `DRY` (or `--dry-run`, MCP `dry_run`) runs the whole block, every check and every assertion on the candidate overlay **without taking the writer lock**, against the snapshot tip, and returns the would-be diff (the `diff` relation shape), `affected`, the tip it saw and the **target-set digest**. Applying the same block with `IF TARGETS <digest>` (or the coarser `IF TIP <that tip>`) is the plan/apply discipline [16 §5.10].
 10. **Size.** A block is at most 1,000 statements and 10,000 ops by default. Its re-evaluation inside the writer lock is capped at `tx.max-work-in-lock` — a store parameter whose value M7's work-unit calibration sets under the constraint *cap × calibrated ns per unit ≤ the writer-byte hold p99 budget (5 ms) − the plain append cost*, 5e5 units being the provisional default (≈ 2–10 ms, est., so the default alone could exceed the budget; A1 re-review A1P-13); M0's measurement 2 sweeps the same in-lock cost ([60 §5.2]) — and its candidate — overlay layer, serialized record and canonical sort — at the write budget `wmem` (min(1 MiB, RSS headroom), never below 256 KiB, agent maximum 4 MiB, [AR §4.5], [71 RAM-M6]), so one large target set can push neither other writers past the 50 ms p99 wait gate nor the process past its RSS gate; larger target sets are applied in chunks (E501 names the cap and the split).
@@ -1482,7 +1483,14 @@ Write verbs expand to `TX` blocks with fixed guards; `--show-tx` prints the expa
 | `link ID --at SPEC`, `links fix …`, `file mv/rm/add/relink/revert` ([40 §3]) | not `TX` statements: they read or move files (capture, resolution, the `FsIntent` protocol) and emit `AddEdge` with anchors, `SetEdgeProps`, `SetField(observation)` and `SetField(path_moves)` on the root node from code; their MCP forms are [40 §6.3]'s `write` ops |
 | MCP `remember{kind, …}` | `TX { CREATE (n:<kind> {…}) … }` with the kind's mandatory fields checked (`failure_scenario` for findings) and a `verdict`'s `DERIVED_FROM` edges written (N14) |
 
-`tx.complete` expands to: match the leased task (`EXPECT 1`), perform `open → in_progress → done` in one commit, release the lease into a `settled` marker, and return newly ready ids — the semantics of [AR §6.2], now also available inside a larger `TX`. It stays a pure function of graph state: the link settle the `complete` verb triggers is a **separate, CAS-guarded commit** after it ([40 §4.2], [72 M11]), so the verb's commit equals this expansion's.
+At the point of the call, `tx.complete` matches one task (`EXPECT 1`). It checks that the presented lease for that task
+is live and carries its current fencing token. The check sees earlier effects in the candidate, including lease releases.
+It applies both ordinary close guards (GD-001 and GD-002, [AR §3.6]) and moves `in_progress` to `done` with the
+resolution for the outcome. From `open` or `reopened`, the compound transition passes through `in_progress` in the
+same call. The procedure releases the lease in the candidate and returns newly ready ids ([AR §6.2]). A `settled`
+marker follows the final hold and origin under §3.10. For example, an admitted Complete followed by REOPEN of a task
+that was open at the base releases the lease without establishing a committed `done` hold. The standalone
+`complete` verb commits this expansion. Its link settle follows as a **separate, CAS-guarded commit** ([40 §4.2], [72 M11]).
 
 ### 4.3 Inputs of `brief` and `pack`
 
