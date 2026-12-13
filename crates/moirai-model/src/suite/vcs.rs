@@ -4384,6 +4384,21 @@ fn a_merged_findings_creator_role_controls_withdrawal() {
     assert_finding(&s, "main", "withdrawn");
     assert_finding(&s, "lane/x", "open");
     ids_verify(&s);
+
+    // [F07 §6.3]: the default open status with no resolution is canonically absent.
+    assert_eq!(
+        commit.changeset.get(&Key::Node(finding, Aspect::Status)),
+        Some(&(KState::ABSENT, plain_status("withdrawn"))),
+        "the withdrawal commit records the finding status change"
+    );
+    let folded = s.st.dag.state_from_scratch(Some(withdrawn), &s.st.alloc);
+    let node = folded.live(finding).expect("the folded finding is live");
+    assert_eq!(node.uid, uid);
+    assert_eq!(node.creator, creator);
+    assert_eq!(
+        (node.status.as_str(), node.resolution.as_str()),
+        ("withdrawn", "none")
+    );
 }
 
 /// [F06 §4.4.16]; [F12 §9.4] step 1 (spec sync 2b, S2B-F-1, S2B-M-3): a `--policy resurrect` merge records the override
