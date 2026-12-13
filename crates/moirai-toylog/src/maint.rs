@@ -9,7 +9,7 @@ use moirai_vfs::{
 
 use crate::bugs::Bug;
 use crate::format::{
-    CK_RELEASED, CK_RETIREMENTS, CK_SET_CHANGE, CheckpointRec, Retirement, SegRef, family,
+    CK_RELEASED, CK_RETIREMENTS, CK_SET_CHANGE, CheckpointRec, Retirement, SegRef, TRAILER, family,
 };
 use crate::head::{FLAG_QUIET, Slot};
 use crate::init::nonzero_u64;
@@ -599,7 +599,7 @@ impl<V: Vfs, T: Tap> Toy<V, T> {
         self.hist = hists.into_iter().collect();
         let r = self
             .rebuild(&ctx, s.checkpoint_lsn)
-            .and_then(|st| Ok((st, self.chain_at(&ctx, s.checkpoint_lsn, s.durable_lsn)?)));
+            .and_then(|(st, _)| Ok((st, self.chain_at(&ctx, s.checkpoint_lsn, s.durable_lsn)?)));
         self.hist.clear();
         let (state, chain) = r?;
         let g = s.counters.next_file_no.max(state.counters.next_file_no);
@@ -633,21 +633,54 @@ impl<V: Vfs, T: Tap> Toy<V, T> {
         Ok(())
     }
 
-    /// Replays the whole log of the epoch up to `upto` into a fresh state (the retired extents come from `self.hist`).
-    fn rebuild(&mut self, ctx: &ScanCtx, upto: u64) -> Result<State, ToyError> {
+    /// Rebuilds the legacy base from validated history and anchors it to the named slot's actual log.
+    pub(crate) fn rebuild_legacy_base(
+        &mut self,
+        slot: &Slot,
+        upto: u64,
+    ) -> Result<State, ToyError> {
+        let ctx = ScanCtx::of(slot);
+        if upto == ctx.epoch_lsn {
+            return Ok(self.fresh_state());
+        }
+        if ctx.extent(ctx.epoch_lsn) < slot.active_log {
+            let SealedFiles { hists, .. } = self.sealed_files()?;
+            self.hist = hists
+                .into_iter()
+                .filter(|(n, _)| *n < slot.active_log)
+                .collect();
+        }
+        let rebuilt = self.rebuild(&ctx, upto);
+        self.hist.clear();
+        let (state, chain) = rebuilt?;
+        if ctx.extent(upto - TRAILER as u64) < slot.active_log {
+            return Err(ToyError::Corrupt(format!(
+                "the base trailer at {upto} is not in the active log"
+            )));
+        }
+        if self.chain_at(&ctx, upto, slot.durable_lsn)? != chain {
+            return Err(ToyError::Corrupt(format!(
+                "the rebuilt chain differs at the base bound {upto}"
+            )));
+        }
+        Ok(state)
+    }
+
+    /// Replays the epoch to the exact group boundary `upto`, sourcing retired extents from `self.hist`.
+    fn rebuild(&mut self, ctx: &ScanCtx, upto: u64) -> Result<(State, u64), ToyError> {
         let mut st = self.fresh_state();
         let chain = self.chain_at(ctx, ctx.epoch_lsn, ctx.epoch_lsn)?;
         let bugs = self.bugs();
         let end = self.scan_each(ctx, ctx.epoch_lsn, chain, Some(upto), false, &mut |g| {
             st.apply(&g, bugs, false).map_err(ToyError::from)
         })?;
-        if end.end < upto {
+        if end.end != upto {
             return Err(ToyError::Corrupt(format!(
                 "the log ends at {} below the segment bound {upto}; the store cannot be rebuilt",
                 end.end
             )));
         }
-        Ok(st)
+        Ok((st, end.chain))
     }
 
     /// `doctor --verify`'s pin check: the files of every live ref's pin that are missing (P-77, P-79, P-81).
@@ -682,12 +715,17 @@ impl<V: Vfs, T: Tap> Toy<V, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bugs::Bugs;
     use crate::config::Config;
-    use crate::ops::{CommitOp, ForkOp, RuntimeOp};
+    use crate::format::{IdemRec, kind};
+    use crate::ops::{ClaimOp, CommitOp, ForkOp, RuntimeOp};
+    use crate::recover::tests::flush_commit_above_head;
     use crate::state::MAIN;
-    use crate::store::seg_name;
+    use crate::state::{IdemRow, SNAP_MAGIC};
+    use crate::store::{hist_name, seg_name};
     use crate::testing::{open, sim_store};
     use moirai_vfs::StoreFs;
+    use moirai_vfs_sim::{CallKind, EventKind, SimVfs, SimWorld};
 
     fn commit(op: u64) -> Op {
         Op::Commit(CommitOp {
@@ -807,6 +845,417 @@ mod tests {
         assert!(replayed.commits.contains_key(&1) && replayed.commits.contains_key(&3));
         assert_eq!(replayed.facts, view.facts);
         assert_eq!(crate::verify(&replayed), Vec::<String>::new());
+    }
+
+    fn keyed_commit(op: u64, key: u64, import_old: Option<u64>) -> Op {
+        Op::Commit(CommitOp {
+            op,
+            digest: op + 100,
+            ref_name: MAIN,
+            key: Some(key),
+            import_old,
+            ..CommitOp::default()
+        })
+    }
+
+    fn keyed_claim() -> Op {
+        Op::Claim(ClaimOp {
+            op: 6,
+            uid: 60,
+            holder: 9,
+            ttl_ms: 60_000,
+            key: Some(60),
+        })
+    }
+
+    struct ReceiptCheckpoint {
+        config: Config,
+        process: SimVfs,
+        world: SimWorld,
+        retired: u32,
+        first_receipt: IdemRow,
+        token: u64,
+    }
+
+    fn receipt_checkpoint() -> ReceiptCheckpoint {
+        let c = Config {
+            active_extents: 1,
+            delete_grace_ms: 0,
+            ..Config::test_profile()
+        };
+        let (world, process, _) = sim_store(&c, 37);
+        let mut writer = open(&process, &c);
+        let batch = |op| {
+            Op::Runtime(RuntimeOp {
+                op,
+                rows: vec![(op, op)],
+                pad: (c.extent_bytes / 2) as u32,
+                ..RuntimeOp::default()
+            })
+        };
+        writer.run(&batch(7)).unwrap();
+        let first = writer.run(&keyed_commit(1, 10, None)).unwrap();
+        let first_receipt = writer.read().unwrap().idem[&10].clone();
+        assert_eq!(first_receipt.result, 1);
+        assert!(first_receipt.lsn >= first.start && first_receipt.lsn < first.end);
+        let claim = writer.run(&keyed_claim()).unwrap();
+        assert!(!claim.replayed && claim.result != 0);
+        let imported = writer.run(&keyed_commit(2, 20, Some(99))).unwrap();
+        assert!(!imported.replayed);
+        assert!(writer.read().unwrap().commits[&2].parked);
+        // A normal writer cannot record a duplicate raw key once the earlier eligible receipt exists.
+        let shadow = flush_commit_above_head(&mut writer, &keyed_commit(3, 10, Some(1)), 1);
+        writer.run(&commit(4)).unwrap();
+        writer.run(&batch(8)).unwrap();
+        writer.run(&commit(5)).unwrap();
+        let ck = writer.checkpoint().unwrap().unwrap();
+        assert_eq!(ck.retired, [1]);
+        assert!(ck.deleted.contains(&"log.1".to_owned()));
+        assert!(writer.read_file(log_name(1).as_rel_path()).is_none());
+        let slot = writer.head_for_read().unwrap();
+        let ctx = ScanCtx::of(&slot);
+        assert_eq!(ctx.extent(first_receipt.lsn), 1);
+        assert_eq!(ctx.extent(claim.end - 1), 1);
+        assert_eq!(ctx.extent(imported.end - 1), 1);
+        assert_eq!(ctx.extent(shadow.end - 1), 1);
+        assert!(ck.upto > shadow.end);
+        assert!(slot.active_log > 1);
+        let retired = writer.read().unwrap().retired[&1];
+        assert!(writer.read_file(hist_name(retired).as_rel_path()).is_some());
+        ReceiptCheckpoint {
+            config: c,
+            process,
+            world,
+            retired,
+            first_receipt,
+            token: claim.result,
+        }
+    }
+
+    fn publish_legacy(setup: &ReceiptCheckpoint) -> (SegRef, Vec<u8>) {
+        let mut writer = open(&setup.process, &setup.config);
+        let slot = writer.head_for_read().unwrap();
+        let ctx = ScanCtx::of(&slot);
+        let active = slot.active_log;
+        // Recreate the old index from validated real raw receipts in the original order.
+        let SealedFiles { hists, .. } = writer.sealed_files().unwrap();
+        writer.hist = hists.into_iter().filter(|(n, _)| *n < active).collect();
+        let seed = writer
+            .chain_at(&ctx, ctx.epoch_lsn, slot.durable_lsn)
+            .unwrap();
+        let mut state = State::new();
+        let end = writer
+            .scan_each(
+                &ctx,
+                ctx.epoch_lsn,
+                seed,
+                Some(slot.durable_lsn),
+                false,
+                &mut |g| {
+                    state.apply(&g, Bugs::NONE, false)?;
+                    for raw in g.recs.iter().filter(|r| r.kind == kind::IDEM) {
+                        let idem = IdemRec::decode(raw.payload().unwrap()).unwrap();
+                        state.idem.insert(
+                            idem.key,
+                            IdemRow {
+                                payload: idem.payload,
+                                op: idem.op,
+                                result: idem.result,
+                                lsn: raw.lsn,
+                            },
+                        );
+                    }
+                    Ok(())
+                },
+            )
+            .unwrap();
+        writer.hist.clear();
+        let upto = slot.durable_lsn;
+        assert_eq!(end.end, upto);
+        assert!(state.facts.is_empty());
+        assert_eq!(
+            (
+                state.idem[&10].result,
+                state.idem[&20].result,
+                state.idem[&60].result
+            ),
+            (3, 2, setup.token)
+        );
+        publish_legacy_state(&mut writer, &slot, &state)
+    }
+
+    fn publish_legacy_state(
+        writer: &mut Toy<SimVfs>,
+        slot: &Slot,
+        state: &State,
+    ) -> (SegRef, Vec<u8>) {
+        let upto = slot.durable_lsn;
+        let mut body = state.snapshot(upto);
+        body[..8].copy_from_slice(b"TOYSEG03");
+        let file_no = slot.counters.next_file_no.max(state.counters.next_file_no);
+        let (bytes, digest) = sealed_bytes(family::SEG_BASE, file_no, &body);
+        let actual = writer
+            .write_sealed(family::SEG_BASE, file_no, &bytes)
+            .unwrap();
+        assert_eq!(actual, file_no);
+        let seg = SegRef {
+            file_no,
+            kind: 1,
+            upto_lsn: upto,
+            digest,
+        };
+        let released: Vec<_> = slot
+            .segments
+            .iter()
+            .map(|s| (family::SEG_BASE, s.file_no))
+            .collect();
+        let ckflags = CK_SET_CHANGE | if released.is_empty() { 0 } else { CK_RELEASED };
+        writer
+            .run(&Op::Checkpoint(CheckpointRec {
+                ckflags,
+                append_hlc: 0,
+                next_file_no: file_no + 1,
+                upto_lsn: upto,
+                active_log: slot.active_log,
+                segments: vec![seg],
+                retirements: Vec::new(),
+                released,
+            }))
+            .unwrap();
+        writer
+            .durable_publish(MAINTENANCE, None, crate::write::Change::default())
+            .unwrap();
+        assert_eq!(writer.read_head().unwrap().0.segments, [seg]);
+        (seg, bytes)
+    }
+
+    fn remove_retired_receipts(setup: &ReceiptCheckpoint, writer: &Toy<SimVfs>) {
+        let name = hist_name(setup.retired);
+        setup
+            .process
+            .unlink(
+                &writer.root,
+                name.as_rel_path(),
+                moirai_vfs::ShareRetry::None,
+            )
+            .unwrap();
+        assert!(writer.read_file(name.as_rel_path()).is_none());
+        assert!(writer.read_file(log_name(1).as_rel_path()).is_none());
+    }
+
+    fn listed_history_since(world: &SimWorld, from: u64) -> bool {
+        world
+            .trace_from(from)
+            .iter()
+            .any(|e| e.kind == EventKind::Return && e.a == CallKind::ListDir as u64)
+    }
+
+    #[test]
+    fn a_legacy_checkpoint_in_the_active_log_needs_no_history_listing() {
+        let c = Config::test_profile();
+        let (world, process, _) = sim_store(&c, 38);
+        let mut writer = open(&process, &c);
+        let op = keyed_commit(1, 10, None);
+        let first = writer.run(&op).unwrap();
+        let state = writer.read().unwrap().clone();
+        let receipt = &state.idem[&10];
+        assert!(!first.replayed);
+        assert_eq!(receipt.result, first.result);
+        assert!((first.start..first.end).contains(&receipt.lsn));
+        let slot = writer.head_for_read().unwrap();
+        let (legacy, _) = publish_legacy_state(&mut writer, &slot, &state);
+        let published = writer.head_for_read().unwrap();
+        assert_eq!(published.boot_id, world.boot().1.0);
+        assert_eq!(published.segments, [legacy]);
+        assert_eq!(published.active_log, 1);
+        assert_eq!(published.checkpoint_lsn, first.end);
+        assert_eq!(legacy.upto_lsn, first.end);
+        let ctx = ScanCtx::of(&published);
+        assert_eq!(ctx.extent(ctx.epoch_lsn), published.active_log);
+        assert_eq!(
+            ctx.extent(legacy.upto_lsn - TRAILER as u64),
+            published.active_log
+        );
+        assert_eq!(
+            writer
+                .chain_at(&ctx, legacy.upto_lsn, published.durable_lsn)
+                .unwrap(),
+            first.chain_out
+        );
+        let bytes = writer
+            .read_file(seg_name(legacy.file_no).as_rel_path())
+            .unwrap();
+        let body = sealed_body(
+            &bytes,
+            family::SEG_BASE,
+            legacy.file_no,
+            Some(legacy.digest),
+        )
+        .unwrap();
+        assert_eq!(&body[..8], b"TOYSEG03");
+        assert_eq!(
+            u64::from_le_bytes(body[8..16].try_into().unwrap()),
+            legacy.upto_lsn
+        );
+
+        let mut reader = open(&process, &c);
+        let read_start = world.trace().len() as u64;
+        assert_eq!(&reader.read().unwrap().idem[&10], receipt);
+        let read_listed = listed_history_since(&world, read_start);
+
+        let mut retry = open(&process, &c);
+        let run_start = world.trace().len() as u64;
+        let done = retry.run(&op).unwrap();
+        let retry_listed = listed_history_since(&world, run_start);
+        assert_eq!((done.replayed, done.result), (true, first.result));
+        assert_eq!(
+            retry.head_for_read().unwrap().committed_lsn,
+            published.committed_lsn
+        );
+
+        let retired = receipt_checkpoint();
+        publish_legacy(&retired);
+        let mut retired_reader = open(&retired.process, &retired.config);
+        let retired_start = retired.world.trace().len() as u64;
+        assert_eq!(
+            retired_reader.read().unwrap().idem[&10],
+            retired.first_receipt
+        );
+        assert!(
+            listed_history_since(&retired.world, retired_start),
+            "retired prefix uses its sealed history"
+        );
+        assert_eq!(
+            [read_listed, retry_listed],
+            [false, false],
+            "fresh read and retry of an active-only v03 base must not call ListDir"
+        );
+    }
+
+    #[test]
+    fn a_legacy_checkpoint_rebuilds_an_eligible_index_from_log_and_hist() {
+        let setup = receipt_checkpoint();
+        let (legacy, bytes) = publish_legacy(&setup);
+        let mut writer = open(&setup.process, &setup.config);
+        let before = writer.head_for_read().unwrap();
+        let first = writer.run(&keyed_commit(11, 10, None)).unwrap();
+        let indexed = writer.read().unwrap().idem[&10].clone();
+        let claim = writer.run(&keyed_claim()).unwrap();
+        assert_eq!((claim.replayed, claim.result), (true, setup.token));
+        assert_eq!(
+            writer.head_for_read().unwrap().committed_lsn,
+            before.committed_lsn
+        );
+        let fresh = writer.run(&keyed_commit(12, 20, None)).unwrap();
+        let new_bound = writer.head_for_read().unwrap().committed_lsn;
+        assert_eq!(
+            writer
+                .read_file(seg_name(legacy.file_no).as_rel_path())
+                .unwrap(),
+            bytes
+        );
+        assert_eq!(
+            (
+                first.replayed,
+                first.result,
+                indexed,
+                fresh.replayed,
+                fresh.result,
+                new_bound > before.committed_lsn
+            ),
+            (true, 1, setup.first_receipt, false, 12, true),
+            "legacy reconstruction must replay the earlier eligible row and miss the imported-only row"
+        );
+        let ck = writer.checkpoint().unwrap().unwrap();
+        assert!(ck.upto > legacy.upto_lsn);
+        let current = writer.read_head().unwrap().0.segments[0];
+        let bytes = writer
+            .read_file(seg_name(current.file_no).as_rel_path())
+            .unwrap();
+        let body = sealed_body(
+            &bytes,
+            family::SEG_BASE,
+            current.file_no,
+            Some(current.digest),
+        )
+        .unwrap();
+        assert_eq!(&body[..8], b"TOYSEG04");
+    }
+
+    #[test]
+    fn a_legacy_checkpoint_refuses_when_its_receipt_history_is_missing() {
+        let setup = receipt_checkpoint();
+        let (legacy, bytes) = publish_legacy(&setup);
+        let mut writer = open(&setup.process, &setup.config);
+        let before = writer.head_for_read().unwrap();
+        remove_retired_receipts(&setup, &writer);
+        let active = log_name(before.active_log);
+        let active_bytes = writer.read_file(active.as_rel_path()).unwrap();
+        let body = sealed_body(
+            &bytes,
+            family::SEG_BASE,
+            legacy.file_no,
+            Some(legacy.digest),
+        )
+        .unwrap();
+        assert_eq!(&body[..8], b"TOYSEG03");
+        let mut old_tables = body.to_vec();
+        // Only the marker differs for this facts-off body, whose tables the old loader trusted.
+        old_tables[..8].copy_from_slice(SNAP_MAGIC);
+        let (unsafe_state, upto) = State::from_snapshot(&old_tables, false).unwrap();
+        assert_eq!(upto, legacy.upto_lsn);
+        assert_eq!(unsafe_state.idem[&20].result, 2);
+        let read = writer
+            .read()
+            .map(|state| state.idem.get(&20).map(|row| row.result));
+        let run = writer.run(&keyed_commit(12, 20, None));
+        assert_eq!(
+            writer.read_head().unwrap().0.committed_lsn,
+            before.committed_lsn
+        );
+        assert_eq!(
+            writer.read_file(active.as_rel_path()).unwrap(),
+            active_bytes
+        );
+        let prefix_error = |e: &ToyError| matches!(e, ToyError::Corrupt(m) if m.contains("legacy idempotency prefix"));
+        assert!(
+            read.as_ref().is_err_and(prefix_error) && run.as_ref().is_err_and(prefix_error),
+            "missing legacy idempotency prefix must refuse reads and writes: read {read:?}, run {run:?}"
+        );
+    }
+
+    #[test]
+    fn a_current_checkpoint_does_not_read_retired_receipt_history() {
+        let setup = receipt_checkpoint();
+        let mut writer = open(&setup.process, &setup.config);
+        let before = writer.head_for_read().unwrap();
+        remove_retired_receipts(&setup, &writer);
+        let seg = before.segments[0];
+        let bytes = writer
+            .read_file(seg_name(seg.file_no).as_rel_path())
+            .unwrap();
+        let body = sealed_body(&bytes, family::SEG_BASE, seg.file_no, Some(seg.digest)).unwrap();
+        assert_eq!(&body[..8], b"TOYSEG04");
+        assert_eq!(
+            u64::from_le_bytes(body[8..16].try_into().unwrap()),
+            before.checkpoint_lsn
+        );
+        assert!(before.checkpoint_lsn > setup.first_receipt.lsn);
+        assert!(
+            writer.read().is_ok(),
+            "current named base needs no retired copies"
+        );
+        assert_eq!(writer.view().unwrap().base, before.checkpoint_lsn);
+        let retry = writer.run(&keyed_commit(11, 10, None)).unwrap();
+        assert!(retry.replayed);
+        assert_eq!(
+            writer.head_for_read().unwrap().committed_lsn,
+            before.committed_lsn
+        );
+        let fresh = writer.run(&keyed_commit(12, 20, None)).unwrap();
+        assert_eq!((retry.result, fresh.replayed, fresh.result), (1, false, 12));
+        assert_eq!(writer.read_head().unwrap().0.committed_lsn, fresh.end);
+        assert!(fresh.end > before.committed_lsn);
     }
 
     #[test]
