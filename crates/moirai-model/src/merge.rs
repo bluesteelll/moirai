@@ -1683,6 +1683,24 @@ impl Engine<'_, '_> {
                 merged.iter().map(|n| (*n, get(self.st(i), *n))).collect()
             };
             let uid = |n: Nid| self.uid(n);
+            #[cfg(test)]
+            let observed_uid = &uid;
+            #[cfg(test)]
+            let observed_origin = self.cx.origin.map(|origin| {
+                move |side, n, live, value: &Option<KVal>| {
+                    let result = origin(side, n, live, value);
+                    i25p::origin(side, observed_uid(n), result);
+                    result
+                }
+            });
+            #[cfg(test)]
+            let origin = if i25p::active() {
+                observed_origin.as_ref().map(|f| f as Origin<'_>)
+            } else {
+                self.cx.origin
+            };
+            #[cfg(not(test))]
+            let origin = self.cx.origin;
             let x = HInput {
                 op: self.cx.op,
                 merged: &merged,
@@ -1691,7 +1709,7 @@ impl Engine<'_, '_> {
                 t: side(2),
                 init,
                 uid: &uid,
-                origin: self.cx.origin,
+                origin,
                 live: modes
                     .iter()
                     .filter(|(n, m)| match m {
@@ -2117,6 +2135,8 @@ impl Pending<'_> {
     /// The validators V01–V13 of [F13 §5] on the candidate, in their order after the typed records, over the merge's
     /// own three states as the sides; none inside a virtual merge (VM-3).
     pub fn validate(mut self, cx: &Ctx<'_>) -> Merged {
+        #[cfg(test)]
+        i25p::validation_entry(&self, cx);
         let hinted = std::mem::take(&mut self.hinted);
         self.m.hints.extend(hinted.into_iter().map(|(_, h)| h));
         if cx.op != Op::Virtual {
@@ -2135,6 +2155,8 @@ impl Pending<'_> {
             // The typed step's hints first, then V13's ([F13 §5] VO-2).
             self.m.hints.extend(v.hints);
         }
+        #[cfg(test)]
+        i25p::validation_exit(&self, cx);
         self.m
     }
 }
@@ -2151,6 +2173,8 @@ pub fn typed<'a>(
     cx: &Ctx<'_>,
     fresh: &mut Fresh,
 ) -> Pending<'a> {
+    #[cfg(test)]
+    i25p::typed_entry([b, o, t], cx, fresh);
     let mut e = Engine {
         s: [Cow::Borrowed(b), Cow::Borrowed(o), Cow::Borrowed(t)],
         cx,
@@ -2192,13 +2216,16 @@ pub fn typed<'a>(
     out.violations
         .sort_by_cached_key(|v| v.key.as_ref().map(|k| canonical_key(k, &uid, &st.schema)));
     out.st = st;
-    Pending {
+    let pending = Pending {
         s,
         m: out,
         skipped,
         uids,
         hinted,
-    }
+    };
+    #[cfg(test)]
+    i25p::typed_exit(&pending, cx);
+    pending
 }
 
 /// The typed three-way merge of b (base), o (dst) and t (src) ([F12 §7]; [RULES/merge-table] §10 PR-004 to PR-010),
@@ -2206,6 +2233,423 @@ pub fn typed<'a>(
 // rule: PR-010
 pub fn merge(b: &State, o: &State, t: &State, cx: &Ctx<'_>, fresh: &mut Fresh) -> Merged {
     typed(b, o, t, cx, fresh).validate(cx)
+}
+
+#[cfg(test)]
+pub(crate) mod i25p {
+    use super::*;
+    use canon::{CKey, CVal, Cs};
+    use std::cell::RefCell;
+
+    #[derive(Debug, PartialEq, Eq)]
+    pub(crate) struct NodeFact {
+        pub kind: String,
+        pub live: bool,
+        pub parent: Option<Uid>,
+        pub order: Option<String>,
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    pub(crate) struct Projection {
+        pub values: Cs,
+        pub nodes: BTreeMap<Uid, NodeFact>,
+    }
+
+    pub(crate) fn project(st: &State, fallback: &dyn Fn(Nid) -> Uid) -> Projection {
+        let uid = |n| st.nodes.get(&n).map_or_else(|| fallback(n), |x| x.uid);
+        let nodes: BTreeMap<_, _> = st
+            .nodes
+            .values()
+            .map(|x| {
+                (
+                    x.uid,
+                    NodeFact {
+                        kind: x.kind.clone(),
+                        live: x.live(),
+                        parent: x.parent.map(uid),
+                        order: x.order.clone(),
+                    },
+                )
+            })
+            .collect();
+        assert_eq!(nodes.len(), st.nodes.len(), "duplicate canonical node UID");
+        let mut values = canon::canonical_state(st, &uid);
+        // Plain observations are separate fields in the durable projection and one key in EP-MG.
+        for (&n, x) in &st.nodes {
+            if x.kind != "artifact" {
+                continue;
+            }
+            for f in crate::state::OBSERVATION {
+                values.remove(&canon::node_ckey(
+                    x.uid,
+                    &Aspect::Field(f.into()),
+                    &uid,
+                    false,
+                ));
+            }
+            let observation = cval(st, n, &Aspect::Observation);
+            if let Some(value) = canon::kstate_cval(&Aspect::Observation, &observation, &uid) {
+                values.insert(
+                    canon::node_ckey(x.uid, &Aspect::Observation, &uid, false),
+                    value,
+                );
+            }
+        }
+        Projection { values, nodes }
+    }
+
+    #[derive(Debug, PartialEq)]
+    pub(crate) struct Result {
+        pub state: Projection,
+        pub conflicts: Vec<(CKey, Key, String)>,
+        pub violations: Vec<(Option<CKey>, Violation)>,
+        pub hints: Vec<Hint>,
+        pub skipped: BTreeSet<Uid>,
+        pub keyed_hints: Vec<(CKey, Hint)>,
+    }
+
+    #[derive(Debug)]
+    pub(crate) struct Context {
+        pub op: Op,
+        pub strict: bool,
+        pub policy: Option<String>,
+        pub dst_main: bool,
+        pub dst_plan: bool,
+        pub auto: BTreeMap<String, String>,
+        pub dropped: BTreeSet<[u8; 16]>,
+        pub seed: BTreeMap<Nid, Uid>,
+        pub known: BTreeMap<Nid, (Uid, Option<Nid>)>,
+    }
+
+    #[derive(Debug)]
+    pub(crate) struct Frame {
+        pub context: Context,
+        pub raw: [Projection; 3],
+        pub effective: Option<[Projection; 3]>,
+        pub uids: BTreeMap<Nid, Uid>,
+        pub origins: BTreeMap<(usize, Uid), MoveKey>,
+        pub typed: Option<Result>,
+        pub validation_entry: Option<Result>,
+        pub validated: Option<Result>,
+    }
+
+    thread_local! {
+        static CAPTURE: RefCell<Option<Vec<Frame>>> = const { RefCell::new(None) };
+    }
+
+    struct CaptureGuard;
+
+    impl Drop for CaptureGuard {
+        fn drop(&mut self) {
+            CAPTURE.with_borrow_mut(|capture| {
+                capture.take();
+            });
+        }
+    }
+
+    pub(crate) fn capture<T>(run: impl FnOnce() -> T) -> (T, Vec<Frame>) {
+        CAPTURE.with_borrow_mut(|capture| {
+            assert!(capture.is_none(), "nested I25′ capture");
+            *capture = Some(Vec::new());
+        });
+        let _guard = CaptureGuard;
+        let result = run();
+        let frames = CAPTURE.with_borrow_mut(|capture| capture.take().unwrap());
+        (result, frames)
+    }
+
+    pub(super) fn active() -> bool {
+        CAPTURE.with_borrow(Option::is_some)
+    }
+
+    pub(super) fn typed_entry(raw: [&State; 3], cx: &Ctx<'_>, fresh: &Fresh) {
+        CAPTURE.with_borrow_mut(|capture| {
+            let Some(frames) = capture else { return };
+            assert!(frames.last().is_none_or(|f| f.validated.is_some()));
+            let uid = |n| fresh.uid.get(&n).copied().unwrap_or_else(|| (cx.uid)(n));
+            let known = raw
+                .iter()
+                .flat_map(|st| st.nodes.keys().copied())
+                .map(|n| {
+                    let u = (cx.uid)(n);
+                    (n, (u, (cx.nid)(u)))
+                })
+                .collect();
+            frames.push(Frame {
+                context: Context {
+                    op: cx.op,
+                    strict: cx.strict,
+                    policy: cx.policy.map(String::from),
+                    dst_main: cx.dst_main,
+                    dst_plan: cx.dst_plan,
+                    auto: cx.auto.clone(),
+                    dropped: cx.dropped.clone(),
+                    seed: fresh.uid.clone(),
+                    known,
+                },
+                raw: raw.map(|st| project(st, &uid)),
+                effective: None,
+                uids: BTreeMap::new(),
+                origins: BTreeMap::new(),
+                typed: None,
+                validation_entry: None,
+                validated: None,
+            });
+        });
+    }
+
+    pub(super) fn origin(side: usize, uid: Uid, order: MoveKey) {
+        CAPTURE.with_borrow_mut(|capture| {
+            let frame = capture.as_mut().unwrap().last_mut().unwrap();
+            if let Some(previous) = frame.origins.insert((side, uid), order) {
+                assert_eq!(previous, order, "different origins for one hierarchy value");
+            }
+        });
+    }
+
+    fn result(p: &Pending<'_>, uid: &dyn Fn(Nid) -> Uid) -> Result {
+        let key = |k: &Key| canonical_key(k, uid, &p.m.st.schema);
+        Result {
+            state: project(&p.m.st, uid),
+            conflicts: p
+                .m
+                .conflicts
+                .iter()
+                .map(|(k, class)| (key(k), k.clone(), class.clone()))
+                .collect(),
+            violations: p
+                .m
+                .violations
+                .iter()
+                .map(|v| (v.key.as_ref().map(key), v.clone()))
+                .collect(),
+            hints: p.m.hints.clone(),
+            skipped: p.skipped.iter().copied().map(uid).collect(),
+            keyed_hints: p.hinted.iter().map(|(k, h)| (key(k), h.clone())).collect(),
+        }
+    }
+
+    fn record(
+        p: &Pending<'_>,
+        cx: &Ctx<'_>,
+        snapshot: impl FnOnce(&mut Frame, &dyn Fn(Nid) -> Uid),
+    ) {
+        CAPTURE.with_borrow_mut(|capture| {
+            let Some(frames) = capture else { return };
+            let frame = frames.last_mut().expect("validate without a typed entry");
+            assert_eq!(frame.context.op, cx.op, "typed/validation op");
+            assert_eq!(frame.context.strict, cx.strict, "typed/validation strict");
+            let uid = |n| p.uids.get(&n).copied().unwrap_or_else(|| (cx.uid)(n));
+            snapshot(frame, &uid);
+        });
+    }
+
+    pub(super) fn typed_exit(p: &Pending<'_>, cx: &Ctx<'_>) {
+        record(p, cx, |frame, uid| {
+            assert!(frame.typed.is_none());
+            frame.effective = Some(std::array::from_fn(|i| project(&p.s[i], uid)));
+            frame.uids.clone_from(&p.uids);
+            frame.typed = Some(result(p, uid));
+        });
+    }
+
+    pub(super) fn validation_entry(p: &Pending<'_>, cx: &Ctx<'_>) {
+        record(p, cx, |frame, uid| {
+            assert!(frame.typed.is_some() && frame.validation_entry.is_none());
+            frame.validation_entry = Some(result(p, uid));
+        });
+    }
+
+    pub(super) fn validation_exit(p: &Pending<'_>, cx: &Ctx<'_>) {
+        record(p, cx, |frame, uid| {
+            assert!(frame.validation_entry.is_some() && frame.validated.is_none());
+            frame.validated = Some(result(p, uid));
+        });
+    }
+
+    pub(crate) fn approximately(a: Option<&CVal>, b: Option<&CVal>) -> bool {
+        if a == b {
+            return true;
+        }
+        let (
+            Some(CVal::Conflict {
+                class: ac,
+                base: ab,
+                ours: ao,
+                theirs: at,
+                prov: ap,
+            }),
+            Some(CVal::Conflict {
+                class: bc,
+                base: bb,
+                ours: bo,
+                theirs: bt,
+                prov: bp,
+            }),
+        ) = (a, b)
+        else {
+            return false;
+        };
+        let reflected = matches!(
+            (ap, bp),
+            (None, None)
+                | (Some(Side::Ours), Some(Side::Theirs))
+                | (Some(Side::Theirs), Some(Side::Ours))
+        );
+        ac == bc && ab == bb && ao == bt && at == bo && reflected
+    }
+
+    pub(crate) struct ExistenceException {
+        pub key: CKey,
+        pub value: CVal,
+        pub kind: &'static str,
+        pub policy: &'static str,
+    }
+
+    fn allowed_existence(
+        e: &ExistenceException,
+        context: &Context,
+        input: &[Projection; 3],
+        key: &CKey,
+        value: &CVal,
+    ) -> bool {
+        let CKey::Node { uid, class: 1, .. } = key else {
+            return false;
+        };
+        if &e.key != key || &e.value != value {
+            return false;
+        }
+        let Some(b) = input[0].nodes.get(uid) else {
+            return false;
+        };
+        if !b.live || b.kind != e.kind {
+            return false;
+        }
+        let policy = context
+            .policy
+            .as_deref()
+            .or_else(|| context.auto.get(e.kind).map(String::as_str))
+            .unwrap_or(match e.kind {
+                "task" | "finding" => "delete-wins",
+                "note" | "doc" => "resurrect",
+                _ => "none",
+            });
+        policy == e.policy
+            && [(1, 2), (2, 1)].into_iter().any(|(live, deleted)| {
+                input[live]
+                    .nodes
+                    .get(uid)
+                    .is_some_and(|x| x.live && x.kind == e.kind)
+                    && input[deleted]
+                        .nodes
+                        .get(uid)
+                        .is_some_and(|x| !x.live && x.kind == e.kind)
+                    && input[0]
+                        .values
+                        .keys()
+                        .chain(input[live].values.keys())
+                        .any(|owned| {
+                            owned != key
+                                && matches!(owned, CKey::Node { uid: owner, .. } if owner == uid)
+                                && input[0].values.get(owned) != input[live].values.get(owned)
+                        })
+            })
+    }
+
+    // The focused negatives exercise the production equivalence relation directly.
+    pub(crate) fn probe_approx(
+        st: &State,
+        cx: &Ctx<'_>,
+        key: &Key,
+        a: &KState,
+        b: &KState,
+    ) -> bool {
+        let e = Engine {
+            s: [Cow::Borrowed(st), Cow::Borrowed(st), Cow::Borrowed(st)],
+            cx,
+            fresh: &mut Fresh::default(),
+            out: Merged {
+                st: State::default(),
+                conflicts: Vec::new(),
+                violations: Vec::new(),
+                hints: Vec::new(),
+                rows: BTreeMap::new(),
+            },
+            precomp: BTreeMap::new(),
+            skipped: BTreeSet::new(),
+            hinted: Vec::new(),
+        };
+        e.approx(key, a, b)
+    }
+
+    pub(super) fn protected_conflicts(
+        frame: &Frame,
+        expected_base: &Projection,
+        exceptions: &[ExistenceException],
+    ) -> Vec<(CKey, &'static str)> {
+        let input = frame.effective.as_ref().unwrap();
+        let typed = frame.typed.as_ref().unwrap();
+        let mut keys: BTreeSet<_> = input
+            .iter()
+            .flat_map(|p| p.values.keys())
+            .chain(frame.raw[0].values.keys())
+            .chain(expected_base.values.keys())
+            .chain(typed.state.values.keys())
+            .collect();
+        keys.extend(typed.conflicts.iter().map(|(k, _, _)| k));
+        let bad = |key: &CKey| {
+            let mut errors = Vec::new();
+            if frame.raw[0].values.get(key) != expected_base.values.get(key) {
+                errors.push((
+                    key.clone(),
+                    "raw base does not match the independent witness",
+                ));
+            }
+            let [b, o, t] = input.each_ref().map(|p| p.values.get(key));
+            let untouched = |side| {
+                if matches!(b, Some(CVal::Conflict { .. })) {
+                    approximately(b, side)
+                } else {
+                    b == side
+                }
+            };
+            let value = typed.state.values.get(key);
+            let record_count = typed.conflicts.iter().filter(|(k, _, _)| k == key).count();
+            if let Some(v @ CVal::Conflict { class, .. }) = value {
+                let carried = [b, o, t].contains(&value);
+                let applicable = exceptions
+                    .iter()
+                    .any(|e| allowed_existence(e, &frame.context, input, key, v));
+                if (untouched(o) || untouched(t)) && !carried && !applicable {
+                    errors.push((key.clone(), "new typed value on a protected key"));
+                }
+                if record_count > 1 || (record_count == 0 && value != o) {
+                    errors.push((key.clone(), "missing or duplicate typed conflict record"));
+                }
+                if typed
+                    .conflicts
+                    .iter()
+                    .any(|(k, _, c)| k == key && class != c)
+                {
+                    errors.push((key.clone(), "typed conflict record has the wrong class"));
+                }
+            } else if record_count != 0 {
+                errors.push((key.clone(), "stray typed conflict record on a plain key"));
+            }
+            errors
+        };
+        keys.into_iter().flat_map(bad).collect()
+    }
+}
+
+#[cfg(test)]
+// spec: [F13 §3.5] I25′
+pub(crate) fn i25p_untouched_no_conflict(
+    frame: &i25p::Frame,
+    expected_base: &i25p::Projection,
+    exceptions: &[i25p::ExistenceException],
+) -> Vec<(canon::CKey, &'static str)> {
+    i25p::protected_conflicts(frame, expected_base, exceptions)
 }
 
 /// The canonical key order of a `#N` key set for tests and callers.
