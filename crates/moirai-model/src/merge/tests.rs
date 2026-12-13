@@ -1933,3 +1933,133 @@ fn i41p_staging_per_pair_rejects_misdirected_refusal() {
         "a fresh source tip needs a matching landed step 0 in the reply"
     );
 }
+
+fn i8_pair(status: &str, resolution: &str) -> KVal {
+    KVal::Status {
+        status: status.into(),
+        resolution: resolution.into(),
+    }
+}
+
+fn i8_set_pair(st: &mut State, status: &str, resolution: &str) {
+    let n = st.nodes.get_mut(&Nid(1)).unwrap();
+    n.status = status.into();
+    n.resolution = resolution.into();
+}
+
+#[test]
+fn i8_open_task_base_forks_reopened_and_done() {
+    let n = Nid(1);
+    let status_key = Key::Node(n, Aspect::Status);
+    let b = base();
+    let mut o = b.clone();
+    let mut t = b.clone();
+    i8_set_pair(&mut o, "reopened", "none");
+    i8_set_pair(&mut t, "done", "rework");
+    assert_eq!(cval(&b, n, &Aspect::Status), KState::ABSENT);
+    for (ours, theirs) in [(&o, &t), (&t, &o)] {
+        let merged = run(&b, ours, theirs, Op::Merge);
+        assert_eq!(merged.rows[&status_key], "MR-025");
+        let KState::Conflict(c) = cval(&merged.st, n, &Aspect::Status) else {
+            panic!("two changed sides from live open must fork");
+        };
+        assert_eq!(c.class, "StatusFork");
+        assert_eq!(c.base, None);
+        assert_eq!(c.ours, ours.nodes[&n].get(&ours.schema, &Aspect::Status));
+        assert_eq!(
+            c.theirs,
+            theirs.nodes[&n].get(&theirs.schema, &Aspect::Status)
+        );
+    }
+
+    // Existence handling may supersede this comparison in a full merge.
+    let mut missing = b.clone();
+    missing.nodes.remove(&n);
+    let mut deleted = b.clone();
+    deleted.nodes.get_mut(&n).unwrap().tomb = Some(Tomb::default());
+    let auto = BTreeMap::new();
+    let cx = ctx(&auto, Op::Merge);
+    for absent in [&missing, &deleted] {
+        let comparator = Engine {
+            s: [Cow::Borrowed(absent), Cow::Borrowed(&o), Cow::Borrowed(&t)],
+            cx: &cx,
+            fresh: &mut Fresh::default(),
+            out: run(&b, &b, &b, Op::Virtual),
+            precomp: BTreeMap::new(),
+            skipped: BTreeSet::new(),
+            hinted: Vec::new(),
+        };
+        let b_status = cval(absent, n, &Aspect::Status);
+        assert_eq!(b_status, KState::ABSENT);
+        assert!(comparator.forward_comparable(
+            &status_key,
+            &b_status,
+            &cval(&o, n, &Aspect::Status),
+            &cval(&t, n, &Aspect::Status),
+        ));
+    }
+}
+
+#[test]
+fn i8_reopened_status_uses_normal_merge_minima() {
+    let n = Nid(1);
+    let key = Key::Node(n, Aspect::Status);
+    let counter = Aspect::Counter("reopen_count".into());
+    let with_count = |st: &mut State, count| {
+        st.nodes.get_mut(&n).unwrap().set_field(
+            &st.schema,
+            "reopen_count",
+            Some(Value::Counter(count)),
+        );
+    };
+    let mut b = base();
+    i8_set_pair(&mut b, "reopened", "none");
+    with_count(&mut b, 1);
+    let mut o = b.clone();
+    let mut t = b.clone();
+    i8_set_pair(&mut o, "in_progress", "none");
+    i8_set_pair(&mut t, "done", "rework");
+    with_count(&mut o, 3);
+    with_count(&mut t, 4);
+
+    for (ours, theirs) in [(&o, &t), (&t, &o)] {
+        let merged = run(&b, ours, theirs, Op::Merge);
+        assert_eq!(merged.rows[&key], "MR-024");
+        assert_eq!(
+            cval(&merged.st, n, &Aspect::Status),
+            KState::Plain(Some(i8_pair("done", "rework")))
+        );
+        assert_eq!(merged.rows[&Key::Node(n, counter.clone())], "MR-026");
+        assert_eq!(
+            cval(&merged.st, n, &counter),
+            KState::Plain(Some(KVal::Value(Value::Counter(6))))
+        );
+    }
+
+    let mut closed = b.clone();
+    i8_set_pair(&mut closed, "done", "rework");
+    for (ours, theirs, row) in [(&b, &closed, "MR-022"), (&closed, &b, "MR-023")] {
+        let merged = run(&closed, ours, theirs, Op::Merge);
+        assert_eq!(merged.rows[&key], row);
+        assert_eq!(
+            cval(&merged.st, n, &Aspect::Status),
+            KState::Plain(Some(i8_pair("reopened", "none")))
+        );
+    }
+
+    i8_set_pair(&mut o, "done", "completed");
+    for (ours, theirs) in [(&o, &t), (&t, &o)] {
+        let merged = run(&b, ours, theirs, Op::Merge);
+        assert_eq!(merged.rows[&key], "MR-025");
+        let KState::Conflict(c) = cval(&merged.st, n, &Aspect::Status) else {
+            panic!("different resolutions of two changed tips must fork");
+        };
+        assert_eq!(c.class, "StatusFork");
+        assert_eq!(c.base, Some(i8_pair("reopened", "none")));
+        assert_eq!(c.ours, ours.nodes[&n].get(&ours.schema, &Aspect::Status));
+        assert_eq!(
+            c.theirs,
+            theirs.nodes[&n].get(&theirs.schema, &Aspect::Status)
+        );
+    }
+}

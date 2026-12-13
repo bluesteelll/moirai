@@ -405,7 +405,7 @@ fn statement_forms_compile_to_their_operations() {
         &mut st,
         "MATCH (t {id: #92}) RETURN toString(t.status), t.reopen_count",
     );
-    assert_eq!(o.rows, vec![vec![V::text("open"), V::Int(1)]]);
+    assert_eq!(o.rows, vec![vec![V::text("reopened"), V::Int(1)]]);
     ok(
         &mut st,
         "TX { MATCH (a {id: #14})-[e:BLOCKS]->(b {id: #17}) EXPECT 1 DELETE e }",
@@ -417,4 +417,491 @@ fn statement_forms_compile_to_their_operations() {
         ),
         V::Int(0)
     );
+}
+#[test]
+fn i8_reopened_status_remains_an_exact_enum() {
+    use crate::lq::ctx::Value as P;
+    use crate::tx::{Guard, Stmt, Target};
+
+    let mut st = store();
+    ok(&mut st, "TX { SET #92.done = true }");
+    let r = st.run(
+        &Cmd::TxLq {
+            lq: "TX { REOPEN #92 REASON 'Later work' }".into(),
+            params: Params::new(),
+            message: "Supplied audit message".into(),
+            if_targets: None,
+        },
+        &Ctx {
+            key: Some("lq-exact-reopen".into()),
+            ..ctx()
+        },
+    );
+    assert_eq!(r.outcome, Outcome::Ok, "{:?}", r.error);
+    assert_eq!(
+        st.dag.commits[&r.commit.unwrap()].message,
+        "Supplied audit message"
+    );
+    assert_eq!(r.statements[0].targets, [Nid(92)]);
+    let result = rows(
+        &mut st,
+        "MATCH (t:task) WHERE t.id IN [#92, #93] AND t.status IN ['open', 'reopened'] RETURN t.id, t.status, t.unfinished ORDER BY t.status",
+    );
+    assert_eq!(result.rows.len(), 2);
+    assert_eq!(
+        (result.rows[0][0].node(), result.rows[1][0].node()),
+        (Some(Nid(93)), Some(Nid(92)))
+    );
+    let V::Enum(open) = &result.rows[0][1] else {
+        panic!("expected typed open")
+    };
+    let V::Enum(reopened) = &result.rows[1][1] else {
+        panic!("expected typed reopened")
+    };
+    assert_eq!((open.name.as_str(), open.rank), ("open", 0));
+    assert_eq!(
+        (
+            reopened.name.as_str(),
+            reopened.rank,
+            reopened.kind.as_str(),
+            reopened.field.as_str()
+        ),
+        ("reopened", 6, "task", "status")
+    );
+    assert_eq!(
+        (result.rows[0][2].clone(), result.rows[1][2].clone()),
+        (V::Bool(true), V::Bool(true))
+    );
+    assert_eq!(
+        one(
+            &mut st,
+            "MATCH (t:task {id: #92}) WHERE t.status = 'reopened' RETURN t.reopen_count"
+        ),
+        V::Int(1)
+    );
+    assert!(
+        rows(
+            &mut st,
+            "MATCH (t:task {id: #92}) WHERE t.status = 'open' RETURN t.id"
+        )
+        .rows
+        .is_empty()
+    );
+    assert_eq!(
+        one(
+            &mut st,
+            "MATCH (t:task {id: #92}) WHERE t.status > 'done' RETURN t.id"
+        ),
+        V::Node(Nid(92))
+    );
+
+    for (key, status, expected) in [
+        ("guard-open", "open", Some("E401")),
+        ("guard-reopened", "reopened", None),
+    ] {
+        let r = st.run(
+            &Cmd::Tx {
+                stmts: vec![Stmt::Set {
+                    target: Target::Id(Nid(92)),
+                    fields: vec![("title".into(), P::Text("Exact status guard".into()))],
+                    incr: vec![],
+                    body: None,
+                    guard: Some(Guard {
+                        if_status: Some(status.into()),
+                        ..Guard::default()
+                    }),
+                }],
+                message: String::new(),
+            },
+            &Ctx {
+                key: Some(key.into()),
+                ..ctx()
+            },
+        );
+        assert_eq!(code(&r), expected, "{:?}", r.error);
+    }
+}
+
+fn i8_b_store() -> Store {
+    crate::suite::S::base().st
+}
+
+fn i8_b_run(st: &mut Store, text: &str, key: &str) -> Reply {
+    tx_lq(
+        st,
+        text,
+        Params::new(),
+        &Ctx {
+            key: Some(key.into()),
+            ..ctx()
+        },
+    )
+}
+
+fn i8_b_refused(
+    st: &mut Store,
+    text: &str,
+    key: &str,
+    code: &str,
+    statement: Option<i64>,
+) -> crate::err::Refusal {
+    let snap = st.snapshot("main", Some(st.commit_seq));
+    let runtime = st.runtime();
+    let feed = st.feed.rows.clone();
+    let reply = i8_b_run(st, text, key);
+    assert_eq!(reply.outcome, Outcome::Refused, "{text}");
+    let error = reply.error.unwrap();
+    assert_eq!(error.code, code, "{error:?}");
+    if let Some(i) = statement {
+        assert_eq!(error.get("statement"), Some(&Kv::Int(i)), "{error:?}");
+    }
+    assert_eq!(st.snapshot("main", Some(st.commit_seq)), snap);
+    assert_eq!(st.runtime(), runtime);
+    assert_eq!(st.feed.rows, feed);
+    error
+}
+
+fn i8_b_digest(st: &Store, ids: &[u32]) -> [u8; 16] {
+    let mut bindings: Vec<_> = ids
+        .iter()
+        .map(|&id| st.alloc.uids[&Nid(id)].0.to_vec())
+        .collect();
+    bindings.sort();
+    super::super::txrun::digest(&[(1, bindings)])
+}
+
+fn i8_b_assert_events(reply: &Reply, ids: &[u32]) {
+    use crate::state::{Aspect, KState, KVal, Key};
+    use crate::value::Value;
+
+    let pair = |status: &str, resolution: &str| {
+        KState::Plain(Some(KVal::Status {
+            status: status.into(),
+            resolution: resolution.into(),
+        }))
+    };
+    for &id in ids {
+        let n = Nid(id);
+        assert_eq!(
+            reply.diff.get(&Key::Node(n, Aspect::Status)),
+            Some(&(pair("done", "completed"), pair("reopened", "none"))),
+            "status pair for {n}"
+        );
+        assert_eq!(
+            reply
+                .diff
+                .get(&Key::Node(n, Aspect::Counter("reopen_count".into()))),
+            Some(&(
+                KState::ABSENT,
+                KState::Plain(Some(KVal::Value(Value::Counter(1))))
+            )),
+            "one reopen increment for {n}"
+        );
+    }
+    assert_eq!(
+        reply
+            .diff
+            .keys()
+            .filter(|k| matches!(k, Key::Node(_, Aspect::Status | Aspect::Counter(_))))
+            .count(),
+        ids.len() * 2,
+        "only selected tasks have status or counter changes"
+    );
+}
+
+#[test]
+fn i8_reopen_overlap_checks_every_reason_per_mutation() {
+    let mut st = i8_b_store();
+    ok(
+        &mut st,
+        "TX {
+        CREATE (c:task {title: 'Child'}); CREATE (p:task {title: 'Parent'});
+        MOVE c UNDER p; SET c.done = true; SET p.done = true;
+        CREATE (first:note {title: 'First review'}); CREATE (last:note {title: 'Second review'})
+    }",
+    );
+    let matches =
+        "MATCH (t:task), (copy:note) WHERE t.id IN [#1, #2] AND copy.id IN [#3, #4] EXPECT 4";
+    let good = "CASE WHEN t.id = #1 THEN copy.title ELSE toString(copy.id) END";
+    let block = format!("TX {{ {matches} REOPEN t REASON {good} }}");
+    let mut success = st.clone();
+    let reply = i8_b_run(&mut success, &block, "overlap");
+    assert_eq!(reply.outcome, Outcome::Ok, "{:?}", reply.error);
+    // The notes are explicit inputs to the reason expressions. Only the tasks get effects.
+    assert_eq!(
+        reply.statements[0].targets,
+        [Nid(1), Nid(2), Nid(3), Nid(4)]
+    );
+    i8_b_assert_events(&reply, &[1, 2]);
+
+    // The first and last rows each refer to a task also present in another row.
+    for (task, note, key) in [(1, 3, "bad-first"), (2, 4, "bad-last")] {
+        let text = format!(
+            "TX {{ {matches} REOPEN t REASON CASE WHEN t.id = #{task} AND copy.id = #{note} THEN '' ELSE {good} END }}"
+        );
+        let e = i8_b_refused(&mut st, &text, key, "E404", Some(1));
+        assert_eq!(e.detail, "REOPEN needs a reason (DR-005)");
+    }
+
+    for (separator, key, index) in [("", "later-clause", 1), (";", "later-statement", 2)] {
+        let text = format!(
+            "TX {{ {matches} REOPEN t REASON {good} {separator} REOPEN #2 REASON 'Again' }}"
+        );
+        let e = i8_b_refused(&mut st, &text, key, "E404", Some(index));
+        assert!(e.detail.contains("no transition reopened -> open"), "{e}");
+    }
+}
+
+#[test]
+fn i8_reopen_clause_boundary_retains_explicit_match_and_targets_digest() {
+    use crate::state::{Aspect, KState, KVal, Key};
+    use crate::value::Value;
+
+    let mut st = i8_b_store();
+    let setup = ok(
+        &mut st,
+        "TX {
+        CREATE (p:task {title: 'Original parent'});
+        CREATE (a:task {title: 'First child'}) UNDER p;
+        CREATE (b:task {title: 'Second child'}) UNDER p;
+        CREATE (q:task {title: 'New parent'});
+        SET a.done = true; SET b.done = true; SET p.done = true; SET q.done = true
+    }",
+    );
+    let tip = setup.commit.unwrap();
+    let body = "MATCH (t:task) WHERE t.id IN [#2, #3] EXPECT 2
+        SET t.title = toString(#1.status)
+        REOPEN t REASON t.title
+        SET t.abstract = toString(t.status)";
+    let e = i8_b_refused(
+        &mut st,
+        &format!("TX {{ {} }}", body.replace("EXPECT 2", "EXPECT 3")),
+        "bad-expect",
+        "E401",
+        Some(1),
+    );
+    assert_eq!(e.get("matched"), Some(&Kv::Int(2)));
+
+    let digest = i8_b_digest(&st, &[2, 3]);
+    let dry_text = format!("TX {{ {body} }} DRY");
+    let snap = st.snapshot("main", Some(tip));
+    let runtime = st.runtime();
+    let feed = st.feed.rows.clone();
+    let dry = i8_b_run(&mut st, &dry_text, "dry-original");
+    assert_eq!(dry.outcome, Outcome::Dry, "{:?}", dry.error);
+    assert_eq!(dry.targets, Some(digest));
+    assert_eq!(dry.statements[0].targets, [Nid(1), Nid(2), Nid(3)]);
+    let text_value = |s: &str| KState::Plain(Some(KVal::Value(Value::Text(s.into()))));
+    for id in [Nid(2), Nid(3)] {
+        assert_eq!(
+            dry.diff[&Key::Node(id, Aspect::Field("title".into()))].1,
+            text_value("done"),
+            "the prefix reads the same closed parent for {id}"
+        );
+        assert_eq!(
+            dry.diff[&Key::Node(id, Aspect::Field("abstract".into()))].1,
+            text_value("reopened"),
+            "the suffix sees the new status for {id}"
+        );
+    }
+    i8_b_assert_events(&dry, &[1, 2, 3]);
+    assert_eq!(st.snapshot("main", Some(tip)), snap);
+    assert_eq!(st.runtime(), runtime);
+    assert_eq!(st.feed.rows, feed);
+
+    let hex = crate::value::hex(&digest);
+    let write_text = format!("TX IF TARGETS '{hex}' {{ {body} }}");
+    let mut original = st.clone();
+    let written = i8_b_run(&mut original, &write_text, "write-original");
+    assert_eq!(written.outcome, Outcome::Ok, "{:?}", written.error);
+    assert_eq!((written.targets, written.diff), (dry.targets, dry.diff));
+
+    let moved = ok(&mut st, "TX { MOVE #2 UNDER #4; MOVE #3 UNDER #4 }");
+    assert_eq!(moved.diff.len(), 2);
+    assert!(
+        moved
+            .diff
+            .keys()
+            .all(|k| matches!(k, Key::Node(_, Aspect::Hierarchy)))
+    );
+    let changed = i8_b_run(&mut st, &dry_text, "dry-moved");
+    assert_eq!(changed.outcome, Outcome::Dry, "{:?}", changed.error);
+    assert_eq!(changed.targets, Some(digest));
+    assert_eq!(changed.statements[0].targets, [Nid(2), Nid(3), Nid(4)]);
+    i8_b_assert_events(&changed, &[2, 3, 4]);
+    let stale = format!("TX IF TIP s{tip} IF TARGETS '{hex}' {{ {body} }}");
+    i8_b_refused(&mut st, &stale, "stale-tip", "E402", None);
+    let written = i8_b_run(&mut st, &write_text, "write-moved");
+    assert_eq!(written.outcome, Outcome::Ok, "{:?}", written.error);
+    assert_eq!(
+        (written.targets, written.diff),
+        (changed.targets, changed.diff)
+    );
+}
+
+#[test]
+fn i8_reopen_mixed_match_keeps_row_order_inside_ordinary_spans() {
+    let mut st = i8_b_store();
+    ok(
+        &mut st,
+        "TX {
+        CREATE (p:task {title: 'Parent'});
+        CREATE (a:task {title: 'A'}) UNDER p; CREATE (b:task {title: 'B'}) UNDER p;
+        SET a.done = true; SET b.done = true; SET p.done = true;
+        CREATE (sentinel:task {title: 'Sentinel', estimate: 0});
+        CREATE (c:task {title: 'Ordinary C'}); CREATE (d:task {title: 'Ordinary D'});
+        CREATE (ordinary:task {title: 'Ordinary sentinel', estimate: 0})
+    }",
+    );
+    let reply = i8_b_run(
+        &mut st,
+        "TX {
+        MATCH (t:task) WHERE t.id IN [#2, #3] EXPECT 2
+            SET t.estimate = #4.estimate
+            SET #4.estimate = #4.estimate + 10
+            REOPEN t REASON toString(t.estimate)
+            SET t.title = toString(#4.estimate), t.abstract = toString(t.status)
+            SET #4.estimate = #4.estimate + 10;
+        MATCH (u:task) WHERE u.id IN [#5, #6] EXPECT 2
+            SET u.estimate = #7.estimate
+            SET #7.estimate = #7.estimate + 10
+    }",
+        "mixed-spans",
+    );
+    assert_eq!(reply.outcome, Outcome::Ok, "{:?}", reply.error);
+    let observed = rows(
+        &mut st,
+        "MATCH (t:task) WHERE t.id IN [#2, #3] RETURN t.estimate, t.title, t.abstract ORDER BY t.id",
+    );
+    assert_eq!(
+        observed.rows,
+        [
+            vec![V::Int(0), V::text("20"), V::text("reopened")],
+            vec![V::Int(10), V::text("30"), V::text("reopened")],
+        ]
+    );
+    assert_eq!(
+        one(&mut st, "MATCH (s:task {id: #4}) RETURN s.estimate"),
+        V::Int(40)
+    );
+    let ordinary = rows(
+        &mut st,
+        "MATCH (t:task) WHERE t.id IN [#5, #6, #7] RETURN t.estimate ORDER BY t.id",
+    );
+    assert_eq!(
+        ordinary.rows,
+        [vec![V::Int(0)], vec![V::Int(10)], vec![V::Int(20)]]
+    );
+    i8_b_assert_events(&reply, &[1, 2, 3]);
+}
+
+#[test]
+fn i8_reopen_standalone_batches_an_exported_v10_list() {
+    let mut st = i8_b_store();
+    ok(
+        &mut st,
+        "TX {
+        CREATE (c:task {title: 'Child'});
+        CREATE (p:task {title: 'Parent'});
+        CREATE (g:task {title: 'Grandparent'});
+        MOVE c UNDER p; MOVE p UNDER g;
+        SET c.done = true; SET p.done = true; SET g.done = true;
+        CREATE (a:note {title: 'First copy'}); CREATE (b:note {title: 'Second copy'});
+        CREATE (d:task {title: 'Separate task'}); SET d.done = true
+    }",
+    );
+    // The separate task has to be reopened explicitly. The child's ancestor walk cannot select it.
+    let body = "MATCH (t:task), (copy:note) WHERE t.id IN [#1, #2, #6] AND copy.id IN [#4, #5]
+        EXPECT 6 SET t.estimate = 1; REOPEN t REASON 'review'";
+    let e = i8_b_refused(
+        &mut st,
+        &format!("TX {{ {} }}", body.replace("EXPECT 6", "EXPECT 7")),
+        "list-bad-expect",
+        "E401",
+        Some(1),
+    );
+    assert_eq!(e.get("matched"), Some(&Kv::Int(6)));
+    let dry = i8_b_run(&mut st, &format!("TX {{ {body} }} DRY"), "dry-list");
+    assert_eq!(dry.outcome, Outcome::Dry, "{:?}", dry.error);
+
+    let digest = i8_b_digest(&st, &[1, 2, 6]);
+    assert_eq!(dry.targets, Some(digest));
+    assert_eq!(dry.statements.len(), 2);
+    assert_eq!(
+        (
+            dry.statements[0].index,
+            dry.statements[0].targets.as_slice()
+        ),
+        (1, &[Nid(1), Nid(2), Nid(6)][..])
+    );
+    assert_eq!(
+        (
+            dry.statements[1].index,
+            dry.statements[1].targets.as_slice()
+        ),
+        (2, &[Nid(1), Nid(2), Nid(3), Nid(6)][..])
+    );
+    assert_eq!(dry.diff.len(), 11);
+    i8_b_assert_events(&dry, &[1, 2, 3, 6]);
+
+    let hex = crate::value::hex(&digest);
+    let written = i8_b_run(
+        &mut st,
+        &format!("TX IF TARGETS '{hex}' {{ {body} }}"),
+        "write-list",
+    );
+    assert_eq!(written.outcome, Outcome::Ok, "{:?}", written.error);
+    assert_eq!(written.targets, Some(digest));
+    assert_eq!(written.statements, dry.statements);
+    assert_eq!(written.diff, dry.diff);
+}
+
+#[test]
+fn i8_reopen_barrier_keeps_delete_dedup_at_statement_scope() {
+    use crate::state::{Aspect, KState, Key};
+
+    let mut st = i8_b_store();
+    ok(
+        &mut st,
+        "TX {
+        CREATE (a:task {title: 'Blocker'}); CREATE (b:task {title: 'Blocked'});
+        CREATE (a)-[:BLOCKS]->(b);
+        CREATE (c:task {title: 'First done'}); CREATE (d:task {title: 'Second done'});
+        SET c.done = true; SET d.done = true
+    }",
+    );
+    let body = "MATCH (a:task)-[e:BLOCKS]->(b:task), (t:task)
+        WHERE a.id = #1 AND b.id = #2 AND t.id IN [#3, #4] EXPECT 2
+        DELETE e REOPEN t REASON 'Review' DELETE e";
+    let e = i8_b_refused(
+        &mut st,
+        &format!("TX {{ {body}; DELETE e }}"),
+        "delete-next-statement",
+        "not_found",
+        None,
+    );
+    assert_eq!(e.exit, 3);
+    assert_eq!(e.get("what"), Some(&Kv::Str("edge".into())));
+    let reply = i8_b_run(
+        &mut st,
+        &format!("TX {{ {body} }}"),
+        "delete-same-statement",
+    );
+    assert_eq!(reply.outcome, Outcome::Ok, "{:?}", reply.error);
+    let edges: Vec<_> = reply
+        .diff
+        .iter()
+        .filter(|(k, _)| matches!(k, Key::Node(_, Aspect::Edge(_))))
+        .collect();
+    assert_eq!(edges.len(), 1);
+    let (Key::Node(src, Aspect::Edge(edge)), (old, new)) = edges[0] else {
+        panic!("expected edge diff")
+    };
+    assert_eq!(
+        (*src, edge.kind.as_str(), edge.dst),
+        (Nid(1), "blocks", Nid(2))
+    );
+    assert_ne!(*old, KState::ABSENT);
+    assert_eq!(*new, KState::ABSENT);
+    i8_b_assert_events(&reply, &[3, 4]);
 }
