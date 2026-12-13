@@ -10,6 +10,2091 @@ use crate::state::{Aspect, Conflict, KState, KVal, Key};
 use crate::tx::Take;
 use crate::value::Value;
 
+mod i25p_evidence {
+    use super::*;
+    use crate::canon::{self, CKey, CVal};
+    use crate::dag::Dag;
+    use crate::merge::{self, Op, i25p};
+    use crate::state::{Alloc, State};
+    use crate::value::Uid;
+    use std::collections::{BTreeMap, BTreeSet};
+
+    fn at(s: &S, seq: u64) -> std::rc::Rc<State> {
+        s.st.dag.state_at(Some(seq), &s.st.alloc)
+    }
+
+    fn parents_only(dag: &Dag, tip: u64) -> BTreeSet<u64> {
+        let mut seen = BTreeSet::new();
+        let mut pending = vec![tip];
+        while let Some(seq) = pending.pop() {
+            if seen.insert(seq) {
+                pending.extend(&dag.commits[&seq].parents);
+            }
+        }
+        seen
+    }
+
+    fn lcas(dag: &Dag, x: u64, y: u64) -> Vec<u64> {
+        let a = parents_only(dag, x);
+        let b = parents_only(dag, y);
+        assert!(!a.contains(&y) && !b.contains(&x), "tips must diverge");
+        let shared: Vec<_> = a.intersection(&b).copied().collect();
+        let mut maximal: Vec<_> = shared
+            .iter()
+            .copied()
+            .filter(|c| {
+                !shared
+                    .iter()
+                    .any(|other| c != other && parents_only(dag, *other).contains(c))
+            })
+            .collect();
+        maximal.sort_by_key(|seq| {
+            let commit = &dag.commits[seq];
+            (commit.generation, commit.id)
+        });
+        maximal
+    }
+
+    fn ck(s: &S, n: u32, aspect: Aspect) -> CKey {
+        let st = state(s, "main");
+        merge::canonical_key(
+            &Key::Node(Nid(n), aspect),
+            &|n| s.st.alloc.uid(n),
+            &st.schema,
+        )
+    }
+
+    fn enc(s: &S, a: &Aspect, value: &KState) -> Option<CVal> {
+        canon::kstate_cval(a, value, &|n| s.st.alloc.uid(n))
+    }
+
+    fn put_value(st: &mut State, n: u32, a: &Aspect, value: KState) {
+        st.nodes
+            .get_mut(&Nid(n))
+            .unwrap()
+            .set_kstate(&st.schema, a, value);
+    }
+
+    fn field_edit(base: &KState, o: &KState, t: &KState) -> KState {
+        let plain = |value: &KState| match value {
+            KState::Plain(value) => value.clone(),
+            _ => panic!("the authored FieldEdit sides must be plain"),
+        };
+        KState::Conflict(Box::new(Conflict {
+            class: "FieldEdit".into(),
+            base: plain(base),
+            ours: plain(o),
+            theirs: plain(t),
+            images: [None, None, None],
+            prov: None,
+        }))
+    }
+
+    fn stored(s: &S, n: u32, a: &Aspect, seq: u64) -> KState {
+        merge::cval(&at(s, seq), Nid(n), a)
+    }
+
+    fn set_fields(s: &mut S, lane: &str, values: &[(u32, &str, i64)]) -> u64 {
+        s.ok(
+            tx(values
+                .iter()
+                .map(|&(n, field, value)| set(n, &[(field, P::Int(value))]))
+                .collect()),
+            fresh_on(lane),
+        )
+        .commit
+        .unwrap()
+    }
+
+    fn based(src: &str, dst: &str, base: Option<u64>) -> Cmd {
+        Cmd::Merge {
+            src: src.into(),
+            into: Some(dst.into()),
+            policy: None,
+            strict: Some(false),
+            base: base.map(|seq| format!("s{seq}")),
+            message: String::new(),
+        }
+    }
+
+    fn check_phases(f: &i25p::Frame, label: &str) {
+        let typed = f.typed.as_ref().unwrap();
+        let validated = f.validated.as_ref().unwrap();
+        assert_eq!(
+            f.validation_entry.as_ref(),
+            Some(typed),
+            "{label}: EP-WD entry"
+        );
+        assert!(
+            validated.conflicts.starts_with(&typed.conflicts),
+            "{label}: typed/validated conflicts"
+        );
+        assert!(
+            validated.violations.starts_with(&typed.violations),
+            "{label}: typed/validated violations"
+        );
+        assert_eq!(validated.skipped, typed.skipped, "{label}: EP-WD skipped");
+        let hints: Vec<_> = typed
+            .hints
+            .iter()
+            .chain(typed.keyed_hints.iter().map(|(_, hint)| hint))
+            .cloned()
+            .collect();
+        assert!(validated.hints.starts_with(&hints), "{label}: EP-WD hints");
+    }
+
+    fn check_state_preserved(f: &i25p::Frame, label: &str) {
+        assert_eq!(
+            f.validated.as_ref().unwrap().state,
+            f.typed.as_ref().unwrap().state,
+            "{label}: EP-WD preserves the fixture's typed state"
+        );
+    }
+
+    fn check_protection(
+        f: &i25p::Frame,
+        base: &i25p::Projection,
+        exceptions: &[i25p::ExistenceException],
+        label: &str,
+    ) {
+        let failures = merge::i25p_untouched_no_conflict(f, base, exceptions);
+        assert!(
+            failures.is_empty(),
+            "{label}: EP-MG keyed failures {failures:?}"
+        );
+        assert_eq!(&f.raw[0].nodes, &base.nodes, "{label}: raw base nodes");
+    }
+
+    struct Attempt<'a> {
+        label: &'a str,
+        dst: &'a str,
+        src: &'a str,
+        op: Op,
+        strict: bool,
+        policy: Option<&'a str>,
+        staged: bool,
+        lcas: &'a [u64],
+        base: &'a State,
+    }
+
+    impl Attempt<'_> {
+        fn run(&self, s: &mut S, cmd: Cmd) -> (Reply, Vec<i25p::Frame>) {
+            let label = self.label;
+            let started = std::time::Instant::now();
+            let prior = [self.dst, self.src].map(|lane| tip(s, lane).unwrap());
+            let natural = lcas(&s.st.dag, prior[0], prior[1]);
+            assert!(
+                self.lcas.is_empty() || natural == self.lcas,
+                "{label}: LCA witness"
+            );
+            let project = |st: &State| i25p::project(st, &|n| s.st.alloc.uid(n));
+            let sides = prior.map(|seq| project(&at(s, seq)));
+            let base = project(self.base);
+            let prior_uids = s.st.alloc.uids.clone();
+            let prior_uidx = s.st.alloc.uidx.clone();
+            let policies = crate::policy::merge_policies(&at(s, prior[0]).schema);
+            let dropped = s.st.dropped.clone();
+            let sequence = s.st.dag.commits.len();
+            let stage = crate::history::staging_name(self.dst, self.src);
+            assert_eq!(tip(s, &stage), None, "{label}: fresh staging ref");
+            let (reply, frames) = i25p::capture(|| s.run(cmd, fresh_on(self.dst)));
+            let virtual_base = self.lcas.len() > 1;
+            assert_eq!(
+                frames.len(),
+                1 + usize::from(virtual_base),
+                "{label}: typed/validated frames"
+            );
+            for f in &frames {
+                check_phases(f, label);
+            }
+            let f = frames.last().unwrap();
+            assert_eq!(f.context.op, self.op, "{label}: outer typed op");
+            assert_eq!(f.context.strict, self.strict, "{label}: strict");
+            assert_eq!(f.context.policy.as_deref(), self.policy, "{label}: policy");
+            assert!(
+                !f.context.dst_main && !f.context.dst_plan,
+                "{label}: dst flags"
+            );
+            assert_eq!(f.context.auto, policies, "{label}: automatic policies");
+            assert_eq!(f.context.dropped, dropped, "{label}: dropped bodies");
+            assert!(f.context.seed.is_empty(), "{label}: provisional seed");
+            assert_eq!(&f.raw[1..], &sides, "{label}: raw parents");
+            assert_eq!(f.raw[0], base, "{label}: raw base witness");
+            assert_eq!(
+                f.effective.as_ref(),
+                Some(&f.raw),
+                "{label}: unchanged inputs"
+            );
+            let expected_known: BTreeMap<_, _> = prior_uids
+                .iter()
+                .filter(|(_, uid)| f.raw.iter().any(|p| p.nodes.contains_key(uid)))
+                .map(|(&n, &uid)| (n, (uid, prior_uidx.get(&uid).copied())))
+                .collect();
+            assert_eq!(
+                f.context.known, expected_known,
+                "{label}: entry UID/ID seed"
+            );
+            let expected_uids = expected_known
+                .into_iter()
+                .map(|(n, (u, _))| (n, u))
+                .collect();
+            assert_eq!(f.uids, expected_uids, "{label}: effective UID/ID map");
+
+            if self.staged {
+                let typed = f.typed.as_ref().unwrap();
+                let validated = f.validated.as_ref().unwrap();
+                assert_eq!(
+                    typed.skipped.len(),
+                    1,
+                    "{label}: EP-MG skipped hierarchy key"
+                );
+                assert_eq!(
+                    validated.violations.len(),
+                    1,
+                    "{label}: expected V01 for {:?} in the acyclic typed candidate",
+                    typed.skipped
+                );
+                assert!(
+                    matches!(
+                        &validated.violations[0],
+                        (Some(CKey::Node { uid, .. }), v)
+                            if typed.skipped.contains(uid) && v.class == "HierarchyCycle"
+                    ),
+                    "{label}: V01 must name the typed skip"
+                );
+            }
+            let outcome = if self.staged {
+                Outcome::Staged
+            } else {
+                Outcome::Ok
+            };
+            assert_eq!(reply.outcome, outcome, "{label}: {:?}", reply.error);
+            assert_eq!(reply.exit, if self.staged { 6 } else { 0 }, "{label}");
+            let d = data(&reply);
+            assert_eq!(
+                (d.src.as_str(), d.into.as_str()),
+                (self.src, self.dst),
+                "{label}"
+            );
+            assert_eq!(d.lca, self.lcas, "{label}: reply LCAs");
+            assert_eq!(d.virtual_base, virtual_base, "{label}: reply virtual base");
+            assert!(d.sync.is_none(), "{label}: standalone command");
+            let landed = reply.commit.unwrap();
+            assert_eq!(
+                s.st.dag.commits.len(),
+                sequence + 1,
+                "{label}: one new commit"
+            );
+            assert_eq!(reply.rev_new, Some(landed), "{label}");
+            assert_eq!(
+                tip(s, self.src),
+                Some(prior[1]),
+                "{label}: unchanged source"
+            );
+            let target = if self.staged {
+                assert_eq!(
+                    tip(s, self.dst),
+                    Some(prior[0]),
+                    "{label}: unchanged destination"
+                );
+                assert_eq!(d.staging_ref.as_deref(), Some(stage.as_str()), "{label}");
+                assert_eq!(d.outcome, "staged", "{label}");
+                stage.as_str()
+            } else {
+                assert_eq!(d.outcome, "landed", "{label}");
+                assert_eq!(d.staging_ref, None, "{label}");
+                assert!(s.st.dag.live(&stage).is_none(), "{label}");
+                self.dst
+            };
+            assert_eq!(tip(s, target), Some(landed), "{label}");
+            let commit = &s.st.dag.commits[&landed];
+            assert_eq!(commit.parents, prior, "{label}: ordered parents");
+            let kind = if self.op == Op::Sync { "sync" } else { "merge" };
+            assert_eq!(commit.kind, kind, "{label}");
+            let uid = |n| s.st.alloc.uid(n);
+            let checked = f.validated.as_ref().unwrap();
+            assert_eq!(
+                checked.state,
+                i25p::project(&at(s, landed), &uid),
+                "{label}: validated/landed"
+            );
+            let conflicts: Vec<_> = checked
+                .conflicts
+                .iter()
+                .map(|(ck, k, class)| {
+                    assert_eq!(
+                        ck,
+                        &merge::canonical_key(k, &uid, &at(s, landed).schema),
+                        "{label}"
+                    );
+                    (merge::key_text(k, &uid), class.clone())
+                })
+                .collect();
+            assert_eq!(d.conflicts, conflicts, "{label}: validated/reply conflicts");
+            let expected_violations: Vec<_> = checked
+                .violations
+                .iter()
+                .map(|(ck, v)| {
+                    assert_eq!(
+                        ck,
+                        &v.key.as_ref().map(|k| merge::canonical_key(
+                            k,
+                            &uid,
+                            &at(s, landed).schema
+                        )),
+                        "{label}"
+                    );
+                    crate::history::ViolationOut {
+                        key: v
+                            .key
+                            .as_ref()
+                            .map_or_else(|| "-".into(), |k| merge::key_text(k, &uid)),
+                        class: v.class.into(),
+                        code: v.code,
+                        description: v.description.clone(),
+                        suggested: v.suggested.clone(),
+                    }
+                })
+                .collect();
+            assert_eq!(
+                d.violations, expected_violations,
+                "{label}: validated/reply violations"
+            );
+            assert_eq!(
+                d.hints,
+                checked
+                    .hints
+                    .iter()
+                    .map(|h| (h.class.into(), h.text.clone()))
+                    .collect::<Vec<_>>(),
+                "{label}: validated/reply hints"
+            );
+            if self.staged {
+                assert_eq!(
+                    commit.violations,
+                    checked
+                        .violations
+                        .iter()
+                        .map(|(_, v)| v.clone())
+                        .collect::<Vec<_>>(),
+                    "{label}: staged violations"
+                );
+            }
+            eprintln!(
+                "I25′ command {label} elapsed_us={}",
+                started.elapsed().as_micros()
+            );
+            (reply, frames)
+        }
+    }
+
+    fn commanded_bases() {
+        let mut s = S::base();
+        s.ok(tx(vec![task("a", "task a"), task("b", "task b")]), orch());
+        let l = set_fields(&mut s, "main", &[(1, "priority", 0)]);
+        for lane in ["lane/x", "lane/y", "lane/z"] {
+            s.ok(branch(lane, "main"), fresh_on("main"));
+            assert_eq!(tip(&s, lane), Some(l));
+        }
+        let x = set_fields(&mut s, "lane/x", &[(1, "priority", 1)]);
+        let y = set_fields(&mut s, "lane/y", &[(1, "priority", 3)]);
+        let c = set_fields(&mut s, "lane/z", &[(1, "priority", 3), (2, "estimate", 7)]);
+        assert_eq!(tip(&s, "lane/z"), Some(c));
+        assert!(![l, x, y].contains(&c) && s.st.dag.commits.contains_key(&c));
+        assert!(!parents_only(&s.st.dag, x).contains(&c));
+        assert!(!parents_only(&s.st.dag, y).contains(&c));
+        assert_eq!(lcas(&s.st.dag, x, y), [l]);
+        let priority = Aspect::Field("priority".into());
+        let estimate = Aspect::Field("estimate".into());
+        let pk = ck(&s, 1, priority.clone());
+        let ek = ck(&s, 2, estimate.clone());
+        let value7 = KState::Plain(Some(KVal::Value(Value::Int(7))));
+        for (seq, p, e) in [
+            (l, prio("P0"), KState::ABSENT),
+            (x, prio("P1"), KState::ABSENT),
+            (y, prio("P3"), KState::ABSENT),
+            (c, prio("P3"), value7),
+        ] {
+            assert!(at(&s, seq).live(Nid(1)).is_some() && at(&s, seq).live(Nid(2)).is_some());
+            assert_eq!(stored(&s, 1, &priority, seq), p, "named priority at s{seq}");
+            assert_eq!(stored(&s, 2, &estimate, seq), e, "named estimate at s{seq}");
+        }
+        let expected_conflict = field_edit(&prio("P0"), &prio("P1"), &prio("P3"));
+        for (label, forced, base, lcas, priority_out, conflict) in [
+            (
+                "ordinary unique LCA",
+                None,
+                l,
+                vec![l],
+                expected_conflict,
+                true,
+            ),
+            ("held off-ancestry C", Some(c), c, vec![], prio("P1"), false),
+            (
+                "explicit destination X",
+                Some(x),
+                x,
+                vec![],
+                prio("P3"),
+                false,
+            ),
+        ] {
+            let mut copy = S { st: s.st.clone() };
+            let b = at(&s, base);
+            let attempt = Attempt {
+                label,
+                dst: "lane/x",
+                src: "lane/y",
+                op: Op::Merge,
+                strict: false,
+                policy: None,
+                staged: false,
+                lcas: &lcas,
+                base: &b,
+            };
+            let (reply, mut frames) = attempt.run(&mut copy, based("lane/y", "lane/x", forced));
+            let f = &frames[0];
+            let expected_base = i25p::project(&b, &|n| s.st.alloc.uid(n));
+            check_protection(f, &expected_base, &[], label);
+            let t = f.typed.as_ref().unwrap();
+            let expected_priority = enc(&s, &priority, &priority_out);
+            for (phase, candidate) in [("EP-MG", t), ("EP-WD", f.validated.as_ref().unwrap())] {
+                assert_eq!(
+                    candidate.state.values.get(&pk),
+                    expected_priority.as_ref(),
+                    "{label}: {phase} priority"
+                );
+                assert!(
+                    !candidate.state.values.contains_key(&ek),
+                    "{label}: {phase} estimate remains absent"
+                );
+            }
+            assert_eq!(t.conflicts.len(), usize::from(conflict), "{label}");
+            assert!(t.violations.is_empty() && t.skipped.is_empty(), "{label}");
+            assert!(
+                data(&reply).hints.is_empty() && data(&reply).violations.is_empty(),
+                "{label}"
+            );
+            assert_eq!(
+                data(&reply).conflicts,
+                if conflict {
+                    vec![("#1.priority".into(), "FieldEdit".into())]
+                } else {
+                    vec![]
+                },
+                "{label}"
+            );
+            assert_eq!(tip(&copy, "lane/z"), Some(c), "{label}: C still held");
+            if forced == Some(c) {
+                let use_dst = i25p::project(&at(&s, x), &|n| s.st.alloc.uid(n));
+                let f = &mut frames[0];
+                let original = std::mem::replace(&mut f.raw[0], use_dst);
+                let failures = merge::i25p_untouched_no_conflict(f, &expected_base, &[]);
+                assert_eq!(
+                    failures.iter().map(|(k, _)| k).collect::<BTreeSet<_>>(),
+                    BTreeSet::from([&pk, &ek]),
+                    "C sensitivity requires both priority and estimate"
+                );
+                f.raw[0] = original;
+                check_protection(f, &expected_base, &[], "restored C sensitivity input");
+            }
+        }
+        let previous_refs = ref_tips(&s);
+        let previous_commits = s.st.dag.commits.len();
+        let (reply, frames) = i25p::capture(|| {
+            s.refused(
+                based("lane/y", "lane/x", Some(0)),
+                fresh_on("lane/x"),
+                "E301",
+            )
+        });
+        assert!(frames.is_empty(), "s0 reached the typed planner: {reply:?}");
+        assert_eq!(ref_tips(&s), previous_refs);
+        assert_eq!(s.st.dag.commits.len(), previous_commits);
+    }
+
+    fn assert_forest(p: &i25p::Projection) {
+        for (&uid, node) in &p.nodes {
+            if !node.live {
+                continue;
+            }
+            let mut seen = BTreeSet::from([uid]);
+            let mut current = node.parent;
+            while let Some(parent) = current {
+                assert!(seen.insert(parent), "hierarchy cycle at {parent:?}");
+                let node = &p.nodes[&parent];
+                assert!(node.live, "hierarchy parent is missing or dead: {parent:?}");
+                current = node.parent;
+            }
+        }
+    }
+
+    fn hierarchy_options(s: &S, tasks: &[u32], f: &i25p::Frame) -> super::super::rs007eval::Oracle {
+        let uids: BTreeMap<_, _> = tasks.iter().map(|&n| (s.st.alloc.uid(Nid(n)), n)).collect();
+        let expected_domain: BTreeSet<_> = uids.keys().copied().collect();
+        let read = |p: &i25p::Projection| {
+            let domain = p
+                .nodes
+                .iter()
+                .filter(|(_, x)| x.live)
+                .map(|(&uid, _)| uid)
+                .collect();
+            assert_eq!(
+                expected_domain, domain,
+                "RS-007 independently expected live domain"
+            );
+            let view: Vec<_> = tasks
+                .iter()
+                .map(|&n| {
+                    let x = &p.nodes[&s.st.alloc.uid(Nid(n))];
+                    assert_eq!(x.kind, "task", "RS-007 fixture has only tasks");
+                    Some((x.parent.map(|parent| uids[&parent]), x.order.clone()))
+                })
+                .collect();
+            view
+        };
+        assert!(tasks.len() <= 6, "RS-007 64-choice ceiling");
+        let [b, o, t] = f.raw.each_ref().map(read);
+        let typed = read(&f.typed.as_ref().unwrap().state);
+        let choices = (0..tasks.len())
+            .filter(|&i| o[i] != b[i] && t[i] != b[i] && o[i] != t[i])
+            .count();
+        assert!(choices <= 6, "RS-007 two-choice ceiling");
+        let solved = super::super::rs007eval::oracle(&b, &o, &t, &typed);
+        assert!(!solved.partial, "authored cases have no missing tasks");
+        if solved.forest {
+            for (i, allowed) in solved.allowed.iter().enumerate() {
+                assert!(
+                    allowed.contains(&typed[i]),
+                    "conserving forest lost task #{}: {allowed:?} vs {:?}",
+                    tasks[i],
+                    typed[i]
+                );
+            }
+        }
+        assert_forest(&f.typed.as_ref().unwrap().state);
+        solved
+    }
+
+    fn observer_negatives(
+        f: &mut i25p::Frame,
+        base: &i25p::Projection,
+        returned: &CKey,
+        plain: (CKey, Key),
+    ) {
+        let result = f.typed.as_mut().unwrap();
+        let original_reports = result.conflicts.clone();
+        let injected = result
+            .state
+            .values
+            .get(&original_reports[0].0)
+            .unwrap()
+            .clone();
+        let original_value = result
+            .state
+            .values
+            .insert(returned.clone(), injected)
+            .unwrap();
+        let failures = merge::i25p_untouched_no_conflict(f, base, &[]);
+        assert!(
+            failures.contains(&(returned.clone(), "new typed value on a protected key")),
+            "{failures:?}"
+        );
+        assert!(
+            failures.iter().all(|(k, _)| k == returned),
+            "positive conflict was disturbed"
+        );
+        let result = f.typed.as_mut().unwrap();
+        assert_eq!(result.conflicts, original_reports);
+        result.state.values.insert(returned.clone(), original_value);
+        result
+            .conflicts
+            .push((plain.0.clone(), plain.1, "FieldEdit".into()));
+        assert_eq!(
+            merge::i25p_untouched_no_conflict(f, base, &[]),
+            [(plain.0, "stray typed conflict record on a plain key")]
+        );
+        f.typed.as_mut().unwrap().conflicts = original_reports;
+        check_protection(f, base, &[], "restored observer sensitivity input");
+    }
+
+    fn reciprocal(s: &mut S, policy: Option<&str>) {
+        s.ok(branch("lane/a1", "lane/a"), orch());
+        s.ok(branch("lane/b1", "lane/b"), orch());
+        for (src, dst) in [("lane/b1", "lane/a"), ("lane/a1", "lane/b")] {
+            let cmd = policy.map_or_else(|| based(src, dst, None), |p| merge_p(src, dst, p));
+            let r = s.ok(cmd, fresh_on(dst));
+            assert_eq!(data(&r).outcome, "landed");
+        }
+    }
+
+    fn check_virtual(
+        fold: &i25p::Frame,
+        s: &S,
+        inner: u64,
+        lca: &[u64],
+        expected: &State,
+        label: &str,
+    ) {
+        assert_eq!(fold.context.op, Op::Virtual, "{label}");
+        assert!(
+            !fold.context.strict && !fold.context.dst_main && !fold.context.dst_plan,
+            "{label}"
+        );
+        assert_eq!(fold.context.policy, None, "{label}");
+        assert!(
+            fold.context.auto.is_empty()
+                && fold.context.dropped.is_empty()
+                && fold.context.seed.is_empty(),
+            "{label}"
+        );
+        let project = |st: &State| i25p::project(st, &|n| s.st.alloc.uid(n));
+        assert_eq!(
+            fold.raw,
+            [inner, lca[0], lca[1]].map(|seq| project(&at(s, seq))),
+            "{label}: fold inputs"
+        );
+        let typed = fold.typed.as_ref().unwrap();
+        let checked = fold.validated.as_ref().unwrap();
+        assert_eq!(typed, checked, "{label}: virtual validation silence");
+        assert_eq!(typed.state, project(expected), "{label}: virtual candidate");
+        assert!(
+            typed.violations.is_empty() && typed.hints.is_empty() && typed.keyed_hints.is_empty(),
+            "{label}"
+        );
+    }
+
+    fn ordered_edits(s: &S, tips: [u64; 2]) -> [(u64, &'static str); 2] {
+        let mut edits = [(tips[0], "lane/a"), (tips[1], "lane/b")];
+        edits.sort_by_key(|(seq, _)| {
+            let c = &s.st.dag.commits[seq];
+            (c.generation, c.id)
+        });
+        edits
+    }
+
+    fn scalar_virtual() {
+        let mut s = S::base();
+        s.ok(tx(vec![task("a", "task a"), task("b", "task b")]), orch());
+        let inner = set_fields(&mut s, "main", &[(1, "priority", 1), (2, "priority", 1)]);
+        for lane in ["lane/a", "lane/b"] {
+            s.ok(branch(lane, "main"), orch());
+        }
+        let a = set_fields(&mut s, "lane/a", &[(1, "priority", 0), (2, "priority", 0)]);
+        let b = set_fields(&mut s, "lane/b", &[(1, "priority", 4), (2, "priority", 4)]);
+        assert_eq!(lcas(&s.st.dag, a, b), [inner], "scalar inner base");
+        let [(first, resolving), (second, reflected)] = ordered_edits(&s, [a, b]);
+        let expected_lcas = [first, second];
+        let priority = Aspect::Field("priority".into());
+        let values = [inner, first, second].map(|seq| stored(&s, 1, &priority, seq));
+        assert_eq!(
+            values,
+            if first == a {
+                [prio("P1"), prio("P0"), prio("P4")]
+            } else {
+                [prio("P1"), prio("P4"), prio("P0")]
+            }
+        );
+        let fold_value = field_edit(&values[0], &values[1], &values[2]);
+        let reflected_value = field_edit(&values[0], &values[2], &values[1]);
+        let enc_fold = enc(&s, &priority, &fold_value);
+        let enc_reflected = enc(&s, &priority, &reflected_value);
+        assert_ne!(enc_fold, enc_reflected);
+        assert!(i25p::approximately(
+            enc_fold.as_ref(),
+            enc_reflected.as_ref()
+        ));
+        let mut expected = (*at(&s, first)).clone();
+        for n in [1, 2] {
+            put_value(&mut expected, n, &priority, fold_value.clone());
+        }
+        reciprocal(&mut s, None);
+        let reflected_tip = tip(&s, reflected).unwrap();
+        assert_eq!(stored(&s, 1, &priority, reflected_tip), reflected_value);
+        s.ok(resolve("#1.priority", Take::Ours), fresh_on(resolving));
+        // Keep the reflected value at key 1, and resolve key 2 differently on the two sides.
+        s.ok(resolve("#2.priority", Take::Ours), fresh_on(resolving));
+        s.ok(resolve("#2.priority", Take::Ours), fresh_on(reflected));
+        assert_eq!(
+            lcas(
+                &s.st.dag,
+                tip(&s, resolving).unwrap(),
+                tip(&s, reflected).unwrap()
+            ),
+            expected_lcas
+        );
+        let pk = [ck(&s, 1, priority.clone()), ck(&s, 2, priority.clone())];
+        let bp = i25p::project(&expected, &|n| s.st.alloc.uid(n));
+        for (dst, src, o, t) in [
+            (resolving, reflected, &values[1], &values[2]),
+            (reflected, resolving, &values[2], &values[1]),
+        ] {
+            let mut copy = S { st: s.st.clone() };
+            let label = format!("scalar RVB-2/3 and RVB-4 {src} into {dst}");
+            let (r, f) = Attempt {
+                label: &label,
+                dst,
+                src,
+                op: Op::Merge,
+                strict: false,
+                policy: None,
+                staged: false,
+                lcas: &expected_lcas,
+                base: &expected,
+            }
+            .run(&mut copy, based(src, dst, None));
+            check_virtual(&f[0], &s, inner, &expected_lcas, &expected, &label);
+            check_protection(&f[0], &f[0].raw[0], &[], &label);
+            check_protection(&f[1], &bp, &[], &label);
+            let outer = &f[1];
+            let typed = outer.typed.as_ref().unwrap();
+            let reflected_side = if dst == reflected { 1 } else { 2 };
+            assert_eq!(
+                outer.raw[reflected_side].values.get(&pk[0]),
+                enc_reflected.as_ref(),
+                "{label}: authored reflection"
+            );
+            assert_eq!(
+                typed.state.values.get(&pk[0]),
+                enc(&s, &priority, &values[1]).as_ref(),
+                "{label}: RVB-2/3 typed resolution"
+            );
+            let rvb4 = field_edit(&values[0], o, t);
+            assert_eq!(
+                typed.state.values.get(&pk[1]),
+                enc(&s, &priority, &rvb4).as_ref(),
+                "{label}: RVB-4 inner base"
+            );
+            check_state_preserved(outer, &label);
+            assert_eq!(
+                data(&r).conflicts,
+                [("#2.priority".into(), "FieldEdit".into())]
+            );
+            assert!(
+                data(&r).violations.is_empty() && data(&r).hints.is_empty(),
+                "{label}"
+            );
+        }
+    }
+
+    fn deletion_conflict(
+        n: Nid,
+        b: &State,
+        o: &State,
+        t: &State,
+        prov: crate::state::Side,
+    ) -> KState {
+        let states = [b, o, t];
+        let [base, ours, theirs] = states.map(|st| {
+            let KState::Plain(value) = merge::cval(st, n, &Aspect::Existence) else {
+                panic!("plain existence witness")
+            };
+            value
+        });
+        let images = states.map(|st| st.live(n).map(|node| canon::node_image(&st.schema, node)));
+        KState::Conflict(Box::new(Conflict {
+            class: "DeleteVsModify".into(),
+            base,
+            ours,
+            theirs,
+            prov: Some(prov),
+            images,
+        }))
+    }
+
+    fn materialized_ctx<'a>(
+        schema: &crate::schema::Schema,
+        uid: &'a dyn Fn(Nid) -> Uid,
+        nid: &'a dyn Fn(Uid) -> Option<Nid>,
+        auto: &'a BTreeMap<String, String>,
+    ) -> merge::Ctx<'a> {
+        assert_eq!(*auto, crate::policy::merge_policies(schema));
+        merge::Ctx {
+            op: Op::Merge,
+            dst_main: false,
+            dst_plan: false,
+            policy: None,
+            auto,
+            uid,
+            nid,
+            origin: None,
+            strict: false,
+            dropped: &merge::NO_DROPPED,
+        }
+    }
+
+    fn existence_virtual() {
+        use crate::state::Side;
+        let mut s = S::base();
+        s.ok(tx(vec![task("a", "task a")]), orch());
+        let inner = set_fields(&mut s, "main", &[(1, "priority", 1)]);
+        for lane in ["lane/a", "lane/b"] {
+            s.ok(branch(lane, "main"), orch());
+        }
+        let deceased = s.ok(delete(1), fresh_on("lane/a")).commit.unwrap();
+        let edited = set_fields(&mut s, "lane/b", &[(1, "priority", 4)]);
+        assert_eq!(lcas(&s.st.dag, deceased, edited), [inner]);
+        let [(first, resolving), (second, reflected)] = ordered_edits(&s, [deceased, edited]);
+        let lca = [first, second];
+        let [b, o, t] = [inner, first, second].map(|seq| at(&s, seq));
+        let dead_first = first == deceased;
+        let prov = if dead_first { Side::Ours } else { Side::Theirs };
+        let reversed = if dead_first { Side::Theirs } else { Side::Ours };
+        let folded = deletion_conflict(Nid(1), &b, &o, &t, prov);
+        let reflected_value = deletion_conflict(Nid(1), &b, &t, &o, reversed);
+        let mut expected = (*at(&s, deceased)).clone();
+        let KState::Conflict(folded_conflict) = &folded else {
+            unreachable!()
+        };
+        expected
+            .nodes
+            .get_mut(&Nid(1))
+            .unwrap()
+            .conflicts
+            .insert(Aspect::Existence, (**folded_conflict).clone());
+        reciprocal(&mut s, Some("delete-wins"));
+        let aspect = Aspect::Existence;
+        let key = Key::Node(Nid(1), aspect.clone());
+        let ckey = ck(&s, 1, aspect.clone());
+        assert_eq!(
+            stored(&s, 1, &aspect, tip(&s, reflected).unwrap()),
+            reflected_value
+        );
+        let cb = enc(&s, &aspect, &folded);
+        let cr = enc(&s, &aspect, &reflected_value);
+        assert_ne!(cb, cr, "existence canonical_exact=false");
+        assert!(
+            i25p::approximately(cb.as_ref(), cr.as_ref()),
+            "existence independent exchanged images/prov"
+        );
+        let uid = |n| s.st.alloc.uid(n);
+        let nid = |u| s.st.alloc.nid(u);
+        let auto = crate::policy::merge_policies(&b.schema);
+        let cx = materialized_ctx(&b.schema, &uid, &nid, &auto);
+        assert!(
+            i25p::probe_approx(&b, &cx, &key, &folded, &reflected_value),
+            "Engine::approx reflected existence"
+        );
+        let KState::Conflict(reflected_c) = &reflected_value else {
+            unreachable!()
+        };
+        let mut wrong_prov = reflected_c.clone();
+        wrong_prov.prov = Some(prov);
+        let mut wrong_image = reflected_c.clone();
+        let image_slot = if dead_first { 1 } else { 2 };
+        let old_image = canon::node_image(&b.schema, b.live(Nid(1)).unwrap());
+        assert_ne!(
+            wrong_image.images[image_slot],
+            Some(old_image.clone()),
+            "alternate live image (P1 instead of P4)"
+        );
+        wrong_image.images[image_slot] = Some(old_image);
+        for (name, variant) in [("prov", wrong_prov), ("image", wrong_image)] {
+            let variant = KState::Conflict(variant);
+            let encoded = enc(&s, &aspect, &variant);
+            assert_ne!(encoded, cr, "{name}: distinct single-field variant");
+            assert!(
+                !i25p::approximately(cb.as_ref(), encoded.as_ref()),
+                "{name}: independent relation"
+            );
+            assert!(
+                !i25p::probe_approx(&b, &cx, &key, &folded, &variant),
+                "Engine::approx accepted wrong reflected {name}"
+            );
+        }
+        s.ok(
+            resolve(
+                "#1.existence",
+                if dead_first { Take::Theirs } else { Take::Ours },
+            ),
+            fresh_on(resolving),
+        );
+        let resolving_state = state(&s, resolving);
+        assert!(resolving_state.live(Nid(1)).is_some());
+        assert_eq!(
+            merge::cval(&resolving_state, Nid(1), &Aspect::Field("priority".into())),
+            prio("P4")
+        );
+        let bp = i25p::project(&expected, &|n| s.st.alloc.uid(n));
+        let exception = i25p::ExistenceException {
+            key: ckey.clone(),
+            value: cb.unwrap(),
+            kind: "task",
+            policy: "delete-wins",
+        };
+        for (dst, src) in [(resolving, reflected), (reflected, resolving)] {
+            let mut copy = S { st: s.st.clone() };
+            let label = format!("existence RVB-2/3 {src} into {dst}");
+            let (r, f) = Attempt {
+                label: &label,
+                dst,
+                src,
+                op: Op::Merge,
+                strict: false,
+                policy: Some("delete-wins"),
+                staged: false,
+                lcas: &lca,
+                base: &expected,
+            }
+            .run(&mut copy, merge_p(src, dst, "delete-wins"));
+            check_virtual(&f[0], &s, inner, &lca, &expected, &label);
+            check_protection(
+                &f[0],
+                &f[0].raw[0],
+                std::slice::from_ref(&exception),
+                &label,
+            );
+            let typed = f[1].typed.as_ref().unwrap();
+            assert_eq!(
+                typed.state.values.get(&ckey),
+                enc(&s, &aspect, &KState::Plain(Some(KVal::Live("task".into())))).as_ref(),
+                "{label}: typed resolution"
+            );
+            check_protection(&f[1], &bp, &[], &label);
+            assert_eq!(
+                typed.state,
+                i25p::project(&resolving_state, &|n| s.st.alloc.uid(n)),
+                "{label}"
+            );
+            check_state_preserved(&f[1], &label);
+            assert!(
+                data(&r).conflicts.is_empty()
+                    && data(&r).violations.is_empty()
+                    && data(&r).hints.is_empty(),
+                "{label}"
+            );
+        }
+    }
+
+    fn unrelated_roots() {
+        use crate::dag::Commit;
+        let s = two_tasks();
+        let mut dag = Dag::default();
+        let empty = State::default();
+        let uid = |n| s.st.alloc.uid(n);
+        for (seq, n) in [(1, Nid(1)), (2, Nid(2))] {
+            let mut st = (*state(&s, "main")).clone();
+            st.nodes.retain(|id, _| *id == n);
+            let mut commit = Commit::new(
+                seq,
+                seq as u32,
+                1,
+                "tx",
+                vec![],
+                seq,
+                crate::state::diff(&empty, &st),
+            );
+            dag.identify(&mut commit, &empty, &st, &uid);
+            dag.insert(commit);
+        }
+        let mut held_empty = Commit::new(3, 3, 1, "tx", vec![], 3, BTreeMap::new());
+        dag.identify(&mut held_empty, &empty, &empty, &uid);
+        dag.insert(held_empty);
+        let nid = |u| s.st.alloc.nid(u);
+        let witness = i25p::project(&empty, &uid);
+        assert!(lcas(&dag, 1, 2).is_empty());
+        assert!(parents_only(&dag, 1).is_disjoint(&parents_only(&dag, 2)));
+        for (dst, src, incoming) in [(1, 2, 2), (2, 1, 1)] {
+            let started = std::time::Instant::now();
+            let mut bases = crate::vcs::Bases::new(&dag, &s.st.alloc, &uid, &nid);
+            let selected = bases.base(Some(dst), Some(src), None);
+            assert!(selected.lcas.is_empty() && !selected.virtual_base && selected.anc.is_empty());
+            assert_eq!(i25p::project(&selected.st, &uid), witness);
+            let d = dag.state_at(Some(dst), &s.st.alloc);
+            let t = dag.state_at(Some(src), &s.st.alloc);
+            let auto = crate::policy::merge_policies(&d.schema);
+            let cx = materialized_ctx(&d.schema, &uid, &nid, &auto);
+            let (_, frames) =
+                i25p::capture(|| merge::merge(&selected.st, &d, &t, &cx, &mut bases.fresh));
+            let f = &frames[0];
+            check_phases(f, "unrelated roots selector → EP-MG → EP-WD");
+            check_protection(f, &witness, &[], "unrelated roots have ε");
+            let key = ck(&s, incoming, Aspect::Existence);
+            assert!(!f.raw[0].values.contains_key(&key) && !f.raw[1].values.contains_key(&key));
+            let present = enc(
+                &s,
+                &Aspect::Existence,
+                &KState::Plain(Some(KVal::Live("task".into()))),
+            );
+            assert_eq!(f.raw[2].values.get(&key), present.as_ref());
+            for result in [f.typed.as_ref().unwrap(), f.validated.as_ref().unwrap()] {
+                assert_eq!(result.state.values.get(&key), present.as_ref());
+                assert!(result.conflicts.is_empty() && result.violations.is_empty());
+            }
+            let forced = bases.base(Some(dst), Some(src), Some(3));
+            assert!(forced.lcas.is_empty() && !forced.virtual_base);
+            assert_eq!(i25p::project(&forced.st, &uid), witness);
+            assert_eq!(
+                *forced.anc,
+                parents_only(&dag, 3),
+                "held empty has an ancestry identity"
+            );
+            eprintln!(
+                "I25′ selector unrelated roots {src} into {dst} elapsed_us={}",
+                started.elapsed().as_micros()
+            );
+        }
+    }
+
+    pub(super) fn selected_bases() {
+        commanded_bases();
+        unrelated_roots();
+        scalar_virtual();
+        existence_virtual();
+    }
+
+    fn carry() {
+        use crate::state::Side;
+        let mut s = S::base();
+        let l = s
+            .ok(
+                tx(vec![
+                    task("p1", "p1"),
+                    task("p2", "p2"),
+                    child("k", "k", Target::Var("p1".into())),
+                ]),
+                orch(),
+            )
+            .commit
+            .unwrap();
+        for lane in ["lane/x", "lane/y", "lane/z"] {
+            s.ok(branch(lane, "main"), orch());
+        }
+        let moved = s.ok(mv(3, Some(2)), fresh_on("lane/x")).commit.unwrap();
+        let deleted = s.ok(delete(3), fresh_on("lane/y")).commit.unwrap();
+        let b = at(&s, l);
+        let m_value = deletion_conflict(Nid(3), &b, &at(&s, moved), &at(&s, deleted), Side::Theirs);
+        let key = Key::Node(Nid(3), Aspect::Existence);
+        let ckey = ck(&s, 3, Aspect::Existence);
+        let value = enc(&s, &Aspect::Existence, &m_value).unwrap();
+        let bp = i25p::project(&b, &|n| s.st.alloc.uid(n));
+        let (made, creation) = Attempt {
+            label: "ordinary task MR-042 maker",
+            dst: "lane/x",
+            src: "lane/y",
+            op: Op::Merge,
+            strict: false,
+            policy: None,
+            staged: false,
+            lcas: &[l],
+            base: &b,
+        }
+        .run(&mut s, based("lane/y", "lane/x", None));
+        check_protection(
+            &creation[0],
+            &bp,
+            &[i25p::ExistenceException {
+                key: ckey.clone(),
+                value: value.clone(),
+                kind: "task",
+                policy: "delete-wins",
+            }],
+            "independently earned MR-042 exception",
+        );
+        drop(creation);
+        let maker = made.commit.unwrap();
+        assert_eq!(stored(&s, 3, &Aspect::Existence, maker), m_value);
+        assert_eq!(s.st.dag.commits[&maker].parents, [moved, deleted]);
+        assert_eq!(at(&s, moved).nodes[&Nid(3)].parent, Some(Nid(2)));
+        assert_eq!(b.nodes[&Nid(3)].parent, Some(Nid(1)));
+        let z = set_fields(&mut s, "lane/z", &[(1, "priority", 1)]);
+        let prior = stored(&s, 3, &Aspect::Existence, z);
+        assert!(matches!(prior, KState::Plain(Some(KVal::Live(_)))));
+        let (carried, phases) = Attempt {
+            label: "ordinary source carry",
+            dst: "lane/z",
+            src: "lane/x",
+            op: Op::Merge,
+            strict: false,
+            policy: None,
+            staged: false,
+            lcas: &[l],
+            base: &b,
+        }
+        .run(&mut s, based("lane/x", "lane/z", None));
+        let f = &phases[0];
+        check_protection(f, &bp, &[], "same-key carry, no exception needed");
+        assert_ne!(f.raw[1].values.get(&ckey), Some(&value));
+        assert_eq!(f.raw[2].values.get(&ckey), Some(&value));
+        assert_eq!(
+            f.typed.as_ref().unwrap().state.values.get(&ckey),
+            Some(&value)
+        );
+        assert_eq!(
+            data(&carried).conflicts,
+            [("#3.existence".into(), "DeleteVsModify".into())]
+        );
+        let landed = carried.commit.unwrap();
+        assert_ne!(maker, landed);
+        let c = &s.st.dag.commits[&landed];
+        assert_eq!(c.parents, [z, maker]);
+        assert_eq!(
+            c.changeset.get(&key),
+            Some(&(prior, m_value.clone())),
+            "destination changeset puts the carried conflict"
+        );
+        assert_eq!(stored(&s, 3, &Aspect::Existence, landed), m_value);
+        s.ok(resolve("#3.existence", Take::Ours), fresh_on("lane/z"));
+        let restored = state(&s, "lane/z");
+        assert_eq!(restored.live(Nid(3)).unwrap().parent, Some(Nid(2)));
+        assert!(restored.live(Nid(3)).unwrap().conflicts.is_empty());
+        ids_verify(&s);
+    }
+
+    fn artifact(st: &State, origin: &str) -> crate::state::Node {
+        let uid = merge::uid_file("project", origin, None);
+        let mut node = crate::state::Node::new(uid, "artifact", &st.schema, Default::default());
+        node.status = "planned".into();
+        node.fields.extend([
+            ("root".into(), Value::Text("project".into())),
+            ("origin_path".into(), path(origin)),
+            ("path".into(), path(origin)),
+        ]);
+        node
+    }
+
+    fn path(name: &str) -> Value {
+        Value::Path(crate::value::PathVal {
+            root: "project".into(),
+            text: name.into(),
+        })
+    }
+
+    fn tombstone(mut node: crate::state::Node) -> crate::state::Node {
+        node.tomb = Some(crate::state::Tomb {
+            reason: Some("removed synthetic file".into()),
+            replaced_by: None,
+        });
+        node.fields.clear();
+        node
+    }
+
+    fn changed_path(st: &mut State, n: Nid, new_path: &str) {
+        st.nodes
+            .get_mut(&n)
+            .unwrap()
+            .fields
+            .insert("path".into(), path(new_path));
+    }
+
+    fn materialized(input: [&State; 3], label: &str) -> i25p::Frame {
+        let started = std::time::Instant::now();
+        let known: BTreeMap<_, _> = input
+            .iter()
+            .flat_map(|st| st.nodes.iter().map(|(&n, x)| (n, x.uid)))
+            .collect();
+        let uid = |n| known[&n];
+        let nid = |u| {
+            known
+                .iter()
+                .find_map(|(&n, &stored)| (u == stored).then_some(n))
+        };
+        let auto = crate::policy::merge_policies(&input[1].schema);
+        let cx = materialized_ctx(&input[1].schema, &uid, &nid, &auto);
+        let ((), mut frames) = i25p::capture(|| {
+            merge::typed(
+                input[0],
+                input[1],
+                input[2],
+                &cx,
+                &mut merge::Fresh::default(),
+            )
+            .validate(&cx);
+        });
+        assert_eq!(
+            frames.len(),
+            1,
+            "{label}: materialized typed/validator phases"
+        );
+        let f = frames.pop().unwrap();
+        check_phases(&f, label);
+        assert_eq!(f.raw, input.map(|st| i25p::project(st, &uid)), "{label}");
+        assert_eq!(f.context.op, Op::Merge, "{label}");
+        assert_eq!(f.context.policy, None, "{label}");
+        assert_eq!(f.context.auto, auto, "{label}");
+        assert!(f.context.seed.is_empty() && f.origins.is_empty(), "{label}");
+        eprintln!(
+            "I25′ materialized {label} elapsed_us={}",
+            started.elapsed().as_micros()
+        );
+        f
+    }
+
+    fn cnode(uid: Uid, aspect: &Aspect) -> CKey {
+        canon::node_ckey(uid, aspect, &|n| panic!("unbound reference {n}"), false)
+    }
+
+    fn historical_ref(st: &mut State, src: Nid, dst: Nid) -> (CKey, CVal) {
+        use crate::state::{EdgeKey, EdgeProps};
+        let kind = st.schema.edge("mentions").unwrap();
+        let source = &st.nodes[&src];
+        assert!(
+            kind.src.allows(&source.kind) && kind.dst.allows(&st.nodes[&dst].kind),
+            "historical mentions permits both endpoint kinds"
+        );
+        assert_eq!(kind.class, crate::schema::EdgeClass::Historical);
+        let edge = EdgeKey {
+            kind: "mentions".into(),
+            dst,
+            disc: None,
+        };
+        let payload = EdgeProps::default();
+        let key = canon::node_ckey(
+            source.uid,
+            &Aspect::Edge(edge.clone()),
+            &|n| st.nodes[&n].uid,
+            false,
+        );
+        st.nodes
+            .get_mut(&src)
+            .unwrap()
+            .out
+            .insert(edge, payload.clone());
+        (key, CVal::Plain(canon::edge_value(&payload)))
+    }
+
+    fn rekey(base: &State) {
+        let f = Nid(3);
+        let old = artifact(base, "origin.txt");
+        let u = old.uid;
+        let next = merge::uid_file("project", "origin.txt", Some(u));
+        assert_ne!(u, next);
+        let mut o = base.clone();
+        let mut t = base.clone();
+        o.nodes.insert(f, old.clone());
+        t.nodes.insert(f, tombstone(old));
+        let (old_edge, payload) = historical_ref(&mut o, Nid(1), f);
+        let (retained_edge, retained_payload) = historical_ref(&mut t, Nid(2), f);
+        let edge_for = |dst| CKey::Node {
+            uid: base.nodes[&Nid(1)].uid,
+            class: 7,
+            name: "mentions".into(),
+            dst: Some(dst),
+            disc: None,
+        };
+        assert_eq!(old_edge, edge_for(u));
+        let new_edge = edge_for(next);
+        let origin = Aspect::Field("origin_path".into());
+        let predecessor = Aspect::Field("origin_pred".into());
+        let obs = Aspect::Observation;
+        let orig_observation = merge::cval(&o, f, &obs);
+        changed_path(&mut o, f, "other.txt");
+        let alternative = merge::cval(&o, f, &obs);
+        put_value(
+            &mut o,
+            f.0,
+            &obs,
+            field_edit(&KState::ABSENT, &orig_observation, &alternative),
+        );
+        let carried =
+            canon::kstate_cval(&obs, &merge::cval(&o, f, &obs), &|n| o.nodes[&n].uid).unwrap();
+        let capture = materialized([base, &o, &t], "LM-007 materialized");
+        let [b, moved, nonmoving] = capture.effective.as_ref().unwrap();
+        let expected_base = i25p::project(base, &|n| base.nodes[&n].uid);
+        check_protection(
+            &capture,
+            &expected_base,
+            &[],
+            "LM-007 effective typed inputs",
+        );
+        assert!(!b.nodes.contains_key(&u) && !b.nodes.contains_key(&next));
+        for p in &capture.raw {
+            assert!(!p.nodes.contains_key(&next) && !p.values.contains_key(&new_edge));
+        }
+        assert!(capture.raw[1].nodes[&u].live && !capture.raw[2].nodes[&u].live);
+        assert!(!b.values.contains_key(&old_edge) && !b.values.contains_key(&new_edge));
+        assert_eq!(capture.raw[1].values.get(&old_edge), Some(&payload));
+        assert!(!moved.nodes.contains_key(&u) && moved.nodes[&next].live);
+        assert!(
+            !moved.values.contains_key(&old_edge),
+            "LM-007 post-re-key Kold still targets the predecessor"
+        );
+        assert_eq!(
+            moved.values.get(&new_edge),
+            Some(&payload),
+            "LM-007 post-re-key Knew payload and discriminator"
+        );
+        assert_eq!(
+            nonmoving, &capture.raw[2],
+            "LM-007 preserves predecessor and its referrers"
+        );
+        let provisional = capture
+            .uids
+            .iter()
+            .find_map(|(&n, &uid)| (uid == next).then_some(n))
+            .unwrap();
+        assert_eq!(provisional, Nid(u32::MAX));
+        let expected_pred = canon::kstate_cval(
+            &predecessor,
+            &KState::Plain(Some(KVal::Value(Value::Ref(f)))),
+            &|n| o.nodes[&n].uid,
+        );
+        let expected_origin = capture.raw[1].values.get(&cnode(u, &origin));
+        assert!(expected_origin.is_some());
+        let new_obs = cnode(next, &obs);
+        assert_eq!(capture.raw[1].values.get(&cnode(u, &obs)), Some(&carried));
+        assert!(
+            !capture.raw[1].values.contains_key(&new_obs)
+                && !capture.raw[2].values.contains_key(&new_obs)
+        );
+        let typed = capture.typed.as_ref().unwrap();
+        assert!(
+            typed.conflicts.is_empty(),
+            "the effective destination already holds the carry"
+        );
+        for p in [moved, &typed.state] {
+            assert_eq!(p.values.get(&cnode(next, &origin)), expected_origin);
+            assert_eq!(
+                p.values.get(&cnode(next, &predecessor)),
+                expected_pred.as_ref()
+            );
+            assert_eq!(
+                p.values.get(&new_obs),
+                Some(&carried),
+                "carry moved to U′ despite absence at that key in real inputs"
+            );
+        }
+        assert!(!typed.state.nodes[&u].live && typed.state.nodes[&next].live);
+        assert_eq!(
+            typed.state.values.get(&cnode(u, &Aspect::Existence)),
+            nonmoving.values.get(&cnode(u, &Aspect::Existence))
+        );
+        assert_eq!(
+            typed.state.values.get(&retained_edge),
+            Some(&retained_payload)
+        );
+        assert_eq!(typed.state.values.get(&new_edge), Some(&payload));
+        assert!(!typed.state.values.contains_key(&old_edge));
+        assert!(
+            capture.validated.as_ref().unwrap().violations.is_empty(),
+            "{:?}",
+            capture.validated.as_ref().unwrap().violations
+        );
+    }
+
+    fn file_existence(base: &State) {
+        use crate::state::Side;
+        let n = Nid(3);
+        let file = artifact(base, "owned.txt");
+        let u = file.uid;
+        let mut b = base.clone();
+        b.nodes.insert(n, file.clone());
+        let mut deleted = b.clone();
+        deleted.nodes.insert(n, tombstone(file));
+        let mut owned = b.clone();
+        changed_path(&mut owned, n, "owned-new.txt");
+        let uid = |n| b.nodes[&n].uid;
+        let ex = Aspect::Existence;
+        let k = cnode(u, &ex);
+        let obs = cnode(u, &Aspect::Observation);
+        let bp = i25p::project(&b, &uid);
+        let live = bp.values.get(&k);
+        let deleted_value = canon::kstate_cval(&ex, &merge::cval(&deleted, n, &ex), &uid);
+        assert_ne!(live, deleted_value.as_ref());
+        let owner_keys = |p: &i25p::Projection| {
+            p.values
+                .iter()
+                .filter(|(k, _)| matches!(k, CKey::Node { uid, .. } if *uid == u))
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect::<BTreeMap<_, _>>()
+        };
+        let mut observation = vec![None; crate::state::OBSERVATION.len()];
+        observation[0] = Some(path("owned-new.txt"));
+        let modified_observation = canon::kstate_cval(
+            &Aspect::Observation,
+            &KState::Plain(Some(KVal::Observation(observation))),
+            &uid,
+        )
+        .unwrap();
+        for (o, t, kept_live) in [(&owned, &deleted, true), (&deleted, &owned, false)] {
+            let label = if kept_live {
+                "LM-010 modified dst"
+            } else {
+                "LM-010 deleting dst"
+            };
+            let f = materialized([&b, o, t], label);
+            let [_, live_side, delete_side] = if kept_live {
+                [&f.raw[0], &f.raw[1], &f.raw[2]]
+            } else {
+                [&f.raw[0], &f.raw[2], &f.raw[1]]
+            };
+            assert_eq!(live_side.values.get(&k), live);
+            assert!(live_side.nodes[&u].live && !delete_side.nodes[&u].live);
+            assert_ne!(
+                live_side.values.get(&obs),
+                bp.values.get(&obs),
+                "{label}: owned observation"
+            );
+            let expected = deletion_conflict(n, &b, o, t, Side::Ours);
+            let cv = canon::kstate_cval(&ex, &expected, &uid).unwrap();
+            check_protection(
+                &f,
+                &bp,
+                &[i25p::ExistenceException {
+                    key: k.clone(),
+                    value: cv.clone(),
+                    kind: "artifact",
+                    policy: "none",
+                }],
+                label,
+            );
+            let selected = i25p::project(o, &uid);
+            let mut selected_keys = owner_keys(&selected);
+            selected_keys.remove(&k);
+            let selected_observation = kept_live.then_some(&modified_observation);
+            assert_eq!(
+                selected_keys.get(&obs),
+                selected_observation,
+                "{label}: authored destination observation"
+            );
+            let typed = f.typed.as_ref().unwrap();
+            let validated = f.validated.as_ref().unwrap();
+            for (phase, candidate) in [("EP-MG", typed), ("EP-WD", validated)] {
+                assert_eq!(
+                    candidate.state.values.get(&k),
+                    Some(&cv),
+                    "{label}: {phase} exact existence conflict and image"
+                );
+                assert_eq!(
+                    candidate.state.nodes[&u].live, kept_live,
+                    "{label}: {phase} provisional dst"
+                );
+                assert_eq!(
+                    candidate.state.values.get(&obs),
+                    selected_observation,
+                    "{label}: {phase} selected observation"
+                );
+                let mut candidate_keys = owner_keys(&candidate.state);
+                candidate_keys.remove(&k);
+                assert_eq!(
+                    candidate_keys, selected_keys,
+                    "{label}: {phase} selected owned keys"
+                );
+            }
+            assert_eq!(
+                typed
+                    .conflicts
+                    .iter()
+                    .map(|(k, _, c)| (k, c.as_str()))
+                    .collect::<Vec<_>>(),
+                [(&k, "DeleteVsModify")]
+            );
+            assert!(
+                validated.violations.is_empty(),
+                "{label}: {:?}",
+                validated.violations
+            );
+        }
+        let mut incoming = b.clone();
+        let (edge, payload) = historical_ref(&mut incoming, Nid(1), n);
+        let f = materialized([&b, &incoming, &deleted], "LM-010 historical incoming only");
+        check_protection(&f, &bp, &[], "LM-010 incoming-only is clean");
+        assert_eq!(
+            owner_keys(&f.raw[1]),
+            owner_keys(&bp),
+            "live artifact owns no changed key"
+        );
+        assert!(!bp.values.contains_key(&edge));
+        assert_eq!(f.raw[1].values.get(&edge), Some(&payload));
+        for p in [f.typed.as_ref().unwrap(), f.validated.as_ref().unwrap()] {
+            assert_eq!(p.state.values.get(&k), deleted_value.as_ref());
+            assert!(!p.state.nodes[&u].live);
+            assert_eq!(
+                p.state.values.get(&edge),
+                Some(&payload),
+                "retained tombstone reference"
+            );
+            assert!(
+                p.conflicts.is_empty() && p.violations.is_empty(),
+                "{:?}",
+                p.violations
+            );
+        }
+    }
+
+    fn validator_path_claim(base: &State) {
+        let id = [Nid(3), Nid(4)];
+        let files = [artifact(base, "left.txt"), artifact(base, "right.txt")];
+        let uid = [files[0].uid, files[1].uid];
+        assert_ne!(uid[0], uid[1]);
+        let mut b = base.clone();
+        b.nodes.extend(id.into_iter().zip(files));
+        let [mut o, mut t] = [b.clone(), b.clone()];
+        changed_path(&mut o, id[0], "shared.txt");
+        changed_path(&mut t, id[1], "shared.txt");
+        let mut f = materialized([&b, &o, &t], "V08 convergent paths");
+        let bp = i25p::project(&b, &|n| b.nodes[&n].uid);
+        check_protection(&f, &bp, &[], "independent V08 EP-MG");
+        let obs = Aspect::Observation;
+        let keys = uid.map(|u| cnode(u, &obs));
+        let flat = |st, n| {
+            let KState::Plain(p) = merge::cval(st, n, &obs) else {
+                panic!("authored observation is plain")
+            };
+            p
+        };
+        let mut reports = Vec::new();
+        let mut expected = BTreeMap::new();
+        let typed = f.typed.as_ref().unwrap();
+        assert!(
+            typed.conflicts.is_empty() && typed.violations.is_empty(),
+            "V08 paths are typed clean"
+        );
+        for i in 0..2 {
+            let [base, ours, theirs] = [&b, &o, &t].map(|st| flat(st, id[i]));
+            assert_ne!(ours, theirs);
+            let changed = if i == 0 { &ours } else { &theirs };
+            let unchanged = if i == 0 { &theirs } else { &ours };
+            assert_eq!(unchanged, &base);
+            assert!(
+                matches!(changed, Some(KVal::Observation(values)) if values[0] == Some(path("shared.txt")))
+            );
+            let encode = |v| canon::kstate_cval(&obs, &v, &|n| b.nodes[&n].uid).unwrap();
+            assert_eq!(
+                typed.state.values.get(&keys[i]),
+                Some(&encode(KState::Plain(changed.clone())))
+            );
+            let value = KState::Conflict(Box::new(Conflict {
+                class: "PathClaim".into(),
+                base,
+                ours,
+                theirs,
+                images: [None, None, None],
+                prov: None,
+            }));
+            expected.insert(keys[i].clone(), encode(value));
+            reports.push((
+                keys[i].clone(),
+                Key::Node(id[i], obs.clone()),
+                "PathClaim".into(),
+            ));
+        }
+        reports.sort_by(|a, b| a.0.cmp(&b.0));
+        let checked = |result: &i25p::Result| {
+            result.conflicts == reports
+                && result.violations.is_empty()
+                && expected
+                    .iter()
+                    .all(|(k, v)| result.state.values.get(k) == Some(v))
+        };
+        assert!(
+            checked(f.validated.as_ref().unwrap()),
+            "V08 added two exact observation conflicts: {:?}",
+            f.validated.as_ref().unwrap().conflicts
+        );
+        f.validated.as_mut().unwrap().conflicts[0].0 = cnode(uid[0], &Aspect::Existence);
+        assert!(
+            !checked(f.validated.as_ref().unwrap()),
+            "V08 sensitivity rejects a misattributed key"
+        );
+    }
+
+    pub(super) fn typed_and_validation() {
+        carry();
+        let s = two_tasks();
+        let setup = state(&s, "main");
+        rekey(&setup);
+        file_existence(&setup);
+        validator_path_claim(&setup);
+    }
+
+    fn hierarchy_controls() {
+        for conserving in [false, true] {
+            let mut s = S::base();
+            let mut tasks = vec![task("a", "task a"), task("b", "task b")];
+            if conserving {
+                tasks.push(task("c", "task c"));
+            }
+            let base = s.ok(tx(tasks), orch()).commit.unwrap();
+            for lane in ["lane/x", "lane/y"] {
+                s.ok(branch(lane, "main"), orch());
+            }
+            let a_move = s.ok(mv(1, Some(2)), fresh_on("lane/x")).commit.unwrap();
+            let x = if conserving {
+                s.ok(mv(2, Some(3)), fresh_on("lane/x")).commit.unwrap()
+            } else {
+                a_move
+            };
+            let y = s.ok(mv(2, Some(1)), fresh_on("lane/y")).commit.unwrap();
+            let uid = |n| s.st.alloc.uid(Nid(n));
+            let (a, b) = (uid(1), uid(2));
+            let base_state = at(&s, base);
+            let bp = i25p::project(&base_state, &|n| s.st.alloc.uid(n));
+            let bkey = ck(&s, 2, Aspect::Hierarchy);
+            for strict in if conserving {
+                &[false, true][..]
+            } else {
+                &[false][..]
+            } {
+                let mut copy = S { st: s.st.clone() };
+                let staged = !conserving || *strict;
+                let label = format!("RS-007 conserving={conserving} strict={strict}");
+                let cmd = if *strict {
+                    strict_merge("lane/y", "lane/x")
+                } else {
+                    based("lane/y", "lane/x", None)
+                };
+                let (r, frames) = Attempt {
+                    label: &label,
+                    dst: "lane/x",
+                    src: "lane/y",
+                    op: Op::Merge,
+                    strict: *strict,
+                    policy: None,
+                    staged,
+                    lcas: &[base],
+                    base: &base_state,
+                }
+                .run(&mut copy, cmd);
+                let f = &frames[0];
+                check_protection(f, &bp, &[], &label);
+                let tasks = if conserving {
+                    &[1, 2, 3][..]
+                } else {
+                    &[1, 2][..]
+                };
+                let solved = hierarchy_options(&s, tasks, f);
+                assert_eq!(solved.forest, conserving, "{label}");
+                assert_eq!(
+                    solved.allowed[1].len(),
+                    if conserving { 2 } else { 1 },
+                    "{label}"
+                );
+                let c = conserving.then(|| uid(3));
+                for (i, parents) in [[None, None], [Some(b), c], [None, Some(a)]]
+                    .iter()
+                    .enumerate()
+                {
+                    for (&u, expected_parent) in [a, b].iter().zip(parents) {
+                        assert_eq!(
+                            f.raw[i].nodes[&u].parent, *expected_parent,
+                            "{label}: parent of {u:?}"
+                        );
+                    }
+                    if let Some(c) = c {
+                        assert_eq!(f.raw[i].nodes[&c].parent, None, "{label}: C is a root");
+                    }
+                }
+                let origin = |seq| {
+                    let c = &s.st.dag.commits[&seq];
+                    (c.hlc, c.id)
+                };
+                if !conserving {
+                    assert_eq!(
+                        f.origins.get(&(1, a)),
+                        Some(&origin(a_move)),
+                        "{label}: A's original move: {:?}",
+                        f.origins
+                    );
+                }
+                assert_eq!(
+                    f.origins.get(&(2, b)),
+                    Some(&origin(y)),
+                    "{label}: B's later original move: {:?}",
+                    f.origins
+                );
+                assert!(origin(a_move) < origin(y), "{label}");
+                if conserving {
+                    assert_eq!(
+                        f.origins.get(&(1, b)),
+                        Some(&origin(x)),
+                        "{label}: B's alternate origin: {:?}",
+                        f.origins
+                    );
+                }
+                let typed = f.typed.as_ref().unwrap();
+                assert_eq!(typed.state.nodes[&a].parent, Some(b), "{label}");
+                assert_eq!(typed.state.nodes[&b].parent, c, "{label}");
+                assert_eq!(
+                    typed.state.nodes[&a].order, f.raw[1].nodes[&a].order,
+                    "{label}: A's order"
+                );
+                let b_side = usize::from(conserving);
+                assert_eq!(
+                    typed.state.nodes[&b].order, f.raw[b_side].nodes[&b].order,
+                    "{label}: B's order"
+                );
+                check_state_preserved(f, &label);
+                assert!(
+                    typed.conflicts.is_empty() && typed.violations.is_empty(),
+                    "{label}: EP-MG"
+                );
+                let d = data(&r);
+                assert!(d.conflicts.is_empty(), "{label}");
+                if staged {
+                    assert_eq!(typed.skipped, BTreeSet::from([b]), "{label}: typed skip");
+                    assert!(
+                        typed.keyed_hints.is_empty() && d.hints.is_empty(),
+                        "{label}"
+                    );
+                    assert_eq!(
+                        violations(d),
+                        [("#2.parent", "HierarchyCycle")],
+                        "{label}: V01 (typed forest already acyclic)"
+                    );
+                    assert_eq!(
+                        f.validated.as_ref().unwrap().violations[0].0.as_ref(),
+                        Some(&bkey),
+                        "{label}"
+                    );
+                } else {
+                    assert!(
+                        typed.skipped.is_empty() && d.violations.is_empty(),
+                        "{label}"
+                    );
+                    assert_eq!(
+                        d.hints,
+                        [(
+                            "MoveSkipped".into(),
+                            "#2.parent took ours; theirs skipped (cycle)".into()
+                        )],
+                        "{label}"
+                    );
+                    assert_eq!(typed.keyed_hints.len(), 1, "{label}");
+                    assert_eq!(typed.keyed_hints[0].0, bkey, "{label}");
+                }
+            }
+        }
+    }
+
+    fn virtual_hierarchy() {
+        let mut s = S::base();
+        let inner = s
+            .ok(tx(vec![task("a", "task a"), task("b", "task b")]), orch())
+            .commit
+            .unwrap();
+        for lane in ["lane/a", "lane/b"] {
+            s.ok(branch(lane, "main"), orch());
+        }
+        let first = s.ok(mv(1, Some(2)), fresh_on("lane/a")).commit.unwrap();
+        s.ok(branch("lane/a1", "lane/a"), orch());
+        s.ok(mv(1, None), fresh_on("lane/a"));
+        let second = s.ok(mv(2, Some(1)), fresh_on("lane/b")).commit.unwrap();
+        s.ok(branch("lane/b1", "lane/b"), orch());
+        s.ok(mv(2, None), fresh_on("lane/b"));
+        for (src, dst) in [("lane/b1", "lane/a"), ("lane/a1", "lane/b")] {
+            let r = s.ok(based(src, dst, None), fresh_on(dst));
+            assert_eq!(data(&r).outcome, "landed");
+        }
+        let lca = ordered_edits(&s, [first, second]).map(|(seq, _)| seq);
+        assert_eq!(
+            lcas(
+                &s.st.dag,
+                tip(&s, "lane/a").unwrap(),
+                tip(&s, "lane/b").unwrap()
+            ),
+            lca
+        );
+        let expected = at(&s, first);
+        let bp = i25p::project(&expected, &|n| s.st.alloc.uid(n));
+        let dst_before = i25p::project(&state(&s, "lane/a"), &|n| s.st.alloc.uid(n));
+        let mut copy = S { st: s.st.clone() };
+        let label = "virtual RS-007 cycle repair and EP-WD silence";
+        let (r, f) = Attempt {
+            label,
+            dst: "lane/a",
+            src: "lane/b",
+            op: Op::Merge,
+            strict: false,
+            policy: None,
+            staged: false,
+            lcas: &lca,
+            base: &expected,
+        }
+        .run(&mut copy, based("lane/b", "lane/a", None));
+        check_virtual(&f[0], &s, inner, &lca, &expected, label);
+        assert!(!hierarchy_options(&s, &[1, 2], &f[0]).forest);
+        assert_eq!(
+            f[0].typed.as_ref().unwrap().skipped,
+            BTreeSet::from([s.st.alloc.uid(Nid(2))])
+        );
+        assert!(f[0].typed.as_ref().unwrap().conflicts.is_empty());
+        check_protection(&f[1], &bp, &[], label);
+        assert_eq!(f[1].typed.as_ref().unwrap().state, dst_before);
+        check_state_preserved(&f[1], label);
+        assert!(
+            data(&r).conflicts.is_empty()
+                && data(&r).violations.is_empty()
+                && data(&r).hints.is_empty()
+        );
+    }
+
+    pub(super) fn interleaved() {
+        use proptest::prelude::any;
+        use proptest::strategy::{Strategy, ValueTree};
+        use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
+        let mut syncs = 0;
+        let mut merges = [0; 2];
+        let mut samples = [0; 4];
+        for seed in 0..32_u8 {
+            let started = std::time::Instant::now();
+            let family = 1 + seed / 16;
+            let mut bytes = *b"moirai-model/i25p/live-dag-seed!";
+            bytes[31] ^= seed;
+            bytes[30] ^= family;
+            let mut runner = TestRunner::new_with_rng(
+                Config::default(),
+                TestRng::from_seed(RngAlgorithm::ChaCha, &bytes),
+            );
+            let draws = any::<[u8; 8]>().new_tree(&mut runner).unwrap().current();
+            let mut roles = [1, 2, 3, 4];
+            for (i, draw) in (1..4).rev().zip(draws) {
+                roles.swap(i, usize::from(draw) % (i + 1));
+            }
+            let [from_main, absent, positive, returned] = roles;
+            let (left, right) = if draws[3].is_multiple_of(2) {
+                ("lane/x", "lane/y")
+            } else {
+                ("lane/y", "lane/x")
+            };
+            let mut s = S::base();
+            s.ok(
+                tx(vec![
+                    task("a", "task a"),
+                    task("b", "task b"),
+                    task("c", "task c"),
+                    task("d", "task d"),
+                ]),
+                orch(),
+            );
+            let base = set_fields(
+                &mut s,
+                "main",
+                &[(positive, "priority", 3), (returned, "priority", 3)],
+            );
+            let b = at(&s, base);
+            let before = s.st.dag.commits.len();
+            s.ok(branch(left, "main"), orch());
+            s.ok(branch(right, "main"), orch());
+            let mut events = 2;
+            let partner = if family == 2 {
+                let fork = if draws[4].is_multiple_of(2) {
+                    left
+                } else {
+                    right
+                };
+                s.ok(branch("lane/z", fork), orch());
+                assert_eq!(
+                    tip(&s, "lane/z"),
+                    Some(base),
+                    "seed {seed}: branch of branch"
+                );
+                events += 1;
+                "lane/z"
+            } else {
+                right
+            };
+            let mut left_edits = [(positive, "priority", 0), (returned, "priority", 1)];
+            let mut other_edits = [
+                (positive, "priority", 4),
+                (absent, "estimate", 7),
+                (returned, "priority", 4),
+            ];
+            if !draws[5].is_multiple_of(2) {
+                left_edits.reverse();
+            }
+            if !draws[6].is_multiple_of(2) {
+                other_edits.reverse();
+            }
+            let away = set_fields(&mut s, left, &left_edits);
+            let priority = Aspect::Field("priority".into());
+            assert_eq!(stored(&s, returned, &priority, away), prio("P1"));
+            set_fields(&mut s, "main", &[(from_main, "priority", 1)]);
+            events += 3;
+            let label = format!("seed {seed}, event {events}, sync {left}");
+            {
+                let (r, f) = Attempt {
+                    label: &label,
+                    dst: left,
+                    src: "main",
+                    op: Op::Sync,
+                    strict: false,
+                    policy: None,
+                    staged: false,
+                    lcas: &[base],
+                    base: &b,
+                }
+                .run(&mut s, sync(left));
+                let expected_base = i25p::project(&b, &|n| s.st.alloc.uid(n));
+                check_protection(&f[0], &expected_base, &[], &label);
+                assert!(hierarchy_options(&s, &[1, 2, 3, 4], &f[0]).forest);
+                assert!(
+                    data(&r).conflicts.is_empty()
+                        && data(&r).violations.is_empty()
+                        && data(&r).hints.is_empty(),
+                    "{label}"
+                );
+                let landed = r.commit.unwrap();
+                for (n, p) in [(from_main, "P1"), (positive, "P0"), (returned, "P1")] {
+                    assert_eq!(stored(&s, n, &priority, landed), prio(p), "{label}: #{n}");
+                }
+                syncs += 1;
+            }
+            let back = set_fields(&mut s, left, &[(returned, "priority", 3)]);
+            set_fields(&mut s, partner, &other_edits);
+            let (child, parent) = if draws[7].is_multiple_of(2) {
+                (from_main, absent)
+            } else {
+                (absent, from_main)
+            };
+            s.ok(mv(child, Some(parent)), fresh_on(partner));
+            s.ok(
+                tx(vec![link(returned, "blocks", positive)]),
+                fresh_on(partner),
+            );
+            events += 4;
+            let estimate = Aspect::Field("estimate".into());
+            let ekey = ck(&s, absent, estimate.clone());
+            let rkey = ck(&s, returned, priority.clone());
+            let pkey = ck(&s, positive, priority.clone());
+            let hkey = ck(&s, child, Aspect::Hierarchy);
+            let edge = Aspect::Edge(crate::state::EdgeKey {
+                kind: "blocks".into(),
+                dst: Nid(positive),
+                disc: None,
+            });
+            let edge_key = ck(&s, returned, edge.clone());
+            let edge_value = KState::Plain(Some(KVal::Edge(crate::state::EdgeProps::default())));
+            let edge_side = enc(&s, &edge, &edge_value);
+            let expected_base = i25p::project(&b, &|n| s.st.alloc.uid(n));
+            assert!(b.live(Nid(absent)).is_some());
+            assert_eq!(stored(&s, absent, &estimate, base), KState::ABSENT);
+            assert_eq!(stored(&s, absent, &estimate, back), KState::ABSENT);
+            assert_eq!(stored(&s, returned, &priority, back), prio("P3"));
+            assert_eq!(stored(&s, returned, &priority, base), prio("P3"));
+            assert_ne!(away, back);
+            assert!(parents_only(&s.st.dag, back).contains(&away));
+            for (direction, (dst, src, o, t)) in
+                [(left, partner, "P0", "P4"), (partner, left, "P4", "P0")]
+                    .into_iter()
+                    .enumerate()
+            {
+                let (r, mut f) = {
+                    let mut copy = S { st: s.st.clone() };
+                    let label = format!(
+                        "seed {seed}, event {}, merge {src} into {dst}",
+                        events + direction + 1
+                    );
+                    let result = Attempt {
+                        label: &label,
+                        dst,
+                        src,
+                        op: Op::Merge,
+                        strict: false,
+                        policy: None,
+                        staged: false,
+                        lcas: &[base],
+                        base: &b,
+                    }
+                    .run(&mut copy, based(src, dst, None));
+                    assert!(
+                        copy.st.dag.commits.len() - before <= 24,
+                        "{label}: committed entry bound"
+                    );
+                    result
+                };
+                let label = format!("seed {seed}, event {}", events + direction + 1);
+                let frame = &mut f[0];
+                check_protection(frame, &expected_base, &[], &label);
+                assert!(hierarchy_options(&s, &[1, 2, 3, 4], frame).forest);
+                let typed = frame.typed.as_ref().unwrap();
+                let changed = if direction == 0 { 2 } else { 1 };
+                assert!(
+                    !frame.raw[0].values.contains_key(&edge_key),
+                    "{label}: EP-MG base {edge_key:?}"
+                );
+                assert!(
+                    !frame.raw[3 - changed].values.contains_key(&edge_key),
+                    "{label}: EP-MG unchanged side {edge_key:?}"
+                );
+                assert_eq!(
+                    frame.raw[changed].values.get(&edge_key),
+                    edge_side.as_ref(),
+                    "{label}: EP-MG changed side {edge_key:?}"
+                );
+                for (key, aspect, expected) in [
+                    (
+                        &ekey,
+                        &estimate,
+                        KState::Plain(Some(KVal::Value(Value::Int(7)))),
+                    ),
+                    (&rkey, &priority, prio("P4")),
+                    (
+                        &pkey,
+                        &priority,
+                        field_edit(&prio("P3"), &prio(o), &prio(t)),
+                    ),
+                    (&edge_key, &edge, edge_value.clone()),
+                ] {
+                    assert_eq!(
+                        typed.state.values.get(key),
+                        enc(&s, aspect, &expected).as_ref(),
+                        "{label}: EP-MG {key:?}"
+                    );
+                }
+                assert_eq!(
+                    typed.state.values.get(&hkey),
+                    frame.raw[changed].values.get(&hkey),
+                    "{label}: EP-MG {hkey:?}"
+                );
+                assert_eq!(
+                    typed.state.nodes[&s.st.alloc.uid(Nid(child))].parent,
+                    Some(s.st.alloc.uid(Nid(parent)))
+                );
+                check_state_preserved(frame, &label);
+                assert_eq!(
+                    data(&r).conflicts,
+                    [(format!("#{positive}.priority"), "FieldEdit".into())],
+                    "{label}"
+                );
+                assert!(
+                    data(&r).violations.is_empty() && data(&r).hints.is_empty(),
+                    "{label}"
+                );
+                if seed == 0 && direction == 0 {
+                    observer_negatives(
+                        frame,
+                        &expected_base,
+                        &rkey,
+                        (ekey.clone(), Key::Node(Nid(absent), estimate.clone())),
+                    );
+                }
+                merges[direction] += 1;
+            }
+            assert!(events + 2 <= 24, "seed {seed}: command event bound");
+            for count in &mut samples {
+                *count += 1;
+            }
+            eprintln!(
+                "I25′ random seed={seed} family={family} events={} elapsed_us={}",
+                events + 2,
+                started.elapsed().as_micros()
+            );
+        }
+        assert_eq!(syncs, 32);
+        assert_eq!(merges, [32, 32]);
+        assert_eq!(samples, [32; 4]);
+        eprintln!("I25′ live DAGs sync={syncs} merge={merges:?} samples={samples:?}");
+        hierarchy_controls();
+        virtual_hierarchy();
+    }
+}
+
+#[test]
+fn i25p_interleaved_sync_merge_dags() {
+    i25p_evidence::interleaved();
+}
+
+#[test]
+fn i25p_selected_base_variants() {
+    i25p_evidence::selected_bases();
+}
+
+#[test]
+fn i25p_typed_conflicts_and_validation_controls() {
+    i25p_evidence::typed_and_validation();
+}
+
 fn merge(src: &str, into: &str) -> Cmd {
     Cmd::Merge {
         src: src.into(),
