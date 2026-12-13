@@ -66,6 +66,16 @@ fn derived_rows_cache_matches_current_tip_after_child_finishes() {
         .clone();
 
     let before_tip = s.st.dag.live("main").unwrap().tip.unwrap();
+    let before_state = s.st.dag.state_from_scratch(Some(before_tip), &s.st.alloc);
+    let parent_before = before_state
+        .live(parent)
+        .expect("live parent before completion");
+    assert_eq!(parent_before.status, "open");
+    assert!(!parent_before.fields.contains_key("done"));
+    let child_before = before_state
+        .live(child)
+        .expect("live child before completion");
+    assert_eq!(child_before.status, "open");
     let before =
         s.st.rows
             .get(&before_tip)
@@ -88,9 +98,31 @@ fn derived_rows_cache_matches_current_tip_after_child_finishes() {
             ..Default::default()
         },
     );
-    let tip = s.st.dag.live("main").unwrap().tip.unwrap();
+    let tip = completion
+        .commit
+        .expect("child completion creates a commit");
     assert!(tip > before_tip);
-    assert_eq!(completion.commit, Some(tip));
+    assert_eq!(s.st.dag.live("main").unwrap().tip, Some(tip));
+    let commit = &s.st.dag.commits[&tip];
+    assert_eq!(commit.parents.as_slice(), &[before_tip]);
+
+    let state = s.st.dag.state_from_scratch(Some(tip), &s.st.alloc);
+    let child_after = state.live(child).expect("live child after completion");
+    assert_eq!(child_after.status, "done");
+    assert_eq!(child_after.resolution, "completed");
+    let child_status = Key::Node(child, Aspect::Status);
+    let before_status = before_state.kstate(&child_status);
+    let after_status = state.kstate(&child_status);
+    assert_ne!(before_status, after_status);
+    assert_eq!(
+        commit.changeset.get(&child_status),
+        Some(&(before_status, after_status)),
+        "child completion must record the replayed child status transition"
+    );
+
+    let parent_after = state.live(parent).expect("live parent after completion");
+    assert_eq!(parent_after.status, "open");
+    assert!(!parent_after.fields.contains_key("done"));
 
     let cached =
         s.st.rows
@@ -104,8 +136,19 @@ fn derived_rows_cache_matches_current_tip_after_child_finishes() {
     );
     assert!(parent_after.ready_to_close);
 
-    let state = s.st.dag.state_at(Some(tip), &s.st.alloc);
     assert_eq!(cached, &crate::derived::recompute_all(&state));
+    assert!(
+        !commit
+            .changeset
+            .contains_key(&Key::Node(parent, Aspect::Status)),
+        "child completion must not record a parent status key"
+    );
+    assert!(
+        !commit
+            .changeset
+            .contains_key(&Key::Node(parent, Aspect::Field("done".into()))),
+        "child completion must not record a parent done field key"
+    );
 }
 
 #[test]
