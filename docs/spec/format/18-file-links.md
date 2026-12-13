@@ -633,6 +633,10 @@ read, [80 §2.11.4] rule 9, [F20 §4.8]), `unmapped root` (a named root with no 
 the current content, [F20 §6.5]). [F20]'s internal reason `unstable` renders `budget` ([F20 §1.5]). The additions are
 frozen-string additions, and they are signed: the owner decided owner question OQ-F-4 (a) on 2026-10-06
 (`reviews/owner-questions.md`; open point 12).
+For a conclusively absent own path p, an eligible own-file-ID lookup (E3, [F20 §5.8]) that is actually attempted on
+Windows or macOS and returns `AccessDenied` remains `Unknown` at the source ([F20 §4.8]). Detail 59 is allowed for
+this operation exactly when [F20 §1.5] selects that same declined lookup as the source of the terminal `unreadable`
+reason.
 
 **Intent-recovery strings.** `doctor` and `brief` render the outcome of an `FsIntent` recovery ([40 §3.4]) with these texts,
 which are not link details:
