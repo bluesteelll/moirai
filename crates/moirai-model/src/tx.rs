@@ -1625,6 +1625,7 @@ impl<'a> Cand<'a> {
     }
 
     /// The status change of a node through a door, with its guards on the resulting candidate.
+    // spec: [F13 §3.3] I8
     fn transit(&mut self, n: Nid, to: &str, resolution: &str, door: Door) -> Res<()> {
         let x = &self.st.nodes[&n];
         let (kind, from) = (x.kind.clone(), x.status.clone());
@@ -2426,6 +2427,7 @@ impl<'a> Cand<'a> {
     }
 
     /// Apply one REOPEN mutation to the union of its validated explicit targets and eligible ancestors.
+    // spec: [F13 §3.3] I8
     // rule: GR-011
     pub(crate) fn reopen_many<'b>(
         &mut self,

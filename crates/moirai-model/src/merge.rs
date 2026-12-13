@@ -2175,6 +2175,7 @@ impl Pending<'_> {
 /// The typed part of the three-way merge of b (base), o (dst) and t (src) ([F12 §7]; [RULES/merge-table] §10 PR-004 to
 /// PR-009): the re-key, the existence keys, every other key and the hierarchy keys (RS-007); the validators are
 /// [`Pending::validate`]'s.
+// spec: [F13 §3.3] I8
 // rule: PR-005, PR-006, PR-007, PR-008, PR-009, PR-016, PR-017
 // rule: VB-009, VB-010, VB-011, VB-012, VB-019
 pub fn typed<'a>(
