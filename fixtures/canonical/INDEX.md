@@ -298,8 +298,8 @@ The commit cases form one history per repository; each case's `p-state` equals i
 Three pairs share an id by design: `anchor-full`/`anchor-hash-only`, `defaults-explicit`/`defaults-omitted` and
 `checkpoint-first`/`checkpoint-first-sym`. The local history is main = `root` → `ordinary` → `revert` → `main-c3` →
 `cherry-pick` → `merge`, with lanes x (`lane-x-1`, `lane-x-2`), y (`lane-y-1`, `sync`) and z (`lane-z-1`) forked at
-`ordinary`, and side branches for `delete`/`undelete`, the anchor cases and the defaults pair. The foreign and checkpoint
-cases are separate repositories.
+`ordinary`, and side branches for `delete`/`undelete`, the anchor cases and the defaults pair. In the separate synthetic store
+S4, `main` runs `nc9-create` → `nc9-revert`. The foreign and checkpoint cases are separate repositories.
 
 ### 5.1 How a harness uses the cases
 
