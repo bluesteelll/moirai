@@ -365,14 +365,15 @@ fn a_retry_after_its_lease_ended_replays_before_the_lease_check() {
     );
 }
 
-/// [F13 §3.3] I10: an ordinary native commit carries Git provenance from the caller's registered worktree.
+/// [F13 §3.3] I10: one ordinary transaction carries complete provenance for its landed changeset.
 #[test]
 fn i10_native_tx_keeps_git_provenance_of_its_resolved_worktree() {
     use crate::links::{EnvGitCommit, EnvHead};
     use crate::r4::tree::TreeOp;
-    use crate::value::Algo;
+    use crate::state::{Aspect, Changeset, KState, KVal, Key};
+    use crate::value::{Algo, Value};
 
-    const STORE_REF: &str = "main";
+    const STORE_REF: &str = "lane/i10-provenance";
     const WORKTREE: &str = "C:/work/i10-provenance";
     const HEAD_DIGEST: &[u8] = b"0123456789abcdefghijklmnopqrstuv";
     const HEAD_OID: &str =
@@ -409,24 +410,124 @@ fn i10_native_tx_keeps_git_provenance_of_its_resolved_worktree() {
         Ctx::default(),
     );
 
-    let ref_id = s.st.dag.live(STORE_REF).unwrap().id;
+    let fork = s
+        .ok(tx(vec![task("seed", "Seed the main tip")]), orch())
+        .rev_new
+        .unwrap();
+    s.ok(
+        Cmd::BranchCreate {
+            name: "i10-provenance".into(),
+            from: None,
+            kind: None,
+        },
+        orch(),
+    );
+    let lane = s.st.dag.live(STORE_REF).unwrap();
+    let (ref_id, ref_seq) = (lane.id, lane.ref_seq_next);
+    assert_ne!(ref_id, s.st.dag.live("main").unwrap().id);
+    assert_eq!(lane.tip, Some(fork));
+
     let next_seq = s.st.commit_seq + 1;
     let reply = s.ok(
-        tx(vec![task("git", "Record Git provenance")]),
+        Cmd::Tx {
+            stmts: vec![
+                task("git", "Record Git provenance"),
+                task("complete", "Record complete provenance"),
+            ],
+            message: "i10 provenance  \r\n\r\n".into(),
+        },
         Ctx {
+            key: Some("i10-native".into()),
+            stamp: Some(StampCtx {
+                session_id: Some("s1".into()),
+                ..Default::default()
+            }),
             tree: Some(format!("{WORKTREE}/src")),
             ..orch_on(STORE_REF)
         },
     );
-    let seq = reply.commit.expect("the transaction returned its commit");
-    assert_eq!(reply.outcome, Outcome::Ok);
-    assert_eq!((seq, reply.rev_new), (next_seq, Some(next_seq)));
+    assert_eq!((reply.outcome, reply.exit), (Outcome::Ok, 0));
     assert_eq!(reply.branch.as_deref(), Some(STORE_REF));
-    assert_eq!(s.st.dag.live(STORE_REF).unwrap().tip, Some(seq));
+    assert_eq!(reply.rev, Some(fork));
+    assert_eq!(
+        (reply.commit, reply.rev_new),
+        (Some(next_seq), Some(next_seq))
+    );
+    assert_eq!(s.st.commit_seq, next_seq);
+    assert_eq!(s.st.dag.live("main").unwrap().tip, Some(fork));
+    assert_eq!(s.st.dag.live(STORE_REF).unwrap().tip, Some(next_seq));
+    assert_eq!(
+        reply
+            .statements
+            .iter()
+            .map(|s| (s.index, s.targets.as_slice()))
+            .collect::<Vec<_>>(),
+        [(1, &[Nid(2)][..]), (2, &[Nid(3)][..])]
+    );
 
-    let landed = &s.st.dag.commits[&seq];
+    let mut expected = Changeset::new();
+    for (id, title) in [
+        (Nid(2), "Record Git provenance"),
+        (Nid(3), "Record complete provenance"),
+    ] {
+        expected.insert(
+            Key::Node(id, Aspect::Existence),
+            (
+                KState::ABSENT,
+                KState::Plain(Some(KVal::Live("task".into()))),
+            ),
+        );
+        expected.insert(
+            Key::Node(id, Aspect::Field("title".into())),
+            (
+                KState::ABSENT,
+                KState::Plain(Some(KVal::Value(Value::Text(title.into())))),
+            ),
+        );
+    }
+    let history = s.ok(
+        Cmd::History {
+            ref_: Some(STORE_REF.into()),
+            since_seq: fork,
+        },
+        Ctx::default(),
+    );
+    let Data::History(commits, _) = history.data else {
+        panic!("expected History commits");
+    };
+    let [landed] = commits.as_slice() else {
+        panic!(
+            "expected one lane commit after the fork, got {}",
+            commits.len()
+        );
+    };
+    assert_eq!(landed.changeset, expected, "I10 two-task net changeset");
+    assert_eq!(reply.diff, landed.changeset);
     assert_eq!(landed.kind, "ordinary");
-    assert_eq!(landed.ref_id, ref_id);
+    assert_eq!(landed.parents, vec![fork]);
+    assert_eq!(
+        (landed.seq, landed.ref_id, landed.ref_seq),
+        (next_seq, ref_id, ref_seq)
+    );
+    assert_eq!(
+        (landed.actor.as_str(), landed.actor_src.as_str()),
+        ("orch", "lease")
+    );
+    assert_eq!(landed.role, "orchestrator");
+    assert_eq!(landed.session, "claude:s1", "I10 commit session");
+    assert_eq!(landed.message, "i10 provenance");
+    assert_eq!(
+        (landed.stmt_origin, landed.stmt_sym.as_deref()),
+        ("tx", None)
+    );
+    let (key, payload) = landed
+        .idem
+        .expect("the keyed commit has an idempotency pair");
+    // F06 §4.4.7 and F01 §6.3 encode each operand with its u32 little-endian byte length.
+    let key_hash = blake3::hash(b"\x12\0\0\0klotho-idem-key-v1\x0a\0\0\0i10-native");
+    assert_eq!(key, key_hash.as_bytes()[..16]);
+    assert_eq!(landed.stmt_hash, Some(payload));
+
     let git = landed
         .git
         .as_ref()
