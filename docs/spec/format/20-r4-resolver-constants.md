@@ -957,9 +957,11 @@ oldest first, when the current path x ∈ `deleted(c)`:
 - otherwise the chain ends with the deletion of x in c, carrying the existing `deleted in git` detail (43, commit c,
   [F18]). Under G2 that detail renders as `missing (deleted in git c…)` only if §5.5 selects `missing`.
 
-A chain "starts at p" ([40 §4.3] G4) when it has at least one step from p. The chain's result is the final x with its
-class; x must be present in T and pass §4, or E6 yields nothing. Under G4, a result reached only by chains that start at
-an alias is `moved-needs-confirm (moved differently on this line)`, never `exact` ([40 §4.3] G4, §5.2).
+A chain "starts at p" ([40 §4.3] G4) when it has at least one step from p. Under G4, if such a chain ends with the
+unpaired deletion of x in c, the terminal result is `missing (deleted in git c…)` (detail 43 with commit c, [F18]).
+The chain yields its final x with its class as a candidate only if x is present in T and passes §4. Under G4, a result
+reached only by chains that start at an alias is `moved-needs-confirm (moved differently on this line)`, never `exact`
+([40 §4.3] G4, §5.2).
 
 #### 5.11.4 Inexact pairs
 
