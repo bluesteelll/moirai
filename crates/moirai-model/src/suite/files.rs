@@ -2195,6 +2195,327 @@ fn rekey_lanes() -> S {
     s
 }
 
+/// An ordinary put can inherit only from a parent holding the same conflict at its final key ([F11 §10], [F12 §7.3]).
+/// A conflict carried across RK-005 is still a new put at the successor because neither actual parent holds that key.
+#[test]
+fn a_rekeyed_conflict_has_no_parent_match_at_its_landed_key() {
+    use crate::canon::{CKey, CVal, kstate_cval};
+    use crate::merge::{self, Fresh, canonical_key};
+    use crate::state::{Alloc, State};
+    use crate::value::Uid;
+
+    let mut s = bound();
+    let original_path = "docs/f.md";
+    s.ok(env_tree(vec![w(original_path, "eff\n")]), Ctx::default());
+    let tip = |s: &S, branch: &str| s.st.dag.live(branch).unwrap().tip.unwrap();
+    let fork = |s: &mut S, name: &str, from: &str| {
+        s.ok(
+            Cmd::BranchCreate {
+                name: name.into(),
+                from: Some(from.into()),
+                kind: None,
+            },
+            orch(),
+        );
+    };
+    let base_seq = tip(&s, "main");
+    fork(&mut s, "x", "main");
+    fork(&mut s, "dead", "main");
+    bind_lane(&mut s, "x", false);
+    let [old_nid] = add_on(&mut s, "x", &[original_path])[..] else {
+        panic!("one file registration on x");
+    };
+    let registered_seq = tip(&s, "lane/x");
+    let predecessor = s.st.alloc.uid(old_nid);
+    fork(&mut s, "y", "lane/x");
+    fork(&mut s, "control", "lane/x");
+
+    bind_lane(&mut s, "dead", true);
+    assert_eq!(add_on(&mut s, "dead", &[original_path]), [old_nid]);
+    s.ok(
+        tx(vec![Stmt::Delete {
+            target: Target::Id(old_nid),
+            policy: None,
+            replaced_by: None,
+            release: false,
+            reason: None,
+        }]),
+        orch_on("lane/dead"),
+    );
+    let deleted_seq = tip(&s, "lane/dead");
+
+    let [x_path, y_path] = ["docs/f-x.md", "docs/f-y.md"];
+    let mut relink = |lane: &str, to: &str, moves| {
+        bind_lane(&mut s, lane, true);
+        s.ok(env_tree(moves), Ctx::default());
+        s.ok(
+            Cmd::FileRelink {
+                from: original_path.into(),
+                to: to.into(),
+            },
+            on_lane(lane),
+        );
+        tip(&s, &format!("lane/{lane}"))
+    };
+    let x_seq = relink("x", x_path, vec![mv(original_path, x_path)]);
+    let y_seq = relink(
+        "y",
+        y_path,
+        vec![mv(x_path, original_path), mv(original_path, y_path)],
+    );
+
+    let observation = Aspect::Observation;
+    let old_key = Key::Node(old_nid, observation.clone());
+    let expected_key = |uid| CKey::Node {
+        uid,
+        class: 5,
+        name: String::new(),
+        dst: None,
+        disc: None,
+    };
+    let expected_old_key = expected_key(predecessor);
+    let state_at = |s: &S, seq| s.st.dag.state_at(Some(seq), &s.st.alloc);
+    let registered = state_at(&s, registered_seq);
+    let x = state_at(&s, x_seq);
+    let y = state_at(&s, y_seq);
+    let plain = |state: &State, expected_path: &str| {
+        let file = state.live(old_nid).expect("a single registered file");
+        assert_eq!(file.uid, predecessor);
+        assert_eq!(file.fields.get("path"), path(expected_path).as_ref());
+        let Some(CVal::Plain(bytes)) = kstate_cval(&observation, &state.kstate(&old_key), &|n| {
+            s.st.alloc.uid(n)
+        }) else {
+            panic!("plain observation for {expected_path}");
+        };
+        bytes
+    };
+    let base = plain(&registered, original_path);
+    let ours = plain(&x, x_path);
+    let theirs = plain(&y, y_path);
+    assert_ne!(ours, theirs);
+    let expected = Some(CVal::Conflict {
+        class: "FieldEdit".into(),
+        base: base.clone(),
+        ours: ours.clone(),
+        theirs,
+        prov: None,
+    });
+
+    let seed = merge_lanes(&mut s, "y", "x");
+    assert_eq!(seed.outcome, "landed");
+    assert_eq!(seed.lca, [registered_seq]);
+    assert!(seed.violations.is_empty(), "{:?}", seed.violations);
+    assert_eq!(
+        seed.conflicts,
+        [(format!("{old_nid}.observation"), "FieldEdit".to_string())]
+    );
+    let seed_seq = tip(&s, "lane/x");
+    let seed_state = state_at(&s, seed_seq);
+    let seed_commit = &s.st.dag.commits[&seed_seq];
+    assert_eq!(seed_commit.parents, [x_seq, y_seq]);
+    let uid = |n| s.st.alloc.uid(n);
+    let (key, (before, after)) = seed_commit
+        .changeset
+        .get_key_value(&old_key)
+        .expect("seed observation net put");
+    assert_eq!(
+        canonical_key(key, &uid, &seed_state.schema),
+        expected_old_key
+    );
+    assert_eq!(
+        kstate_cval(&observation, before, &uid),
+        Some(CVal::Plain(ours))
+    );
+    assert_eq!(kstate_cval(&observation, after, &uid), expected);
+    assert_eq!(
+        kstate_cval(&observation, &seed_state.kstate(&old_key), &uid),
+        expected
+    );
+
+    let same_key = merge_lanes(&mut s, "x", "control");
+    assert_eq!(same_key.outcome, "landed");
+    assert_eq!(same_key.lca, [registered_seq]);
+    assert!(same_key.violations.is_empty(), "{:?}", same_key.violations);
+    let same_seq = tip(&s, "lane/control");
+    let same_state = state_at(&s, same_seq);
+    let same_commit = &s.st.dag.commits[&same_seq];
+    assert_eq!(same_commit.parents, [registered_seq, seed_seq]);
+    let uid = |n| s.st.alloc.uid(n);
+    let (key, (before, after)) = same_commit
+        .changeset
+        .get_key_value(&old_key)
+        .expect("same-key observation net put");
+    assert_eq!(
+        canonical_key(key, &uid, &same_state.schema),
+        expected_old_key
+    );
+    assert_eq!(
+        kstate_cval(&observation, before, &uid),
+        Some(CVal::Plain(base))
+    );
+    assert_eq!(kstate_cval(&observation, after, &uid), expected);
+    assert_eq!(
+        kstate_cval(&observation, &same_state.kstate(&old_key), &uid),
+        expected
+    );
+    let parents = [same_commit.parents[0], same_commit.parents[1]];
+    assert_eq!(
+        parents.map(|seq| {
+            let parent = state_at(&s, seq);
+            kstate_cval(&observation, &parent.kstate(key), &uid) == expected
+        }),
+        [false, true],
+        "same-key put parent matches"
+    );
+
+    // Derive the successor independently of the re-key implementation (RK-003).
+    let mut hasher = blake3::Hasher::new();
+    for part in [
+        b"klotho-file-v1".as_slice(),
+        b"project",
+        original_path.as_bytes(),
+        &predecessor.0,
+    ] {
+        hasher.update(&u32::try_from(part.len()).unwrap().to_le_bytes());
+        hasher.update(part);
+    }
+    let successor = Uid(hasher.finalize().as_bytes()[..16].try_into().unwrap());
+    assert_ne!(successor, predecessor);
+    let expected_successor_key = expected_key(successor);
+
+    // Probe EP-MG against the three pre-landing states and allocator.
+    let before_probe = written(&s);
+    let next_id = s.st.next_id;
+    let base = state_at(&s, base_seq);
+    let deleted = state_at(&s, deleted_seq);
+    assert_eq!(tip(&s, "lane/dead"), deleted_seq);
+    assert_eq!(tip(&s, "lane/x"), seed_seq);
+    assert!(!base.nodes.contains_key(&old_nid));
+    let existence_key = Key::Node(old_nid, Aspect::Existence);
+    let deleted_existence = kstate_cval(&Aspect::Existence, &deleted.kstate(&existence_key), &uid);
+    assert!(matches!(
+        deleted.kstate(&existence_key),
+        KState::Plain(Some(KVal::Deleted { .. }))
+    ));
+    assert_ne!(seed_state.live(old_nid).unwrap().status, "removed");
+    for state in [&base, &deleted, &seed_state] {
+        assert!(!state.nodes.values().any(|node| node.uid == successor));
+    }
+    let allocator = &s.st.alloc;
+    assert!(!allocator.uidx.contains_key(&successor));
+    let provisional_id = {
+        let mut fresh = Fresh::default();
+        let pending = merge::typed(
+            &base,
+            &deleted,
+            &seed_state,
+            &merge::Ctx {
+                op: merge::Op::Merge,
+                dst_main: false,
+                dst_plan: false,
+                policy: None,
+                auto: &crate::policy::merge_policies(&deleted.schema),
+                uid: &uid,
+                nid: &|u| allocator.nid(u),
+                origin: None,
+                strict: false,
+                dropped: &s.st.dropped,
+            },
+            &mut fresh,
+        );
+        assert_eq!(fresh.by_uid.len(), 1);
+        let id = fresh.by_uid[&successor];
+        assert_eq!(pending.uids[&id], successor);
+        assert_eq!(id, Nid(u32::MAX));
+        assert!(id.0 > next_id);
+        assert_ne!(id, old_nid);
+        let candidate = &pending.m.st;
+        let probe_uid = |n| pending.uids.get(&n).copied().unwrap_or_else(|| uid(n));
+        assert_eq!(
+            kstate_cval(
+                &Aspect::Existence,
+                &candidate.kstate(&existence_key),
+                &probe_uid
+            ),
+            deleted_existence
+        );
+        let node = candidate.live(id).expect("provisional successor is live");
+        assert_eq!(node.uid, successor);
+        assert_eq!(node.fields.get("origin_pred"), Some(&Value::Ref(old_nid)));
+        let key = Key::Node(id, observation.clone());
+        assert_eq!(
+            canonical_key(&key, &probe_uid, &candidate.schema),
+            expected_successor_key
+        );
+        assert_eq!(
+            pending.m.rows.get(&key).map(String::as_str),
+            Some("MR-004"),
+            "typed successor observation rule"
+        );
+        assert_eq!(
+            kstate_cval(&observation, &candidate.kstate(&key), &probe_uid),
+            expected,
+            "typed successor observation"
+        );
+        id
+    };
+    assert_eq!(written(&s), before_probe);
+    assert!(!s.st.alloc.uidx.contains_key(&successor));
+
+    let rekeyed = merge_lanes(&mut s, "x", "dead");
+    assert_eq!(rekeyed.outcome, "landed");
+    assert_eq!(rekeyed.lca, [base_seq]);
+    assert!(rekeyed.violations.is_empty(), "{:?}", rekeyed.violations);
+    let result_seq = tip(&s, "lane/dead");
+    let result_commit = &s.st.dag.commits[&result_seq];
+    assert_eq!(result_commit.parents, [deleted_seq, seed_seq]);
+    let result = state_at(&s, result_seq);
+    let final_id = s.st.alloc.uidx[&successor];
+    assert_eq!(final_id, Nid(next_id));
+    assert_ne!(final_id, provisional_id);
+    let uid = |n| s.st.alloc.uid(n);
+    assert_eq!(
+        kstate_cval(&Aspect::Existence, &result.kstate(&existence_key), &uid),
+        deleted_existence
+    );
+    let node = result.live(final_id).expect("landed successor is live");
+    assert_eq!(node.uid, successor);
+    assert_eq!(node.fields.get("origin_pred"), Some(&Value::Ref(old_nid)));
+    let (key, (before, after)) = result_commit
+        .changeset
+        .get_key_value(&Key::Node(final_id, observation.clone()))
+        .expect("landed successor observation net put");
+    assert_eq!(
+        canonical_key(key, &uid, &result.schema),
+        expected_successor_key
+    );
+    assert_eq!(*before, KState::ABSENT);
+    assert_eq!(kstate_cval(&observation, after, &uid), expected);
+    assert_eq!(
+        kstate_cval(&observation, &result.kstate(key), &uid),
+        expected
+    );
+    assert!(!result_commit.changeset.iter().any(
+        |(key, (_, after))| matches!(key, Key::Node(n, _) if *n == old_nid)
+            && matches!(after, KState::Conflict(_))
+    ));
+    let parents = [result_commit.parents[0], result_commit.parents[1]].map(|seq| state_at(&s, seq));
+    assert_eq!(
+        parents.each_ref().map(|parent| {
+            let value = parent.kstate(key);
+            assert_eq!(value, KState::ABSENT);
+            kstate_cval(&observation, &value, &uid) == expected
+        }),
+        [false, false],
+        "re-keyed put parent matches"
+    );
+    assert_eq!(
+        kstate_cval(&observation, &parents[1].kstate(&old_key), &uid),
+        expected,
+        "the source still holds the conflict at the predecessor key"
+    );
+}
+
 /// A merge that re-keys file nodes lands, in either direction, the RK rows' result ([RULES/link-merge-rules] RK-001 to
 /// RK-010; [F12 §7.6]): a file uid U absent in the base, live on one side S and deleted on the other (LC-003) moves on
 /// S to uid′ = `uid_file(root, origin_path, U)` (RK-003; RK-009: the uid a registration after the removal derives),
