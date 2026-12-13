@@ -143,6 +143,14 @@ mod i25p_evidence {
         assert!(validated.hints.starts_with(&hints), "{label}: EP-WD hints");
     }
 
+    fn check_state_preserved(f: &i25p::Frame, label: &str) {
+        assert_eq!(
+            f.validated.as_ref().unwrap().state,
+            f.typed.as_ref().unwrap().state,
+            "{label}: EP-WD preserves the fixture's typed state"
+        );
+    }
+
     fn check_protection(
         f: &i25p::Frame,
         base: &i25p::Projection,
@@ -449,15 +457,18 @@ mod i25p_evidence {
             let expected_base = i25p::project(&b, &|n| s.st.alloc.uid(n));
             check_protection(f, &expected_base, &[], label);
             let t = f.typed.as_ref().unwrap();
-            assert_eq!(
-                t.state.values.get(&pk),
-                enc(&s, &priority, &priority_out).as_ref(),
-                "{label}: priority"
-            );
-            assert!(
-                !t.state.values.contains_key(&ek),
-                "{label}: estimate remains absent"
-            );
+            let expected_priority = enc(&s, &priority, &priority_out);
+            for (phase, candidate) in [("EP-MG", t), ("EP-WD", f.validated.as_ref().unwrap())] {
+                assert_eq!(
+                    candidate.state.values.get(&pk),
+                    expected_priority.as_ref(),
+                    "{label}: {phase} priority"
+                );
+                assert!(
+                    !candidate.state.values.contains_key(&ek),
+                    "{label}: {phase} estimate remains absent"
+                );
+            }
             assert_eq!(t.conflicts.len(), usize::from(conflict), "{label}");
             assert!(t.violations.is_empty() && t.skipped.is_empty(), "{label}");
             assert!(
@@ -754,6 +765,7 @@ mod i25p_evidence {
                 enc(&s, &priority, &rvb4).as_ref(),
                 "{label}: RVB-4 inner base"
             );
+            check_state_preserved(outer, &label);
             assert_eq!(
                 data(&r).conflicts,
                 [("#2.priority".into(), "FieldEdit".into())]
@@ -944,6 +956,7 @@ mod i25p_evidence {
                 i25p::project(&resolving_state, &|n| s.st.alloc.uid(n)),
                 "{label}"
             );
+            check_state_preserved(&f[1], &label);
             assert!(
                 data(&r).conflicts.is_empty()
                     && data(&r).violations.is_empty()
@@ -1378,6 +1391,21 @@ mod i25p_evidence {
         let live = bp.values.get(&k);
         let deleted_value = canon::kstate_cval(&ex, &merge::cval(&deleted, n, &ex), &uid);
         assert_ne!(live, deleted_value.as_ref());
+        let owner_keys = |p: &i25p::Projection| {
+            p.values
+                .iter()
+                .filter(|(k, _)| matches!(k, CKey::Node { uid, .. } if *uid == u))
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect::<BTreeMap<_, _>>()
+        };
+        let mut observation = vec![None; crate::state::OBSERVATION.len()];
+        observation[0] = Some(path("owned-new.txt"));
+        let modified_observation = canon::kstate_cval(
+            &Aspect::Observation,
+            &KState::Plain(Some(KVal::Observation(observation))),
+            &uid,
+        )
+        .unwrap();
         for (o, t, kept_live) in [(&owned, &deleted, true), (&deleted, &owned, false)] {
             let label = if kept_live {
                 "LM-010 modified dst"
@@ -1410,16 +1438,39 @@ mod i25p_evidence {
                 }],
                 label,
             );
+            let selected = i25p::project(o, &uid);
+            let mut selected_keys = owner_keys(&selected);
+            selected_keys.remove(&k);
+            let selected_observation = kept_live.then_some(&modified_observation);
+            assert_eq!(
+                selected_keys.get(&obs),
+                selected_observation,
+                "{label}: authored destination observation"
+            );
             let typed = f.typed.as_ref().unwrap();
-            assert_eq!(
-                typed.state.values.get(&k),
-                Some(&cv),
-                "{label}: exact existence conflict and image"
-            );
-            assert_eq!(
-                typed.state.nodes[&u].live, kept_live,
-                "{label}: provisional dst"
-            );
+            let validated = f.validated.as_ref().unwrap();
+            for (phase, candidate) in [("EP-MG", typed), ("EP-WD", validated)] {
+                assert_eq!(
+                    candidate.state.values.get(&k),
+                    Some(&cv),
+                    "{label}: {phase} exact existence conflict and image"
+                );
+                assert_eq!(
+                    candidate.state.nodes[&u].live, kept_live,
+                    "{label}: {phase} provisional dst"
+                );
+                assert_eq!(
+                    candidate.state.values.get(&obs),
+                    selected_observation,
+                    "{label}: {phase} selected observation"
+                );
+                let mut candidate_keys = owner_keys(&candidate.state);
+                candidate_keys.remove(&k);
+                assert_eq!(
+                    candidate_keys, selected_keys,
+                    "{label}: {phase} selected owned keys"
+                );
+            }
             assert_eq!(
                 typed
                     .conflicts
@@ -1429,22 +1480,15 @@ mod i25p_evidence {
                 [(&k, "DeleteVsModify")]
             );
             assert!(
-                f.validated.as_ref().unwrap().violations.is_empty(),
+                validated.violations.is_empty(),
                 "{label}: {:?}",
-                f.validated.as_ref().unwrap().violations
+                validated.violations
             );
         }
         let mut incoming = b.clone();
         let (edge, payload) = historical_ref(&mut incoming, Nid(1), n);
         let f = materialized([&b, &incoming, &deleted], "LM-010 historical incoming only");
         check_protection(&f, &bp, &[], "LM-010 incoming-only is clean");
-        let owner_keys = |p: &i25p::Projection| {
-            p.values
-                .iter()
-                .filter(|(k, _)| matches!(k, CKey::Node { uid, .. } if *uid == u))
-                .map(|(k, v)| (k.clone(), v.clone()))
-                .collect::<BTreeMap<_, _>>()
-        };
         assert_eq!(
             owner_keys(&f.raw[1]),
             owner_keys(&bp),
@@ -1670,6 +1714,7 @@ mod i25p_evidence {
                     typed.state.nodes[&b].order, f.raw[b_side].nodes[&b].order,
                     "{label}: B's order"
                 );
+                check_state_preserved(f, &label);
                 assert!(
                     typed.conflicts.is_empty() && typed.violations.is_empty(),
                     "{label}: EP-MG"
@@ -1766,6 +1811,7 @@ mod i25p_evidence {
         assert!(f[0].typed.as_ref().unwrap().conflicts.is_empty());
         check_protection(&f[1], &bp, &[], label);
         assert_eq!(f[1].typed.as_ref().unwrap().state, dst_before);
+        check_state_preserved(&f[1], label);
         assert!(
             data(&r).conflicts.is_empty()
                 && data(&r).violations.is_empty()
@@ -1995,6 +2041,7 @@ mod i25p_evidence {
                     typed.state.nodes[&s.st.alloc.uid(Nid(child))].parent,
                     Some(s.st.alloc.uid(Nid(parent)))
                 );
+                check_state_preserved(frame, &label);
                 assert_eq!(
                     data(&r).conflicts,
                     [(format!("#{positive}.priority"), "FieldEdit".into())],
