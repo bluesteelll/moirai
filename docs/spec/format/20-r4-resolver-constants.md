@@ -127,13 +127,16 @@ them as "resolver v1 constants". This chapter reconciles the two (open point 1):
   `cloud-only`, `unreadable`, `unstable`, `git`, `no tree`, `commit not in this repository`}. A source that is
   Unavailable contributes nothing: it never yields a candidate, never proves absence, and never changes a rule. A
   three-valued `oid` test that is *unknown* (§2.3) contributes nothing in the same way.
-- **`missing` needs every source.** If the cascade would end `missing`, and a source that applied to the link was
-  Unavailable, the link is `unverified` with the reason of the first such source in source order (§5.5) instead
-  ([40 §4.3] step 5). An anchor whose file content is Unavailable is `unverified` with that reason. The reasons render as
-  [F18 §4.6]'s `unverified` details: `budget` 53, `cloud-only` 54, `commit not in this repository` 55, `no tree` 56,
-  `git` 57, `size` 58 and `unreadable` 59; `unstable` renders `budget` (pass 1, A1-45; [F18] adds 59 to [40 §2.9]'s
-  closed set, with 60 `unmapped root` and 61 `oid algorithm differs`, for the owner's sign-off, [F18] open point 12,
-  owner question OQ-F-4; open point 22).
+- **Fallback for a file with no candidate.** At ordinary selection step 5 and at the tiny no-candidate tail, use the
+  first applicable source in §5.5 order that supplies a fallback reason. `Unavailable(r)` supplies `r`. The own-file-ID
+  denial in §4.8 supplies `unreadable` while its E3 result remains `Unknown`. With a reason, the result is `unverified`
+  with that single principal reason. With no reason, the result is `missing` ([40 §4.3] step 5), with its existing
+  applicable age and detail ([F18 §4.7]).
+- **Anchors and reason mappings.** An anchor whose file content is Unavailable is `unverified` with that reason. The
+  reasons render as [F18 §4.6]'s `unverified` details: `budget` 53, `cloud-only` 54, `commit not in this repository` 55,
+  `no tree` 56, `git` 57, `size` 58 and `unreadable` 59. `unstable` renders `budget` (pass 1, A1-45). [F18] adds 59 to
+  [40 §2.9]'s closed set, with 60 `unmapped root` and 61 `oid algorithm differs`, for the owner's sign-off
+  ([F18] open point 12, owner question OQ-F-4, F20 open point 22).
 
 ## 2. Content functions
 
@@ -609,8 +612,8 @@ candidate. This also excludes the other names of a hard-linked file that another
 q is inside root R iff q's canonical path ([80 §2.10] P9: absolute, `/`-separated, the on-disk spelling of every
 component, the Windows drive letter upper-cased) has R's canonical root as a proper prefix ending at a component
 boundary. A path reached through a symbolic link or junction resolves to its target; resolution never follows one out of
-the root ([40 §2.4]). A path located by id outside R is never a candidate; when E3 or E3d locates one, F renders
-`missing` with the place ([40 §4.3] step 5, [F18]).
+the root ([40 §2.4]). A path located by id outside R is never a candidate. When E3 or E3d locates F there, the place
+supplies the existing detail if §5.5 selects `missing` ([40 §4.3] step 5, [F18]).
 
 ### 4.4 Ignored output
 
@@ -632,8 +635,8 @@ answer that needs content is `Unavailable(cloud-only)` ([40 §4.3] step 1).
 
 ### 4.6 Trash locations ([80 §2.11.4] rule 5)
 
-A path inside a trash location is never a candidate; when E3 or E3d locates F there, F is `missing` with the place
-"in the Recycle Bin" or "in the trash" ([F18]):
+A path inside a trash location is never a candidate. When E3 or E3d locates F there and §5.5 selects `missing`, the
+place is "in the Recycle Bin" or "in the trash" ([F18]). The trash locations are listed below.
 
 | OS | Trash locations |
 |---|---|
@@ -684,8 +687,9 @@ every OS (open point 12).
   never a target when some live file node's path in the same directory as q has basename `stem ‖ ext` and
   `basename(q) = stem ‖ "-" ‖ X ‖ ext`, where ext is empty or a `.` followed by the bytes after that basename's last
   `.`, stem is the rest, and X is non-empty and contains neither `.` nor `/`.
-- **Located paths.** When E3 or E3d locates F at a path whose basename matches a pattern or a contextual rule, F is
-  `missing` with the place ([F18]), never re-bound ([40 §4.3] step 5).
+- **Located paths.** When E3 or E3d locates F at a path whose basename matches a pattern or a contextual rule, the path
+  is never a candidate or a rebind target. The place supplies the existing detail if §5.5 selects `missing`
+  ([40 §4.3] step 5, [F18]).
 
 ### 4.8 Denials and unavailable sources ([80 §2.11.4] rule 9)
 
@@ -696,6 +700,15 @@ every OS (open point 12).
 | a denial or sharing violation on a content read | `Unavailable(unreadable)` (§2.4) |
 | an `OsFileId` row whose kind this OS cannot interpret, or whose `vol_key` names no mounted volume | the row is absent ([80 §2.11.2]); the id sources contribute nothing |
 | a Linux frontier search that exhausts its budget before it finds or excludes an id | `Unavailable(budget)` ([80 §2.11.3] step 5) |
+
+The first row describes the source result. After p is found conclusively absent, an applicable E3 supplies the fallback
+reason `unreadable` (§1.5) only when an eligible Windows or macOS direct lookup of this file's recorded
+`FILEOBS.file_id` is actually attempted and the lookup itself returns `AccessDenied` (`OpenFileById` error 5 or
+`fsgetpath` `EPERM` or `EACCES`). Eligibility follows [OS/project §5.4] and [80 §2.11.2–§2.11.4]. E3 remains `Unknown`,
+yields neither a candidate nor evidence of absence, and the cascade continues with the remaining applicable sources
+in §5.5 order. An absent or inapplicable ID, a lookup skipped or refused before the by-ID operation, and a conclusive
+lookup miss supply no such reason. The present-path check (§5.4.2), E3d, enumeration, I/O policy, lock probes, checks
+on a path returned by the lookup, and the Linux frontier each follow their own rules.
 
 ### 4.9 Paths this OS cannot represent (pass 1, P1-15)
 
@@ -819,11 +832,16 @@ E2 is not part of resolver version 1 ([40 §4.7], [AR §11] #41).
    `ambiguous`. Under `files.policy.auto = strong`, exactly one distinct `strong` target (never `copy`) is applied as a
    marked guess ([40 §9.2] #1).
 4. Otherwise the similarity search (§5.14), where it runs, then `weak` proposals.
-5. Otherwise `missing`, or `unverified` under §1.5.
+5. Otherwise apply the file fallback in §1.5.
+
+An earlier decisive result ends selection, including the stage 1 budget cutoff in §5.14. A completed similarity search
+with no qualifying similarity candidate resumes the weak-proposal portion of step 4. Step 5 applies if the previous
+selection steps leave no result. Rejected places located by E3 or E3d, including ignored output, and a G2 E6 chain
+ending in a deletion (§5.11.3) supply detail only if the fallback selects `missing`.
 
 **Tiny files** ([40 §4.4]). For a tiny F (§2.6.5), only E1, E3d, E3 and E6 may yield `exact`; E4, E5, E7 and E8 yield no
 `exact` or `strong` candidate, and the similarity search does not run. Their equal-`oid` candidates make F `ambiguous`
-(listed); with none, the result is `missing`.
+(listed). With none, apply the file fallback in §1.5.
 
 ### 5.6 E1: intent and hook evidence ([40 §4.3])
 
@@ -845,6 +863,7 @@ E3d runs when `dirname(p)` is non-empty and absent in T, once per distinct paren
 
 ### 5.8 E3: the file's own id ([40 §4.3])
 
+Lookup eligibility follows [OS/project §5.4]. See §4.8 for an applicable direct lookup denied after p is found absent.
 Look up `FILEOBS.file_id` (per OS as §5.4.2) → q, which must pass §4. q is `exact` iff (its size equals and its mtime
 `teq` `FILEOBS`) or `oid(q) ∈ {o, last_oid}`; otherwise `strong` ("moved and edited in place"). A file with more than one
 link yields at most `strong` (§5.3).
@@ -935,11 +954,14 @@ oldest first, when the current path x ∈ `deleted(c)`:
 - an ambiguous group: the chain ends `ambiguous` with the group's candidates;
 - otherwise the inexact pairs of §5.11.4: a split or a merge ends the chain with that proposal; a `strong` or `weak`
   pair y continues the chain with x := y and the class lowered to that pair's;
-- otherwise the chain ends: x was deleted in c (`missing (deleted in git c…)`, [F18]).
+- otherwise the chain ends with the deletion of x in c, carrying the existing `deleted in git` detail (43, commit c,
+  [F18]). Under G2 that detail renders as `missing (deleted in git c…)` only if §5.5 selects `missing`.
 
-A chain "starts at p" ([40 §4.3] G4) when it has at least one step from p. The chain's result is the final x with its
-class; x must be present in T and pass §4, or E6 yields nothing. Under G4, a result reached only by chains that start at
-an alias is `moved-needs-confirm (moved differently on this line)`, never `exact` ([40 §4.3] G4, §5.2).
+A chain "starts at p" ([40 §4.3] G4) when it has at least one step from p. Under G4, if such a chain ends with the
+unpaired deletion of x in c, the terminal result is `missing (deleted in git c…)` (detail 43 with commit c, [F18]).
+The chain yields its final x with its class as a candidate only if x is present in T and passes §4. Under G4, a result
+reached only by chains that start at an alias is `moved-needs-confirm (moved differently on this line)`, never `exact`
+([40 §4.3] G4, §5.2).
 
 #### 5.11.4 Inexact pairs
 
@@ -1055,9 +1077,10 @@ Only under `links check --deep` and `links sync --deep`; never on reads or hooks
 
 ### 5.15 Classification thresholds ([40 §4.4])
 
-The rows are tested in this order, and the first that holds decides: split, strong, merged, weak, then none, the order
-of §5.11.4's tests (the orchestrator's ruling R-13 of 2026-10-11). So a file split into pieces is never strong to its
-largest piece, which `files.policy.auto = strong` (§1.5) would apply automatically ([10 §7]: "do not pick one").
+Test the completed similarity search's results in this order: split, strong, merged, weak, then none, the order of
+§5.11.4's tests (the orchestrator's ruling R-13 of 2026-10-11). The first matching candidate row gives the result of the
+similarity classification. The `none` row continues selection in §5.5. So a file split into pieces is never strong to
+its largest piece, which `files.policy.auto = strong` (§1.5) would apply automatically ([10 §7]: "do not pick one").
 
 | Class | Condition | State |
 |---|---|---|
@@ -1065,7 +1088,7 @@ largest piece, which `files.policy.auto = strong` (§1.5) would apply automatica
 | strong (similarity) | best pair score ≥ `SIM_STRONG` = 1/2, margin over the runner-up ≥ `SIM_MARGIN` = 1/5, and `dirname(q) = dirname(p)` or `basename(q) = basename(p)` | `moved-needs-confirm` (similar …) |
 | merged | `oin ≥ 4/5` (`MERGED_OIN`) and `nio < 1/2` (`MERGED_NIO_MAX`) against a host file: a stage-2 candidate (§5.14), so never a bound path (§4.2; [40 §4.1] P4) | `moved-needs-confirm (merged)` |
 | weak | a candidate scores ≥ `SIM_WEAK` = 3/10 (the residual class) | `moved-needs-confirm` when one candidate scores ≥ 3/10, `ambiguous` when two or more do |
-| none | no score ≥ 3/10 | `missing` |
+| none | no score ≥ 3/10 | no similarity candidate. Resume the weak-proposal portion of §5.5 step 4. |
 
 Weak is the residual class (ruling R-13): when split, strong and merged do not hold, a candidate that scores ≥ 3/10
 makes the class weak. So, when neither split nor merged holds, a best score ≥ 1/2 whose margin is below 1/5, or whose
@@ -1493,9 +1516,11 @@ normative here; citations of its sections resolve through this map:
 22. **`unverified` details** — resolved with [F18] in pass 1 (A1-45). [40 §2.9] (as revised for review S-08) closes the
     `unverified` detail set at `budget`, `cloud-only`, `commit not in this repository`, `no tree`, `git` and `size`. This
     chapter maps its reason `unstable` (§2.4: a read whose passes disagreed twice; [40 §2.5] says only "unverified") to
-    `budget`. Its reason `unreadable` — a denial on the stat of p or on a content read ([80 §2.11.4] rule 9, §4.8) — is
-    [F18 §4.6]'s detail 59, which [F18] adds to the closed set with 60 and 61 for the owner's sign-off ([F18] open point
-    12; owner question OQ-F-4, raised in spec sync 2a, not among the questions decided on 2026-09-28). The place details (codes 38–42) and the E3d detail "directory moved, file replaced" (21) are in [F18 §4.6].
+    `budget`. A1-45 recorded `unreadable` for a denial on the stat of p or on a content read ([80 §2.11.4] rule 9).
+    Current applicability follows [F18 §4.6] and §§1.5 and 4.8. The reason is [F18 §4.6]'s detail 59, which [F18] adds to
+    the closed set with 60 and 61 for the owner's sign-off ([F18] open point 12; owner question OQ-F-4, raised in spec
+    sync 2a, not among the questions decided on 2026-09-28). The place details (codes 38–42) and the E3d detail
+    "directory moved, file replaced" (21) are in [F18 §4.6].
 23. **`LINES_MIN`** (§6.5) is a constant [40] does not name; it closes a silent-wrong path for `lines` anchors, whose span
     is trivial text by definition. It is a hole with draft 1/2.
 24. **Disposition of review S-12** (§6.6): [40 §8.3.2] now states the order; §6.6 restates it for this chapter's
