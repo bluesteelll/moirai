@@ -181,6 +181,13 @@ impl Bounds {
         Ok(bounds)
     }
 
+    fn point(at: u64) -> Self {
+        Self {
+            first: at,
+            last: at,
+        }
+    }
+
     fn span(self) -> u64 {
         self.last - self.first
     }
@@ -1286,6 +1293,7 @@ impl CpuTotal {
 struct CpuStream<'a> {
     totals: [CpuTotal; 4],
     retired_epochs: BTreeSet<&'a str>,
+    last_witnessed_epoch: Option<&'a str>,
     candidates: u64,
     unknown: u64,
 }
@@ -1300,12 +1308,17 @@ impl<'a> CpuStream<'a> {
         gap: u64,
     ) -> Decoded<()> {
         self.candidates += 1;
+        if let Some(from) = previous.cpu {
+            self.last_witnessed_epoch = Some(from.epoch);
+        }
         if let Some(edge) = edge {
             edge.check(previous, current)?;
+            // A missing endpoint supplies no accounting value. An explicit reset still
+            // retires the last epoch witnessed by this stream.
             if edge.claim == EdgeClaim::Reset
-                && let Some(from) = edge.from
+                && let Some(epoch) = self.last_witnessed_epoch.take()
             {
-                self.retired_epochs.insert(from.epoch);
+                self.retired_epochs.insert(epoch);
             }
         }
         if let Some(cpu) = current.cpu {
@@ -1366,20 +1379,30 @@ fn read_skew(times: &[u64]) -> Option<u64> {
     Some(times.iter().max()? - times.iter().min()?)
 }
 
-#[derive(Clone, Copy)]
 enum Candidate {
     Read(Bounds),
+    Fields(Vec<u64>),
     Absent(Reading),
     Excluded,
+}
+
+impl Candidate {
+    fn read_times(&self) -> impl Iterator<Item = Bounds> + '_ {
+        let (single, fields): (Option<Bounds>, &[u64]) = match self {
+            Self::Read(time) => (Some(*time), &[]),
+            Self::Fields(times) => (None, times),
+            _ => (None, &[]),
+        };
+        single
+            .into_iter()
+            .chain(fields.iter().copied().map(Bounds::point))
+    }
 }
 
 impl From<Reading> for Candidate {
     fn from(reading: Reading) -> Self {
         match reading.at() {
-            Some(at) => Self::Read(Bounds {
-                first: at,
-                last: at,
-            }),
+            Some(at) => Self::Read(Bounds::point(at)),
             None => Self::Absent(reading),
         }
     }
@@ -1434,36 +1457,46 @@ impl Trace {
         let mut incomplete = 0;
         let mut max_span = None;
         let mut max_skew = None;
-        for &(bracket, fact) in &self.candidates {
+        for (bracket, fact) in &self.candidates {
             increase(&mut max_span, bracket.span());
-            match fact {
-                Candidate::Read(time) => {
-                    let skew = time.span();
-                    valid += 1;
-                    increase(&mut max_skew, skew);
+            // Brackets are inclusive on the wire. The required span excludes its drain bound.
+            let in_span = coverage.span.filter(|span| {
+                span.first < span.last && bracket.first < span.last && span.first <= bracket.last
+            });
+            let mut reads = fact.read_times();
+            if let Some(first) = reads.next() {
+                let mut last = first.last;
+                let mut fully_inside = true;
+                for time in std::iter::once(first).chain(reads) {
                     observed.add(time, window.gap);
-                    if let Some(span) = coverage.span {
-                        if span.contains(time.first) && span.contains(time.last) {
+                    last = time.last;
+                    if let Some(span) = in_span {
+                        if span.first <= time.first && time.last < span.last {
                             within.add(time, window.gap);
-                            bad_skew +=
-                                u64::from(skew > window.skew || bracket.span() > window.skew);
-                        } else if bracket.first <= span.last && span.first <= bracket.last {
-                            incomplete += 1;
+                        } else {
+                            fully_inside = false;
                         }
                     }
                 }
+                let skew = last - first.first;
+                valid += 1;
+                increase(&mut max_skew, skew);
+                if in_span.is_some() {
+                    incomplete += u64::from(!fully_inside);
+                    bad_skew += u64::from(
+                        fully_inside && (skew > window.skew || bracket.span() > window.skew),
+                    );
+                }
+                continue;
+            }
+
+            match fact {
                 Candidate::Excluded => excluded += 1,
                 Candidate::Absent(Reading::Denied) => denied += 1,
                 Candidate::Absent(Reading::IdentityUnresolved) => unresolved += 1,
-                Candidate::Absent(_) => missing += 1,
+                _ => missing += 1,
             }
-            if !matches!(fact, Candidate::Read(_))
-                && coverage
-                    .span
-                    .is_some_and(|span| bracket.first <= span.last && span.first <= bracket.last)
-            {
-                incomplete += 1;
-            }
+            incomplete += u64::from(in_span.is_some());
         }
         let span = coverage.span;
         let leading = span
@@ -1647,13 +1680,20 @@ impl Memory {
         Ok(())
     }
 
-    fn summary<'a>(&self, coverage: impl Fn() -> Coverage<'a>) -> Value {
-        let min_free = self
-            .free_common
-            .extreme
-            .into_iter()
-            .chain(self.free_independent)
-            .min();
+    fn summary<'a>(&self, coverage: impl Fn() -> Coverage<'a>, sources: &[Source<'_>]) -> Value {
+        let min_free = match (self.free_common.extreme, self.free_independent) {
+            (Some(common), Some(independent)) => {
+                let scope = |metric| {
+                    sources
+                        .iter()
+                        .find(|source| source.metric == metric)
+                        .map(|source| source.scopes[0].id)
+                };
+                (scope(Metric::HostMemory) == scope(Metric::FreeCommit))
+                    .then_some(common.min(independent))
+            }
+            (common, independent) => common.or(independent),
+        };
         let lower_bound = self
             .shared_max
             .into_iter()
@@ -1750,13 +1790,17 @@ impl<'a> Measurements<'a> {
         for (state, source) in self.streams.iter_mut().zip(sources) {
             if source.metric == Metric::HostMemory {
                 let host = HostMemory::parse(rows.next("host")?, bracket, source)?;
-                let fields = host.times();
-                let sample = match (fields.iter().min(), fields.iter().max()) {
-                    (Some(&first), Some(&last)) => Candidate::Read(Bounds { first, last }),
-                    _ => Candidate::from(host.available),
+                let mut fields = host.times();
+                times.extend(fields.iter().copied());
+                let sample = match fields.first().copied() {
+                    Some(_) if source.mode == Mode::FieldReads => {
+                        fields.sort_unstable();
+                        Candidate::Fields(fields)
+                    }
+                    Some(at) => Candidate::Read(Bounds::point(at)),
+                    None => Candidate::from(host.available),
                 };
                 state.trace.add(bracket, sample);
-                times.extend(fields);
                 self.memory.host(&host, source.mode, bracket)?;
                 continue;
             }
@@ -1887,12 +1931,13 @@ impl<'a> Footer<'a> {
 /// Coverage arrays have fixed orders. "samples" gives candidate, valid, excluded, total
 /// missing, denied and unresolved counts. "observed" gives first read, last read, maximum
 /// read gap, count of gaps over the limit, maximum bracket span and maximum read skew.
-/// "span" gives required start/end, leading/interior/trailing gaps, fully uncovered span,
+/// "span" gives required start/exclusive end, leading/interior/trailing gaps, fully uncovered span,
 /// and leading/trailing lengths outside the observed window. Timing values use ns.
 /// "span_counts" counts over-limit gaps, missing or excluded brackets, and over-limit
 /// skew in the required span. "reason_codes" indexes the report's coverage reason list.
-/// An independent free-commit minimum uses the independent source's coverage. A source
-/// marked as a joint additive subset refers to the packet's sole joint source.
+/// An independent free-commit minimum uses the independent source's coverage. The combined
+/// minimum uses readings from one declared scope. A source marked as a joint additive subset
+/// refers to the packet's sole joint source.
 ///
 /// # Errors
 ///
@@ -1934,6 +1979,15 @@ pub fn analyze(bytes: &[u8], kind: InputKind) -> Decoded<Value> {
         lane.finish(rows.next("lane_end")?, window.clock)?;
     }
     let footer = Footer::parse(&mut rows, measurements.brackets, window.observed.last)?;
+    if matches!(footer.reason, "window_cutoff" | "budget_cutoff") {
+        for collector in lanes.iter_mut().filter_map(|lane| lane.collector.as_mut()) {
+            // Receipt order was verified above. Keep the claim while withholding attribution
+            // if the latest possible drain exceeds this packet's evidence horizon.
+            collector.drain = collector
+                .drain
+                .filter(|drain| drain.last <= footer.final_offset);
+        }
+    }
     let lane_summary = lanes
         .iter()
         .map(|lane| {
@@ -1983,7 +2037,7 @@ pub fn analyze(bytes: &[u8], kind: InputKind) -> Decoded<Value> {
             "admitted_max_skew_ns": window.skew, "admitted_max_gap_ns": window.gap,
         },
         "lanes": lane_summary, "command_overlap_ns": bounds_json(overlap(&lanes)),
-        "sources": stream_summary, "memory": measurements.memory.summary(|| trial_coverage(&window, &lanes)),
+        "sources": stream_summary, "memory": measurements.memory.summary(|| trial_coverage(&window, &lanes), &sources),
         "metric_interpretation": {
             "sampled_host_minima": "upper_bounds_on_window_minima",
             "bracket_sum": "staggered_diagnostic",
@@ -2526,6 +2580,42 @@ mod tests {
         packet.lane_b.claim = "refused";
         packet.lane_b.observation = "refused";
         assert_eq!(packet.summary()["lanes"][1]["owned_drain"], "refused");
+        let mut cutoff = Packet::new(false);
+        cutoff.sources = vec![HOST.into()];
+        cutoff.body = memory_bracket(1, 80, 400, 100).into();
+        for reason in ["budget_cutoff", "window_cutoff"] {
+            cutoff.end = reason;
+            for (first, last, confirmed) in [
+                (90, 90, true),
+                (120, 120, true),
+                (115, 125, false),
+                (130, 130, false),
+            ] {
+                cutoff.lane_a.drain = format!("present\tmono\t{first}\t{last}");
+                let result = cutoff.summary();
+                let lane = &result["lanes"][0];
+                assert_eq!(lane["drain"]["reported_ns"], json!([first, last]));
+                assert_eq!(lane["drain"]["attributed"], confirmed);
+                assert_eq!(
+                    lane["owned_drain"],
+                    if confirmed {
+                        "confirmed"
+                    } else {
+                        "unconfirmed"
+                    }
+                );
+                assert_eq!(lane["native_agreement"], "agree");
+                assert_eq!(lane["command_duration_ns"], json!([50, 50]));
+                let coverage = &result["sources"][0]["coverage"];
+                assert_eq!(coverage["observed"][0], 80);
+                if confirmed {
+                    assert_eq!(coverage["span"][1], last);
+                } else {
+                    assert!(coverage["span"][1].is_null());
+                    assert_eq!(coverage["reason_codes"], json!([0]));
+                }
+            }
+        }
     }
 
     fn full_width_packet() -> Vec<u8> {
@@ -2803,6 +2893,57 @@ mod tests {
             );
         }
         assert_eq!(packet.summary()["memory"]["min_free_commit_bytes"], 77);
+        let mut separate = Packet::new(false);
+        separate.gap = 5;
+        separate.lane_a.end = point(40);
+        separate.lane_a.drain = point(42);
+        separate.sources = vec![HOST.replace("\tcommon\t", "\tfield_reads\t")];
+        for (middle, last, expected, count, trailing) in [(30, 40, 8, 2, 2), (27, 37, 5, 0, 5)] {
+            separate.body.clear();
+            for (sequence, first, last) in [(1, 22, middle), (2, 32, last)] {
+                separate.body.extend([
+                    format!("bracket\t{sequence}\t{first}\t{last}"),
+                    format!(
+                        "host\thostmem\tpresent\t{last}\t400\tpresent\t{first}\t1000\tpresent\t{last}\t100\tpresent\t{last}\t650"
+                    ),
+                ]);
+            }
+            let coverage = &separate.summary()["sources"][0]["coverage"];
+            assert_eq!(coverage["samples"], json!([2, 2, 0, 0, 0, 0]));
+            assert_eq!(
+                &coverage["observed"].as_array().unwrap()[2..4],
+                &[expected, count]
+            );
+            assert_eq!(
+                &coverage["span"].as_array().unwrap()[2..5],
+                &[json!(2), json!(expected), json!(trailing)]
+            );
+            assert_eq!(coverage["span_counts"][0], count);
+            assert_eq!(
+                coverage["reason_codes"],
+                if count == 0 { json!([]) } else { json!([4]) }
+            );
+        }
+
+        let mut free = Packet::new(false);
+        free.sources = vec![
+            HOST.into(),
+            "source\tfree\tfree_commit\thost\tmono\tindependent\tfree-source\tbytes\tsystem\t-\t-"
+                .into(),
+        ];
+        free.body = [
+            "bracket\t1\t27\t27",
+            "host\thostmem\tpresent\t27\t400\tpresent\t27\t1000\tpresent\t27\t100\tpresent\t27\t650",
+            "value\tfree\t-\t-\t-\tpresent\t27\t31\t-\t-\t-\t-\t-",
+        ].map(str::to_owned).into();
+        assert_eq!(free.summary()["memory"]["min_free_commit_bytes"], 31);
+        free.sources[1] = free.sources[1].replace("\tsystem\t", "\tother\t");
+        let memory = &free.summary()["memory"];
+        assert_eq!(memory["common_free_commit_bytes"][0], 550);
+        assert_eq!(memory["independent_free_commit_bytes"], 31);
+        assert!(memory["min_free_commit_bytes"].is_null());
+        free.sources[0] = HOST.replace("\tcommon\t", "\tfield_reads\t");
+        assert_eq!(free.summary()["memory"]["min_free_commit_bytes"], 31);
     }
 
     fn cpu_point(seq: u64, at: u64, data: Option<(&str, &str, u64)>) -> [String; 2] {
@@ -2941,6 +3082,33 @@ mod tests {
         let summary = packet.summary();
         assert_eq!(summary["sources"][0]["cpu"]["unknown_edges"], 7);
         assert!(summary["sources"][0]["cpu"]["scopes"][0]["cpu_ns_lower_bound"].is_null());
+        let mut absent = Packet::new(false);
+        absent.sources = vec![CPU.into()];
+        absent.gap = 10;
+        absent
+            .body
+            .extend(cpu_point(1, 23, Some(("e1", "s1", 100))));
+        absent.body.extend(cpu_point(2, 33, None));
+        absent.body.extend(cpu_point(3, 43, Some(("e2", "s1", 5))));
+        absent
+            .body
+            .push(cpu_edge(3, ("-", "-"), ("e2", "s1"), "reset"));
+        absent.body.extend(cpu_point(4, 53, Some(("e2", "s1", 12))));
+        absent
+            .body
+            .push(cpu_edge(4, ("e2", "s1"), ("e2", "s1"), "continuous"));
+        let cpu = &absent.summary()["sources"][0]["cpu"];
+        assert_eq!(cpu["valid_edges"], 1);
+        assert_eq!(cpu["unknown_edges"], 2);
+        assert_eq!(cpu["scopes"][0]["cpu_ns_lower_bound"], 7);
+        assert_eq!(cpu["scopes"][0]["covered_ns"], 10);
+        for row in &mut absent.body {
+            *row = row.replace("\te2\t", "\te1\t");
+        }
+        assert_eq!(
+            analyze(&absent.bytes(), InputKind::Fixture),
+            Err(InputError::Join)
+        );
     }
 
     #[test]
@@ -2983,6 +3151,46 @@ mod tests {
         assert_eq!(summary["lanes"][0]["command_duration_ns"], json!([0, 30]));
         assert_eq!(summary["command_overlap_ns"], json!([0, 0]));
         assert_eq!(summary["sources"][0]["coverage"]["span"][6], 15);
+        let mut solo = Packet::new(false);
+        solo.sources = vec![HOST.into()];
+        solo.gap = 100;
+        solo.body = memory_bracket(1, 90, 400, 100).into();
+        let coverage = &solo.summary()["sources"][0]["coverage"];
+        assert_eq!(&coverage["observed"].as_array().unwrap()[..2], &[90, 90]);
+        assert_eq!(
+            &coverage["span"].as_array().unwrap()[..6],
+            &[
+                json!(20),
+                json!(90),
+                Value::Null,
+                Value::Null,
+                Value::Null,
+                json!(70)
+            ]
+        );
+        assert_eq!(coverage["reason_codes"], json!([2]));
+
+        solo.body = memory_bracket(1, 89, 400, 100).into();
+        let coverage = &solo.summary()["sources"][0]["coverage"];
+        assert_eq!(coverage["span"][4], 1);
+        assert!(coverage["observed"][2].is_null());
+
+        solo.body.extend([
+            "bracket\t2\t90\t90".into(),
+            "host\thostmem\tmissing\t-\t-\tmissing\t-\t-\tmissing\t-\t-\tmissing\t-\t-".into(),
+        ]);
+        let coverage = &solo.summary()["sources"][0]["coverage"];
+        assert_eq!(coverage["samples"][3], 1);
+        assert_eq!(coverage["span_counts"][1], 0);
+        assert_eq!(coverage["reason_codes"], json!([]));
+
+        solo.lane_a.end = point(20);
+        solo.lane_a.drain = point(20);
+        solo.body = memory_bracket(1, 20, 400, 100).into();
+        let coverage = &solo.summary()["sources"][0]["coverage"];
+        assert_eq!(coverage["observed"][0], 20);
+        assert!(coverage["span"][2].is_null());
+        assert_eq!(coverage["span"][5], 0);
     }
 
     #[test]
