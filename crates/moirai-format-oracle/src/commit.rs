@@ -3258,6 +3258,57 @@ pub(crate) mod tests {
         );
     }
 
+    #[test]
+    fn reopened_status_pairs_physical_bytes_in_one_commit() {
+        // R-777 assigns task status 6 to `reopened`; `none` is resolution 0.
+        // Pin the physical F06 frame bytes independently of the typed encoder.
+        const CHILD: &[u8] = &[0x05, 0x06, 0x0C, 0x00, 0x02, 0x01, 0x06, 0x00];
+        const PARENT: &[u8] = &[0x05, 0x06, 0x0D, 0x00, 0x02, 0x01, 0x06, 0x00];
+
+        let frames = [
+            OpFrame {
+                op: Op::SetStatus {
+                    id: 12,
+                    prev: 0,
+                    old: (2, 1),
+                    new: (6, 0),
+                },
+                more: false,
+                cont: false,
+                locator: None,
+            },
+            OpFrame {
+                op: Op::SetStatus {
+                    id: 13,
+                    prev: 0,
+                    old: (2, 1),
+                    new: (6, 0),
+                },
+                more: false,
+                cont: false,
+                locator: None,
+            },
+        ];
+
+        for (frame, literal) in [(&frames[0], CHILD), (&frames[1], PARENT)] {
+            let mut w = Writer::new();
+            frame.encode(&mut w);
+            assert_eq!(w.as_slice(), literal);
+            assert_eq!(frame_round_trip(literal), *frame);
+        }
+
+        let mut commit = base_commit();
+        commit.presence = (1 << 12) | (1 << 14);
+        commit.affected = Some((vec![12, 13], true));
+        commit.ops = frames.to_vec();
+        let mut w = Writer::new();
+        commit.encode(&mut w);
+        let decoded = decode_commit_round_trip(w.as_slice());
+        assert_eq!(decoded.kind, kind::ORDINARY);
+        assert_eq!(decoded.affected, Some((vec![12, 13], true)));
+        assert_eq!(decoded.ops, frames);
+    }
+
     /// NF-4, NF-1 and BD-2 refusals.
     #[test]
     fn net_form_refusals() {
