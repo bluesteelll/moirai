@@ -224,6 +224,9 @@ pub struct Tree {
     dir_paths: BTreeMap<u64, String>,
     /// File ids whose Linux frontier search was supplied as incomplete for this tree.
     linux_id_frontier_exhausted: BTreeSet<FileId>,
+    /// Whole file ids whose own-id queries return access denied in this view.
+    #[cfg(test)]
+    denied_file_id_queries: BTreeSet<FileId>,
     /// Object ids whose content is unreadable from this tree.
     content_unreadable: BTreeSet<u64>,
 }
@@ -296,6 +299,8 @@ pub enum Location {
 pub(super) enum IdLookup {
     Complete(Option<Location>),
     FrontierExhausted,
+    #[cfg(test)]
+    AccessDenied,
 }
 
 /// An error of a tree operation.
@@ -418,6 +423,8 @@ impl Tree {
             names: BTreeMap::new(),
             dir_paths: BTreeMap::new(),
             linux_id_frontier_exhausted: BTreeSet::new(),
+            #[cfg(test)]
+            denied_file_id_queries: BTreeSet::new(),
             content_unreadable: BTreeSet::new(),
         };
         t.add_dir(
@@ -439,6 +446,16 @@ impl Tree {
             self.linux_id_frontier_exhausted.insert(id.clone());
         } else {
             self.linux_id_frontier_exhausted.remove(id);
+        }
+    }
+
+    /// Supplies or clears the denied result of an eligible synthetic own-id query.
+    #[cfg(test)]
+    pub(super) fn set_file_id_lookup_denied(&mut self, id: &FileId, denied: bool) {
+        if denied {
+            self.denied_file_id_queries.insert(id.clone());
+        } else {
+            self.denied_file_id_queries.remove(id);
         }
     }
 
@@ -1133,9 +1150,18 @@ impl Fs {
             .map(|((_, p), _)| Location::Elsewhere(p.clone()))
     }
 
-    /// Resolves an id from this tree, with a supplied incomplete Linux lookup taking precedence over the index.
+    /// Resolves an id from this tree, with applicable supplied lookup outcomes taking precedence over the index.
     // spec: [F20 §4.8]; [F20 §5.4.2]; [F20 §5.8]
     pub(super) fn lookup_file_id(&self, tree: &Tree, id: &FileId) -> IdLookup {
+        #[cfg(test)]
+        if tree.caps.id_locate
+            && id.kind == tree.caps.id_kind
+            && id.volume == tree.volume
+            && matches!((tree.os, id.kind), (Os::Windows, 1 | 2) | (Os::Macos, 4))
+            && tree.denied_file_id_queries.contains(id)
+        {
+            return IdLookup::AccessDenied;
+        }
         if tree.os == Os::Linux
             && tree.caps.id_locate
             && tree.caps.id_kind == VolumeCaps::EXT4.id_kind
@@ -1216,6 +1242,144 @@ mod tests {
             bytes: b.as_bytes().to_vec(),
             btime_ns: None,
         }
+    }
+
+    #[test]
+    fn denied_file_id_query_is_scoped_to_the_by_id_view() {
+        let path = "src/a.rs";
+        let other_path = "src/b.rs";
+        let refs = VolumeCaps {
+            id_kind: 2,
+            ..VolumeCaps::NTFS
+        };
+        for (root, peer, os, caps) in [
+            (
+                "C:/work/repo",
+                "C:/work/peer",
+                Os::Windows,
+                VolumeCaps::NTFS,
+            ),
+            ("C:/work/repo", "C:/work/peer", Os::Windows, refs),
+            ("/work/repo", "/work/peer", Os::Macos, VolumeCaps::APFS),
+        ] {
+            let mut fs = Fs::default();
+            fs.ensure_tree(root, "vol", caps, os);
+            fs.ensure_tree(peer, "vol", caps, os);
+            fs.apply(root, &w(path, "body"), 10).unwrap();
+            fs.apply(root, &w(other_path, "other"), 20).unwrap();
+            let stat = fs.trees[root].stat(path);
+            let StatOut::Present(s) = &stat else {
+                panic!("expected the original file at {path}");
+            };
+            let StatOut::Present(other) = fs.trees[root].stat(other_path) else {
+                panic!("expected the second file at {other_path}");
+            };
+            let id = &s.id;
+            let hit = Location::Tree(root.into(), path.into());
+            let other_hit = Location::Tree(root.into(), other_path.into());
+            assert!(matches!(
+                fs.lookup_file_id(&fs.trees[root], id),
+                IdLookup::Complete(Some(p)) if p == hit
+            ));
+
+            fs.trees
+                .get_mut(root)
+                .unwrap()
+                .set_file_id_lookup_denied(id, true);
+            let denied = fs.lookup_file_id(&fs.trees[root], id);
+            assert_eq!(fs.trees[root].stat(path), stat);
+            assert_eq!(fs.trees[root].read(path), Ok(b"body".as_slice()));
+            assert_eq!(fs.locate_id(id), Some(hit.clone()));
+            assert!(matches!(
+                fs.lookup_file_id(&fs.trees[peer], id),
+                IdLookup::Complete(Some(p)) if p == hit
+            ));
+            assert!(matches!(
+                fs.lookup_file_id(&fs.trees[root], &other.id),
+                IdLookup::Complete(Some(p)) if p == other_hit
+            ));
+
+            let mut view = fs.trees[root].clone();
+            view.caps.id_locate = false;
+            assert!(matches!(
+                fs.lookup_file_id(&view, id),
+                IdLookup::Complete(Some(p)) if p == hit
+            ));
+            view.caps.id_locate = true;
+            view.os = Os::Linux;
+            assert!(matches!(
+                fs.lookup_file_id(&view, id),
+                IdLookup::Complete(Some(p)) if p == hit
+            ));
+            view.os = if os == Os::Windows {
+                Os::Macos
+            } else {
+                Os::Windows
+            };
+            assert!(matches!(
+                fs.lookup_file_id(&view, id),
+                IdLookup::Complete(Some(p)) if p == hit
+            ));
+            view.os = os;
+            view.volume = "other-volume".into();
+            assert!(matches!(
+                fs.lookup_file_id(&view, id),
+                IdLookup::Complete(Some(p)) if p == hit
+            ));
+            view.volume = id.volume.clone();
+            for kind in [0, 9] {
+                view.caps.id_kind = kind;
+                let unsupported = FileId { kind, ..id.clone() };
+                view.set_file_id_lookup_denied(&unsupported, true);
+                assert!(matches!(
+                    fs.lookup_file_id(&view, &unsupported),
+                    IdLookup::Complete(None)
+                ));
+            }
+
+            let view = fs.trees.get_mut(root).unwrap();
+            view.set_file_id_lookup_denied(id, false);
+            let wrong_volume = FileId {
+                volume: "other-volume".into(),
+                ..id.clone()
+            };
+            let wrong_kind = FileId {
+                kind: 9,
+                ..id.clone()
+            };
+            view.set_file_id_lookup_denied(&wrong_volume, true);
+            view.set_file_id_lookup_denied(&wrong_kind, true);
+            assert!(matches!(
+                fs.lookup_file_id(&fs.trees[root], id),
+                IdLookup::Complete(Some(p)) if p == hit
+            ));
+            fs.apply(root, &TreeOp::Rm { path: path.into() }, 30)
+                .unwrap();
+            assert!(matches!(
+                fs.lookup_file_id(&fs.trees[root], id),
+                IdLookup::Complete(None)
+            ));
+            assert!(
+                matches!(denied, IdLookup::AccessDenied),
+                "{os:?} kind {}: expected access denied at indexed {hit:?}",
+                id.kind
+            );
+        }
+
+        let mut fs = Fs::default();
+        let root = "/work/repo";
+        fs.ensure_tree(root, "ext4", VolumeCaps::EXT4, Os::Linux);
+        fs.apply(root, &w(path, "body"), 10).unwrap();
+        let view = fs.trees.get_mut(root).unwrap();
+        let StatOut::Present(s) = view.stat(path) else {
+            panic!("expected the ext4 file");
+        };
+        view.set_file_id_lookup_denied(&s.id, true);
+        view.set_linux_id_frontier_exhausted(&s.id, true);
+        assert!(matches!(
+            fs.lookup_file_id(&fs.trees[root], &s.id),
+            IdLookup::FrontierExhausted
+        ));
     }
 
     #[test]
