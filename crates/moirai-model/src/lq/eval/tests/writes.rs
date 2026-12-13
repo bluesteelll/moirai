@@ -405,7 +405,7 @@ fn statement_forms_compile_to_their_operations() {
         &mut st,
         "MATCH (t {id: #92}) RETURN toString(t.status), t.reopen_count",
     );
-    assert_eq!(o.rows, vec![vec![V::text("open"), V::Int(1)]]);
+    assert_eq!(o.rows, vec![vec![V::text("reopened"), V::Int(1)]]);
     ok(
         &mut st,
         "TX { MATCH (a {id: #14})-[e:BLOCKS]->(b {id: #17}) EXPECT 1 DELETE e }",
@@ -417,4 +417,107 @@ fn statement_forms_compile_to_their_operations() {
         ),
         V::Int(0)
     );
+}
+#[test]
+fn i8_reopened_status_remains_an_exact_enum() {
+    use crate::lq::ctx::Value as P;
+    use crate::tx::{Guard, Stmt, Target};
+
+    let mut st = store();
+    ok(&mut st, "TX { SET #92.done = true }");
+    let r = st.run(
+        &Cmd::TxLq {
+            lq: "TX { REOPEN #92 REASON 'Later work' }".into(),
+            params: Params::new(),
+            message: "Supplied audit message".into(),
+            if_targets: None,
+        },
+        &Ctx {
+            key: Some("lq-exact-reopen".into()),
+            ..ctx()
+        },
+    );
+    assert_eq!(r.outcome, Outcome::Ok, "{:?}", r.error);
+    assert_eq!(
+        st.dag.commits[&r.commit.unwrap()].message,
+        "Supplied audit message"
+    );
+    assert_eq!(r.statements[0].targets, [Nid(92)]);
+    let result = rows(
+        &mut st,
+        "MATCH (t:task) WHERE t.id IN [#92, #93] AND t.status IN ['open', 'reopened'] RETURN t.id, t.status, t.unfinished ORDER BY t.status",
+    );
+    assert_eq!(result.rows.len(), 2);
+    assert_eq!(
+        (result.rows[0][0].node(), result.rows[1][0].node()),
+        (Some(Nid(93)), Some(Nid(92)))
+    );
+    let V::Enum(open) = &result.rows[0][1] else {
+        panic!("expected typed open")
+    };
+    let V::Enum(reopened) = &result.rows[1][1] else {
+        panic!("expected typed reopened")
+    };
+    assert_eq!((open.name.as_str(), open.rank), ("open", 0));
+    assert_eq!(
+        (
+            reopened.name.as_str(),
+            reopened.rank,
+            reopened.kind.as_str(),
+            reopened.field.as_str()
+        ),
+        ("reopened", 6, "task", "status")
+    );
+    assert_eq!(
+        (result.rows[0][2].clone(), result.rows[1][2].clone()),
+        (V::Bool(true), V::Bool(true))
+    );
+    assert_eq!(
+        one(
+            &mut st,
+            "MATCH (t:task {id: #92}) WHERE t.status = 'reopened' RETURN t.reopen_count"
+        ),
+        V::Int(1)
+    );
+    assert!(
+        rows(
+            &mut st,
+            "MATCH (t:task {id: #92}) WHERE t.status = 'open' RETURN t.id"
+        )
+        .rows
+        .is_empty()
+    );
+    assert_eq!(
+        one(
+            &mut st,
+            "MATCH (t:task {id: #92}) WHERE t.status > 'done' RETURN t.id"
+        ),
+        V::Node(Nid(92))
+    );
+
+    for (key, status, expected) in [
+        ("guard-open", "open", Some("E401")),
+        ("guard-reopened", "reopened", None),
+    ] {
+        let r = st.run(
+            &Cmd::Tx {
+                stmts: vec![Stmt::Set {
+                    target: Target::Id(Nid(92)),
+                    fields: vec![("title".into(), P::Text("Exact status guard".into()))],
+                    incr: vec![],
+                    body: None,
+                    guard: Some(Guard {
+                        if_status: Some(status.into()),
+                        ..Guard::default()
+                    }),
+                }],
+                message: String::new(),
+            },
+            &Ctx {
+                key: Some(key.into()),
+                ..ctx()
+            },
+        );
+        assert_eq!(code(&r), expected, "{:?}", r.error);
+    }
 }

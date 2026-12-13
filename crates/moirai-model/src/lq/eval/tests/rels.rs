@@ -552,7 +552,8 @@ fn tx_statements_compile_to_the_kernel() {
         &mut st,
         "MATCH (t {id: #92}) RETURN t.status, t.reopen_count",
     );
-    assert_eq!(o.rows[0][0].as_str(), Some("open"));
+    assert!(matches!(&o.rows[0][0], V::Enum(v) if v.name == "reopened" && v.rank == 6));
+    assert_eq!(o.rows[0][1], V::Int(1));
     // IF TIP: a stale tip refuses with E402.
     let e = tx_lq(
         &mut st,
