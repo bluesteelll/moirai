@@ -11683,10 +11683,40 @@ mod i33p_fixture {
             "claim",
         );
         let mut work_s = matched_work();
-        let grant = write(&mut work_s, claim(target), claim_ctx("main"), "main");
+        let before_claim = tip(&work_s, "main");
+        let grant = work_s.run(claim(target), claim_ctx("main"));
+        assert_eq!(
+            (grant.outcome, grant.exit, &grant.error, &grant.data),
+            (Outcome::Ok, 0, &None, &Data::None),
+            "I33′ work-claim: native outcome"
+        );
+        assert_eq!(
+            (
+                grant.branch.as_deref(),
+                grant.rev,
+                grant.commit,
+                grant.rev_new
+            ),
+            (Some("main"), before_claim, before_claim, None),
+            "I33′ work-claim: lease-only envelope"
+        );
+        assert!(grant.diff.is_empty(), "I33′ work-claim: unchanged graph");
         assert_eq!(claim_role.id(ids), target, "I33′ work-claim: target role");
         observe_claim(&work_s, &grant, (target, holder, granted_role));
-        preserved(&work_s, &pre_graph, Some("main"), "work-claim");
+        assert_eq!(
+            (
+                work_s.st.commit_seq,
+                &work_s.st.dag.commits,
+                &work_s.st.dag.refs
+            ),
+            (
+                pre_graph.commit_seq,
+                &pre_graph.dag.commits,
+                &pre_graph.dag.refs
+            ),
+            "I33′ work-claim: unchanged graph history and tips"
+        );
+        preserved(&work_s, &pre_graph, None, "work-claim");
 
         let set_combined = || {
             tx(vec![set(
