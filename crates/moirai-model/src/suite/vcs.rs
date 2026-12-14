@@ -11574,7 +11574,7 @@ mod i33p_fixture {
         let declared_graph = [parent, blocks, gates].map(|row| graph_edge(words(row)));
         let [root_role, root_parent] = words(cycle_root);
         let root_role = Role::parse(root_role);
-        let root_parent = (root_parent != "absent").then(|| Role::parse(root_parent));
+        let root_parent = (root_parent != "-").then(|| Role::parse(root_parent));
         let (cycle, cycle_edge) = refusal("cycle", cycle);
         let cycle_edge = graph_edge(cycle_edge);
         let (self_parent, [self_role]) = refusal("self", self_row);
