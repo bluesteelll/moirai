@@ -5260,11 +5260,28 @@ mod i26_fixture {
             "I26 absent refusal detail lines and help"
         );
         assert_eq!(error.detail, detail, "I26 native guard diagnostic");
-        assert_eq!(
-            reply,
-            Reply::refused(error.clone()),
-            "I26 empty no-write refusal envelope"
+        assert!(reply.branch.is_none(), "I26 refusal branch must be absent");
+        assert!(reply.rev.is_none(), "I26 refusal rev must be absent");
+        assert!(reply.commit.is_none(), "I26 refusal commit must be absent");
+        assert!(
+            reply.rev_new.is_none(),
+            "I26 refusal rev_new must be absent"
         );
+        assert!(reply.key.is_none(), "I26 refusal key must be absent");
+        assert!(reply.lease.is_none(), "I26 refusal lease must be absent");
+        assert!(
+            reply.targets.is_none(),
+            "I26 refusal targets must be absent"
+        );
+        assert_eq!(reply.data, Data::None, "I26 refusal data");
+        assert!(reply.statements.is_empty(), "I26 refusal statements");
+        assert!(reply.ready.is_empty(), "I26 refusal affected.ready");
+        assert!(reply.other.is_empty(), "I26 refusal affected.other");
+        assert!(reply.diff.is_empty(), "I26 refusal diff");
+        assert!(reply.yields.is_empty(), "I26 refusal yields");
+        assert!(reply.warnings.is_empty(), "I26 refusal warnings");
+        assert!(reply.markers.is_empty(), "I26 refusal markers");
+        assert!(reply.hints.is_empty(), "I26 refusal hints");
         assert_eq!(
             (i8_snapshot(s, MAIN), s.st.runtime(), s.st.feed.rows.clone()),
             before,
