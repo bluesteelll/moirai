@@ -1074,7 +1074,27 @@ fn leases_record_their_own_hlc_and_root_session() {
 // spec: [F13 §3.6] I43′
 #[test]
 fn append_hlc_follows_global_seq_under_wall_steps() {
+    use crate::canon::i43p_append_hlc_monotone;
     use crate::clock::EnvClock;
+
+    assert!(
+        i43p_append_hlc_monotone([]),
+        "empty append_hlc sequence is monotone"
+    );
+    assert!(i43p_append_hlc_monotone([8]), "one append_hlc is monotone");
+    assert!(
+        i43p_append_hlc_monotone([4, 4, 9]),
+        "equal append_hlc values may precede a rise"
+    );
+    assert!(
+        !i43p_append_hlc_monotone([4, 9, 8]),
+        "later append_hlc descent must fail"
+    );
+    println!("I43 control rejected a later append_hlc descent");
+    assert!(
+        !i43p_append_hlc_monotone([9, 4, 8]),
+        "first append_hlc descent must fail"
+    );
 
     const WALL_MS: i64 = 1_790_000_010_000;
     const LANE: &str = "lane/clock";
@@ -1105,6 +1125,7 @@ fn append_hlc_follows_global_seq_under_wall_steps() {
         ("forward again", LANE, lane_id, WALL_MS + 1_000, true),
     ];
     let mut previous_append_hlc = s.st.dag.commits[&seed].append_hlc;
+    let mut last_measured_seq = seed;
     for (index, (case, branch, ref_id, wall, forward)) in cases.into_iter().enumerate() {
         let injection = if forward {
             Some(EnvClock {
@@ -1149,7 +1170,17 @@ fn append_hlc_follows_global_seq_under_wall_steps() {
             "{case}: append order"
         );
         previous_append_hlc = stored.append_hlc;
+        last_measured_seq = seq;
     }
+    let append_hlcs =
+        s.st.dag
+            .commits
+            .range(seed..=last_measured_seq)
+            .map(|(_, commit)| commit.append_hlc);
+    assert!(
+        i43p_append_hlc_monotone(append_hlcs),
+        "stored append_hlc must be monotone in global sequence order"
+    );
 }
 
 const I43P_WALL_MS: i64 = 1_790_000_010_000;
