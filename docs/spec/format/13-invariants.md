@@ -334,7 +334,7 @@ the check ([F06 §8.1] DB-10).
 
 ### 4.1 The definition
 
-The owner signs this definition as the rule table "the I26′ state definition with its marker-cache rules" ([PLAN §7] E1):
+The I26′ state definition follows these rule-table entries ([PLAN §7] E1):
 [RULES/state-definition] `view-kinds` (VK), `hold-values` (HV), `origin-rules` (OR) and PD-012 to PD-018. This section
 restates it; where the two differ, the rule table wins. The reference model evaluates it directly and never uses markers
 ([60 §4.2]).
@@ -607,7 +607,7 @@ are specified in [F17], where the production values that measurements decide are
   - `container` is read as "has at least one child". [AR §3.1] names flags bit 4 without defining it.
   - `done` and `unfinished` are in `P_F15`, so a completion lists the completed node itself in `affected`.
 
-  The reference model's derived-state table (WP-90) should carry both readings for the owner to sign.
+  The reference model's derived-state table (WP-90) should carry both readings.
 - **OP-13-13 (gates before a milestone).** Several invariants have no gate before M2, M3, M5 or M6, because the component
   that enforces them is built there, for example the image invariants in M5. The invariant-coverage gate of [AR §8.3]
   requires only that each has at least one gate. At M0, the model-side gates (GT10 core fixtures, GT18 on the model, GT1 and

@@ -1,9 +1,9 @@
 //! Streams through the Store API: the base stream of [API §19] examples 02–05 and the refusals of [API §9.1], §10.
 
 use super::*;
-use crate::api::{Data, Door, Meta, StampCtx};
-use crate::clock::EnvClock;
-use crate::lease::Live;
+use crate::api::{Data, Door, LeaseSnap, Meta, RuntimeSnap, StampCtx};
+use crate::clock::{EnvClock, Stamp};
+use crate::lease::{AnchorKind, Live};
 use crate::state::Aspect;
 use crate::tx::{Guard, Take};
 
@@ -490,6 +490,7 @@ fn invariants_refuse_cycles_and_depth() {
 
 #[test]
 fn leases_expire_renew_and_fence() {
+    let mut completed_witnesses = Vec::new();
     let mut s = S::base();
     base_tx(&mut s);
     let dev = Ctx {
@@ -659,6 +660,395 @@ fn leases_expire_renew_and_fence() {
         "E407",
     );
     assert_eq!(e.exit, 5);
+
+    known_writer_unknown_checker();
+    completed_witnesses.push("KNOWN-WRITER-UNKNOWN-CHECKER");
+    unknown_writer_known_checker();
+    completed_witnesses.push("UNKNOWN-WRITER-KNOWN-CHECKER");
+    assert_eq!(
+        completed_witnesses,
+        [
+            "KNOWN-WRITER-UNKNOWN-CHECKER",
+            "UNKNOWN-WRITER-KNOWN-CHECKER"
+        ],
+        "U433-BOOT-LEASE-WITNESSES"
+    );
+}
+
+const BOOT_LEASE_THREAD: &str = "boot-lease";
+const BOOT_LEASE_PRIMARY: &str = "codex:boot-lease";
+
+fn boot_lease_codex() -> Ctx {
+    Ctx {
+        meta: Some(Meta {
+            thread_id: Some(BOOT_LEASE_THREAD.into()),
+            session_id: None,
+            sandbox_cwd: None,
+        }),
+        ..Default::default()
+    }
+}
+
+fn claim_finite_lease(s: &mut S, task: Nid, ctx: Ctx) -> u64 {
+    let claim = s.ok(claim_one(task.0, Some("1m")), ctx);
+    assert_eq!(
+        (claim.outcome, claim.exit),
+        (Outcome::Ok, 0),
+        "finite claim for {task}"
+    );
+    let [grant] = claim.yields.as_slice() else {
+        panic!("one claim yield for {task}: {:?}", claim.yields);
+    };
+    assert_eq!(grant.proc, "tx.claim");
+    let [row] = grant.rows.as_slice() else {
+        panic!("one grant row for {task}: {:?}", grant.rows);
+    };
+    assert!(
+        row.contains(&("reused".into(), "false".into())),
+        "fresh grant for {task}"
+    );
+    row.iter()
+        .find_map(|(name, value)| (name == "lease").then_some(value))
+        .and_then(|lease| lease.strip_prefix("L-"))
+        .and_then(|id| id.parse().ok())
+        .expect("claim yield carries the granted lease ID")
+}
+
+fn boot_lease_runtime(s: &mut S) -> Box<RuntimeSnap> {
+    let runtime = s.ok(Cmd::Runtime, Ctx::default());
+    assert_eq!((runtime.outcome, runtime.exit), (Outcome::Ok, 0), "Runtime");
+    let Data::Runtime(snapshot) = runtime.data else {
+        panic!("expected Runtime snapshot, got {:?}", runtime.data);
+    };
+    snapshot
+}
+
+fn boot_lease_row(runtime: &RuntimeSnap, task: Nid, id: u64) -> &LeaseSnap {
+    let row = runtime
+        .leases
+        .iter()
+        .find(|row| row.lease.task == Some(task) && row.lease.id == id)
+        .unwrap_or_else(|| panic!("Runtime lost granted lease L-{id} for {task}"));
+    assert_eq!(
+        row.lease.ended, None,
+        "Runtime lease L-{id} remains unended"
+    );
+    row
+}
+
+fn check_lease_clock(s: &mut S, change: EnvClock, stamp: Stamp, boot_no: u64, boot_ns: u64) {
+    let reply = s.ok(Cmd::EnvClock(change), Ctx::default());
+    assert_eq!((reply.outcome, reply.exit), (Outcome::Ok, 0), "EnvClock");
+    assert_eq!(
+        reply.data,
+        Data::Clock(
+            stamp.wall as i64,
+            stamp.boot_hash != 0,
+            boot_no,
+            stamp.boot_hash,
+            boot_ns
+        ),
+        "EnvClock preserves the simulated boot ordinal and counter"
+    );
+    assert_eq!(s.st.env.now(), stamp, "checker stamp");
+}
+
+fn known_writer_unknown_checker() {
+    let mut s = S::base();
+    let created = s.ok(tx(vec![task("anchored", "Anchored finite lease")]), orch());
+    let task = created.statements[0].targets[0];
+    s.ok(slots(&[BOOT_LEASE_PRIMARY], &[]), Ctx::default());
+
+    let writer = s.st.env.now();
+    let boot_no = s.st.env.boot_no;
+    let boot_ns = writer.boot_ns;
+    assert_ne!(writer.boot_hash, 0);
+    let id = claim_finite_lease(&mut s, task, boot_lease_codex());
+    let grant = boot_lease_runtime(&mut s);
+    let lease = &boot_lease_row(&grant, task, id).lease;
+    let deadline = writer.wall + 60_000;
+    assert_eq!(lease.anchor, AnchorKind::SessionTtl);
+    assert_eq!(lease.session.as_deref(), Some(BOOT_LEASE_PRIMARY));
+    assert_eq!(lease.ttl_ms, 60_000);
+    assert_eq!(lease.anchor_boot_hash, writer.boot_hash);
+    assert_eq!(
+        lease.expires,
+        Stamp {
+            wall: deadline,
+            boot_hash: writer.boot_hash,
+            boot_ns: boot_ns + 60_000_000_000,
+        }
+    );
+
+    let observe = |s: &mut S| {
+        let runtime = boot_lease_runtime(s);
+        let row = boot_lease_row(&runtime, task, id);
+        assert_eq!(
+            &row.lease, lease,
+            "observed the original lease and fencing token"
+        );
+        assert_eq!(runtime.counters.3, grant.counters.3, "Runtime fence");
+        row.live
+    };
+    let before_deadline = Stamp {
+        wall: deadline - 1,
+        boot_hash: 0,
+        boot_ns: 0,
+    };
+    check_lease_clock(
+        &mut s,
+        EnvClock {
+            set_wall_ms: Some(before_deadline.wall as i64),
+            boot_unknown: Some(true),
+            ..Default::default()
+        },
+        before_deadline,
+        boot_no,
+        boot_ns,
+    );
+    assert_eq!(
+        observe(&mut s),
+        Live::Alive,
+        "LL-009: readable matching slot at D-1"
+    );
+
+    let unreadable = s.ok(
+        Cmd::EnvSlots(EnvSlots {
+            readable: Some(false),
+            ..Default::default()
+        }),
+        Ctx::default(),
+    );
+    assert_eq!(
+        (unreadable.outcome, unreadable.exit),
+        (Outcome::Ok, 0),
+        "EnvSlots"
+    );
+    let live = observe(&mut s);
+    assert_eq!(live, Live::Unknown, "U433-UNREADABLE-SLOT-LIVE");
+    assert!(
+        live.is_live(),
+        "LL-012: unreadable slot before the deadline reserves the lease"
+    );
+
+    s.ok(
+        Cmd::EnvSlots(EnvSlots {
+            release: vec![BOOT_LEASE_PRIMARY.into()],
+            readable: Some(true),
+            ..Default::default()
+        }),
+        Ctx::default(),
+    );
+    assert_eq!(
+        observe(&mut s),
+        Live::Dead,
+        "LL-011: readable missing slot at D-1"
+    );
+    s.ok(slots(&[BOOT_LEASE_PRIMARY], &[]), Ctx::default());
+    assert_eq!(
+        observe(&mut s),
+        Live::Alive,
+        "LE-009: the re-held primary revives the same lease"
+    );
+
+    let at_deadline = Stamp {
+        wall: deadline,
+        ..before_deadline
+    };
+    check_lease_clock(
+        &mut s,
+        EnvClock {
+            step_ms: Some(1),
+            ..Default::default()
+        },
+        at_deadline,
+        boot_no,
+        boot_ns,
+    );
+    assert_eq!(
+        observe(&mut s),
+        Live::Deadline,
+        "LL-010: held readable slot at wall deadline D"
+    );
+
+    check_lease_clock(
+        &mut s,
+        EnvClock {
+            boot_unknown: Some(false),
+            ..Default::default()
+        },
+        Stamp {
+            wall: deadline,
+            ..writer
+        },
+        boot_no,
+        boot_ns,
+    );
+    assert_eq!(
+        observe(&mut s),
+        Live::Alive,
+        "LL-009: same known boot before the boot deadline"
+    );
+    check_lease_clock(
+        &mut s,
+        EnvClock {
+            boot_unknown: Some(true),
+            ..Default::default()
+        },
+        at_deadline,
+        boot_no,
+        boot_ns,
+    );
+    assert_eq!(
+        observe(&mut s),
+        Live::Deadline,
+        "LL-010: Unknown again at the same wall deadline"
+    );
+}
+
+fn unknown_writer_known_checker() {
+    let mut s = S::base();
+    let created = s.ok(
+        tx(vec![
+            task("anchored", "Anchored finite lease"),
+            task("unanchored", "Unanchored finite lease"),
+        ]),
+        orch(),
+    );
+    let anchored = created.statements[0].targets[0];
+    let unanchored = created.statements[1].targets[0];
+    s.ok(slots(&[BOOT_LEASE_PRIMARY], &[]), Ctx::default());
+
+    let known = s.st.env.now();
+    let boot_no = s.st.env.boot_no;
+    let boot_ns = known.boot_ns;
+    assert_ne!(known.boot_hash, 0);
+    assert!(boot_ns > 0);
+    let writer = Stamp {
+        wall: known.wall,
+        boot_hash: 0,
+        boot_ns: 0,
+    };
+    check_lease_clock(
+        &mut s,
+        EnvClock {
+            boot_unknown: Some(true),
+            ..Default::default()
+        },
+        writer,
+        boot_no,
+        boot_ns,
+    );
+
+    let anchored_id = claim_finite_lease(&mut s, anchored, boot_lease_codex());
+    let unanchored_id = claim_finite_lease(
+        &mut s,
+        unanchored,
+        Ctx {
+            agent: Some("plain-agent".into()),
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        s.st.env.now(),
+        writer,
+        "both granted at the same Unknown stamp"
+    );
+    let grant = boot_lease_runtime(&mut s);
+    let anchored_lease = &boot_lease_row(&grant, anchored, anchored_id).lease;
+    let unanchored_lease = &boot_lease_row(&grant, unanchored, unanchored_id).lease;
+    assert_eq!(anchored_lease.anchor, AnchorKind::SessionTtl);
+    assert_eq!(anchored_lease.session.as_deref(), Some(BOOT_LEASE_PRIMARY));
+    assert_eq!(unanchored_lease.anchor, AnchorKind::None);
+    assert_eq!(unanchored_lease.session, None);
+
+    let deadline = writer.wall + 60_000;
+    let expires = Stamp {
+        wall: deadline,
+        boot_hash: 0,
+        boot_ns: 0,
+    };
+    for lease in [anchored_lease, unanchored_lease] {
+        assert_eq!(lease.ttl_ms, 60_000);
+        assert_eq!(lease.anchor_boot_hash, 0);
+        assert_eq!(lease.expires, expires);
+    }
+    let observe = |s: &mut S, live, why| {
+        let runtime = boot_lease_runtime(s);
+        assert_eq!(runtime.counters.3, grant.counters.3, "Runtime fence");
+        for (task, id, lease) in [
+            (anchored, anchored_id, anchored_lease),
+            (unanchored, unanchored_id, unanchored_lease),
+        ] {
+            let row = boot_lease_row(&runtime, task, id);
+            assert_eq!(
+                &row.lease, lease,
+                "observed the original lease and fencing token"
+            );
+            assert_eq!(row.live, live, "L-{id} for {task}: {why}");
+        }
+    };
+    check_lease_clock(
+        &mut s,
+        EnvClock {
+            set_wall_ms: Some(deadline as i64 - 1),
+            ..Default::default()
+        },
+        Stamp {
+            wall: deadline - 1,
+            ..writer
+        },
+        boot_no,
+        boot_ns,
+    );
+    observe(&mut s, Live::Alive, "LL-009/LL-004: Unknown checker at D-1");
+    check_lease_clock(
+        &mut s,
+        EnvClock {
+            boot_unknown: Some(false),
+            ..Default::default()
+        },
+        Stamp {
+            wall: deadline - 1,
+            ..known
+        },
+        boot_no,
+        boot_ns,
+    );
+    observe(
+        &mut s,
+        Live::Alive,
+        "LL-009/LL-004: Known checker at the same wall time",
+    );
+    check_lease_clock(
+        &mut s,
+        EnvClock {
+            set_wall_ms: Some(deadline as i64),
+            ..Default::default()
+        },
+        Stamp {
+            wall: deadline,
+            ..known
+        },
+        boot_no,
+        boot_ns,
+    );
+    observe(&mut s, Live::Deadline, "LL-010/LL-003: Known checker at D");
+    check_lease_clock(
+        &mut s,
+        EnvClock {
+            boot_unknown: Some(true),
+            ..Default::default()
+        },
+        expires,
+        boot_no,
+        boot_ns,
+    );
+    observe(
+        &mut s,
+        Live::Deadline,
+        "LL-010/LL-003: Unknown checker at the same deadline",
+    );
 }
 
 fn claim_one(n: u32, ttl: Option<&str>) -> Cmd {
