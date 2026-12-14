@@ -319,7 +319,7 @@ Section numbers inside the rows refer to [AR] after the integration of 2026-09-2
 | F9 | `append_hlc` per entry of the per-ref lsn lists in `Checkpoint` records | log |
 | F10 | commit header, unhashed: `stmt_origin`, `stmt_sym`, `stmt_hash` | commit record |
 | F11 | `CONFLICTS` section | segments |
-| F12 | FTS `DOCLEN` cold column and `FTSSTAT` statistics, both `derived-optional`, and a tokenizer version byte. Use the stored pair only if every layer carries both sections. Otherwise recompute both for the whole view. F09 owns the matching row-fold rule (PLAN §5, R-23) | segments |
+| F12 | FTS `DOCLEN` cold column and `FTSSTAT` view-at-layer record, with tags, layouts and the `derived-optional` flag fixed in format v1, and a tokenizer version byte. [F09 §§3.3, 12.4] specify which sections each eligible layer's segment kind admits, how readers adjust the newest view-wide `FTSSTAT` when the group is complete, and when they derive the statistics for the whole view (PLAN §5, R-23) | segments |
 | F13 | `PATHIDX` — R4's section (R-8), which [40] owns | segments |
 | F14 | commit header, unhashed: `append_hlc`, monotonic in seq order | commit record |
 | F15 | invariant: `affected` names every node whose value of any derived predicate changed, or the commit has `affected_complete = 0` | engine |
