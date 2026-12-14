@@ -500,12 +500,25 @@ struct Yield {
     tiny_eq: Vec<String>,
     /// The source was unavailable, with the reason's detail code.
     unavailable: Option<u8>,
+    /// An eligible E3 lookup was denied and left the file's location unknown.
+    #[cfg(test)]
+    e3_lookup_denied: bool,
     /// A place where the file was located that makes it `missing` (a detail code 38–42).
     place: Option<u8>,
     /// E6 saw the path deleted in this commit.
     deleted_in: Option<String>,
     /// E3d's replaced verdict at the located path.
     replaced: Option<(Ratio, Ratio)>,
+}
+
+impl Yield {
+    fn residual_reason(&self) -> Option<u8> {
+        #[cfg(test)]
+        if self.e3_lookup_denied {
+            return Some(59);
+        }
+        self.unavailable
+    }
 }
 
 /// The never-candidate patterns of resolver version 1 ([F20 §4.7.2]).
@@ -1908,6 +1921,11 @@ fn e3(cx: &Cx<'_>) -> Yield {
     }
     let location = match cx.fs.lookup_file_id(cx.tree, fid) {
         IdLookup::Complete(location) => location,
+        #[cfg(test)]
+        IdLookup::AccessDenied => {
+            y.e3_lookup_denied = true;
+            return y;
+        }
         IdLookup::FrontierExhausted => {
             y.unavailable = Some(53);
             return y;
@@ -2533,8 +2551,8 @@ fn select(cx: &Cx<'_>, ys: Vec<(&'static str, Yield)>, window: Option<&[String]>
         let targets = weak.iter().map(|p| p.path.clone()).collect();
         return candidates_result(targets, weak);
     }
-    // 5. `missing`, with the place; `unverified` when a source that applied was unavailable.
-    if let Some(u) = ys.iter().find_map(|(_, y)| y.unavailable) {
+    // 5. First applicable residual reason, then the context for `missing` ([F20 §5.5]).
+    if let Some(u) = ys.iter().find_map(|(_, y)| y.residual_reason()) {
         return FileResult::of(State::Unverified, vec![Detail::code(u)]);
     }
     let mut d = Vec::new();
@@ -2735,6 +2753,499 @@ mod tests {
         );
     }
 
+    fn write_file(fs: &mut Fs, root: &str, path: &str, bytes: &[u8], now_ns: i64) {
+        fs.apply(
+            root,
+            &TreeOp::Write {
+                path: path.into(),
+                bytes: bytes.to_vec(),
+                btime_ns: None,
+            },
+            now_ns,
+        )
+        .unwrap();
+    }
+
+    fn remove_file(fs: &mut Fs, root: &str, path: &str) {
+        fs.apply(root, &TreeOp::Rm { path: path.into() }, 2_000)
+            .unwrap();
+    }
+
+    fn move_file(fs: &mut Fs, from: &str, to: &str, now_ns: i64) {
+        fs.apply(
+            R,
+            &TreeOp::Mv {
+                from: from.into(),
+                to: to.into(),
+            },
+            now_ns,
+        )
+        .unwrap();
+    }
+
+    fn set_file_id_denied(fs: &mut Fs, root: &str, id: &FileId, denied: bool) {
+        fs.trees
+            .get_mut(root)
+            .unwrap()
+            .set_file_id_lookup_denied(id, denied);
+    }
+
+    #[test]
+    fn denied_file_id_query_differs_from_complete_no_match() {
+        let tiny = b"hi\n";
+        let mut denied = Vec::new();
+        for (root, volume, caps, os) in [
+            (R, "C", VolumeCaps::NTFS, Os::Windows),
+            ("/work/apfs", "apfs", VolumeCaps::APFS, Os::Macos),
+        ] {
+            for body in [BODY, tiny] {
+                let mut fs = Fs::default();
+                fs.ensure_tree(root, volume, caps, os);
+                write_file(&mut fs, root, OBSERVED_PATH, body, 1_000);
+                let obs = obs_in(&fs.trees[root], OBSERVED_PATH, 1 << 16);
+                let id = obs.file_id.clone().unwrap();
+                let f = node(OBSERVED_PATH, body);
+                let view = view1(&f);
+                let mut rt = Runtime::default();
+                rt.fileobs.insert((f.n, root.into()), obs);
+                let resolve = |fs: &Fs| {
+                    resolve_file(
+                        &f,
+                        &view,
+                        fs,
+                        &Git::default(),
+                        &rt,
+                        root,
+                        &Params::default(),
+                    )
+                };
+
+                remove_file(&mut fs, root, OBSERVED_PATH);
+                assert_eq!(fs.trees[root].stat(OBSERVED_PATH), StatOut::Absent);
+                assert!(matches!(
+                    fs.lookup_file_id(&fs.trees[root], &id),
+                    IdLookup::Complete(None)
+                ));
+                assert_no_target(&resolve(&fs), State::Missing, &[37, 46]);
+                set_file_id_denied(&mut fs, root, &id, true);
+                denied.push((os, body.len(), resolve(&fs)));
+                set_file_id_denied(&mut fs, root, &id, false);
+                assert_no_target(&resolve(&fs), State::Missing, &[37, 46]);
+
+                if body == tiny {
+                    set_file_id_denied(&mut fs, root, &id, true);
+                    write_file(&mut fs, root, "src/copy.md", tiny, 2_000_000);
+                    let survivor = resolve(&fs);
+                    assert_eq!(
+                        (survivor.state, codes(&survivor)),
+                        (State::Ambiguous, vec![22])
+                    );
+                    assert_eq!(survivor.candidates, ["src/copy.md"]);
+                    assert!(survivor.sibling_exact.is_empty());
+                }
+            }
+        }
+        let outcomes: Vec<_> = denied
+            .iter()
+            .map(|(os, len, r)| (*os, *len, r.state, codes(r)))
+            .collect();
+        assert_eq!(
+            outcomes,
+            [
+                (Os::Windows, BODY.len(), State::Unverified, vec![59]),
+                (Os::Windows, tiny.len(), State::Unverified, vec![59]),
+                (Os::Macos, BODY.len(), State::Unverified, vec![59]),
+                (Os::Macos, tiny.len(), State::Unverified, vec![59]),
+            ]
+        );
+        for (_, _, result) in denied {
+            assert_no_target(&result, State::Unverified, &[59]);
+        }
+    }
+
+    #[test]
+    fn denied_file_id_query_leaves_present_path_checks_in_charge() {
+        const G_PATH: &str = "inbox/g.md";
+        const G_BODY: &[u8] = b"from g\n";
+        let f = node(OBSERVED_PATH, BODY);
+        let mut g = node(G_PATH, G_BODY);
+        g.n = 2;
+        let mut base = fs_with(&[(OBSERVED_PATH, BODY), (G_PATH, G_BODY)]);
+        let obs = obs_of(&base, OBSERVED_PATH, 1 << 16);
+        let id = obs.file_id.clone().unwrap();
+        let other_id = obs_of(&base, G_PATH, 1 << 16).file_id.unwrap();
+        let mut rt = Runtime::default();
+        rt.fileobs.insert((f.n, R.into()), obs);
+        move_file(&mut base, OBSERVED_PATH, ORIGINAL_AWAY, 2_000);
+        assert_eq!(base.trees[R].stat(OBSERVED_PATH), StatOut::Absent);
+        let StatOut::Present(original) = base.trees[R].stat(ORIGINAL_AWAY) else {
+            panic!("F must still be present at its new path");
+        };
+        assert_eq!(original.id, id);
+        assert_eq!(base.trees[R].read(ORIGINAL_AWAY), Ok(BODY));
+
+        let assert_reuse = |r: &FileResult| {
+            assert_eq!(r.state, State::Ambiguous);
+            assert_eq!(r.details, [Detail::path(29, ORIGINAL_AWAY)]);
+            assert_eq!(r.at.as_deref(), Some(OBSERVED_PATH));
+            assert_eq!(r.candidates, [ORIGINAL_AWAY]);
+        };
+        let resolve =
+            |fs: &Fs, view: &View| resolve_file(&f, view, fs, &Git::default(), &rt, R, &settle_p());
+
+        let mut equal = base.clone();
+        let view = view1(&f);
+        write_file(&mut equal, R, OBSERVED_PATH, BODY, 3_000);
+        let StatOut::Present(recreated) = equal.trees[R].stat(OBSERVED_PATH) else {
+            panic!("the equal-bytes replacement must be present");
+        };
+        assert!(!recreated.id.same(&id));
+        assert_eq!(equal.trees[R].read(OBSERVED_PATH), Ok(BODY));
+        assert_reuse(&resolve(&equal, &view));
+        set_file_id_denied(&mut equal, R, &id, true);
+        let equal_denied = resolve(&equal, &view);
+        set_file_id_denied(&mut equal, R, &id, false);
+        assert_reuse(&resolve(&equal, &view));
+        set_file_id_denied(&mut equal, R, &id, true);
+        equal
+            .apply(
+                R,
+                &TreeOp::Deny {
+                    path: OBSERVED_PATH.into(),
+                    on: true,
+                },
+                4_000,
+            )
+            .unwrap();
+        assert_eq!(equal.trees[R].stat(OBSERVED_PATH), StatOut::Denied);
+        assert_no_target(&resolve(&equal, &view), State::Unverified, &[59]);
+
+        let mut rename = base;
+        let mut view = view;
+        view.files.push(g.clone());
+        move_file(&mut rename, G_PATH, OBSERVED_PATH, 3_000);
+        assert_eq!(rename.trees[R].stat(G_PATH), StatOut::Absent);
+        let StatOut::Present(renamed) = rename.trees[R].stat(OBSERVED_PATH) else {
+            panic!("G must be present at F's recorded path");
+        };
+        assert!(renamed.id.same(&other_id));
+        assert!(!renamed.id.same(&id));
+        let renamed_oid = oid(Algo::Sha1, rename.trees[R].read(OBSERVED_PATH).unwrap());
+        assert_eq!(Some(&renamed_oid), g.oid.as_ref());
+        assert_ne!(Some(&renamed_oid), f.oid.as_ref());
+        assert_reuse(&resolve(&rename, &view));
+        set_file_id_denied(&mut rename, R, &id, true);
+        let rename_denied = resolve(&rename, &view);
+        set_file_id_denied(&mut rename, R, &id, false);
+        assert_reuse(&resolve(&rename, &view));
+
+        assert_eq!(
+            [
+                (
+                    equal_denied.state,
+                    codes(&equal_denied),
+                    &equal_denied.candidates[..]
+                ),
+                (
+                    rename_denied.state,
+                    codes(&rename_denied),
+                    &rename_denied.candidates[..]
+                ),
+            ],
+            [
+                (State::Ok, Vec::new(), &[][..]),
+                (State::Ambiguous, vec![23], &[G_PATH.to_string()][..]),
+            ]
+        );
+        assert_eq!(equal_denied.at.as_deref(), Some(OBSERVED_PATH));
+        assert_eq!(rename_denied.at, None);
+        for result in [equal_denied, rename_denied] {
+            assert_eq!(result.evidence, None);
+            assert!(result.proposals.is_empty());
+            assert!(result.sibling_exact.is_empty());
+        }
+    }
+
+    #[test]
+    fn denied_file_id_query_allows_independent_exact_e5() {
+        const ARCHIVE: &str = "archive/a.md";
+        let mut fs = fs_with(&[(OBSERVED_PATH, BODY)]);
+        let f = node(OBSERVED_PATH, BODY);
+        let mut obs = obs_of(&fs, OBSERVED_PATH, 1 << 16);
+        let id = obs.file_id.clone().unwrap();
+        obs.parent_dir = None;
+        let mut rt = Runtime::default();
+        rt.fileobs.insert((f.n, R.into()), obs.clone());
+        write_file(&mut fs, R, ARCHIVE, BODY, 100);
+        let StatOut::Present(archived) = fs.trees[R].stat(ARCHIVE) else {
+            panic!("the independent archive file must be present");
+        };
+        assert!(!archived.id.same(&id));
+        assert!(!teq(
+            archived.btime_ns,
+            obs.creation_ns.unwrap(),
+            fs.trees[R].caps.granularity()
+        ));
+        assert!(i128::from(archived.btime_ns) < hlc_ns(obs.verified_at));
+        move_file(&mut fs, OBSERVED_PATH, ORIGINAL_AWAY, 2_000);
+        assert_eq!(fs.trees[R].stat(OBSERVED_PATH), StatOut::Absent);
+        let resolve = |fs: &Fs, view: &View| {
+            resolve_file(&f, view, fs, &Git::default(), &rt, R, &Params::default())
+        };
+        let plain = view1(&f);
+        let mut with_move = plain.clone();
+        with_move.moves.insert(
+            f.root.clone(),
+            vec![PathMove {
+                hlc: 1,
+                class: MoveClass::Explicit,
+                from: crate::value::PathVal {
+                    root: f.root.clone(),
+                    text: "src/".into(),
+                },
+                to: crate::value::PathVal {
+                    root: f.root.clone(),
+                    text: "archive/".into(),
+                },
+                git: None,
+            }],
+        );
+        assert_e3_exact(&resolve(&fs, &with_move));
+        set_file_id_denied(&mut fs, R, &id, true);
+        let exact = resolve(&fs, &with_move);
+        let residual = resolve(&fs, &plain);
+        set_file_id_denied(&mut fs, R, &id, false);
+        assert_e3_exact(&resolve(&fs, &with_move));
+
+        assert_eq!(
+            [&exact, &residual].map(|r| (r.state, codes(r), r.at.clone(), r.evidence)),
+            [
+                (
+                    State::MovedAuto,
+                    vec![5, 8],
+                    Some(ARCHIVE.into()),
+                    Some((6, "lazy"))
+                ),
+                (State::Unverified, vec![59], None, None),
+            ]
+        );
+        assert!(exact.proposals.is_empty());
+        assert!(exact.candidates.is_empty());
+        assert!(exact.sibling_exact.is_empty());
+        assert_no_target(&residual, State::Unverified, &[59]);
+    }
+
+    #[test]
+    fn denied_file_id_query_orders_residual_reasons_by_source() {
+        const PENDING_TARGET: &str = "other/far/pending.md";
+        let mut fs = fs_with(&[(OBSERVED_PATH, BODY), (PENDING_TARGET, BODY)]);
+        let mut f = node(OBSERVED_PATH, BODY);
+        f.observed_git = Some("c1".into());
+        let obs = obs_of(&fs, OBSERVED_PATH, 1 << 16);
+        let id = obs.file_id.clone().unwrap();
+        remove_file(&mut fs, R, OBSERVED_PATH);
+        assert_eq!(fs.trees[R].stat(OBSERVED_PATH), StatOut::Absent);
+        let git = repo_with(
+            vec![
+                commit("c1", &[], &[(OBSERVED_PATH, "B1")]),
+                commit("c2", &["c1"], &[("elsewhere/unavailable.md", "B2")]),
+            ],
+            "c2",
+        );
+        let hist = Hist::new(&git.repos["r"]);
+        assert!(hist.is_ancestor("c1", "c2"));
+        assert_eq!(
+            hist.chain(&hist.window_since("c1", "c2"), OBSERVED_PATH),
+            Chain::Unavailable
+        );
+        let view = view1(&f);
+        let mut rt = Runtime::default();
+        rt.fileobs.insert((f.n, R.into()), obs);
+        let p = Params {
+            max_read_bytes: Some(BODY.len() as u64 - 1),
+            ..Params::default()
+        };
+        let resolve = |fs: &Fs, rt: &Runtime| resolve_file(&f, &view, fs, &git, rt, R, &p);
+
+        let e6 = resolve(&fs, &rt);
+        set_file_id_denied(&mut fs, R, &id, true);
+        let e3_e6 = resolve(&fs, &rt);
+        rt.pending.push(PendingRow {
+            n: f.n,
+            tree: "C:/work/other".into(),
+            class: PClass::Exact,
+            source: PendingSource::Hook,
+            evidence: 3,
+            oid: f.oid.clone(),
+            from: f.path.clone(),
+            to: PENDING_TARGET.into(),
+            hlc: 1,
+        });
+        let all_three = resolve(&fs, &rt);
+        set_file_id_denied(&mut fs, R, &id, false);
+        let e1_e6 = resolve(&fs, &rt);
+        assert_eq!(
+            [
+                ("E6", codes(&e6)),
+                ("E3 and E6", codes(&e3_e6)),
+                ("E1 and E6", codes(&e1_e6)),
+                ("E1, E3 and E6", codes(&all_three)),
+            ],
+            [
+                ("E6", vec![57]),
+                ("E3 and E6", vec![59]),
+                ("E1 and E6", vec![58]),
+                ("E1, E3 and E6", vec![58]),
+            ]
+        );
+        for (result, code) in [(e6, 57), (e3_e6, 59), (e1_e6, 58), (all_three, 58)] {
+            assert_no_target(&result, State::Unverified, &[code]);
+        }
+    }
+
+    #[test]
+    fn denied_file_id_query_keeps_a_weak_g2_proposal() {
+        const WEAK_TARGET: &str = "other/far/reworked.md";
+        let old = lines("alpha", 6) + &lines("beta", 6);
+        let weak = lines("alpha", 5);
+        let mut fs = fs_with(&[
+            (OBSERVED_PATH, old.as_bytes()),
+            (WEAK_TARGET, weak.as_bytes()),
+        ]);
+        let mut f = node(OBSERVED_PATH, old.as_bytes());
+        f.observed_git = Some("c1".into());
+        let obs = obs_of(&fs, OBSERVED_PATH, 1 << 16);
+        let id = obs.file_id.clone().unwrap();
+        let mut rt = Runtime::default();
+        rt.fileobs.insert((f.n, R.into()), obs);
+        move_file(&mut fs, OBSERVED_PATH, ORIGINAL_AWAY, 2_000);
+        assert_eq!(fs.trees[R].stat(OBSERVED_PATH), StatOut::Absent);
+        let git = git_with_blobs(
+            vec![
+                commit("c1", &[], &[(OBSERVED_PATH, "B1")]),
+                commit("c2", &["c1"], &[(WEAK_TARGET, "B2")]),
+            ],
+            "c2",
+            &[("B1", &old), ("B2", &weak)],
+        );
+        let hist = Hist::new(&git.repos["r"]);
+        assert!(hist.is_ancestor("c1", "c2"));
+        assert_eq!(
+            hist.chain(&hist.window_since("c1", "c2"), OBSERVED_PATH),
+            Chain::Path {
+                path: WEAK_TARGET.into(),
+                class: Class::Weak,
+                score: 42
+            }
+        );
+        let view = view1(&f);
+        let resolve = |fs: &Fs| resolve_file(&f, &view, fs, &git, &rt, R, &policy_b());
+        let original = resolve(&fs);
+        assert_eq!(
+            (
+                original.state,
+                codes(&original),
+                original.at.as_deref(),
+                original.evidence
+            ),
+            (
+                State::MovedAuto,
+                vec![5, 7],
+                Some(ORIGINAL_AWAY),
+                Some((3, "lazy"))
+            )
+        );
+
+        set_file_id_denied(&mut fs, R, &id, true);
+        let proposal = resolve(&fs);
+        remove_file(&mut fs, R, WEAK_TARGET);
+        let residual = resolve(&fs);
+        assert_eq!(
+            [&proposal, &residual].map(|r| (r.state, codes(r))),
+            [
+                (State::MovedNeedsConfirm, vec![16]),
+                (State::Unverified, vec![59])
+            ]
+        );
+        assert_eq!(
+            proposal.proposals,
+            [Proposal::new(
+                PClass::Weak,
+                19,
+                16,
+                WEAK_TARGET.into(),
+                Some(Ratio::new(42, 100))
+            )]
+        );
+        assert_eq!(
+            (proposal.at, proposal.guess, proposal.evidence),
+            (None, None, None)
+        );
+        assert!(proposal.sibling_exact.is_empty());
+        assert_no_target(&residual, State::Unverified, &[59]);
+    }
+
+    #[test]
+    fn denied_file_id_query_preserves_missing_context_and_g4_deletion() {
+        const OUTSIDE: &str = "C:/quarantine/a.md";
+        let mut fs = fs_with(&[(OBSERVED_PATH, BODY)]);
+        let obs = obs_of(&fs, OBSERVED_PATH, 1 << 16);
+        let id = obs.file_id.clone().unwrap();
+        let mut f = node(OBSERVED_PATH, BODY);
+        f.observed_git = Some("c1".into());
+        let mut rt = Runtime::default();
+        rt.fileobs.insert((f.n, R.into()), obs);
+        move_file(&mut fs, OBSERVED_PATH, OUTSIDE, 2_000);
+        assert_eq!(fs.trees[R].stat(OBSERVED_PATH), StatOut::Absent);
+        assert_eq!(fs.locate_id(&id), Some(Location::Elsewhere(OUTSIDE.into())));
+        let git = git_with_blobs(
+            vec![
+                commit("c1", &[], &[(OBSERVED_PATH, "B1")]),
+                commit("lane", &["c1"], &[(OBSERVED_PATH, "B1"), ("n.md", "N")]),
+                commit("c2", &["c1"], &[("mid.md", "B1")]),
+                commit("c3", &["c2"], &[("other.md", "O")]),
+            ],
+            "c3",
+            &[
+                ("B1", std::str::from_utf8(BODY).unwrap()),
+                ("N", "lane-only\n"),
+                ("O", "unrelated\n"),
+            ],
+        );
+        let hist = Hist::new(&git.repos["r"]);
+        assert_eq!(
+            hist.chain(&hist.window_since("c1", "c3"), OBSERVED_PATH),
+            Chain::Deleted("c3".into())
+        );
+        assert!(!hist.is_ancestor("lane", "c3"));
+        assert!(!hist.is_ancestor("c3", "lane"));
+        let resolve =
+            |fs: &Fs, f: &FileNode| resolve_file(f, &view1(f), fs, &git, &rt, R, &settle_p());
+        assert_no_target(&resolve(&fs, &f), State::Missing, &[38, 46]);
+        set_file_id_denied(&mut fs, R, &id, true);
+        let denied = resolve(&fs, &f);
+        assert!(
+            fs.elsewhere
+                .remove(&(id.volume.clone(), OUTSIDE.into()))
+                .is_some()
+        );
+        set_file_id_denied(&mut fs, R, &id, false);
+        let deletion = resolve(&fs, &f);
+        assert_no_target(&deletion, State::Missing, &[43, 46]);
+        assert_eq!(deletion.details, [Detail::git(43, "c3"), Detail::code(46)]);
+
+        f.observed_git = Some("lane".into());
+        let g4 = resolve(&fs, &f);
+        set_file_id_denied(&mut fs, R, &id, true);
+        let g4_denied = resolve(&fs, &f);
+        assert!(g4.fresh);
+        assert_eq!(g4, g4_denied);
+        assert_no_target(&g4, State::Missing, &[43, 46]);
+        assert_eq!(g4.details, [Detail::git(43, "c3"), Detail::code(46)]);
+
+        assert_no_target(&denied, State::Unverified, &[59]);
+    }
+
     #[test]
     fn e3_read_denial_after_stat_applies_only_when_content_is_required() {
         let mut fs = Fs::default();
@@ -2763,6 +3274,12 @@ mod tests {
 
         write_linux_body(&mut fs, ORIGINAL_AWAY, 3_000);
         stat_linux_original(&fs.trees[LINUX_ROOT], &id, &obs, false);
+        assert!(matches!(
+            fs.lookup_file_id(&fs.trees[LINUX_ROOT], &id),
+            IdLookup::Complete(Some(Location::Tree(root, path)))
+                if root == LINUX_ROOT && path == ORIGINAL_AWAY
+        ));
+        assert_eq!(fs.trees[LINUX_ROOT].read(ORIGINAL_AWAY), Err(59));
         let denied = resolve(&fs, &p);
         let limited = Params {
             max_read_bytes: Some(obs.size - 1),
