@@ -6,9 +6,9 @@
 
 use crate::canon::CKey;
 use crate::derived::{Index, descendants, precedence_edges, scc};
-use crate::merge::{Hint, Violation, canonical_key, flat, key_text, violation_code};
-use crate::schema::{Acyclic, Card, EdgeClass, ItemKey, Props};
-use crate::state::{Aspect, Conflict, EdgeKey, KState, KVal, Key, State};
+use crate::merge::{Hint, Op, Violation, canonical_key, flat, key_text, violation_code};
+use crate::schema::{Acyclic, Card, EdgeClass, EdgeItem, ItemKey, Props};
+use crate::state::{Aspect, Conflict, EdgeKey, EdgeProps, KState, KVal, Key, State};
 use crate::value::{Nid, Uid, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -58,8 +58,30 @@ impl V<'_> {
 pub fn validate(
     st: &mut State,
     sides: [&State; 3],
+    op: Op,
     dst_plan: bool,
     skipped: &[Nid],
+    uid: &dyn Fn(Nid) -> Uid,
+) -> Found {
+    let repoint_sides = (!dst_plan && matches!(op, Op::Merge | Op::Sync)).then_some(sides);
+    validate_ordered(st, sides, dst_plan, skipped, repoint_sides, uid)
+}
+
+/// Runs the same ordered validators on an initial foreign removal against its real first parent.
+pub(crate) fn validate_foreign_removal(
+    st: &mut State,
+    parent: &State,
+    uid: &dyn Fn(Nid) -> Uid,
+) -> Found {
+    validate_ordered(st, [parent; 3], false, &[], None, uid)
+}
+
+fn validate_ordered(
+    st: &mut State,
+    sides: [&State; 3],
+    dst_plan: bool,
+    skipped: &[Nid],
+    repoint_sides: Option<[&State; 3]>,
     uid: &dyn Fn(Nid) -> Uid,
 ) -> Found {
     let mut v = V {
@@ -81,8 +103,12 @@ pub fn validate(
         .collect();
     v.emit(st, "HierarchyCycle", hc);
     // V02 (implied exogenous edges) is part of V03's graph ([`precedence_edges`]); V03 and VA-016.
-    v03_cycles(&mut v, st, o);
-    v04_dangling(&mut v, st);
+    {
+        let index = Index::new(st);
+        let edges = precedence_edges(&index);
+        v03_cycles(&mut v, st, o, &index, &edges);
+        v04_dangling(&mut v, st, &index, &edges, repoint_sides);
+    }
     v05_forest(&mut v, st);
     v06_supersedes(&mut v, st, o);
     v07_cardinality(&mut v, st);
@@ -96,19 +122,20 @@ pub fn validate(
     v.out
 }
 
-/// The precedence edges of a state with their kinds, as (from, to, kind).
-fn prec(st: &State) -> Vec<(Nid, Nid, &'static str)> {
-    precedence_edges(&Index::new(st))
-}
-
 /// The key a precedence edge stands for: a `blocks` or `gates` edge key; the hierarchy key of a child→parent edge;
 /// for an implied edge X→D, the `blocks` edge X→P it is implied through (the least P by uid).
 /// Combined precedence derives implied edges only from exogenous blockers.
-fn precedence_edge_key(st: &State, a: Nid, b: Nid, kind: &str, uid: &dyn Fn(Nid) -> Uid) -> Key {
+fn precedence_edge_key(
+    st: &State,
+    ix: &Index<'_>,
+    a: Nid,
+    b: Nid,
+    kind: &str,
+    uid: &dyn Fn(Nid) -> Uid,
+) -> Key {
     match kind {
         "parent" => Key::Node(a, Aspect::Hierarchy),
         "implied" => {
-            let ix = Index::new(st);
             let p = st.nodes[&a]
                 .out
                 .keys()
@@ -116,7 +143,7 @@ fn precedence_edge_key(st: &State, a: Nid, b: Nid, kind: &str, uid: &dyn Fn(Nid)
                     k.kind == "blocks"
                         && st.nodes.contains_key(&k.dst)
                         && !ix.in_subtree(a, k.dst)
-                        && descendants(&ix, k.dst).contains(&b)
+                        && descendants(ix, k.dst).contains(&b)
                 })
                 .map(|k| k.dst)
                 .min_by_key(|p| uid(*p))
@@ -169,18 +196,23 @@ fn witness(
 
 /// V03: the combined precedence graph (I5′) and every other kind declared acyclic (VA-016), each reported once with its
 /// canonical witness ([F13 §5] V03, VO-5).
-fn v03_cycles(v: &mut V<'_>, st: &State, o: &State) {
+fn v03_cycles(
+    v: &mut V<'_>,
+    st: &State,
+    o: &State,
+    ix: &Index<'_>,
+    edges: &[(Nid, Nid, &'static str)],
+) {
     let uid = v.uid;
     let mut found = Vec::new();
-    let to_s = |e: Vec<(Nid, Nid, &'static str)>| -> Vec<(Nid, Nid, String)> {
-        e.into_iter()
-            .map(|(a, b, k)| (a, b, k.to_string()))
-            .collect()
-    };
-    let cand = to_s(prec(st));
-    let old: BTreeSet<(Nid, Nid, String)> = to_s(prec(o)).into_iter().collect();
+    let to_owned = |&(a, b, k): &(Nid, Nid, &str)| (a, b, k.to_string());
+    let cand: Vec<_> = edges.iter().map(to_owned).collect();
+    let old = precedence_edges(&Index::new(o))
+        .iter()
+        .map(to_owned)
+        .collect();
     if let Some((a, b, k)) = witness(&cand, &old, uid) {
-        let key = precedence_edge_key(st, a, b, &k, uid);
+        let key = precedence_edge_key(st, ix, a, b, &k, uid);
         found.push((
             key,
             format!("{a} {k} {b} closes a cycle of the precedence graph (I5')"),
@@ -229,30 +261,135 @@ fn v03_cycles(v: &mut V<'_>, st: &State, o: &State) {
     v.emit(st, "Cycle", found);
 }
 
+/// A new plain blocks edge on one arm meets the other arm's deletion (XB-004).
+fn replacement_for(
+    st: &State,
+    [base, ours, theirs]: [&State; 3],
+    source: Nid,
+    edge: &EdgeKey,
+    kind: &EdgeItem,
+) -> Option<Nid> {
+    let node = st.live(source)?;
+    if kind.name != "blocks"
+        || kind.symmetric
+        || kind.props != Props::Flagged
+        || edge.disc.is_some()
+        || node.out.get(edge) != Some(&EdgeProps::default())
+        || node.conflicts.contains_key(&Aspect::Edge(edge.clone()))
+        || base
+            .nodes
+            .get(&source)
+            .is_some_and(|n| n.out.contains_key(edge))
+    {
+        return None;
+    }
+    let added_across_deletion = |added: &State, deleted: &State| {
+        added.live(edge.dst).is_some()
+            && added.live(source).and_then(|n| n.out.get(edge)) == Some(&EdgeProps::default())
+            && deleted
+                .nodes
+                .get(&edge.dst)
+                .is_some_and(|n| n.tomb.is_some())
+            && !deleted
+                .nodes
+                .get(&source)
+                .is_some_and(|n| n.out.contains_key(edge))
+    };
+    if !added_across_deletion(ours, theirs) && !added_across_deletion(theirs, ours) {
+        return None;
+    }
+
+    let target = st.nodes.get(&edge.dst)?.tomb.as_ref()?.replaced_by?;
+    let replacement = st.live(target)?;
+    if target == source
+        || !kind.src.allows(&node.kind)
+        || !kind.dst.allows(&replacement.kind)
+        || (kind.same_kind && node.kind != replacement.kind)
+    {
+        return None;
+    }
+    let key = EdgeKey {
+        dst: target,
+        ..edge.clone()
+    };
+    (!node.out.contains_key(&key) && !node.conflicts.contains_key(&Aspect::Edge(key)))
+        .then_some(target)
+}
+
+/// All nodes with a path back to the source, reused for that source's proposed repoints.
+fn reaching_source(reverse: &BTreeMap<Nid, Vec<Nid>>, source: Nid) -> BTreeSet<Nid> {
+    let mut seen = BTreeSet::from([source]);
+    let mut pending = vec![source];
+    while let Some(node) = pending.pop() {
+        for &predecessor in reverse.get(&node).into_iter().flatten() {
+            if seen.insert(predecessor) {
+                pending.push(predecessor);
+            }
+        }
+    }
+    seen
+}
+
 /// V04: a structural edge whose endpoints are not both live, except a flagged `blocks` or `gates` edge of a tombstone
 /// (FL-004); a live node's parent that is not live (I2).
-fn v04_dangling(v: &mut V<'_>, st: &State) {
+fn v04_dangling(
+    v: &mut V<'_>,
+    st: &State,
+    ix: &Index<'_>,
+    edges: &[(Nid, Nid, &'static str)],
+    repoint_sides: Option<[&State; 3]>,
+) {
     let mut found = Vec::new();
+    let mut reverse = None;
     for (n, x) in &st.nodes {
+        let mut reaching = None;
         for (k, p) in &x.out {
-            let structural = st
+            let Some(kind) = st
                 .schema
                 .edge(&k.kind)
-                .is_some_and(|e| e.class == EdgeClass::Structural);
-            if !structural {
+                .filter(|e| e.class == EdgeClass::Structural)
+            else {
                 continue;
-            }
+            };
             let src_ok = x.live() || (p.flagged && (k.kind == "blocks" || k.kind == "gates"));
             let dst_ok = st.live(k.dst).is_some();
             if !(src_ok && dst_ok) {
                 let key = Key::Node(*n, Aspect::Edge(k.clone()));
+                let target = repoint_sides
+                    .and_then(|sides| replacement_for(st, sides, *n, k, kind))
+                    .filter(|&target| {
+                        let reaching = reaching.get_or_insert_with(|| {
+                            let reverse = reverse.get_or_insert_with(|| {
+                                let mut graph = BTreeMap::<Nid, Vec<Nid>>::new();
+                                for &(from, to, _) in edges {
+                                    graph.entry(to).or_default().push(from);
+                                }
+                                graph
+                            });
+                            reaching_source(reverse, *n)
+                        });
+                        // A return path ends at the first visit to the source. It cannot
+                        // use any of the old outgoing arcs removed by the repoint.
+                        !reaching.contains(&target)
+                            && (ix.in_subtree(*n, target)
+                                || !descendants(ix, target).iter().any(|d| reaching.contains(d)))
+                    });
+                let suggested = if let Some(target) = target {
+                    format!(
+                        "moirai resolve '{}' --take repoint:{}",
+                        v.text(&key),
+                        target.0
+                    )
+                } else {
+                    "apply the edge kind's delete policy, or --replaced-by".to_string()
+                };
                 found.push((
                     key,
                     format!(
                         "the {} edge {n} -> {} has a deleted endpoint",
                         k.kind, k.dst
                     ),
-                    "apply the edge kind's delete policy, or --replaced-by".to_string(),
+                    suggested,
                 ));
             }
         }

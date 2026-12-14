@@ -17,6 +17,8 @@ use crate::r4::ignore::Matcher;
 use crate::r4::path::{Os, glob_match, representable};
 use crate::r4::strings::State;
 use crate::r4::text::{Fingerprint, Ratio, estimates, fingerprint, is_text, oid, oid_in};
+#[cfg(test)]
+use crate::r4::tree::DirectDirLookup;
 use crate::r4::tree::{
     Btime, FileId, Fs, IdLookup, Location, Stat, StatOut, Tree, basename, dirname,
 };
@@ -1849,8 +1851,22 @@ fn e3d(cx: &Cx<'_>) -> Yield {
     let Some(pd) = o.parent_dir else {
         return y;
     };
-    let Some(Location::Tree(r, d2)) = cx.fs.locate_dir(&cx.tree.volume, cx.tree.caps.id_kind, pd)
-    else {
+    #[cfg(test)]
+    let location = {
+        let id = FileId {
+            kind: cx.tree.caps.id_kind,
+            volume: cx.tree.volume.clone(),
+            id: pd,
+        };
+        match cx.fs.lookup_direct_dir_id(cx.tree, &id) {
+            DirectDirLookup::Complete(location) => location,
+            DirectDirLookup::Inapplicable => cx.fs.locate_dir(&id.volume, id.kind, id.id),
+            DirectDirLookup::AccessDenied => return y,
+        }
+    };
+    #[cfg(not(test))]
+    let location = cx.fs.locate_dir(&cx.tree.volume, cx.tree.caps.id_kind, pd);
+    let Some(Location::Tree(r, d2)) = location else {
         return y;
     };
     if r != cx.tree.root {
@@ -5505,6 +5521,142 @@ mod tests {
         assert_eq!(
             (r.state, r.at.as_deref(), r.evidence),
             (State::MovedAuto, Some("archive/x.md"), Some((4, "lazy")))
+        );
+    }
+
+    #[test]
+    fn denied_parent_directory_id_yields_nothing_and_continues() {
+        const ORIGINAL: &str = "docs/x.md";
+        const MOVED: &str = "vault/x.md";
+        const ARCHIVE: &str = "archive/x.md";
+
+        let expected = |state, details| FileResult {
+            fresh: true,
+            ..FileResult::of(state, details)
+        };
+        let mut e3d_hit = expected(State::MovedAuto, vec![Detail::code(5), Detail::code(8)]);
+        e3d_hit.at = Some(MOVED.into());
+        e3d_hit.evidence = Some((4, "lazy"));
+        e3d_hit.sibling_exact = vec![MOVED.into()];
+
+        let missing = expected(State::Missing, vec![Detail::code(37), Detail::code(46)]);
+        let mut e5_hit = expected(State::MovedAuto, vec![Detail::code(5), Detail::code(8)]);
+        e5_hit.at = Some(ARCHIVE.into());
+        e5_hit.evidence = Some((6, "lazy"));
+        let mut e5_tiny = expected(
+            State::Ambiguous,
+            vec![Detail {
+                n: Some(1),
+                ..Detail::code(22)
+            }],
+        );
+        e5_tiny.candidates = vec![ARCHIVE.into()];
+
+        let denied_legs = [
+            ("ordinary", BODY, false),
+            ("tiny", b"hi\n".as_slice(), true),
+        ]
+        .map(|(class, body, tiny)| {
+            let mut fs = fs_with(&[(ORIGINAL, body)]);
+            let f = node(ORIGINAL, body);
+            let mut obs = obs_of(&fs, ORIGINAL, 5 << 16);
+            let file_id = obs.file_id.take().unwrap();
+            let parent_id = FileId {
+                id: obs.parent_dir.unwrap(),
+                ..file_id.clone()
+            };
+            assert_eq!(fs.trees[R].dir_id("docs"), Some(parent_id.id));
+            assert_eq!(f.bytes, Some(obs.size));
+            assert_eq!(obs.size < 64, tiny, "{class} byte length");
+
+            // This earlier, equal-content copy coexisted with F, so E4 rejects it even with the prefix.
+            write_file(&mut fs, R, ARCHIVE, body, 100);
+            let StatOut::Present(archived) = fs.trees[R].stat(ARCHIVE) else {
+                panic!("expected the independent archive file");
+            };
+            assert!(!archived.id.same(&file_id));
+            let g = fs.trees[R].caps.granularity();
+            assert!(!teq(archived.btime_ns, obs.creation_ns.unwrap(), g));
+            assert!(i128::from(archived.btime_ns) < hlc_ns(obs.verified_at));
+            assert_eq!(
+                Some(oid(Algo::Sha1, fs.trees[R].read(ARCHIVE).unwrap())),
+                f.oid
+            );
+
+            move_file(&mut fs, "docs", "vault", 2_000);
+            let tree = &fs.trees[R];
+            assert_eq!(tree.stat(ORIGINAL), StatOut::Absent);
+            assert_eq!(tree.dir_id("docs"), None);
+            let StatOut::Present(moved) = tree.stat(MOVED) else {
+                panic!("expected the original child at its new path");
+            };
+            assert_eq!(moved.id, file_id);
+            assert_eq!((moved.size, moved.mtime_ns), (obs.size, obs.mtime_ns));
+            assert_eq!(moved.parent, parent_id.id);
+            assert_eq!(tree.read(MOVED), Ok(body));
+            assert_eq!(
+                fs.locate_dir(&parent_id.volume, parent_id.kind, parent_id.id),
+                Some(Location::Tree(R.into(), "vault".into()))
+            );
+
+            let mut rt = Runtime::default();
+            rt.fileobs.insert((f.n, R.into()), obs);
+            let git = Git::default();
+            let params = Params::default();
+            let resolve = |fs: &Fs, view: &View| resolve_file(&f, view, fs, &git, &rt, R, &params);
+            let plain = view1(&f);
+            assert_eq!(resolve(&fs, &plain), e3d_hit, "{class} clear E3d hit");
+
+            let mut seeded = fs.clone();
+            seeded
+                .trees
+                .get_mut(R)
+                .unwrap()
+                .set_dir_id_lookup_denied(&parent_id, true);
+            let denied = resolve(&seeded, &plain);
+            assert_eq!(
+                resolve(&seeded, &plain),
+                denied,
+                "{class} repeated resolution"
+            );
+
+            let mut prefix = plain;
+            prefix.moves.insert(
+                f.root.clone(),
+                vec![PathMove {
+                    hlc: 1,
+                    class: MoveClass::Explicit,
+                    from: crate::value::PathVal {
+                        root: f.root.clone(),
+                        text: "docs/".into(),
+                    },
+                    to: crate::value::PathVal {
+                        root: f.root.clone(),
+                        text: "archive/".into(),
+                    },
+                    git: None,
+                }],
+            );
+            let with_prefix = resolve(&seeded, &prefix);
+            seeded
+                .trees
+                .get_mut(R)
+                .unwrap()
+                .set_dir_id_lookup_denied(&parent_id, false);
+            assert_eq!(
+                resolve(&seeded, &prefix),
+                e3d_hit,
+                "{class} cleared E3d with the prefix still present"
+            );
+            (class, denied, with_prefix)
+        });
+        assert_eq!(
+            denied_legs,
+            [
+                ("ordinary", missing.clone(), e5_hit),
+                ("tiny", missing, e5_tiny)
+            ],
+            "seeded resolution without and with the independent E5 prefix"
         );
     }
 

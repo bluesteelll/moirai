@@ -227,6 +227,9 @@ pub struct Tree {
     /// Whole file ids whose own-id queries return access denied in this view.
     #[cfg(test)]
     denied_file_id_queries: BTreeSet<FileId>,
+    /// Whole directory ids whose direct queries return access denied in this view.
+    #[cfg(test)]
+    denied_dir_id_queries: BTreeSet<FileId>,
     /// Object ids whose content is unreadable from this tree.
     content_unreadable: BTreeSet<u64>,
 }
@@ -300,6 +303,15 @@ pub(super) enum IdLookup {
     Complete(Option<Location>),
     FrontierExhausted,
     #[cfg(test)]
+    AccessDenied,
+}
+
+/// The result of a synthetic direct directory-id query.
+#[cfg(test)]
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum DirectDirLookup {
+    Complete(Option<Location>),
+    Inapplicable,
     AccessDenied,
 }
 
@@ -425,6 +437,8 @@ impl Tree {
             linux_id_frontier_exhausted: BTreeSet::new(),
             #[cfg(test)]
             denied_file_id_queries: BTreeSet::new(),
+            #[cfg(test)]
+            denied_dir_id_queries: BTreeSet::new(),
             content_unreadable: BTreeSet::new(),
         };
         t.add_dir(
@@ -457,6 +471,24 @@ impl Tree {
         } else {
             self.denied_file_id_queries.remove(id);
         }
+    }
+
+    /// Supplies or clears the denied result of an eligible synthetic directory-id query.
+    #[cfg(test)]
+    pub(super) fn set_dir_id_lookup_denied(&mut self, id: &FileId, denied: bool) {
+        if denied {
+            self.denied_dir_id_queries.insert(id.clone());
+        } else {
+            self.denied_dir_id_queries.remove(id);
+        }
+    }
+
+    #[cfg(test)]
+    fn accepts_direct_id_lookup(&self, id: &FileId) -> bool {
+        self.caps.id_locate
+            && id.kind == self.caps.id_kind
+            && id.volume == self.volume
+            && matches!((self.os, id.kind), (Os::Windows, 1 | 2) | (Os::Macos, 4))
     }
 
     fn link(&mut self, path: &str) {
@@ -1154,12 +1186,7 @@ impl Fs {
     // spec: [F20 §4.8]; [F20 §5.4.2]; [F20 §5.8]
     pub(super) fn lookup_file_id(&self, tree: &Tree, id: &FileId) -> IdLookup {
         #[cfg(test)]
-        if tree.caps.id_locate
-            && id.kind == tree.caps.id_kind
-            && id.volume == tree.volume
-            && matches!((tree.os, id.kind), (Os::Windows, 1 | 2) | (Os::Macos, 4))
-            && tree.denied_file_id_queries.contains(id)
-        {
+        if tree.accepts_direct_id_lookup(id) && tree.denied_file_id_queries.contains(id) {
             return IdLookup::AccessDenied;
         }
         if tree.os == Os::Linux
@@ -1172,6 +1199,19 @@ impl Fs {
             IdLookup::FrontierExhausted
         } else {
             IdLookup::Complete(self.locate_id(id))
+        }
+    }
+
+    /// Resolves an eligible direct directory-id query from the simulated tree's view.
+    // spec: [OS/project §5.4]; [F20 §4.8]; [F20 §5.7]
+    #[cfg(test)]
+    pub(super) fn lookup_direct_dir_id(&self, tree: &Tree, id: &FileId) -> DirectDirLookup {
+        if !tree.accepts_direct_id_lookup(id) {
+            DirectDirLookup::Inapplicable
+        } else if tree.denied_dir_id_queries.contains(id) {
+            DirectDirLookup::AccessDenied
+        } else {
+            DirectDirLookup::Complete(self.locate_dir(&id.volume, id.kind, id.id))
         }
     }
 
@@ -1242,6 +1282,187 @@ mod tests {
             bytes: b.as_bytes().to_vec(),
             btime_ns: None,
         }
+    }
+
+    #[test]
+    fn denied_parent_directory_id_keeps_lookup_outcomes_distinct() {
+        let root = "C:/work/repo";
+        let peer = "C:/work/peer";
+        let mut fs = fs();
+        fs.ensure_tree(peer, "C", VolumeCaps::NTFS, Os::Windows);
+        fs.apply(root, &w("src/a.rs", "body"), 10).unwrap();
+        fs.apply(root, &w("other/b.rs", "other"), 20).unwrap();
+        let tree = &fs.trees[root];
+        let child_stat = tree.stat("src/a.rs");
+        let StatOut::Present(child) = &child_stat else {
+            panic!("expected a readable child");
+        };
+        let id = FileId {
+            id: tree.dir_id("src").unwrap(),
+            ..child.id.clone()
+        };
+        let other_id = FileId {
+            id: tree.dir_id("other").unwrap(),
+            ..id.clone()
+        };
+        let hit = Location::Tree(root.into(), "src".into());
+        let index_hit = fs.locate_dir(&id.volume, id.kind, id.id);
+        let entries = tree.entries("src");
+        let body = tree.read("src/a.rs").unwrap().to_vec();
+        assert_eq!(child.parent, id.id);
+        assert_eq!(index_hit, Some(hit.clone()));
+        assert_eq!(entries, ["a.rs"]);
+        assert_eq!(body, b"body");
+        assert_eq!(
+            fs.lookup_direct_dir_id(tree, &id),
+            DirectDirLookup::Complete(Some(hit.clone()))
+        );
+
+        fs.trees
+            .get_mut(root)
+            .unwrap()
+            .set_dir_id_lookup_denied(&id, true);
+        let tree = &fs.trees[root];
+        assert_eq!(
+            fs.lookup_direct_dir_id(tree, &id),
+            DirectDirLookup::AccessDenied,
+            "a live directory's eligible seeded query"
+        );
+        assert_eq!(tree.dir_id("src"), Some(id.id));
+        assert_eq!(tree.stat("src/a.rs"), child_stat);
+        assert_eq!(tree.read("src/a.rs"), Ok(body.as_slice()));
+        assert_eq!(tree.entries("src"), entries);
+        assert_eq!(fs.locate_dir(&id.volume, id.kind, id.id), index_hit);
+        assert!(matches!(
+            fs.lookup_file_id(tree, &child.id),
+            IdLookup::Complete(Some(p)) if p == Location::Tree(root.into(), "src/a.rs".into())
+        ));
+        assert!(matches!(
+            fs.lookup_file_id(tree, &id),
+            IdLookup::Complete(None)
+        ));
+        assert_eq!(
+            fs.lookup_direct_dir_id(&fs.trees[peer], &id),
+            DirectDirLookup::Complete(Some(hit.clone())),
+            "the original tree still holds the seed"
+        );
+        assert_eq!(
+            fs.lookup_direct_dir_id(tree, &other_id),
+            DirectDirLookup::Complete(Some(Location::Tree(root.into(), "other".into()))),
+            "another eligible key in the seeded tree"
+        );
+
+        let mut view = tree.clone();
+        assert_eq!(
+            fs.lookup_direct_dir_id(&view, &id),
+            DirectDirLookup::AccessDenied
+        );
+        view.caps.id_kind = 2;
+        assert_eq!(
+            fs.lookup_direct_dir_id(&view, &id),
+            DirectDirLookup::Inapplicable,
+            "a kind-1 query in a kind-2 Windows view"
+        );
+        view.caps.id_kind = id.kind;
+        view.caps.id_locate = false;
+        assert_eq!(
+            fs.lookup_direct_dir_id(&view, &id),
+            DirectDirLookup::Inapplicable
+        );
+        view.caps.id_locate = true;
+        view.volume = "other-volume".into();
+        assert_eq!(
+            fs.lookup_direct_dir_id(&view, &id),
+            DirectDirLookup::Inapplicable
+        );
+        view.volume.clone_from(&id.volume);
+        view.os = Os::Linux;
+        assert_eq!(
+            fs.lookup_direct_dir_id(&view, &id),
+            DirectDirLookup::Inapplicable
+        );
+
+        let tree = fs.trees.get_mut(root).unwrap();
+        tree.set_dir_id_lookup_denied(&id, false);
+        assert_eq!(
+            fs.lookup_direct_dir_id(&fs.trees[root], &id),
+            DirectDirLookup::Complete(Some(hit.clone()))
+        );
+        fs.trees
+            .get_mut(root)
+            .unwrap()
+            .set_file_id_lookup_denied(&id, true);
+        assert!(matches!(
+            fs.lookup_file_id(&fs.trees[root], &id),
+            IdLookup::AccessDenied
+        ));
+        assert_eq!(
+            fs.lookup_direct_dir_id(&fs.trees[root], &id),
+            DirectDirLookup::Complete(Some(hit)),
+            "the same full key seeded only for own-file lookup"
+        );
+        fs.trees
+            .get_mut(root)
+            .unwrap()
+            .set_file_id_lookup_denied(&id, false);
+
+        fs.apply(
+            root,
+            &TreeOp::Rm {
+                path: "other".into(),
+            },
+            30,
+        )
+        .unwrap();
+        assert_eq!(
+            fs.locate_dir(&other_id.volume, other_id.kind, other_id.id),
+            None
+        );
+        assert_eq!(
+            fs.lookup_direct_dir_id(&fs.trees[root], &other_id),
+            DirectDirLookup::Complete(None)
+        );
+        fs.trees
+            .get_mut(root)
+            .unwrap()
+            .set_dir_id_lookup_denied(&other_id, true);
+        assert_eq!(
+            fs.lookup_direct_dir_id(&fs.trees[root], &other_id),
+            DirectDirLookup::AccessDenied,
+            "an eligible seeded query with no live index entry"
+        );
+        fs.trees
+            .get_mut(root)
+            .unwrap()
+            .set_dir_id_lookup_denied(&other_id, false);
+        assert_eq!(
+            fs.lookup_direct_dir_id(&fs.trees[root], &other_id),
+            DirectDirLookup::Complete(None)
+        );
+
+        let mac = "/work/mac";
+        fs.ensure_tree(mac, "mac", VolumeCaps::APFS, Os::Macos);
+        fs.apply(mac, &w("src/a.rs", "body"), 10).unwrap();
+        let mac_id = FileId {
+            kind: VolumeCaps::APFS.id_kind,
+            volume: "mac".into(),
+            id: fs.trees[mac].dir_id("src").unwrap(),
+        };
+        let mac_hit = DirectDirLookup::Complete(Some(Location::Tree(mac.into(), "src".into())));
+        assert_eq!(fs.lookup_direct_dir_id(&fs.trees[mac], &mac_id), mac_hit);
+        fs.trees
+            .get_mut(mac)
+            .unwrap()
+            .set_dir_id_lookup_denied(&mac_id, true);
+        assert_eq!(
+            fs.lookup_direct_dir_id(&fs.trees[mac], &mac_id),
+            DirectDirLookup::AccessDenied
+        );
+        fs.trees
+            .get_mut(mac)
+            .unwrap()
+            .set_dir_id_lookup_denied(&mac_id, false);
+        assert_eq!(fs.lookup_direct_dir_id(&fs.trees[mac], &mac_id), mac_hit);
     }
 
     #[test]

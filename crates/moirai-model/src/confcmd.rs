@@ -134,6 +134,7 @@ impl Store {
     /// the new value in place ([CFG §5.3]), writes the file, and refreshes the configuration snapshot.
     // spec: [API §8.2]
     // spec: [CFG §7.2]
+    // spec: [CFG §6]
     pub fn config_set(&mut self, key: &str, value: &str, scope: FileScope) -> Res<Reply> {
         let (d, inner, file_key) = target(&self.conf, key, scope)?;
         let p = registry::validate(d, &inner, value).ok_or_else(|| {
@@ -165,6 +166,7 @@ impl Store {
     /// `ConfigUnset` ([API §8.2]; [CFG §7.1]): removes every entry of the key from the file; the result's `value` is
     /// the value that applies without it. An unset that would make a constraint fail is refused like a set.
     // spec: [API §8.2]
+    // spec: [CFG §6]
     pub fn config_unset(&mut self, key: &str, scope: FileScope) -> Res<Reply> {
         let (_, inner, file_key) = target(&self.conf, key, scope)?;
         let previous = self.conf.effective(&inner, Proc::Cli).map(|x| x.0);
@@ -264,8 +266,48 @@ mod tests {
         }
         set(&mut s, "lease.ttl-default", "20m", FileScope::Store);
         assert_eq!(s.cfg.ttl_default_ms, 20 * 60_000);
+        let before = s.conf.clone();
+        let ttl = s.cfg.ttl_default_ms;
+        let key = "no.such.key";
+        for (command, cmd) in [
+            (
+                "ConfigSet",
+                Cmd::ConfigSet {
+                    key: key.into(),
+                    value: "1".into(),
+                    scope: FileScope::Store,
+                },
+            ),
+            (
+                "ConfigUnset",
+                Cmd::ConfigUnset {
+                    key: key.into(),
+                    scope: FileScope::Store,
+                },
+            ),
+        ] {
+            let r = s.run(&cmd, &Ctx::default());
+            assert_eq!(
+                (r.outcome, r.exit),
+                (Outcome::Refused, 2),
+                "CFG-TYPED-UNKNOWN-KEY {command}"
+            );
+            let error = r
+                .error
+                .unwrap_or_else(|| panic!("CFG-TYPED-UNKNOWN-KEY {command}: missing refusal"));
+            assert_eq!(error.code, "config_key", "CFG-TYPED-UNKNOWN-KEY {command}");
+            assert_eq!(
+                error.keys,
+                [("key".into(), key.into())],
+                "CFG-TYPED-UNKNOWN-KEY {command}"
+            );
+            assert_eq!(s.conf, before, "CFG-TYPED-UNKNOWN-KEY {command}: Conf");
+            assert_eq!(
+                s.cfg.ttl_default_ms, ttl,
+                "CFG-TYPED-UNKNOWN-KEY {command}: TTL"
+            );
+        }
         for (k, v, sc, want) in [
-            ("no.such.key", "1", FileScope::Store, "config_key"),
             ("pack.cli.max-chars", "1", FileScope::Store, "config_key"),
             (
                 "edges.blocks.on-src-deleted",
@@ -307,11 +349,19 @@ mod tests {
             Outcome::Ok
         );
         let q = format!("stores.{id}.files.cloud");
+        let r = set(&mut s, &q, "metadata-only", FileScope::User);
+        assert_eq!((r.outcome, r.exit), (Outcome::Ok, 0));
         assert_eq!(
-            set(&mut s, &q, "metadata-only", FileScope::User).outcome,
-            Outcome::Ok
+            r.data,
+            Data::Config(Box::new(ConfigData {
+                key: q.clone(),
+                scope: FileScope::User,
+                previous: Some("refuse".into()),
+                value: Some("metadata-only".into()),
+            }))
         );
         assert_eq!(s.conf.text("files.cloud"), "metadata-only");
+        assert!(!crate::links::cloud_policy(&s.conf));
         assert_eq!(
             code(&set(&mut s, &q, "refuse", FileScope::Store)),
             Some("config_key")
@@ -329,6 +379,45 @@ mod tests {
             Data::Config(c) => assert_eq!(c.value.as_deref(), Some("24000")),
             other => panic!("{other:?}"),
         }
+        let r = s.run(
+            &Cmd::ConfigUnset {
+                key: q.clone(),
+                scope: FileScope::User,
+            },
+            &Ctx::default(),
+        );
+        assert_eq!((r.outcome, r.exit), (Outcome::Ok, 0));
+        assert!(
+            crate::links::cloud_policy(&s.conf),
+            "CFG-TYPED-QUALIFIED-UNSET-FALLBACK"
+        );
+        assert_eq!(
+            r.data,
+            Data::Config(Box::new(ConfigData {
+                key: q,
+                scope: FileScope::User,
+                previous: Some("metadata-only".into()),
+                value: Some("refuse".into()),
+            }))
+        );
+        let r = s.run(
+            &Cmd::ConfigUnset {
+                key: "files.cloud".into(),
+                scope: FileScope::User,
+            },
+            &Ctx::default(),
+        );
+        assert_eq!((r.outcome, r.exit), (Outcome::Ok, 0));
+        assert_eq!(
+            r.data,
+            Data::Config(Box::new(ConfigData {
+                key: "files.cloud".into(),
+                scope: FileScope::User,
+                previous: Some("refuse".into()),
+                value: Some("metadata-only".into()),
+            }))
+        );
+        assert!(!crate::links::cloud_policy(&s.conf));
     }
 
     #[test]
