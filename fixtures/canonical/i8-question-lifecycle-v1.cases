@@ -1,0 +1,15 @@
+i8-question-lifecycle-v1
+question seed open none live false false
+question linked open none live true true
+question answered answered none live true true
+question reopened open none live true true
+question dropped dropped none live false false
+question reopened-dropped open none live false false
+question last-answer open none tombstone false false
+counter Q absent absent
+sentinel P done completed 0
+sentinel T done completed 0
+domain open accept
+domain answered accept
+domain dropped accept
+invalid reopened reject @Q@: reopened is not a status of question

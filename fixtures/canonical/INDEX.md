@@ -515,3 +515,20 @@ On the actual Plan ref check direct masks for status, claims, resolution and ass
 On Plan, admit T parent P, T blocks P and V gates T with their actual endpoints. In an isolated checkpoint detach T and verify that both tasks are roots and the two precedence edges still exist. The reverse blocks attempt produces the direct I5′ cycle refusal. The self-parent attempt gives E405, and the task-to-task gates link gives E106 for the invalid endpoint kind. Verify the complete diagnostics and unchanged committed effects for each attempt.
 
 In one ordinary Work fork from the observed Plan graph tip, set T.assignee to bob and merge back into Plan. Require the actual stage, the single structural PlanMask/72 on T.assignee, ordered destination/source parents and unchanged real Plan assignee and tip. Use a separate equivalent continuation for the Work fork that adds V gates P. Require the ordinary clean merge to land that actual edge with its ordered parents and preserved masked values. These observations cover the logical write mask and merge outcomes.
+
+## 14. I8 Question lifecycle
+
+`i8-question-lifecycle-v1.cases` is a standalone canonical semantic case for the Question transitions in F13 §3.3 I8. Its named consumer reads it as a sibling of `cases/`.
+
+Start with `i8-question-lifecycle-v1`. Probe at most 769 bytes before decoding and reject input over 768 bytes. Require EOF, printable ASCII plus LF, exactly 15 nonempty LF-terminated lines, a final LF and at most 96 bytes before each LF. Use one ASCII space between tokens, fixed record order and complete consumption. Comments, padding and extra records are invalid. The fixed ordinary scenario supplies the operations and the file supplies expected observations.
+
+| Record | Expected observations |
+| --- | --- |
+| `question` | Phase, stored Question status and resolution, Note liveness, existence of its live answers edge, and derived done. Read the stored pair and the actual derivation separately. |
+| `counter` | Question role and expected source-field and canonical-key presence for `reopen_count`. An absent key and a stored zero are distinct. |
+| `sentinel` | The separate task role, stored pair and logical counter value. Compare its actual before and after state, including counter field presence. |
+| `domain`, `invalid` | Native logical checker outcomes for actual legal Question states and a copied state with the substituted status. Resolve the diagnostic's Question role slot to its actual node ID. |
+
+The seed holds an open Question with no answer text or edge. Create the sole live Note-to-Question answers edge in an edge-only commit and observe derived done true while stored status is open and answer text is absent. An ordinary answering write supplies text and uses guarded `SET done=true` to store answered. Copy this actual answered checkpoint into two continuations. Explicit REOPEN returns the Question to open with the Note and edge still live. The default Delete of the sole answer tombstones the Note, removes the edge and returns the Question to open in the same commit. Both preserve the answer text. Derived done follows the actual live edge and is true in the REOPEN continuation and false in the Delete continuation. The modeled canonical Status entry for open is absent. In an independent seed continuation drop the Question by its ordinary door and then explicitly reopen it, with no live answer edge in either state.
+
+The closed Task parent and child form their own legal hierarchy. Their stored pairs, task relationship and counter representations are unchanged across the Question effects. Check absence of a Question counter in the live source state and modeled canonical change. Apply the same existing logical checker to actual open, answered and dropped Question states and to an otherwise equal copy with only the task-only reopened source status substituted. The negative checks the exact Question kind and observed identity in the diagnostic.
