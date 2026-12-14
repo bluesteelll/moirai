@@ -1,8 +1,19 @@
 //! Exact synthetic F04/F05/F16 initialization and published Commit fixtures.
 
 use super::*;
+use crate::m6::codec::{Codec, Lz4};
+use crate::tail::commit::{
+    Affected, Body, BodyVerification, Image, Op, Parent, StoredBody, TValue, blake3_16,
+};
+use crate::tail::head::{self, HeadSlot, SLOT_LEN, SlotFile};
+use crate::tail::{HEAD_LEN, PrevLoc, ROTATION_RESERVE};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use crate::tail::Params;
-use crate::tail::enc::{put_u64, put_uvar};
+use crate::tail::enc::{put_u16, put_u32, put_u64, put_uvar, uvar_len};
 use crate::tail::rec::{self, InitParams, SymDef, encode_symdefs, epoch_seed, raw_group};
 
 const EPOCH: u64 = 0x1122_3344_5566_7788;
@@ -344,4 +355,1394 @@ fn empty_main_prefix_requires_exact_membership() {
 
     let err = scan_bootstrap(&bootstrap(2)).unwrap_err();
     assert_eq!(err, at(TABLE_LSN, "expected ref_seq_next = 1 (at byte 85)"));
+}
+
+const TITLE: &str = "Fixture owner";
+const UID: [u8; 16] = [0x51; 16];
+const OWNER: u32 = 1;
+const NAME: u8 = 10;
+const TASK: u8 = 1;
+const PARENT_END: u64 = 590;
+const RAW_CHILD_END: u64 = 1622;
+const H1: u64 = H0 + 1;
+const H2: u64 = H1 + 1;
+const BODY_LEN: usize = 800;
+
+fn normalized_body() -> String {
+    "published commit fixture\n".repeat(32)
+}
+
+// F01/F07 canonical lp uses a fixed u32, independently of the F06 wire format.
+fn lp(bytes: &mut Vec<u8>, value: &[u8]) {
+    put_u32(bytes, value.len().try_into().unwrap());
+    bytes.extend_from_slice(value);
+}
+
+fn changeset_digest(owner_uid: [u8; 16], body: Option<[u8; 16]>) -> [u8; 32] {
+    let mut bytes = Vec::new();
+    lp(&mut bytes, b"klotho-changeset-v1");
+    bytes.push(1); // node entry
+    bytes.extend(owner_uid);
+    let count = if let Some(hash) = body {
+        bytes.extend([8, 0, 1]); // body, plain, present
+        bytes.extend(hash);
+        1
+    } else {
+        bytes.extend([1, 0, 1]); // existence, plain, live
+        lp(&mut bytes, b"task");
+        bytes.push(0); // no conflict snapshot
+        bytes.push(1); // second node entry
+        bytes.extend(owner_uid);
+        bytes.push(4); // field
+        lp(&mut bytes, b"title");
+        bytes.extend([0, 7]); // plain, text
+        lp(&mut bytes, TITLE.as_bytes());
+        2
+    };
+    put_u64(&mut bytes, count);
+    *blake3::hash(&bytes).as_bytes()
+}
+
+fn commit_id(parent: Option<[u8; 32]>, hlc: u64, digest: [u8; 32]) -> [u8; 32] {
+    let mut bytes = Vec::new();
+    lp(&mut bytes, b"klotho-commit-v1");
+    lp(&mut bytes, b"ordinary");
+    put_u32(&mut bytes, u32::from(parent.is_some()));
+    if let Some(parent) = parent {
+        bytes.extend(parent);
+    }
+    put_u64(&mut bytes, hlc);
+    lp(&mut bytes, b"owner");
+    bytes.extend([0; 8 + 20 + 4]); // role/session, five Git fields, message
+    put_u32(&mut bytes, 1); // schema version
+    bytes.extend([0; 12]); // origin and two foreign Git fields
+    bytes.extend(digest);
+    *blake3::hash(&bytes).as_bytes()
+}
+
+fn statement_hash(body: Option<(&str, [u8; 16])>) -> [u8; 16] {
+    let mut bytes = Vec::new();
+    lp(&mut bytes, b"klotho-lq-ast-v1");
+    put_u16(&mut bytes, 1);
+    bytes.extend([0x70, 0, 0, 0]); // TX without guards or message
+    put_u32(&mut bytes, 1); // one statement
+    if let Some((text, uid)) = body {
+        // TX { SET #1.body = ... }: SMUTS, MSET, NODE(bound uid), TEXT.
+        bytes.push(0x72);
+        put_u32(&mut bytes, 1);
+        bytes.push(0x80);
+        put_u32(&mut bytes, 1);
+        bytes.push(0x57);
+        bytes.extend(uid);
+        lp(&mut bytes, b"body");
+        bytes.push(0x54);
+        lp(&mut bytes, text.as_bytes());
+    } else {
+        // TX { CREATE (n:task {title: ...}) }: SCREATE variable 0, one TEXT property.
+        bytes.push(0x73);
+        put_u32(&mut bytes, 0);
+        lp(&mut bytes, b"task");
+        put_u32(&mut bytes, 1);
+        lp(&mut bytes, b"title");
+        bytes.push(0x54);
+        lp(&mut bytes, TITLE.as_bytes());
+        bytes.extend([0; 4 + 1 + 1]); // no edges, UNDER or UNLESS
+    }
+    blake3_16(&bytes)
+}
+
+fn create_owner() -> Op<'static> {
+    Op::Create {
+        id: OWNER,
+        prev: 0,
+        uid: UID,
+        kind: TASK,
+        c_actor: 1,
+        c_role: 0,
+        image: Image {
+            status: None,
+            body: None,
+            fields: vec![(1, TValue::text(TITLE))],
+        },
+    }
+}
+
+fn root_commit() -> Commit<'static> {
+    let digest = changeset_digest(UID, None);
+    Commit {
+        commit_id: commit_id(None, H1, digest),
+        parent: None,
+        gen_no: 1,
+        seq: 1,
+        ref_sym: 1,
+        ref_id: 0,
+        ref_old: None,
+        prev_on_ref: None,
+        ref_seq: 1,
+        hlc: H1,
+        actor: 1,
+        role: 0,
+        session: 0,
+        schema_version: 1,
+        git: None,
+        idem: None,
+        stmt_origin: 2,
+        actor_src: 4, // declared
+        stmt_sym: 0,
+        stmt_hash: Some(statement_hash(None)),
+        msg: None,
+        affected: Some(Affected {
+            complete: true,
+            ids: vec![OWNER],
+        }),
+        changeset_digest: digest,
+        ops: vec![create_owner()],
+        form: Locator::A1,
+        locs: Vec::new(),
+        bodies: Vec::new(),
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct Captured {
+    hdr: RecHdr,
+    payload: Vec<u8>,
+}
+
+impl Captured {
+    fn raw(&self) -> RawRecord<'_> {
+        RawRecord {
+            hdr: self.hdr,
+            payload: &self.payload,
+            locator: Locator::A1,
+        }
+    }
+}
+
+fn one_commit(group: &GroupView<'_>) -> Result<Captured, ScanError> {
+    let mut records = group.records();
+    let raw = records.next().unwrap();
+    if raw.hdr.kind != kind::COMMIT
+        || raw.hdr.lsn != group.start
+        || !raw.hdr.group_end()
+        || raw.hdr.lsn + u64::from(raw.hdr.len) != group.end()
+        || records.next().is_some()
+    {
+        return Err(at(group.start, "expected one Commit in the group"));
+    }
+    Ok(Captured {
+        hdr: raw.hdr,
+        payload: raw.payload.to_vec(),
+    })
+}
+
+fn staged_record(group: &[u8]) -> RawRecord<'_> {
+    let hdr = RecHdr::decode(group[..REC_HDR_LEN].try_into().unwrap());
+    assert_eq!(hdr.len as usize, group.len());
+    RawRecord {
+        hdr,
+        payload: &group[REC_HDR_LEN..group.len() - TRAILER_LEN],
+        locator: Locator::A1,
+    }
+}
+
+struct Stored<'a> {
+    record: Record<'a>,
+    entries: Vec<StoredBody<'a>>,
+    cs_bytes: usize,
+}
+
+fn stored_commit<'a>(raw: &RawRecord<'a>) -> Result<Stored<'a>, ScanError> {
+    let mut entries = Vec::new();
+    let mut spans = Vec::new();
+    let (record, header) = decode_record_using(raw, |rest, form| {
+        let (commit, bodies) = Commit::decode_stored(rest, form, &mut spans)?;
+        entries = bodies;
+        Ok(commit)
+    })?;
+    let [(OWNER, frame_at, frame_len)] = spans.as_slice() else {
+        return Err(at(raw.hdr.lsn, "expected one owner operation frame"));
+    };
+    // Spans are relative to the Commit payload. Move the first frame back to
+    // RawRecord.payload, then back one byte to the independently checked n_ops.
+    let cs_at = header - REC_HDR_LEN + *frame_at as usize - 1;
+    let changeset = &raw.payload[cs_at..];
+    assert_eq!(changeset[0], 1);
+    assert!(changeset.len() > 1 + *frame_len as usize);
+    assert!(changeset.len() <= 4096);
+    Ok(Stored {
+        record,
+        entries,
+        cs_bytes: changeset.len(),
+    })
+}
+
+#[derive(Debug, Eq, PartialEq)]
+struct MainTip {
+    id: [u8; 32],
+    lsn: u64,
+    generation: u32,
+    next_ref_seq: u32,
+    owner_frame: PrevLoc,
+    owner_uid: [u8; 16],
+    hlc: u64,
+}
+
+fn check_local_metadata(commit: &Commit<'_>, stmt_hash: [u8; 16]) {
+    assert_eq!(
+        (
+            commit.actor,
+            commit.role,
+            commit.session,
+            commit.schema_version
+        ),
+        (1, 0, 0, 1)
+    );
+    assert!(
+        commit.git.is_none() && commit.idem.is_none() && commit.msg.is_none(),
+        "expected the synthetic local no-dedupe transaction metadata"
+    );
+    assert_eq!(
+        (
+            commit.stmt_origin,
+            commit.actor_src,
+            commit.stmt_sym,
+            commit.stmt_hash
+        ),
+        (2, 4, 0, Some(stmt_hash))
+    );
+    assert_eq!(commit.form, Locator::A1);
+    // F06 ordinary local decoding already required append_delta=0.
+}
+
+fn verify_root(raw: &RawRecord<'_>, main: &EmptyMain) -> Result<MainTip, ScanError> {
+    let stored = stored_commit(raw)?;
+    assert_eq!(stored.cs_bytes, 43);
+    assert!(stored.entries.is_empty());
+    let (record, spans) = decode_record_spans(raw)?;
+    assert_eq!(stored.record, record);
+    assert_eq!(record.symdefs, [symbol(NAME, "title")]);
+    let Payload::Commit(commit) = record.payload else {
+        unreachable!()
+    };
+    check_local_metadata(&commit, statement_hash(None));
+    assert_eq!((commit.seq, commit.gen_no, commit.hlc), (1, 1, H1));
+    assert_eq!(
+        (commit.parent, commit.ref_old, commit.prev_on_ref),
+        (None, None, None)
+    );
+    assert_eq!(
+        commit.affected,
+        Some(Affected {
+            complete: true,
+            ids: vec![OWNER]
+        })
+    );
+    assert!(commit.locs.is_empty());
+    assert!(commit.bodies.is_empty());
+    let [
+        Op::Create {
+            id: OWNER,
+            prev: 0,
+            uid,
+            kind: TASK,
+            c_actor: 1,
+            c_role: 0,
+            image,
+        },
+    ] = commit.ops.as_slice()
+    else {
+        return Err(at(
+            record.lsn,
+            "expected the sole Create of the synthetic owner",
+        ));
+    };
+    assert_eq!(*uid, UID);
+    assert_eq!((image.status, image.body), (None, None));
+    assert_eq!(image.fields, [(1, TValue::text(TITLE))]);
+    assert_eq!(commit.changeset_digest, changeset_digest(*uid, None));
+    assert_eq!(
+        commit.commit_id,
+        commit_id(None, commit.hlc, commit.changeset_digest)
+    );
+    assert_eq!(
+        (record.lsn, record.lsn + u64::from(raw.hdr.len)),
+        (387, 590)
+    );
+    assert_eq!(
+        (commit.ref_id, commit.ref_sym, commit.ref_seq),
+        (main.ref_id, main.ref_sym, main.ref_seq_next)
+    );
+    assert_eq!((main.tip, main.tip_lsn, main.generation), ([0; 32], 0, 0));
+    assert!(commit.hlc > main.hlc);
+    let [(OWNER, frame_at, frame_len)] = spans.as_slice() else {
+        return Err(at(
+            record.lsn,
+            "expected the earlier owner's complete frame run",
+        ));
+    };
+    assert_eq!((*frame_at, *frame_len), (153, 41));
+    Ok(MainTip {
+        id: commit.commit_id,
+        lsn: record.lsn,
+        generation: commit.gen_no,
+        next_ref_seq: commit.ref_seq + 1,
+        owner_frame: PrevLoc {
+            at: *frame_at,
+            len: *frame_len,
+        },
+        owner_uid: *uid,
+        hlc: commit.hlc,
+    })
+}
+
+fn id16(id: &[u8; 32]) -> [u8; 16] {
+    id[..16].try_into().unwrap()
+}
+
+fn body_commit<'a>(base: &Readback, tip: &MainTip, text: &'a str) -> Commit<'a> {
+    let parent_id = id16(&tip.id);
+    let hash = blake3_16(text.as_bytes());
+    let digest = changeset_digest(tip.owner_uid, Some(hash));
+    Commit {
+        commit_id: commit_id(Some(tip.id), H2, digest),
+        parent: Some(Parent {
+            id16: parent_id,
+            lsn: tip.lsn,
+        }),
+        gen_no: tip.generation + 1,
+        seq: 2,
+        ref_sym: base.main.ref_sym,
+        ref_id: base.main.ref_id,
+        ref_old: Some(parent_id),
+        prev_on_ref: Some(tip.lsn),
+        ref_seq: tip.next_ref_seq,
+        hlc: H2,
+        stmt_hash: Some(statement_hash(Some((text, tip.owner_uid)))),
+        affected: None,
+        changeset_digest: digest,
+        ops: vec![Op::SetBody {
+            id: OWNER,
+            prev: base.selected.state.committed_lsn - tip.lsn,
+            old: None,
+            new: Some(hash),
+        }],
+        locs: vec![(OWNER, tip.owner_frame)],
+        bodies: vec![Body {
+            hash,
+            data: text.as_bytes().into(),
+        }],
+        ..root_commit()
+    }
+}
+
+#[derive(Debug, Eq, PartialEq)]
+struct Selected {
+    index: usize,
+    state: HeadSlot,
+    bytes: [u8; HEAD_LEN],
+}
+
+impl Selected {
+    fn from_read(file: &mut File) -> Self {
+        let mut bytes = [0; HEAD_LEN];
+        let count = read_at(file, 0, &mut bytes).unwrap();
+        assert_eq!(count, HEAD_LEN);
+        let (index, state) = head::select(&bytes).unwrap();
+        Self {
+            index,
+            state,
+            bytes,
+        }
+    }
+
+    fn slot_bytes(&self, index: usize) -> &[u8] {
+        &self.bytes[index * SLOT_LEN..(index + 1) * SLOT_LEN]
+    }
+
+    fn expect(&self) -> Expect {
+        let state = &self.state;
+        let geo = Geometry::new(u64::from_le_bytes(state.init[..8].try_into().unwrap())).unwrap();
+        let fixture = Expect {
+            geo,
+            epoch: state.epoch,
+            epoch_lsn: state.epoch_lsn,
+            init: state.init,
+            project_oid_algo: state.project_oid_algo,
+            locator: Locator::A1,
+        };
+        assert_eq!(fixture, init_expect());
+        assert_eq!((state.active_log, state.checkpoint_lsn), (1, 0));
+        assert!(state.segments.is_empty());
+        assert_eq!(state.durable_lsn, state.committed_lsn);
+        fixture
+    }
+}
+
+fn read_at(file: &mut File, offset: u64, buf: &mut [u8]) -> io::Result<usize> {
+    file.seek(SeekFrom::Start(offset))?;
+    file.read(buf)
+}
+
+fn read_exact_at(file: &mut File, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+    file.seek(SeekFrom::Start(offset))?;
+    file.read_exact(buf)
+}
+
+fn write_all_at(file: &mut File, offset: u64, data: &[u8]) -> io::Result<()> {
+    file.seek(SeekFrom::Start(offset))?;
+    file.write_all(data)
+}
+
+struct ScratchDir {
+    path: PathBuf,
+    files: Vec<&'static str>,
+}
+
+impl ScratchDir {
+    fn acquire() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        loop {
+            let path = std::env::temp_dir().join(format!(
+                "moirai-published-commit-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            match fs::create_dir(&path) {
+                Ok(()) => {
+                    return Self {
+                        path,
+                        files: Vec::new(),
+                    };
+                }
+                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(err) => panic!("create owned fixture directory {}: {err}", path.display()),
+            }
+        }
+    }
+
+    fn create_file(&mut self, name: &'static str) -> File {
+        let file = OpenOptions::new()
+            .create_new(true)
+            .read(true)
+            .write(true)
+            .open(self.path.join(name))
+            .unwrap();
+        self.files.push(name);
+        file
+    }
+}
+
+impl Drop for ScratchDir {
+    fn drop(&mut self) {
+        for name in &self.files {
+            let _ = fs::remove_file(self.path.join(name));
+        }
+        let _ = fs::remove_dir(&self.path);
+    }
+}
+
+struct FixtureFiles {
+    log: File,
+    head: File,
+    // These writers drop before their directory.
+    root: ScratchDir,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+enum IoEvent {
+    DataSync,
+    SlotWrite { offset: u64, len: usize },
+}
+
+struct SlotWriter<'a> {
+    file: &'a mut File,
+    old_index: usize,
+    events: &'a mut Vec<IoEvent>,
+}
+
+impl SlotFile for SlotWriter<'_> {
+    fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> Result<usize, String> {
+        assert_eq!((offset, buf.len()), (0, HEAD_LEN));
+        read_at(self.file, offset, buf).map_err(|err| err.to_string())
+    }
+
+    fn write_at(&mut self, offset: u64, bytes: &[u8]) -> Result<(), String> {
+        assert_eq!(
+            (offset, bytes.len()),
+            (((1 - self.old_index) * SLOT_LEN) as u64, SLOT_LEN)
+        );
+        assert!(matches!(head::classify(bytes), head::Class::Valid(_)));
+        self.file
+            .seek(SeekFrom::Start(offset))
+            .map_err(|err| err.to_string())?;
+        let len = self.file.write(bytes).map_err(|err| err.to_string())?;
+        if len != SLOT_LEN {
+            return Err(format!("HEAD single-slot write returned {len} bytes"));
+        }
+        self.events.push(IoEvent::SlotWrite { offset, len });
+        Ok(())
+    }
+}
+
+struct ExtentReader {
+    file: File,
+    bounds: Range<u64>,
+    reads: Vec<(u64, usize)>,
+}
+
+impl LogSource for ExtentReader {
+    fn read_at(&mut self, lsn: u64, buf: &mut [u8]) -> Result<usize, String> {
+        self.reads.push((lsn, buf.len()));
+        if lsn < self.bounds.start || lsn + buf.len() as u64 > self.bounds.end {
+            return Err(format!(
+                "read at {lsn} of {} bytes outside {:?}",
+                buf.len(),
+                self.bounds
+            ));
+        }
+        read_exact_at(&mut self.file, lsn, buf).map_err(|err| err.to_string())?;
+        Ok(buf.len())
+    }
+}
+
+#[derive(Debug, Eq, PartialEq)]
+struct Readback {
+    selected: Selected,
+    extent: ExtentHead,
+    main: EmptyMain,
+    parent: Captured,
+    child: Option<Captured>,
+    chain: u64,
+    reads: Vec<(u64, usize)>,
+}
+
+#[derive(Clone, Copy)]
+struct CommitFold {
+    start: u64,
+    end: u64,
+    seq: u64,
+    hlc: u64,
+    creates: u32,
+}
+
+impl CommitFold {
+    fn from_record(raw: &RawRecord<'_>, commit: &Commit<'_>) -> Self {
+        Self {
+            start: raw.hdr.lsn,
+            end: raw.hdr.lsn + u64::from(raw.hdr.len),
+            seq: commit.seq,
+            hlc: commit.hlc,
+            creates: commit
+                .ops
+                .iter()
+                .filter(|op| matches!(op, Op::Create { .. }))
+                .count() as u32,
+        }
+    }
+
+    fn apply(self, slot: &mut HeadSlot) {
+        slot.committed_lsn = self.end;
+        slot.durable_lsn = self.end;
+        slot.commit_seq = slot.commit_seq.max(self.seq);
+        slot.seq_ring[(self.seq % 32) as usize] = (self.seq, self.start);
+        // F06 ordinary local decode has already required append_delta=0.
+        slot.hlc_seq = slot.hlc_seq.max(self.hlc);
+        slot.hlc_commit = slot.hlc_commit.max(self.hlc);
+        slot.next_id += self.creates;
+    }
+}
+
+impl FixtureFiles {
+    fn new() -> Self {
+        let mut root = ScratchDir::acquire();
+        let mut log = root.create_file("log.1");
+        let mut head = root.create_file("HEAD");
+        let expect = init_expect();
+        log.set_len(expect.geo.e()).unwrap();
+
+        let prefix = bootstrap(1);
+        write_all_at(&mut log, 0, &prefix).unwrap();
+        log.sync_all().unwrap();
+        let init_a = HeadSlot {
+            format: 1,
+            epoch: EPOCH,
+            slot_seq: 1,
+            committed_lsn: prefix.len() as u64,
+            durable_lsn: prefix.len() as u64,
+            next_id: 1,
+            next_anchor: 1,
+            active_log: 1,
+            refs_lsn: TABLE_LSN,
+            init: expect.init,
+            next_file_no: 1,
+            next_ref_id: 1,
+            project_oid_algo: SHA1,
+            hlc_seq: H0,
+            ..HeadSlot::default()
+        };
+        let init_b = HeadSlot {
+            slot_seq: 2,
+            ..init_a.clone()
+        };
+        head.write_all(&head::image(&init_a, &init_b).unwrap())
+            .unwrap();
+        head.sync_all().unwrap();
+
+        let mut fixture = Self { log, head, root };
+        let parent = root_commit();
+        let root_bytes = rec::encode(
+            &[Record {
+                lsn: init_b.committed_lsn,
+                group_end: true,
+                symdefs: vec![symbol(NAME, "title")],
+                payload: Payload::Commit(Box::new(parent.clone())),
+            }],
+            expect.geo,
+            init_b.committed_lsn,
+            EPOCH,
+            trailer(&prefix),
+        )
+        .unwrap();
+        let raw = staged_record(&root_bytes);
+        let stored = stored_commit(&raw).unwrap();
+        assert_eq!(stored.cs_bytes, 43);
+        assert!(stored.entries.is_empty());
+        let fold = CommitFold::from_record(&raw, &parent);
+        assert_eq!(fold.end, PARENT_END);
+        write_all_at(&mut fixture.log, fold.start, &root_bytes).unwrap();
+        fixture.log.sync_data().unwrap();
+        let selected = fixture.fresh_select();
+        assert_eq!((selected.index, &selected.state), (1, &init_b));
+        fixture.publish(&selected, fold, &mut Vec::new());
+        fixture
+    }
+
+    fn open_read(&self, name: &str) -> File {
+        File::open(self.root.path.join(name)).unwrap()
+    }
+
+    fn fresh_select(&self) -> Selected {
+        let mut file = self.open_read("HEAD");
+        assert_eq!(file.metadata().unwrap().len(), HEAD_LEN as u64);
+        Selected::from_read(&mut file)
+    }
+
+    fn extent_for(&self, geo: Geometry, bounds: Range<u64>) -> ExtentReader {
+        let file = self.open_read("log.1");
+        assert_eq!(file.metadata().unwrap().len(), geo.e());
+        ExtentReader {
+            file,
+            bounds,
+            reads: Vec::new(),
+        }
+    }
+
+    fn readback(&self) -> Result<Readback, ScanError> {
+        let selected = self.fresh_select();
+        let expect = selected.expect();
+        let bounds = selected.state.checkpoint_lsn..selected.state.committed_lsn;
+        let mut source = self.extent_for(expect.geo, bounds.clone());
+        let (mut extent, mut main, mut parent, mut child) = (None, None, None, None);
+        let chain = scan_using(
+            &mut source,
+            &expect,
+            bounds.clone(),
+            epoch_seed(expect.epoch),
+            CHUNK,
+            fixture_kind,
+            &mut |group| {
+                match (group.start, &parent, &child) {
+                    (0, _, _) => extent = Some(read_extent_head(group)?),
+                    (UPDATE_LSN, _, _) => main = Some(read_empty_main(group)?),
+                    (INIT_END, None, _) => parent = Some(one_commit(group)?),
+                    (_, Some(root), None)
+                        if group.start == root.hdr.lsn + u64::from(root.hdr.len) =>
+                    {
+                        child = Some(one_commit(group)?);
+                    }
+                    _ => {
+                        return Err(at(
+                            group.start,
+                            "unexpected group in the selected fixture prefix",
+                        ));
+                    }
+                }
+                Ok(())
+            },
+        )?;
+        let mut trailer_bytes = [0; TRAILER_LEN];
+        read_exact_at(
+            &mut source.file,
+            bounds.end - TRAILER_LEN as u64,
+            &mut trailer_bytes,
+        )
+        .unwrap();
+        assert_eq!(chain, u64::from_le_bytes(trailer_bytes));
+        let mut read_end = bounds.start;
+        for &(start, len) in &source.reads {
+            assert_eq!(start, read_end);
+            read_end += len as u64;
+        }
+        assert_eq!(read_end, bounds.end);
+        Ok(Readback {
+            selected,
+            extent: extent.ok_or_else(|| at(0, "missing extent head"))?,
+            main: main.ok_or_else(|| at(UPDATE_LSN, "missing empty main group"))?,
+            parent: parent.ok_or_else(|| at(INIT_END, "missing parent Commit"))?,
+            child,
+            chain,
+            reads: source.reads,
+        })
+    }
+
+    fn publish(
+        &mut self,
+        old: &Selected,
+        fold: CommitFold,
+        events: &mut Vec<IoEvent>,
+    ) -> head::Published {
+        let published = head::publish(
+            &mut SlotWriter {
+                file: &mut self.head,
+                old_index: old.index,
+                events,
+            },
+            |state| {
+                assert_eq!(*state, old.state);
+                fold.apply(state);
+            },
+        )
+        .unwrap();
+        assert_eq!(published.slot, 1 - old.index);
+        published
+    }
+
+    fn bytes_at(&self, offset: u64, len: usize) -> Vec<u8> {
+        let mut bytes = vec![0; len];
+        read_exact_at(&mut self.open_read("log.1"), offset, &mut bytes).unwrap();
+        bytes
+    }
+
+    fn write_control_slots(&mut self, a: &HeadSlot, b: &HeadSlot) {
+        write_all_at(&mut self.head, 0, &head::image(a, b).unwrap()).unwrap();
+    }
+}
+
+fn require_base(old: &Readback) -> Result<MainTip, ScanError> {
+    let h = &old.extent;
+    assert_eq!(
+        (
+            h.hflags,
+            h.commit_seq,
+            h.next_id,
+            h.next_anchor,
+            h.next_file_no
+        ),
+        (0, 0, 1, 1, 1),
+    );
+    assert_eq!(
+        (h.fence, h.next_ref_id, h.hlc_seq, h.hlc_commit),
+        (0, 0, 0, 0)
+    );
+    let state = &old.selected.state;
+    let tip = verify_root(&old.parent.raw(), &old.main)?;
+    assert!(old.child.is_none());
+    assert_eq!((old.selected.index, state.slot_seq), (0, 3));
+    let init = HeadSlot {
+        format: 1,
+        slot_seq: 2,
+        epoch: old.parent.hdr.epoch,
+        committed_lsn: old.parent.hdr.lsn,
+        durable_lsn: old.parent.hdr.lsn,
+        next_id: h.next_id,
+        next_anchor: h.next_anchor,
+        active_log: 1,
+        refs_lsn: old.main.refs_lsn,
+        init: h.init,
+        epoch_lsn: h.epoch_lsn,
+        next_file_no: h.next_file_no,
+        next_ref_id: old.main.ref_id + 1,
+        project_oid_algo: h.project_oid_algo,
+        hlc_seq: old.main.hlc,
+        ..HeadSlot::default()
+    };
+    assert!(
+        matches!(head::classify(old.selected.slot_bytes(1)), head::Class::Valid(s) if *s == init)
+    );
+
+    let mut expected = init;
+    let end = tip.lsn + u64::from(old.parent.hdr.len);
+    expected.slot_seq = 3;
+    expected.committed_lsn = end;
+    expected.durable_lsn = end;
+    expected.next_id = h.next_id + 1; // the observed root's sole Create
+    expected.commit_seq = 1;
+    expected.hlc_seq = tip.hlc;
+    expected.hlc_commit = tip.hlc;
+    expected.seq_ring[1] = (1, tip.lsn);
+    if state.next_id != expected.next_id {
+        return Err(at(
+            tip.lsn,
+            "old HEAD next_id disagrees with the allocated owner",
+        ));
+    }
+    if state.seq_ring[1] != expected.seq_ring[1] {
+        return Err(at(
+            tip.lsn,
+            "old HEAD ring disagrees with the parent record start",
+        ));
+    }
+    assert_eq!(*state, expected);
+    Ok(tip)
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Encoding {
+    Raw,
+    Lz4,
+}
+
+impl Encoding {
+    fn check(self, raw: &RawRecord<'_>, stored: &Stored<'_>) -> (usize, u64) {
+        let [entry] = stored.entries.as_slice() else {
+            panic!("expected exactly one inline body");
+        };
+        let size = entry.data.len();
+        assert_eq!(u32::try_from(BODY_LEN).unwrap(), entry.raw_len);
+        let (cs_bytes, end) = match self {
+            Self::Raw => {
+                assert_eq!((entry.codec, size), (0, 800));
+                (848, RAW_CHILD_END)
+            }
+            Self::Lz4 => {
+                assert_eq!(entry.codec, 1);
+                assert!((1..800).contains(&size));
+                let stored_field = uvar_len(size as u64) + size;
+                assert!(46 + stored_field <= 847);
+                (46 + stored_field, 820 + stored_field as u64)
+            }
+        };
+        assert_eq!(stored.cs_bytes, cs_bytes);
+        assert_eq!(raw.hdr.lsn + u64::from(raw.hdr.len), end);
+        (size, end)
+    }
+}
+
+fn lz4_block(raw: &[u8]) -> Result<Vec<u8>, String> {
+    Lz4::new(raw.len()).encode(raw).map(<[u8]>::to_vec)
+}
+
+struct Staged {
+    start: u64,
+    end: u64,
+    bytes: Vec<u8>,
+}
+
+fn prepare_child(
+    old: &Readback,
+    tip: &MainTip,
+    text: &str,
+    encoding: Encoding,
+    substituted_body: Option<&[u8]>,
+) -> Staged {
+    assert_eq!(text.len(), BODY_LEN);
+    let commit = body_commit(old, tip, text);
+    let payload = match encoding {
+        Encoding::Raw => {
+            assert!(substituted_body.is_none());
+            let mut payload = Vec::new();
+            commit.encode(&mut payload).unwrap();
+            payload
+        }
+        Encoding::Lz4 => commit
+            .encode_candidate(&[text], |raw| {
+                let input = substituted_body.unwrap_or(raw);
+                assert_eq!(input.len(), raw.len());
+                lz4_block(input)
+            })
+            .unwrap(),
+    };
+
+    let geo = old.selected.expect().geo;
+    let start = old.selected.state.committed_lsn;
+    let len = (REC_HDR_LEN as u64)
+        .checked_add(payload.len() as u64)
+        .unwrap()
+        .checked_add(TRAILER_LEN as u64)
+        .unwrap();
+    let end = start.checked_add(len).unwrap();
+    assert!(len <= geo.e() - ROTATION_RESERVE);
+    assert_eq!(geo.extent(start), geo.extent(end - 1));
+    assert!(geo.extent_end(end - 1) - end >= MIN_GROUP_LEN);
+
+    let bytes = raw_group(
+        kind::COMMIT,
+        &payload,
+        start,
+        old.selected.state.epoch,
+        old.chain,
+    )
+    .unwrap();
+    let raw = staged_record(&bytes);
+    assert_eq!(raw.hdr.xxh3, record_checksum(&bytes, true));
+    encoding.check(&raw, &stored_commit(&raw).unwrap());
+    assert_eq!(bytes.len() as u64, len);
+    Staged { start, end, bytes }
+}
+
+fn staged_fold(fixture: &FixtureFiles, old: &Readback, staged: &Staged) -> CommitFold {
+    let expect = old.selected.expect();
+    let bounds = staged.start..staged.end;
+    let mut source = fixture.extent_for(expect.geo, bounds.clone());
+    let mut observed = None;
+    let out = scan_using(
+        &mut source,
+        &expect,
+        bounds,
+        old.chain,
+        CHUNK,
+        fixture_kind,
+        &mut |group| {
+            assert!(observed.is_none());
+            let record = one_commit(group)?;
+            let raw = record.raw();
+            let Payload::Commit(commit) = stored_commit(&raw)?.record.payload else {
+                unreachable!()
+            };
+            observed = Some(CommitFold::from_record(&raw, &commit));
+            Ok(())
+        },
+    )
+    .unwrap();
+    let fold = observed.unwrap();
+    assert_eq!((fold.start, fold.end), (staged.start, staged.end));
+    assert_eq!(out, trailer(&staged.bytes));
+    fold
+}
+
+fn verify_child_fold(old: &Readback, new: &Readback) -> Result<(), ScanError> {
+    assert_eq!(new.extent, old.extent);
+    assert_eq!(new.main, old.main);
+    assert_eq!(new.parent, old.parent);
+    assert_eq!(new.selected.index, 1);
+    assert_eq!(new.selected.slot_bytes(0), old.selected.slot_bytes(0));
+    let child = new.child.as_ref().unwrap();
+    let Payload::Commit(commit) = stored_commit(&child.raw())?.record.payload else {
+        unreachable!()
+    };
+    assert_eq!((commit.seq, commit.hlc), (2, H2));
+    let mut expected = old.selected.state.clone();
+    let end = child.hdr.lsn + u64::from(child.hdr.len);
+    expected.slot_seq = 4;
+    expected.committed_lsn = end;
+    expected.durable_lsn = end;
+    expected.commit_seq = 2;
+    expected.seq_ring[2] = (2, child.hdr.lsn);
+    expected.hlc_seq = commit.hlc;
+    expected.hlc_commit = commit.hlc;
+    if new.selected.state.seq_ring[2] != expected.seq_ring[2] {
+        return Err(at(
+            child.hdr.lsn,
+            "child HEAD ring disagrees with the Commit record start",
+        ));
+    }
+    assert_eq!(new.selected.state, expected);
+    Ok(())
+}
+
+#[derive(Debug, Eq, PartialEq)]
+struct BodyWitness {
+    bytes: Vec<u8>,
+    hash: [u8; 16],
+    digest: [u8; 32],
+    id: [u8; 32],
+}
+
+fn verify_child(
+    old: &Readback,
+    tip: &MainTip,
+    child: &Captured,
+    text: &str,
+    encoding: Encoding,
+) -> Result<BodyWitness, ScanError> {
+    let raw = child.raw();
+    let stored = stored_commit(&raw)?;
+    let lsn = raw.hdr.lsn;
+    assert_eq!(lsn, old.selected.state.committed_lsn);
+    assert!(stored.record.group_end);
+    assert!(stored.record.symdefs.is_empty());
+    encoding.check(&raw, &stored);
+    let Payload::Commit(commit) = stored.record.payload else {
+        unreachable!()
+    };
+    check_local_metadata(&commit, statement_hash(Some((text, tip.owner_uid))));
+    assert!(commit.affected.is_none());
+    assert!(commit.bodies.is_empty()); // this view keeps descriptors separate
+    let parent_id = id16(&tip.id);
+    assert_eq!(
+        commit.parent,
+        Some(Parent {
+            id16: parent_id,
+            lsn: tip.lsn
+        })
+    );
+    assert_eq!(
+        (commit.ref_old, commit.prev_on_ref),
+        (Some(parent_id), Some(tip.lsn))
+    );
+    assert_eq!(
+        (commit.ref_id, commit.ref_sym),
+        (old.main.ref_id, old.main.ref_sym)
+    );
+    assert_eq!(
+        (commit.gen_no, commit.ref_seq, commit.hlc),
+        (tip.generation + 1, tip.next_ref_seq, H2)
+    );
+    assert_eq!(
+        (commit.seq, commit.gen_no, commit.ref_seq, lsn - tip.lsn),
+        (2, 2, 2, 203),
+    );
+
+    let body = stored.entries[0];
+    let [
+        Op::SetBody {
+            id: OWNER,
+            prev,
+            old: None,
+            new: Some(hash),
+        },
+    ] = commit.ops.as_slice()
+    else {
+        return Err(at(lsn, "expected the owner's first body edit"));
+    };
+    assert_eq!(body.hash, *hash);
+    assert_eq!(lsn - prev, tip.lsn);
+    assert_eq!(commit.locs, [(OWNER, tip.owner_frame)]);
+    let verified = body.verify(&mut Lz4::new(BODY_LEN));
+    let bytes = verified.map_err(|err| match err {
+        BodyVerification::Hash => at(lsn, "inline body hash does not match the stored descriptor"),
+        err => at(lsn, format!("inline body verification: {err:?}")),
+    })?;
+    if bytes.as_ref() != text.as_bytes() {
+        return Err(at(lsn, "decoded body differs from the fixture text"));
+    }
+    assert_eq!(
+        commit.changeset_digest,
+        changeset_digest(tip.owner_uid, Some(blake3_16(&bytes)))
+    );
+    assert_eq!(
+        commit.commit_id,
+        commit_id(Some(tip.id), commit.hlc, commit.changeset_digest)
+    );
+
+    match encoding {
+        Encoding::Raw => {
+            let decoded = decode_record(&raw)?;
+            let Payload::Commit(decoded) = decoded.payload else {
+                unreachable!()
+            };
+            assert_eq!(
+                decoded.bodies,
+                [Body {
+                    hash: body.hash,
+                    data: bytes.as_ref().into()
+                }]
+            );
+        }
+        Encoding::Lz4 => {
+            assert_eq!(
+                decode_record(&raw).unwrap_err(),
+                at(
+                    lsn,
+                    "body codec 1: outside the probe's subset (at byte 188)"
+                )
+            );
+        }
+    }
+
+    Ok(BodyWitness {
+        bytes: bytes.into_owned(),
+        hash: body.hash,
+        digest: commit.changeset_digest,
+        id: commit.commit_id,
+    })
+}
+
+fn check_published(
+    old: &Readback,
+    new: &Readback,
+    staged: &Staged,
+    expected_trailer: u64,
+) -> Result<(), ScanError> {
+    assert!(
+        new.child.is_some(),
+        "selected window exposes zero body Commits after staged sync"
+    );
+    assert_eq!(new.selected.state.committed_lsn, staged.end);
+    assert_eq!(new.chain, expected_trailer);
+    verify_child_fold(old, new)
+}
+
+fn sync_staged(fixture: &FixtureFiles, events: &mut Vec<IoEvent>) {
+    fixture.log.sync_data().unwrap();
+    events.push(IoEvent::DataSync);
+}
+
+struct PublishedArm {
+    old: Readback,
+    new: Readback,
+    body: BodyWitness,
+    events: Vec<IoEvent>,
+    ordered: bool,
+}
+
+fn publish_clean(fixture: &mut FixtureFiles, encoding: Encoding) -> PublishedArm {
+    let old = fixture.readback().unwrap();
+    let tip = require_base(&old).unwrap();
+    let text = normalized_body();
+    let staged = prepare_child(&old, &tip, &text, encoding, None);
+    write_all_at(&mut fixture.log, staged.start, &staged.bytes).unwrap();
+    let mut events = Vec::new();
+    sync_staged(fixture, &mut events);
+
+    let staged_old = fixture.readback().unwrap();
+    assert_eq!(staged_old, old);
+    assert_eq!(
+        fixture.bytes_at(staged.start, staged.bytes.len()),
+        staged.bytes
+    );
+
+    let fold = staged_fold(fixture, &old, &staged);
+    let written = fixture.publish(&old.selected, fold, &mut events);
+    let ordered = events
+        == [
+            IoEvent::DataSync,
+            IoEvent::SlotWrite {
+                offset: SLOT_LEN as u64,
+                len: SLOT_LEN,
+            },
+        ];
+    let new = fixture.readback().unwrap();
+    check_published(&old, &new, &staged, trailer(&staged.bytes)).unwrap();
+    assert_eq!(written.bytes, new.selected.slot_bytes(1));
+    let child = new.child.as_ref().unwrap();
+    let body = verify_child(&old, &tip, child, &text, encoding).unwrap();
+
+    let raw = child.raw();
+    let stored = stored_commit(&raw).unwrap();
+    let (stored_len, _) = encoding.check(&raw, &stored);
+    let codec = stored.entries[0].codec;
+    println!(
+        "{encoding:?} root={} extent=log.1 E={} epoch={:#x} init={:02x?} locator={:?} \
+         old_slot={}/{} old_end={} new_slot={}/{} new_end={} parent_lsn={} child_lsn={} \
+         incoming={:#018x} outgoing={:#018x} codec={codec} stored_len={stored_len}",
+        fixture.root.path.display(),
+        new.selected.expect().geo.e(),
+        new.selected.state.epoch,
+        new.selected.state.init,
+        raw.locator,
+        old.selected.index,
+        old.selected.state.slot_seq,
+        staged.start,
+        new.selected.index,
+        new.selected.state.slot_seq,
+        staged.end,
+        tip.lsn,
+        raw.hdr.lsn,
+        old.chain,
+        new.chain,
+    );
+    println!("actual data sync before selective HEAD write: {ordered}, {events:?}");
+    PublishedArm {
+        old,
+        new,
+        body,
+        events,
+        ordered,
+    }
+}
+
+fn control_slot(old: &Readback, staged: &Staged) -> HeadSlot {
+    let mut slot = old.selected.state.clone();
+    slot.slot_seq = 4;
+    slot.committed_lsn = staged.end;
+    slot.durable_lsn = staged.end;
+    slot.commit_seq = 2;
+    slot.seq_ring[2] = (2, staged.start);
+    slot.hlc_seq = H2;
+    slot.hlc_commit = H2;
+    slot
+}
+
+fn install_control(fixture: &mut FixtureFiles, old: &Readback, new: &HeadSlot) {
+    fixture.write_control_slots(&old.selected.state, new);
+    let observed = fixture.fresh_select();
+    assert_eq!((observed.index, &observed.state), (1, new));
+    assert_eq!(observed.slot_bytes(0), old.selected.slot_bytes(0));
+}
+
+#[test]
+fn selected_slot_exposes_exactly_the_synced_commit_pair() {
+    let mut raw = FixtureFiles::new();
+    let mut lz4 = FixtureFiles::new();
+    assert_ne!(raw.root.path, lz4.root.path);
+    let raw_arm = publish_clean(&mut raw, Encoding::Raw);
+    let lz4_arm = publish_clean(&mut lz4, Encoding::Lz4);
+    assert_eq!(raw_arm.old, lz4_arm.old);
+    let p = raw_arm.old.selected.state.committed_lsn as usize;
+    assert_eq!(raw.bytes_at(0, p), lz4.bytes_at(0, p));
+    assert_eq!(raw_arm.body, lz4_arm.body);
+    let (raw_record, lz4_record) = (raw_arm.new.child.unwrap(), lz4_arm.new.child.unwrap());
+    assert_eq!(raw_record.hdr.lsn, lz4_record.hdr.lsn);
+    assert_ne!(raw_record.payload, lz4_record.payload);
+    assert!(lz4_arm.new.selected.state.committed_lsn < raw_arm.new.selected.state.committed_lsn);
+    assert_ne!(raw_arm.new.chain, lz4_arm.new.chain);
+    assert!(
+        raw_arm.ordered && lz4_arm.ordered,
+        "actual successful data sync must precede the selective HEAD write: raw={:?}, LZ4={:?}",
+        raw_arm.events,
+        lz4_arm.events,
+    );
+}
+
+#[test]
+fn selected_slot_rejects_wrong_bound_and_fold() {
+    let mut clean = FixtureFiles::new();
+    let PublishedArm {
+        old: clean_old,
+        new: clean_new,
+        ..
+    } = publish_clean(&mut clean, Encoding::Lz4);
+    let text = normalized_body();
+
+    for bad_field in ["next_id", "parent_ring"] {
+        let mut fixture = FixtureFiles::new();
+        let old = fixture.readback().unwrap();
+        assert_eq!(old, clean_old);
+        let mut invalid = old.selected.state.clone();
+        let survivor = HeadSlot::decode(old.selected.slot_bytes(1));
+        let p0 = old.parent.hdr.lsn;
+        let error = if bad_field == "next_id" {
+            invalid.next_id = 1;
+            "old HEAD next_id disagrees with the allocated owner"
+        } else {
+            invalid.seq_ring[1] = (1, p0 + 1);
+            "old HEAD ring disagrees with the parent record start"
+        };
+        fixture.write_control_slots(&invalid, &survivor);
+        let old_control = fixture.readback().unwrap();
+        assert_eq!(old_control.selected.state, invalid);
+        assert_eq!(old_control.parent, old.parent);
+        assert_eq!(old_control.chain, old.chain);
+        assert_eq!(require_base(&old_control).unwrap_err(), at(p0, error));
+    }
+
+    for short in [false, true] {
+        let mut fixture = FixtureFiles::new();
+        let old = fixture.readback().unwrap();
+        let tip = require_base(&old).unwrap();
+        let staged = prepare_child(&old, &tip, &text, Encoding::Lz4, None);
+        write_all_at(&mut fixture.log, staged.start, &staged.bytes).unwrap();
+        fixture.log.sync_data().unwrap();
+        assert_eq!(
+            fixture.bytes_at(staged.start, staged.bytes.len()),
+            clean.bytes_at(staged.start, staged.bytes.len())
+        );
+        let mut slot = control_slot(&old, &staged);
+        if short {
+            slot.committed_lsn -= 1;
+            slot.durable_lsn -= 1;
+            install_control(&mut fixture, &old, &slot);
+            assert_eq!(
+                fixture.readback().err(),
+                Some(at(staged.start, "the scan's end falls inside a record"))
+            );
+        } else {
+            slot.seq_ring[2] = (2, staged.start + 1);
+            install_control(&mut fixture, &old, &slot);
+            let observed = fixture.readback().unwrap();
+            assert_eq!(observed.child, clean_new.child);
+            assert_eq!(observed.chain, clean_new.chain);
+            assert_eq!(
+                check_published(&old, &observed, &staged, trailer(&staged.bytes)).unwrap_err(),
+                at(
+                    staged.start,
+                    "child HEAD ring disagrees with the Commit record start"
+                )
+            );
+        }
+    }
+}
+
+#[test]
+fn readback_rejects_wrong_predecessor_and_body_hash() {
+    let mut clean = FixtureFiles::new();
+    let clean_new = publish_clean(&mut clean, Encoding::Lz4).new;
+    let text = normalized_body();
+    let wrong = "fixture commit published\n".repeat(32);
+    assert_eq!(wrong.len(), text.len());
+    assert_ne!(blake3_16(wrong.as_bytes()), blake3_16(text.as_bytes()));
+
+    // A real codec-1 block with the correct decoded length but another body's bytes.
+    let mut fixture = FixtureFiles::new();
+    let old = fixture.readback().unwrap();
+    let tip = require_base(&old).unwrap();
+    let staged = prepare_child(&old, &tip, &text, Encoding::Lz4, Some(wrong.as_bytes()));
+    write_all_at(&mut fixture.log, staged.start, &staged.bytes).unwrap();
+    fixture.log.sync_data().unwrap();
+    install_control(&mut fixture, &old, &control_slot(&old, &staged));
+    let new = fixture.readback().unwrap();
+    check_published(&old, &new, &staged, trailer(&staged.bytes)).unwrap();
+    let bad_body = verify_child(
+        &old,
+        &tip,
+        new.child.as_ref().unwrap(),
+        &text,
+        Encoding::Lz4,
+    );
+
+    // Keep the clean candidate's record and checksum intact. Replace only the
+    // chain trailer, using the wrong predecessor seed on this one group.
+    let mut fixture = FixtureFiles::new();
+    let old = fixture.readback().unwrap();
+    let tip = require_base(&old).unwrap();
+    let mut staged = prepare_child(&old, &tip, &text, Encoding::Lz4, None);
+    let trailer_at = staged.bytes.len() - TRAILER_LEN;
+    let wrong_trailer = chain(&staged.bytes[..trailer_at], old.chain ^ 1);
+    assert_ne!(wrong_trailer, clean_new.chain);
+    staged.bytes[trailer_at..].copy_from_slice(&wrong_trailer.to_le_bytes());
+    write_all_at(&mut fixture.log, staged.start, &staged.bytes).unwrap();
+    fixture.log.sync_data().unwrap();
+    assert_eq!(
+        fixture.bytes_at(staged.start, trailer_at),
+        clean.bytes_at(staged.start, trailer_at)
+    );
+    assert_eq!(
+        fixture.bytes_at(staged.end - TRAILER_LEN as u64, TRAILER_LEN),
+        wrong_trailer.to_le_bytes()
+    );
+    install_control(&mut fixture, &old, &control_slot(&old, &staged));
+    let result = fixture.readback().and_then(|new| {
+        check_published(&old, &new, &staged, wrong_trailer)?;
+        verify_child(
+            &old,
+            &tip,
+            new.child.as_ref().unwrap(),
+            &text,
+            Encoding::Lz4,
+        )?;
+        Ok(())
+    });
+    assert_eq!(
+        bad_body.err(),
+        Some(at(
+            PARENT_END,
+            "inline body hash does not match the stored descriptor"
+        ))
+    );
+    assert_eq!(
+        result.unwrap_err(),
+        at(staged.start, "the chain trailer does not match (F05 §4.6)")
+    );
 }
