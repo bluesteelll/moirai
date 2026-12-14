@@ -3235,7 +3235,7 @@ fn i41p_stage(
 /// F13 I41′: replay the independent staging-pair fixture through ordinary commands.
 #[test]
 fn i41p_staging_pair_isolation_fixture() {
-    use crate::dag::{MoveReason, Ref, RefKind, RefMove, Stage};
+    use crate::dag::{MoveReason, Ref, RefKind, RefMove};
     use crate::err::Kv;
     use crate::state::diff;
     use std::collections::BTreeMap;
@@ -3366,10 +3366,36 @@ fn i41p_staging_pair_isolation_fixture() {
                     [("staging_ref".into(), Kv::Str(name.into()))],
                     "{row}: {error:?}"
                 );
+                assert!(
+                    matches!(
+                        reply,
+                        Reply {
+                            branch: None,
+                            rev: None,
+                            commit: None,
+                            rev_new: None,
+                            key: None,
+                            lease: None,
+                            targets: None,
+                            data: Data::None,
+                            ..
+                        }
+                    ),
+                    "{row}: refusal identity or data: {reply:?}"
+                );
                 assert_eq!(
-                    reply,
-                    Reply::refused(error.clone()),
-                    "{row}: refusal envelope"
+                    [
+                        reply.statements.len(),
+                        reply.ready.len(),
+                        reply.other.len(),
+                        reply.diff.len(),
+                        reply.yields.len(),
+                        reply.warnings.len(),
+                        reply.markers.len(),
+                        reply.hints.len(),
+                    ],
+                    [0; 8],
+                    "{row}: refusal payload: {reply:?}"
                 );
             }
             "aborted" => {
@@ -3447,9 +3473,10 @@ fn i41p_staging_pair_isolation_fixture() {
                             Some(&aliases[source]),
                             "{row}: stage source"
                         );
+                        let options = commit.stage.as_ref().expect("stage retains its options");
                         assert_eq!(
-                            commit.stage,
-                            Stage::of(forced, None, true),
+                            (options.base, options.policy.as_deref(), options.strict),
+                            (forced, None, true),
                             "{row}: stage options"
                         );
                         if operation == "sync" {
@@ -3509,6 +3536,7 @@ fn i41p_staging_pair_isolation_fixture() {
                         assert_eq!(*label, "M2", "{row}");
                         assert_eq!(commit.parents, [dst_tip], "{row}");
                         assert!(commit.sync_base.is_none(), "{row}");
+                        assert!(commit.stage.is_none(), "{row}: main edit stage options");
                         let key = i41p_title(nid);
                         let before = s.st.dag.state_at(Some(dst_tip), &s.st.alloc);
                         assert_eq!(
@@ -3524,6 +3552,7 @@ fn i41p_staging_pair_isolation_fixture() {
                     }
                     "synced" => {
                         i41p_ok(&reply);
+                        assert!(commit.stage.is_none(), "{row}: clean sync stage options");
                         let words = i41p_words(clean_row.take().expect("one I41 clean sync"));
                         let [alias, lane, "sync", first, second, source, details @ ..] =
                             words.as_slice()
