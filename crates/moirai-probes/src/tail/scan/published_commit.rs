@@ -2,6 +2,10 @@
 
 use super::*;
 use crate::m6::codec::{Codec, Lz4};
+use crate::overlay::{
+    AllocRow, Base, Builder, Key, NodeEntry, Overlay, PlusMinus, Probe, Symbol, UidxRow, Value,
+    kind_key, sets,
+};
 use crate::tail::commit::{
     Affected, Body, BodyVerification, Image, Op, Parent, StoredBody, TValue, blake3_16,
 };
@@ -519,7 +523,7 @@ impl Captured {
     }
 }
 
-fn one_commit(group: &GroupView<'_>) -> Result<Captured, ScanError> {
+fn one_commit_record<'g>(group: &GroupView<'g>) -> Result<RawRecord<'g>, ScanError> {
     let mut records = group.records();
     let raw = records.next().unwrap();
     if raw.hdr.kind != kind::COMMIT
@@ -530,6 +534,11 @@ fn one_commit(group: &GroupView<'_>) -> Result<Captured, ScanError> {
     {
         return Err(at(group.start, "expected one Commit in the group"));
     }
+    Ok(raw)
+}
+
+fn one_commit(group: &GroupView<'_>) -> Result<Captured, ScanError> {
+    let raw = one_commit_record(group)?;
     Ok(Captured {
         hdr: raw.hdr,
         payload: raw.payload.to_vec(),
@@ -891,6 +900,17 @@ struct ExtentReader {
     reads: Vec<(u64, usize)>,
 }
 
+impl ExtentReader {
+    fn assert_contiguous_reads(&self) {
+        let mut read_end = self.bounds.start;
+        for &(start, len) in &self.reads {
+            assert_eq!(start, read_end);
+            read_end += len as u64;
+        }
+        assert_eq!(read_end, self.bounds.end);
+    }
+}
+
 impl LogSource for ExtentReader {
     fn read_at(&mut self, lsn: u64, buf: &mut [u8]) -> Result<usize, String> {
         self.reads.push((lsn, buf.len()));
@@ -911,6 +931,7 @@ struct Readback {
     selected: Selected,
     extent: ExtentHead,
     main: EmptyMain,
+    bootstrap_chain: u64,
     parent: Captured,
     child: Option<Captured>,
     chain: u64,
@@ -1039,6 +1060,10 @@ impl FixtureFiles {
     }
 
     fn readback(&self) -> Result<Readback, ScanError> {
+        self.readback_with_source().map(|(receipt, _)| receipt)
+    }
+
+    fn readback_with_source(&self) -> Result<(Readback, ExtentReader), ScanError> {
         let selected = self.fresh_select();
         let expect = selected.expect();
         let bounds = selected.state.checkpoint_lsn..selected.state.committed_lsn;
@@ -1054,7 +1079,9 @@ impl FixtureFiles {
             &mut |group| {
                 match (group.start, &parent, &child) {
                     (0, _, _) => extent = Some(read_extent_head(group)?),
-                    (UPDATE_LSN, _, _) => main = Some(read_empty_main(group)?),
+                    (UPDATE_LSN, _, _) => {
+                        main = Some((read_empty_main(group)?, trailer(group.bytes)));
+                    }
                     (INIT_END, None, _) => parent = Some(one_commit(group)?),
                     (_, Some(root), None)
                         if group.start == root.hdr.lsn + u64::from(root.hdr.len) =>
@@ -1078,22 +1105,22 @@ impl FixtureFiles {
             &mut trailer_bytes,
         )
         .unwrap();
-        assert_eq!(chain, u64::from_le_bytes(trailer_bytes));
-        let mut read_end = bounds.start;
-        for &(start, len) in &source.reads {
-            assert_eq!(start, read_end);
-            read_end += len as u64;
-        }
-        assert_eq!(read_end, bounds.end);
-        Ok(Readback {
+        let selected_trailer = u64::from_le_bytes(trailer_bytes);
+        assert_eq!(chain, selected_trailer);
+        source.assert_contiguous_reads();
+        let (main, bootstrap_chain) =
+            main.ok_or_else(|| at(UPDATE_LSN, "missing empty main group"))?;
+        let receipt = Readback {
             selected,
             extent: extent.ok_or_else(|| at(0, "missing extent head"))?,
-            main: main.ok_or_else(|| at(UPDATE_LSN, "missing empty main group"))?,
+            main,
+            bootstrap_chain,
             parent: parent.ok_or_else(|| at(INIT_END, "missing parent Commit"))?,
             child,
-            chain,
-            reads: source.reads,
-        })
+            chain: selected_trailer,
+            reads: std::mem::take(&mut source.reads),
+        };
+        Ok((receipt, source))
     }
 
     fn publish(
@@ -1493,11 +1520,21 @@ struct PublishedArm {
     old: Readback,
     new: Readback,
     body: BodyWitness,
+    codec: u8,
+    stored_len: usize,
     events: Vec<IoEvent>,
     ordered: bool,
 }
 
 fn publish_clean(fixture: &mut FixtureFiles, encoding: Encoding) -> PublishedArm {
+    publish_clean_with(fixture, encoding, |arm, _, _| arm)
+}
+
+fn publish_clean_with<T>(
+    fixture: &mut FixtureFiles,
+    encoding: Encoding,
+    after_validation: impl FnOnce(PublishedArm, &MainTip, &mut ExtentReader) -> T,
+) -> T {
     let old = fixture.readback().unwrap();
     let tip = require_base(&old).unwrap();
     let text = normalized_body();
@@ -1523,7 +1560,7 @@ fn publish_clean(fixture: &mut FixtureFiles, encoding: Encoding) -> PublishedArm
                 len: SLOT_LEN,
             },
         ];
-    let new = fixture.readback().unwrap();
+    let (new, mut source) = fixture.readback_with_source().unwrap();
     check_published(&old, &new, &staged, trailer(&staged.bytes)).unwrap();
     assert_eq!(written.bytes, new.selected.slot_bytes(1));
     let child = new.child.as_ref().unwrap();
@@ -1554,13 +1591,19 @@ fn publish_clean(fixture: &mut FixtureFiles, encoding: Encoding) -> PublishedArm
         new.chain,
     );
     println!("actual data sync before selective HEAD write: {ordered}, {events:?}");
-    PublishedArm {
-        old,
-        new,
-        body,
-        events,
-        ordered,
-    }
+    after_validation(
+        PublishedArm {
+            old,
+            new,
+            body,
+            codec,
+            stored_len,
+            events,
+            ordered,
+        },
+        &tip,
+        &mut source,
+    )
 }
 
 fn control_slot(old: &Readback, staged: &Staged) -> HeadSlot {
@@ -1604,6 +1647,335 @@ fn selected_slot_exposes_exactly_the_synced_commit_pair() {
         raw_arm.events,
         lz4_arm.events,
     );
+}
+
+const EMPTY_BASE: Base = Base {
+    n: 0,
+    kind: TASK,
+    statuses: 0,
+};
+const LZ4_CHILD_END: u64 = 860;
+const CODEC_REFUSAL: &str = "body codec 1: outside the probe's subset (at byte 188)";
+const TRAILER_MISMATCH: &str = "metadata replay chain differs from selected trailer";
+
+struct ReplayWindow<'a> {
+    arm: &'a PublishedArm,
+    tip: &'a MainTip,
+    expect: Expect,
+    from: u64,
+    child: u64,
+    to: u64,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+struct MetadataReplay {
+    overlay: Overlay,
+    parent: Vec<(Key, Value)>,
+    child_lsn: u64,
+    body_hash: [u8; 16],
+}
+
+impl<'a> ReplayWindow<'a> {
+    fn new(arm: &'a PublishedArm, tip: &'a MainTip) -> Self {
+        let from = arm.new.parent.hdr.lsn;
+        let child = arm.new.child.as_ref().unwrap().hdr.lsn;
+        let to = arm.new.selected.state.committed_lsn;
+        assert_eq!(tip.lsn, from);
+        assert_eq!(arm.old.selected.state.committed_lsn, child);
+        assert_eq!(arm.new.selected.state.durable_lsn, to);
+        Self {
+            arm,
+            tip,
+            expect: arm.new.selected.expect(),
+            from,
+            child,
+            to,
+        }
+    }
+
+    fn prepare_source(&self, source: &mut ExtentReader) {
+        source.bounds = self.from..self.to;
+        source.reads.clear();
+    }
+
+    fn replay(
+        &self,
+        source: &mut ExtentReader,
+        expected_trailer: u64,
+        callbacks: &mut Vec<u64>,
+    ) -> Result<MetadataReplay, ScanError> {
+        self.prepare_source(source);
+        assert!(callbacks.is_empty());
+        let mut builder = Builder::new(self.from, EMPTY_BASE);
+        let mut parent = None;
+        let mut child = None;
+        let chain = scan(
+            source,
+            &self.expect,
+            self.from,
+            self.to,
+            self.arm.new.bootstrap_chain,
+            CHUNK,
+            &mut |group| {
+                let raw = one_commit_record(group)?;
+                match callbacks.as_slice() {
+                    [] if raw.hdr.lsn == self.from
+                        && group.end() == self.child
+                        && trailer(group.bytes) == self.arm.old.chain =>
+                    {
+                        callbacks.push(raw.hdr.lsn);
+                        let record = decode_record(&raw)?;
+                        parent = Some(self.observe_parent(&record));
+                        builder.apply(&record);
+                    }
+                    [first]
+                        if *first == self.from
+                            && raw.hdr.lsn == self.child
+                            && group.end() == self.to =>
+                    {
+                        callbacks.push(raw.hdr.lsn);
+                        // Publication read-back already verified the full body on this
+                        // retained extent. F05 still checks the exact stored group bytes.
+                        let (record, _) =
+                            decode_record_using(&raw, Commit::decode_verified_fixture_prefix)?;
+                        let hash = self.observe_child(&record)?;
+                        child = Some((raw.hdr.lsn, hash));
+                        builder.apply(&record);
+                    }
+                    _ => return Err(at(group.start, "unexpected group in metadata replay")),
+                }
+                Ok(())
+            },
+        )?;
+        let (Some(parent), Some((child_lsn, body_hash))) = (parent, child) else {
+            return Err(at(self.to, "metadata replay did not observe both Commits"));
+        };
+        source.assert_contiguous_reads();
+        println!(
+            "completed metadata scan [{},{}) callbacks={callbacks:?} terminal={chain:#018x}",
+            self.from, self.to
+        );
+        if chain != expected_trailer {
+            return Err(at(self.to, TRAILER_MISMATCH));
+        }
+        Ok(MetadataReplay {
+            overlay: builder.finish(),
+            parent,
+            child_lsn,
+            body_hash,
+        })
+    }
+
+    fn observe_parent(&self, record: &Record<'_>) -> Vec<(Key, Value)> {
+        let Payload::Commit(commit) = &record.payload else {
+            unreachable!()
+        };
+        assert_eq!(record.lsn, self.tip.lsn);
+        assert_eq!(record.symdefs, [symbol(NAME, "title")]);
+        assert_eq!(commit.commit_id, self.tip.id);
+        assert_eq!(commit.ops, [create_owner()]);
+        let effects = sets(&commit.ops[0]);
+        assert_eq!(
+            effects,
+            [
+                (Key::Exist, Value::Live(TASK)),
+                (Key::Field(1), Value::Field(TValue::text(TITLE).0.to_vec())),
+            ]
+        );
+        effects
+    }
+
+    fn observe_child(&self, record: &Record<'_>) -> Result<[u8; 16], ScanError> {
+        let Payload::Commit(commit) = &record.payload else {
+            unreachable!()
+        };
+        assert_eq!(record.lsn, self.child);
+        assert!(record.group_end && record.symdefs.is_empty());
+        assert_eq!(commit.form, Locator::A1);
+        assert!(commit.bodies.is_empty());
+        assert_eq!(commit.locs, [(OWNER, self.tip.owner_frame)]);
+        let parent_id = id16(&self.tip.id);
+        assert_eq!(
+            (commit.parent, commit.ref_old, commit.prev_on_ref),
+            (
+                Some(Parent {
+                    id16: parent_id,
+                    lsn: self.tip.lsn
+                }),
+                Some(parent_id),
+                Some(self.tip.lsn),
+            )
+        );
+        let main = &self.arm.old.main;
+        assert_eq!((commit.ref_id, commit.ref_sym), (main.ref_id, main.ref_sym));
+        assert_eq!(
+            (commit.seq, commit.gen_no, commit.ref_seq, commit.hlc),
+            (
+                self.arm.new.selected.state.commit_seq,
+                self.tip.generation + 1,
+                self.tip.next_ref_seq,
+                H2
+            )
+        );
+        assert_eq!(commit.commit_id, self.arm.body.id);
+        assert_eq!(commit.changeset_digest, self.arm.body.digest);
+        let [
+            op @ Op::SetBody {
+                id: OWNER,
+                prev,
+                old: None,
+                new: Some(hash),
+            },
+        ] = commit.ops.as_slice()
+        else {
+            return Err(at(
+                record.lsn,
+                "metadata replay did not decode the owner's SetBody",
+            ));
+        };
+        assert_eq!(*prev, record.lsn - self.tip.lsn);
+        assert_eq!(*hash, self.arm.body.hash);
+        assert_eq!(sets(op), [(Key::Body, Value::Body(Some(*hash)))]);
+        Ok(*hash)
+    }
+
+    fn ordinary_controls(&self, source: &mut ExtentReader, body_hash: [u8; 16]) {
+        for replay in [Overlay::replay::<ExtentReader>, Overlay::replay_at] {
+            self.prepare_source(source);
+            let actual = replay(
+                source,
+                &self.expect,
+                self.from,
+                self.to,
+                self.arm.new.bootstrap_chain,
+                EMPTY_BASE,
+                CHUNK,
+            );
+            source.assert_contiguous_reads();
+            match self.arm.codec {
+                0 => assert_eq!(
+                    actual.unwrap().get(source, OWNER, &Key::Body).unwrap(),
+                    Probe::Tail(Value::Body(Some(body_hash)))
+                ),
+                1 => assert_eq!(actual.unwrap_err(), at(self.child, CODEC_REFUSAL)),
+                codec => panic!("unexpected fixture codec {codec}"),
+            }
+        }
+    }
+
+    fn assert_physical_bindings(&self, codec: u8, stored_len: usize, end: u64, chain: u64) {
+        assert_eq!((self.from, self.child), (INIT_END, PARENT_END));
+        assert_eq!((self.arm.codec, self.arm.stored_len), (codec, stored_len));
+        assert_eq!((self.to, self.arm.new.chain), (end, chain));
+        assert_eq!(self.arm.old.chain, 0x82aa_d90a_4873_a44a);
+        assert_eq!(self.arm.old.bootstrap_chain, self.arm.new.bootstrap_chain);
+        println!(
+            "metadata replay codec={codec} stored_len={stored_len} bounds={:?} \
+             bootstrap={:#018x} predecessor={:#018x} selected_trailer={chain:#018x}",
+            self.from..self.to,
+            self.arm.new.bootstrap_chain,
+            self.arm.old.chain,
+        );
+    }
+
+    fn replay_with_selected_trailer(&self, source: &mut ExtentReader) -> MetadataReplay {
+        let mut callbacks = Vec::new();
+        let actual = self.replay(source, self.arm.new.chain, &mut callbacks);
+        assert_eq!(
+            callbacks,
+            [self.from, self.child],
+            "scan result: {actual:?}"
+        );
+        let actual = actual.unwrap_or_else(|err| panic!("metadata callbacks {callbacks:?}: {err}"));
+        assert_eq!(actual.child_lsn, self.child);
+        assert_eq!(
+            actual.overlay.nodes(),
+            [NodeEntry {
+                n: OWNER,
+                lsn: actual.child_lsn
+            }]
+        );
+        assert_eq!(
+            actual.overlay.alloc(),
+            (
+                OWNER,
+                [AllocRow {
+                    uid: self.tip.owner_uid,
+                    ref_id: self.arm.old.main.ref_id,
+                    create_seq: 1
+                }]
+                .as_slice()
+            )
+        );
+        assert_eq!(
+            actual.overlay.uidx(),
+            [UidxRow {
+                uid: self.tip.owner_uid,
+                n: OWNER
+            }]
+        );
+        assert_eq!(
+            actual.overlay.plus_minus(),
+            [PlusMinus {
+                key: kind_key(TASK),
+                plus: Box::new([OWNER]),
+                minus: Box::new([])
+            }]
+        );
+        assert_eq!(
+            actual.overlay.symbols(),
+            [Symbol {
+                class: NAME,
+                id: 1,
+                text: "title".into()
+            }]
+        );
+        assert!(actual.overlay.at().is_empty());
+        actual
+    }
+}
+
+#[test]
+fn published_pair_replays_equal_metadata() {
+    let mut raw = FixtureFiles::new();
+    let mut lz4 = FixtureFiles::new();
+    assert_ne!(raw.root.path, lz4.root.path);
+    publish_clean_with(&mut raw, Encoding::Raw, |raw, raw_tip, raw_source| {
+        publish_clean_with(&mut lz4, Encoding::Lz4, |lz4, lz4_tip, lz4_source| {
+            assert_eq!(raw.old, lz4.old);
+            assert_eq!(raw.body, lz4.body);
+            assert!(
+                raw.ordered && lz4.ordered,
+                "raw={:?}, LZ4={:?}",
+                raw.events,
+                lz4.events
+            );
+            let raw = ReplayWindow::new(&raw, raw_tip);
+            let lz4 = ReplayWindow::new(&lz4, lz4_tip);
+            raw.assert_physical_bindings(0, 800, RAW_CHILD_END, 0x90d7_c4d9_8122_0bad);
+            lz4.assert_physical_bindings(1, 39, LZ4_CHILD_END, 0xa3ea_cb77_10b0_84cb);
+            let raw_result = raw.replay_with_selected_trailer(raw_source);
+            raw.ordinary_controls(raw_source, raw_result.body_hash);
+            lz4.ordinary_controls(lz4_source, raw_result.body_hash);
+            let lz4_result = lz4.replay_with_selected_trailer(lz4_source);
+            assert_eq!(raw_result, lz4_result);
+        })
+    });
+}
+
+#[test]
+fn metadata_replay_requires_selected_trailer() {
+    let mut fixture = FixtureFiles::new();
+    publish_clean_with(&mut fixture, Encoding::Raw, |arm, tip, source| {
+        assert!(arm.ordered);
+        let replay = ReplayWindow::new(&arm, tip);
+        replay.replay_with_selected_trailer(source);
+        let wrong_trailer = arm.new.chain ^ 1;
+        let mut callbacks = Vec::new();
+        let actual = replay.replay(source, wrong_trailer, &mut callbacks);
+        assert_eq!(callbacks, [replay.from, replay.child]);
+        assert_eq!(actual.unwrap_err(), at(replay.to, TRAILER_MISMATCH));
+    });
 }
 
 #[test]
