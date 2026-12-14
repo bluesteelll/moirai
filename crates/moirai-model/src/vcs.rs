@@ -234,6 +234,17 @@ pub struct Base {
     pub virtual_base: bool,
 }
 
+#[cfg(test)]
+mod i31_fixture;
+
+#[cfg(test)]
+struct I31Fold {
+    scope: Vec<[u8; 32]>,
+    incoming_at: usize,
+    inner: Vec<[u8; 32]>,
+    frame: usize,
+}
+
 /// The base-selection rule of I31′ with the recursive virtual base ([F12 §4.3], §5): memoised by the sorted LCA list
 /// within one merge (§5.5).
 pub struct Bases<'a> {
@@ -242,6 +253,8 @@ pub struct Bases<'a> {
     uid: &'a dyn Fn(Nid) -> Uid,
     nid: &'a dyn Fn(Uid) -> Option<Nid>,
     memo: BTreeMap<Vec<u64>, StateAnc>,
+    #[cfg(test)]
+    i31_folds: Option<Vec<I31Fold>>,
     /// The `#N`s the virtual merges gave re-keyed uids.
     pub fresh: Fresh,
     /// The store's dropped set ([`Ctx::dropped`]), which every virtual merge reads ([F12 §5.6]): empty unless the
@@ -263,6 +276,8 @@ impl<'a> Bases<'a> {
             uid,
             nid,
             memo: BTreeMap::new(),
+            #[cfg(test)]
+            i31_folds: None,
             fresh: Fresh::default(),
             dropped: &merge::NO_DROPPED,
         }
@@ -347,6 +362,16 @@ impl<'a> Bases<'a> {
                 strict: false,
                 dropped: self.dropped,
             };
+            #[cfg(test)]
+            if let Some(folds) = &mut self.i31_folds {
+                let ids = |seqs: &[u64]| seqs.iter().map(|seq| dag.commits[seq].id).collect();
+                folds.push(I31Fold {
+                    scope: ids(l),
+                    incoming_at: i + 1,
+                    inner: ids(&m),
+                    frame: merge::i25p::frame_count().expect("I31′ observer requires I25′ capture"),
+                });
+            }
             let merged = merge::merge(&b, &v, &src, &cx, &mut self.fresh);
             v = Rc::new(merged.st);
             a.extend(al);
