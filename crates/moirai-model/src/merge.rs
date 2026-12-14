@@ -2145,6 +2145,7 @@ impl Pending<'_> {
 
     /// The validators V01–V13 of [F13 §5] on the candidate, in their order after the typed records, over the merge's
     /// own three states as the sides; none inside a virtual merge (VM-3).
+    // spec: [F13 §5] I37′
     pub fn validate(mut self, cx: &Ctx<'_>) -> Merged {
         #[cfg(test)]
         i25p::validation_entry(&self, cx);
