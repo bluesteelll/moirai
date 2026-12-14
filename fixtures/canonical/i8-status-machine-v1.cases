@@ -1,0 +1,22 @@
+i8-status-machine-v1
+child E404 L
+rollup open none 2 2 1
+gate E404 V
+closed L done completed 0
+closed P done completed 0
+closed G done completed 0
+direct E404
+binding E404 P REOPEN needs a reason (DR-005)
+reopen L reopened none 1
+reopen P reopened none 1
+reopen G reopened none 1
+reopen U open none 0
+reopen S cancelled none 0
+repeat E404
+join done completed
+fork StatusFork L reopened none in_progress none cancelled none
+domain reopened accept
+domain blocked reject
+domain ready reject
+domain stale reject
+domain claimed reject
