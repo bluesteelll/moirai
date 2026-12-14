@@ -1886,6 +1886,961 @@ fn i8_refused(s: &mut S, cmd: Cmd, ctx: Ctx, code: &str) -> crate::err::Refusal 
     e
 }
 
+type I8FixturePair<'a> = (&'a str, &'a str);
+
+#[derive(Clone, Copy)]
+struct I8FixtureNode<'a> {
+    pair: I8FixturePair<'a>,
+    count: i64,
+}
+
+struct I8Fixture<'a> {
+    child: (&'a str, &'a str),
+    rollup: (I8FixturePair<'a>, u32, u32, bool),
+    gate: (&'a str, &'a str),
+    closed: [I8FixtureNode<'a>; 3],
+    direct: &'a str,
+    binding: (&'a str, &'a str),
+    reopened: [I8FixtureNode<'a>; 5],
+    repeat: &'a str,
+    join: I8FixturePair<'a>,
+    fork: (&'a str, [I8FixturePair<'a>; 3]),
+    domain: [(&'a str, bool); 5],
+}
+
+fn i8_fixture_input() -> String {
+    use std::fs::File;
+    use std::io::{ErrorKind, Read};
+
+    const MAX_BYTES: usize = 768;
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/canonical/i8-status-machine-v1.cases");
+    let file = File::open(&path).unwrap_or_else(|error| {
+        if error.kind() == ErrorKind::NotFound {
+            panic!("I8_INPUT_ABSENT: pinned independent fixture");
+        }
+        panic!("open {}: {error}", path.display());
+    });
+    let mut bytes = Vec::new();
+    file.take((MAX_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+    assert!(
+        bytes.len() <= MAX_BYTES,
+        "I8 fixture exceeds its byte limit"
+    );
+    assert_eq!(
+        bytes.last(),
+        Some(&b'\n'),
+        "I8 fixture requires terminal LF"
+    );
+    assert!(
+        bytes
+            .iter()
+            .all(|b| *b == b'\n' || (b' '..=b'~').contains(b)),
+        "I8 fixture requires printable ASCII and LF"
+    );
+    String::from_utf8(bytes).expect("I8 fixture decoding")
+}
+
+fn i8_fixture_fields<const N: usize>(record: &str) -> [&str; N] {
+    let mut fields = record.split(' ');
+    let result = std::array::from_fn(|_| fields.next().expect("missing I8 fixture field"));
+    assert!(
+        fields.next().is_none(),
+        "extra I8 fixture fields in {record:?}"
+    );
+    result
+}
+
+fn i8_fixture_pair([status, resolution]: [&str; 2]) -> I8FixturePair<'_> {
+    assert!(
+        matches!(
+            status,
+            "open" | "reopened" | "in_progress" | "done" | "cancelled"
+        ),
+        "unknown I8 status {status:?}"
+    );
+    assert!(
+        matches!(resolution, "none" | "completed"),
+        "unknown I8 resolution {resolution:?}"
+    );
+    (status, resolution)
+}
+
+fn i8_fixture_decode(input: &str) -> I8Fixture<'_> {
+    let mut lines = input.lines();
+    assert_eq!(lines.clone().count(), 22, "I8 fixture record count");
+    assert_eq!(
+        lines.next(),
+        Some("i8-status-machine-v1"),
+        "I8 fixture header"
+    );
+    let mut next = |label| {
+        let line = lines
+            .next()
+            .unwrap_or_else(|| panic!("missing I8 {label} record"));
+        assert!(
+            line.len() <= 64
+                && !line.starts_with(' ')
+                && !line.ends_with(' ')
+                && !line.contains("  "),
+            "malformed I8 {label} record: {line:?}"
+        );
+        let (tag, fields) = line.split_once(' ').expect("I8 record needs fields");
+        assert_eq!(tag, label, "I8 fixture record order");
+        fields
+    };
+    let code = |value: &str| {
+        assert!(
+            matches!(
+                value.as_bytes(),
+                [b'E', b'0'..=b'9', b'0'..=b'9', b'0'..=b'9']
+            ),
+            "malformed I8 refusal code {value:?}"
+        );
+    };
+    let count = |value: &str| {
+        assert!(
+            matches!(value.as_bytes(), [b'0'..=b'9'] | [b'1'..=b'9', b'0'..=b'9']),
+            "malformed I8 count {value:?}"
+        );
+        value.parse::<u32>().expect("I8 count fits in u32")
+    };
+    let pair = i8_fixture_pair;
+    let node = |label, role, record| {
+        let [who, status, resolution, counter] = i8_fixture_fields(record);
+        assert_eq!(who, role, "I8 {label} role order");
+        I8FixtureNode {
+            pair: pair([status, resolution]),
+            count: i64::from(count(counter)),
+        }
+    };
+
+    let [child_code, child_role] = i8_fixture_fields(next("child"));
+    code(child_code);
+    assert!(
+        matches!(child_role, "L" | "S"),
+        "I8 child must name a child of P"
+    );
+    let [status, resolution, total, done, bit] = i8_fixture_fields(next("rollup"));
+    assert!(matches!(bit, "0" | "1"), "I8 rollup boolean");
+    let rollup = (
+        pair([status, resolution]),
+        count(total),
+        count(done),
+        bit == "1",
+    );
+    let [gate_code, gate_role] = i8_fixture_fields(next("gate"));
+    code(gate_code);
+    assert_eq!(gate_role, "V", "I8 gate refuser role");
+    let closed = ["L", "P", "G"].map(|role| node("closed", role, next("closed")));
+    let [direct] = i8_fixture_fields(next("direct"));
+    code(direct);
+    let mut binding_fields = next("binding").splitn(3, ' ');
+    let binding_code = binding_fields.next().expect("I8 binding refusal code");
+    code(binding_code);
+    assert_eq!(binding_fields.next(), Some("P"), "I8 blank-reason selector");
+    let binding_detail = binding_fields.next().expect("I8 binding detail");
+    let reopened = ["L", "P", "G", "U", "S"].map(|role| node("reopen", role, next("reopen")));
+    let [repeat] = i8_fixture_fields(next("repeat"));
+    code(repeat);
+    let join = pair(i8_fixture_fields(next("join")));
+    let [class, key, b, br, o, or, t, tr] = i8_fixture_fields(next("fork"));
+    assert_eq!(class, "StatusFork", "I8 fork class");
+    assert_eq!(key, "L", "I8 fork status key role");
+    let fork = (class, [pair([b, br]), pair([o, or]), pair([t, tr])]);
+    let domain = ["reopened", "blocked", "ready", "stale", "claimed"].map(|selector| {
+        let [token, verdict] = i8_fixture_fields(next("domain"));
+        assert_eq!(token, selector, "I8 stored domain selector order");
+        assert!(
+            matches!(verdict, "accept" | "reject"),
+            "I8 stored domain verdict"
+        );
+        (token, verdict == "accept")
+    });
+    assert!(lines.next().is_none(), "trailing I8 fixture records");
+    I8Fixture {
+        child: (child_code, child_role),
+        rollup,
+        gate: (gate_code, gate_role),
+        closed,
+        direct,
+        binding: (binding_code, binding_detail),
+        reopened,
+        repeat,
+        join,
+        fork,
+        domain,
+    }
+}
+
+fn i8_fixture_tip(s: &S, branch: &str) -> Option<u64> {
+    s.st.dag.live(branch).expect("I8 fixture ref exists").tip
+}
+
+fn i8_fixture_write(s: &mut S, cmd: Cmd, branch: &str, key: &str) -> Reply {
+    let before = s.st.commit_seq;
+    let tip = i8_fixture_tip(s, branch);
+    let reply = s.run(cmd, i8_on_key(branch, key));
+    assert_eq!(
+        (reply.outcome, reply.exit, &reply.error),
+        (Outcome::Ok, 0, &None),
+        "I8 {key}: {reply:?}"
+    );
+    let seq = reply
+        .commit
+        .unwrap_or_else(|| panic!("I8 {key}: expected one commit"));
+    assert_eq!(
+        (
+            seq,
+            s.st.commit_seq,
+            reply.rev_new,
+            i8_fixture_tip(s, branch)
+        ),
+        (before + 1, seq, Some(seq), Some(seq)),
+        "I8 {key}: commit and destination tip"
+    );
+    let commit = &s.st.dag.commits[&seq];
+    assert_eq!(
+        (commit.kind, commit.ref_id),
+        ("ordinary", s.st.dag.live(branch).unwrap().id),
+        "I8 {key}: ordinary commit"
+    );
+    assert_eq!(
+        commit.parents.as_slice(),
+        tip.as_slice(),
+        "I8 {key}: prior tip"
+    );
+    reply
+}
+
+fn i8_fixture_refused(s: &mut S, cmd: Cmd, key: &str, code: &str, detail: &str) {
+    use crate::err::Kv;
+
+    let snap = i8_snapshot(s, "main");
+    let before = (i8_fixture_tip(s, "main"), s.st.commit_seq);
+    let runtime = s.st.runtime();
+    let feed = s.st.feed.rows.clone();
+    let reply = s.run(cmd, i8_key(key));
+    assert_eq!(
+        (reply.outcome, reply.exit),
+        (Outcome::Refused, 6),
+        "I8 {key}: {reply:?}"
+    );
+    let error = reply
+        .error
+        .as_ref()
+        .expect("I8 refusal includes a native error");
+    assert_eq!(
+        (error.code.as_str(), error.exit),
+        (code, 6),
+        "I8 {key}: refusal code"
+    );
+    assert_eq!(error.detail, detail, "I8 {key}: native detail");
+    assert_eq!(
+        error.keys,
+        [
+            ("statement".into(), Kv::Int(1)),
+            ("written".into(), Kv::Bool(false))
+        ],
+        "I8 {key}: refusal keys"
+    );
+    assert!(
+        matches!(
+            reply,
+            Reply {
+                branch: None,
+                rev: None,
+                commit: None,
+                rev_new: None,
+                key: None,
+                lease: None,
+                targets: None,
+                data: Data::None,
+                ..
+            }
+        ),
+        "I8 {key}: refusal identity and data"
+    );
+    assert_eq!(
+        [
+            reply.diff.len(),
+            reply.statements.len(),
+            reply.ready.len(),
+            reply.other.len(),
+            reply.yields.len(),
+            reply.warnings.len(),
+            reply.markers.len(),
+            reply.hints.len(),
+        ],
+        [0; 8],
+        "I8 {key}: refusal payload"
+    );
+    assert_eq!(
+        (i8_fixture_tip(s, "main"), s.st.commit_seq),
+        before,
+        "I8 {key}: no commit or tip change"
+    );
+    assert_eq!(i8_snapshot(s, "main"), snap, "I8 {key}: no snapshot change");
+    assert_eq!(s.st.runtime(), runtime, "I8 {key}: no runtime change");
+    assert_eq!(s.st.feed.rows, feed, "I8 {key}: no committed feed change");
+    println!("I8 {key}: {code} {detail}");
+}
+
+fn i8_fixture_id(snap: &crate::api::Snapshot, title: &str) -> Nid {
+    let mut matches = snap
+        .nodes
+        .iter()
+        .filter(|x| x.node.text("title") == Some(title));
+    let found = matches
+        .next()
+        .unwrap_or_else(|| panic!("I8 missing role {title}"));
+    assert!(
+        matches.next().is_none() && found.node.live(),
+        "I8 role {title} must be unique and live"
+    );
+    found.id
+}
+
+fn i8_fixture_plain(node: &crate::api::SnapNode) -> I8FixturePair<'_> {
+    assert!(
+        node.node.live()
+            && node.node.kind == "task"
+            && !node.node.conflicts.contains_key(&Aspect::Status),
+        "I8 {} must be a live task with a plain status",
+        node.id
+    );
+    i8_pair(node)
+}
+
+fn i8_fixture_rollup(
+    s: &S,
+    l: Nid,
+    p: Nid,
+    sibling: Nid,
+    expected: (I8FixturePair<'_>, u32, u32, bool),
+) {
+    let snap = i8_snapshot(s, "main");
+    for (id, pair) in [(l, ("done", "completed")), (sibling, ("cancelled", "none"))] {
+        let child = i8_snap_node(&snap, id.0);
+        assert_eq!(
+            (child.node.parent, i8_fixture_plain(child)),
+            (Some(p), pair),
+            "I8 rollup child {id}"
+        );
+    }
+    let parent = i8_snap_node(&snap, p.0);
+    let row = parent
+        .derived
+        .as_ref()
+        .expect("I8 live parent has a derived row");
+    assert_eq!(
+        (
+            i8_fixture_plain(parent),
+            row.children_total,
+            row.children_done,
+            row.ready_to_close
+        ),
+        expected,
+        "I8 actual stored and derived rollup"
+    );
+}
+
+fn i8_fixture_binding(s: &mut S, l: Nid, p: Nid, code: &str, detail: &str) {
+    use crate::lq::ctx::Params;
+    use crate::lq::eval::{QueryReq, V};
+
+    assert_ne!(l, p, "I8 REOPEN bindings must be distinct");
+    let snap = i8_snapshot(s, "main");
+    for id in [l, p] {
+        assert_eq!(
+            i8_fixture_plain(i8_snap_node(&snap, id.0)),
+            ("done", "completed"),
+            "I8 binding {id}"
+        );
+    }
+    let matching = format!("MATCH (t:task) WHERE t.id IN [{l}, {p}]");
+    let read = format!("{matching} RETURN t.id ORDER BY t.id");
+    let found =
+        s.st.query(&QueryReq::lq(&read), &orch())
+            .expect("I8 completed task binding query");
+    let mut ids = [l, p];
+    ids.sort_unstable();
+    assert_eq!(
+        found.rows,
+        ids.map(|id| vec![V::Node(id)]),
+        "I8 exact binding IDs"
+    );
+    let lq = format!(
+        "TX {{ {matching} EXPECT 2 REOPEN t REASON CASE WHEN t.id = {p} THEN '' ELSE 'Recheck the work' END }}"
+    );
+    i8_fixture_refused(
+        s,
+        Cmd::TxLq {
+            lq,
+            params: Params::new(),
+            message: String::new(),
+            if_targets: None,
+        },
+        "i8-fixture-binding",
+        code,
+        detail,
+    );
+}
+
+fn i8_fixture_merge(s: &mut S, base: u64, l: Nid, fixture: &I8Fixture<'_>, fork: bool) {
+    use crate::dag::RefKind;
+    use crate::state::{Conflict, KState, Key};
+
+    let (label, dst, src) = if fork {
+        ("fork", "lane/i8-fork-dst", "lane/i8-fork-src")
+    } else {
+        ("join", "lane/i8-join-dst", "lane/i8-join-src")
+    };
+    let before_forks = s.st.commit_seq;
+    for (branch, side) in [(dst, "dst"), (src, "src")] {
+        let reply = s.run(
+            Cmd::BranchCreate {
+                name: branch.into(),
+                from: Some("main".into()),
+                kind: None,
+            },
+            i8_on_key("main", &format!("i8-fixture-{label}-fork-{side}")),
+        );
+        assert_eq!(
+            (reply.outcome, reply.exit),
+            (Outcome::Ok, 0),
+            "I8 {label} fork: {reply:?}"
+        );
+        let Data::BranchCreate(name, id, RefKind::Work, Some(at)) = reply.data else {
+            panic!("I8 {label}: unexpected branch reply {reply:?}");
+        };
+        let observed = s.st.dag.live(branch).unwrap();
+        assert_eq!(
+            (
+                name.as_str(),
+                at,
+                observed.id,
+                observed.kind,
+                observed.fork,
+                observed.tip
+            ),
+            (branch, base, id, RefKind::Work, Some(base), Some(base)),
+            "I8 {label}: fork at actual reopen"
+        );
+    }
+    assert_eq!(
+        s.st.commit_seq, before_forks,
+        "I8 {label}: fork does not commit"
+    );
+    assert_ne!(
+        s.st.dag.live(src).unwrap().id,
+        s.st.dag.live(dst).unwrap().id,
+        "I8 {label}: distinct work refs"
+    );
+    i8_fixture_write(
+        s,
+        tx(vec![set(l.0, &[("status", t("in_progress"))])]),
+        dst,
+        &format!("i8-fixture-{label}-edit-dst"),
+    );
+    let (source_stmt, source_pair) = if fork {
+        (
+            set(l.0, &[("status", t("cancelled"))]),
+            ("cancelled", "none"),
+        )
+    } else {
+        (i8_close(l.0), ("done", "completed"))
+    };
+    i8_fixture_write(
+        s,
+        tx(vec![source_stmt]),
+        src,
+        &format!("i8-fixture-{label}-edit-src"),
+    );
+    for (branch, pair) in [(dst, ("in_progress", "none")), (src, source_pair)] {
+        assert_eq!(
+            i8_fixture_plain(i8_snap_node(&i8_snapshot(s, branch), l.0)),
+            pair,
+            "I8 {label}: actual {branch} input"
+        );
+    }
+
+    let [dst_tip, src_tip] = [dst, src].map(|branch| i8_fixture_tip(s, branch).unwrap());
+    assert_eq!(
+        i8_fixture_tip(s, "main"),
+        Some(base),
+        "I8 {label}: original reopen base"
+    );
+    let before_seq = s.st.commit_seq;
+    let refs = s.st.dag.refs.clone();
+    let commits = s.st.dag.commits.clone();
+    let unrelated: Vec<_> =
+        s.st.dag
+            .live_refs()
+            .filter(|reference| reference.name != dst)
+            .map(|reference| (reference.name.clone(), i8_snapshot(s, &reference.name)))
+            .collect();
+    let before_dst = s.st.dag.state_at(Some(dst_tip), &s.st.alloc);
+    let reply = s.run(
+        Cmd::Merge {
+            src: src.into(),
+            into: Some(dst.into()),
+            policy: None,
+            strict: Some(false),
+            base: None,
+            message: String::new(),
+        },
+        i8_on_key(dst, &format!("i8-fixture-{label}-merge")),
+    );
+    assert_eq!(
+        (reply.outcome, reply.exit, &reply.error),
+        (Outcome::Ok, 0, &None),
+        "I8 {label}: merge reply {reply:?}"
+    );
+    let Data::Merge(data) = &reply.data else {
+        panic!("I8 {label}: expected native merge data");
+    };
+    assert_eq!(
+        (data.outcome, data.src.as_str(), data.into.as_str()),
+        ("landed", src, dst),
+        "I8 {label}: direct landed merge"
+    );
+    assert_eq!(data.lca, [base], "I8 {label}: original reopen LCA");
+    assert!(
+        !data.virtual_base
+            && data.sync.is_none()
+            && data.staging_ref.is_none()
+            && data.violations.is_empty(),
+        "I8 {label}: no staging, virtual base, sync or violation"
+    );
+    let merged = reply.commit.expect("I8 merge commit");
+    assert_eq!(
+        (reply.branch.as_deref(), reply.rev, reply.rev_new),
+        (Some(dst), Some(dst_tip), Some(merged)),
+        "I8 {label}: merge identity"
+    );
+    assert_eq!(
+        (merged, s.st.commit_seq, i8_fixture_tip(s, dst)),
+        (before_seq + 1, merged, Some(merged)),
+        "I8 {label}: destination advancement"
+    );
+    let commit = &s.st.dag.commits[&merged];
+    let new_dst = s.st.dag.live(dst).unwrap();
+    assert_eq!(
+        (commit.kind, commit.ref_id, commit.parents.as_slice()),
+        ("merge", new_dst.id, [dst_tip, src_tip].as_slice()),
+        "I8 {label}: stored ordered parents"
+    );
+    assert_eq!(s.st.dag.refs.len(), refs.len(), "I8 {label}: no new ref");
+    for (id, old) in refs {
+        if id != new_dst.id {
+            assert_eq!(
+                s.st.dag.refs[&id], old,
+                "I8 {label}: unrelated ref {}",
+                old.name
+            );
+        }
+    }
+    assert_eq!(
+        s.st.dag.commits.len(),
+        commits.len() + 1,
+        "I8 {label}: exactly one added commit"
+    );
+    for (seq, old) in commits {
+        assert_eq!(
+            s.st.dag.commits[&seq], old,
+            "I8 {label}: prior commit {seq}"
+        );
+    }
+
+    for (branch, before) in unrelated {
+        assert_eq!(
+            i8_snapshot(s, &branch),
+            before,
+            "I8 {label}: unrelated live snapshot {branch}"
+        );
+    }
+
+    let key = Key::Node(l, Aspect::Status);
+    let after = s.st.dag.state_at(Some(merged), &s.st.alloc);
+    let actual = after.kstate(&key);
+    let actual_node = after.live(l).expect("I8 merge keeps L live");
+    if fork {
+        let (class, [base_pair, ours, theirs]) = fixture.fork;
+        assert_eq!(
+            data.conflicts,
+            [(format!("{l}.status"), class.into())],
+            "I8 fork rendered status key"
+        );
+        let value = |(status, resolution): I8FixturePair<'_>| {
+            Some(crate::state::KVal::Status {
+                status: status.into(),
+                resolution: resolution.into(),
+            })
+        };
+        let expected = KState::Conflict(Box::new(Conflict {
+            class: class.into(),
+            base: value(base_pair),
+            ours: value(ours),
+            theirs: value(theirs),
+            prov: None,
+            images: [None, None, None],
+        }));
+        assert_eq!(
+            actual, expected,
+            "I8 fork typed base, destination and source"
+        );
+        assert_eq!(
+            (actual_node.status.as_str(), actual_node.resolution.as_str()),
+            ours,
+            "I8 fork destination projection"
+        );
+    } else {
+        assert!(data.conflicts.is_empty(), "I8 join must be clean");
+        assert_eq!(
+            actual,
+            i8_pair_value(fixture.join.0, fixture.join.1),
+            "I8 join pair"
+        );
+    }
+    assert_eq!(
+        commit.changeset.len(),
+        1,
+        "I8 {label}: only one status change"
+    );
+    assert_eq!(
+        commit.changeset[&key],
+        (before_dst.kstate(&key), actual),
+        "I8 {label}: stored status change"
+    );
+    let mut normalized = (*after).clone();
+    let before_node = &before_dst.nodes[&l];
+    let node = normalized.nodes.get_mut(&l).unwrap();
+    node.status.clone_from(&before_node.status);
+    node.resolution.clone_from(&before_node.resolution);
+    node.conflicts.remove(&Aspect::Status);
+    assert_eq!(
+        &normalized,
+        before_dst.as_ref(),
+        "I8 {label}: no unrelated state or counter effect"
+    );
+    println!("I8 {label}: native landed merge at {merged}");
+}
+
+fn i8_fixture_domain(s: &S, reopened: u64, l: Nid, probes: [(&str, bool); 5]) {
+    let original = s.st.dag.state_at(Some(reopened), &s.st.alloc);
+    let initial = original.live(l).expect("I8 reopened L remains live");
+    assert_eq!(
+        (
+            initial.kind.as_str(),
+            initial.status.as_str(),
+            initial.resolution.as_str()
+        ),
+        ("task", "reopened", "none"),
+        "I8 stored domain actual starting task"
+    );
+    assert!(
+        !initial.conflicts.contains_key(&Aspect::Status),
+        "I8 stored domain input is plain"
+    );
+    for (token, accepts) in probes {
+        let result = if token == "reopened" {
+            crate::status::i8_status_machine(&original)
+        } else {
+            let mut probe = (*original).clone();
+            let former =
+                std::mem::replace(&mut probe.nodes.get_mut(&l).unwrap().status, token.into());
+            assert_eq!(probe.nodes[&l].status, token, "I8 typed stored status slot");
+            let result = crate::status::i8_status_machine(&probe);
+            probe.nodes.get_mut(&l).unwrap().status = former;
+            assert_eq!(
+                &probe,
+                original.as_ref(),
+                "I8 {token}: only the status slot changed"
+            );
+            result
+        };
+        assert_eq!(
+            result.is_ok(),
+            accepts,
+            "I8 stored domain {token}: {result:?}"
+        );
+        if let Err(detail) = result {
+            assert_eq!(
+                detail,
+                format!("{l}: {token} is not a status of task"),
+                "I8 typed stored status refusal"
+            );
+        }
+        println!(
+            "I8 stored domain {token}: {}",
+            if accepts { "accepted" } else { "refused" }
+        );
+    }
+    assert_eq!(
+        i8_fixture_tip(s, "main"),
+        Some(reopened),
+        "I8 domain controls use the committed reopen state"
+    );
+    assert_eq!(
+        s.st.dag.state_at(Some(reopened), &s.st.alloc),
+        original,
+        "I8 domain probes leave original state intact"
+    );
+}
+
+/// Independent I8 guard, reopen, merge and stored-status observations.
+#[test]
+fn i8_status_machine_independent_fixture() {
+    use crate::state::{KState, KVal, Key};
+    use crate::value::Value;
+
+    let input = i8_fixture_input();
+    let fixture = i8_fixture_decode(&input);
+    let mut s = S::base();
+    i8_fixture_write(
+        &mut s,
+        tx(vec![
+            task("u", "U"),
+            child("g", "G", Target::Var("u".into())),
+            child("p", "P", Target::Var("g".into())),
+            child("l", "L", Target::Var("p".into())),
+            child("s", "S", Target::Var("p".into())),
+        ]),
+        "main",
+        "i8-fixture-seed",
+    );
+    let seed = i8_snapshot(&s, "main");
+    let [l, p, g, u, sibling] = ["L", "P", "G", "U", "S"].map(|title| i8_fixture_id(&seed, title));
+    assert_eq!(seed.nodes.len(), 5, "I8 seed task set");
+    for (id, parent) in [
+        (u, None),
+        (g, Some(u)),
+        (p, Some(g)),
+        (l, Some(p)),
+        (sibling, Some(p)),
+    ] {
+        let node = i8_snap_node(&seed, id.0);
+        assert_eq!(
+            (
+                node.node.parent,
+                i8_fixture_plain(node),
+                i8_counter_at(node)
+            ),
+            (parent, ("open", "none"), 0),
+            "I8 seed {id}"
+        );
+    }
+    i8_fixture_write(
+        &mut s,
+        tx(vec![set(sibling.0, &[("status", t("cancelled"))])]),
+        "main",
+        "i8-fixture-cancel-s",
+    );
+    let early = i8_snapshot(&s, "main");
+    for (id, pair) in [(l, ("open", "none")), (sibling, ("cancelled", "none"))] {
+        let node = i8_snap_node(&early, id.0);
+        assert_eq!(
+            (node.node.parent, i8_fixture_plain(node)),
+            (Some(p), pair),
+            "I8 premature P close child {id}"
+        );
+    }
+    let blocker = i8_fixture_id(&early, fixture.child.1);
+    i8_fixture_refused(
+        &mut s,
+        tx(vec![i8_close(p.0)]),
+        "i8-fixture-child",
+        fixture.child.0,
+        &format!("{p} has unfinished children: {blocker}"),
+    );
+    i8_fixture_write(
+        &mut s,
+        tx(vec![i8_close(l.0)]),
+        "main",
+        "i8-fixture-close-l",
+    );
+    i8_fixture_rollup(&s, l, p, sibling, fixture.rollup);
+
+    let mut gated = S { st: s.st.clone() };
+    i8_fixture_write(
+        &mut gated,
+        tx(vec![
+            node(
+                "v",
+                "verdict",
+                &[("title", t("V")), ("outcome", t("fail_fixable"))],
+            ),
+            Stmt::Link {
+                src: Target::Var("v".into()),
+                kind: "gates".into(),
+                dst: Target::Id(p),
+                pinned: None,
+            },
+        ]),
+        "main",
+        "i8-fixture-add-gate",
+    );
+    let gated_snap = i8_snapshot(&gated, "main");
+    let v = i8_fixture_id(&gated_snap, fixture.gate.1);
+    let verdict = &i8_snap_node(&gated_snap, v.0).node;
+    assert_eq!(
+        (
+            verdict.kind.as_str(),
+            verdict.status.as_str(),
+            verdict.text("outcome")
+        ),
+        ("verdict", "open", Some("fail_fixable")),
+        "I8 live failing verdict"
+    );
+    let gate_key = crate::state::EdgeKey {
+        kind: "gates".into(),
+        dst: p,
+        disc: None,
+    };
+    assert!(
+        !verdict.out[&gate_key].flagged,
+        "I8 actual gate is unflagged"
+    );
+    i8_fixture_rollup(&gated, l, p, sibling, fixture.rollup);
+    i8_fixture_refused(
+        &mut gated,
+        tx(vec![i8_close(p.0)]),
+        "i8-fixture-gate",
+        fixture.gate.0,
+        &format!("{p} is gated by verdict {v}"),
+    );
+
+    i8_fixture_write(
+        &mut s,
+        tx(vec![i8_close(p.0)]),
+        "main",
+        "i8-fixture-close-p",
+    );
+    i8_fixture_write(
+        &mut s,
+        tx(vec![i8_close(g.0)]),
+        "main",
+        "i8-fixture-close-g",
+    );
+    let closed = i8_snapshot(&s, "main");
+    for (id, expected) in [l, p, g].into_iter().zip(fixture.closed) {
+        let node = i8_snap_node(&closed, id.0);
+        assert_eq!(
+            (i8_fixture_plain(node), i8_counter_at(node)),
+            (expected.pair, expected.count),
+            "I8 completed task {id}"
+        );
+    }
+    for (id, expected) in [(u, ("open", "none")), (sibling, ("cancelled", "none"))] {
+        let node = i8_snap_node(&closed, id.0);
+        assert_eq!(
+            (i8_fixture_plain(node), i8_counter_at(node)),
+            (expected, 0),
+            "I8 untouched completed-checkpoint task {id}"
+        );
+    }
+    i8_fixture_refused(
+        &mut s,
+        tx(vec![set(l.0, &[("status", t("reopened"))])]),
+        "i8-fixture-direct",
+        fixture.direct,
+        "task: done -> reopened goes through reopen",
+    );
+    i8_fixture_binding(&mut s, l, p, fixture.binding.0, fixture.binding.1);
+
+    let feed_before = s.st.feed.rows.len();
+    let reply = i8_fixture_write(
+        &mut s,
+        tx(vec![i8_reopen(l.0)]),
+        "main",
+        "i8-fixture-reopen",
+    );
+    let reopened = reply.commit.unwrap();
+    let after = i8_snapshot(&s, "main");
+    for ((id, role), expected) in [l, p, g, u, sibling]
+        .into_iter()
+        .zip(["L", "P", "G", "U", "S"])
+        .zip(fixture.reopened)
+    {
+        let actual = i8_snap_node(&after, id.0);
+        let before = i8_snap_node(&closed, id.0);
+        assert_eq!(
+            (i8_fixture_plain(actual), i8_counter_at(actual)),
+            (expected.pair, expected.count),
+            "I8 reopen {role}: stored pair and count"
+        );
+        assert_eq!(
+            actual.node.parent, before.node.parent,
+            "I8 reopen {role}: preserved topology"
+        );
+        if id == u || id == sibling {
+            assert_eq!(
+                (&actual.node, actual.local),
+                (&before.node, before.local),
+                "I8 reopen {role}: unrelated task unchanged"
+            );
+        }
+        println!(
+            "I8 reopen {role}: {}/{} count {}",
+            expected.pair.0, expected.pair.1, expected.count
+        );
+    }
+    assert_eq!(
+        reply.diff.len(),
+        6,
+        "I8 reopen exactly three status and counter changes"
+    );
+    for (id, expected) in [l, p, g].into_iter().zip(fixture.reopened) {
+        let (before_status, before_resolution) = i8_pair(i8_snap_node(&closed, id.0));
+        assert_eq!(
+            reply.diff[&Key::Node(id, Aspect::Status)],
+            (
+                i8_pair_value(before_status, before_resolution),
+                i8_pair_value(expected.pair.0, expected.pair.1)
+            ),
+            "I8 reopen status {id}"
+        );
+        assert_eq!(
+            reply.diff[&Key::Node(id, i8_counter())],
+            (
+                KState::ABSENT,
+                KState::Plain(Some(KVal::Value(Value::Counter(expected.count))))
+            ),
+            "I8 reopen count {id}"
+        );
+    }
+    assert_eq!(
+        s.st.dag.commits[&reopened].changeset, reply.diff,
+        "I8 durable reopen changes"
+    );
+    let mut effects = [l, p, g];
+    effects.sort_unstable();
+    assert_eq!(reply.statements.len(), 1, "I8 one REOPEN statement");
+    assert_eq!(
+        reply.statements[0].targets, effects,
+        "I8 actual reopen effect targets"
+    );
+    let added = &s.st.feed.rows[feed_before..];
+    assert!(
+        !added.is_empty() && added.iter().all(|row| row.group == Some(reopened)),
+        "I8 reopen feed belongs to its one commit"
+    );
+    i8_fixture_refused(
+        &mut s,
+        tx(vec![i8_reopen(l.0)]),
+        "i8-fixture-repeat",
+        fixture.repeat,
+        "task: no transition reopened -> open",
+    );
+
+    i8_fixture_merge(&mut s, reopened, l, &fixture, false);
+    i8_fixture_merge(&mut s, reopened, l, &fixture, true);
+    i8_fixture_domain(&s, reopened, l, fixture.domain);
+}
+
 fn i8_tree() -> S {
     let mut s = S::base();
     s.ok(
