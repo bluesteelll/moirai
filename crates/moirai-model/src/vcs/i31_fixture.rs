@@ -467,8 +467,23 @@ impl Graph {
                 self.queries[0].id
             ));
         }
-        if self.queries[0].id == "nested-order" {
+        let query = &self.queries[0];
+        if query.id == "nested-order" {
             let (c, d, e) = (commit("C"), commit("D"), commit("E"));
+            let (a, b) = (commit("A"), commit("B"));
+            equal(
+                errors,
+                "nested-order declared C/D/E discriminator",
+                self.ids(&query.lcas).as_slice(),
+                &[c.id, d.id, e.id],
+            );
+            // The parser places the recursive fold before the first outer caller.
+            equal(
+                errors,
+                "nested-order C/D caller declared A/B discriminator",
+                self.ids(&query.folds[1].inner).as_slice(),
+                &[a.id, b.id],
+            );
             if !tied(c, d) || e.generation <= c.generation || e.id >= c.id || e.id >= d.id {
                 errors
                     .push("nested-order missing C/D/E generation and full-ID discriminator".into());
