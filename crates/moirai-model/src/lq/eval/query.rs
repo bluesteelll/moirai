@@ -507,6 +507,7 @@ impl Ev<'_> {
     /// `DISTINCT` (or under the set-counting ablation), totally ordered and limited; W03 for the `done` reads of
     /// `w03` on the rows it emits ([50 §3.8]).
     // spec: [50 §3.5]
+    // spec: [F13 §3.6] I18′
     pub fn project(
         &self,
         rows: Vec<Row>,

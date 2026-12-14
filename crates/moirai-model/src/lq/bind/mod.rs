@@ -417,6 +417,7 @@ impl<'a> Binder<'a> {
     }
 
     /// E302 when the current part's view is not a branch tip, or (for tree-derived state) no tree resolves.
+    // spec: [F13 §3.6] I18′
     fn tip_only(
         &mut self,
         what: &str,
