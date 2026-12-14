@@ -1,4 +1,4 @@
-//! Exact synthetic F04/F05/F16 publication fixtures and their paired metadata replay probe.
+//! Synthetic F04/F05/F16 publication fixtures and their paired native replay probes.
 
 use super::*;
 use crate::arm::{Arm, ArmError, Ticker};
@@ -940,8 +940,21 @@ impl SlotFile for SlotWriter<'_> {
 enum ReplayEvent {
     Prepared,
     TickStart(u64),
-    Read { lsn: u64, len: usize },
+    Read {
+        lsn: u64,
+        len: usize,
+    },
     Applied(u64),
+    InlineBodyChildFramed {
+        lsn: u64,
+        end: u64,
+    },
+    InlineBodyVerified {
+        lsn: u64,
+        codec: u8,
+        len: usize,
+        hash: [u8; 16],
+    },
     Finished,
     TerminalVerified(u64),
     TickEnd(u64),
@@ -1615,10 +1628,7 @@ fn verify_child(
     assert_eq!(lsn - prev, tip.lsn);
     assert_eq!(commit.locs, [(OWNER, tip.owner_frame)]);
     let verified = body.verify(&mut Lz4::new(BODY_LEN));
-    let bytes = verified.map_err(|err| match err {
-        BodyVerification::Hash => at(lsn, "inline body hash does not match the stored descriptor"),
-        err => at(lsn, format!("inline body verification: {err:?}")),
-    })?;
+    let bytes = verified.map_err(|err| body_verification_error(lsn, err))?;
     if bytes.as_ref() != text.as_bytes() {
         return Err(at(lsn, "decoded body differs from the fixture text"));
     }
@@ -1662,6 +1672,21 @@ fn verify_child(
         digest: commit.changeset_digest,
         id: commit.commit_id,
     })
+}
+
+fn body_verification_error(lsn: u64, err: BodyVerification) -> ScanError {
+    match err {
+        BodyVerification::Hash => at(lsn, "inline body hash does not match the stored descriptor"),
+        err @ (BodyVerification::Codec(_) | BodyVerification::Length { .. }) => {
+            at(lsn, format!("inline body verification: {err:?}"))
+        }
+    }
+}
+
+fn decode_metadata_child<'a>(raw: &RawRecord<'a>) -> Result<Record<'a>, ScanError> {
+    // Admission already verified this retained extent's body. F05 still checks
+    // the exact stored group bytes on each reread.
+    Ok(decode_record_using(raw, Commit::decode_verified_fixture_prefix)?.0)
 }
 
 fn check_published(
@@ -1973,6 +1998,22 @@ impl<'a> ReplayWindow<'a> {
         source: &mut ExtentReader,
         expected_trailer: u64,
     ) -> Result<MetadataReplay, ScanError> {
+        self.replay_using(
+            source,
+            expected_trailer,
+            #[cfg(test)]
+            false,
+            decode_metadata_child,
+        )
+    }
+
+    fn replay_using(
+        &self,
+        source: &mut ExtentReader,
+        expected_trailer: u64,
+        #[cfg(test)] trace_inline_body: bool,
+        mut decode_child: impl for<'r> FnMut(&RawRecord<'r>) -> Result<Record<'r>, ScanError>,
+    ) -> Result<MetadataReplay, ScanError> {
         let mut builder = Builder::new(self.from, EMPTY_BASE);
         let mut parent = None;
         let mut child = None;
@@ -1996,9 +2037,14 @@ impl<'a> ReplayWindow<'a> {
                         decode_record(&raw)?
                     }
                     (Some(_), None) if raw.hdr.lsn == self.child && group.end() == self.to => {
-                        // This same retained extent already supplied the fully verified body.
-                        // F05 still checks the exact stored group bytes on each reread.
-                        decode_record_using(&raw, Commit::decode_verified_fixture_prefix)?.0
+                        #[cfg(test)]
+                        if trace_inline_body && let Some(trace) = &trace {
+                            trace.borrow_mut().push(ReplayEvent::InlineBodyChildFramed {
+                                lsn: raw.hdr.lsn,
+                                end: group.end(),
+                            });
+                        }
+                        decode_child(&raw)?
                     }
                     _ => return Err(at(group.start, "unexpected group in metadata replay")),
                 };
@@ -2053,6 +2099,63 @@ impl<'a> ReplayWindow<'a> {
             child_id,
             body_hash,
         })
+    }
+
+    fn verify_inline_body<'r>(
+        &self,
+        raw: &RawRecord<'r>,
+        decoder: &mut Lz4,
+        #[cfg(test)] trace: Option<&ReplayTrace>,
+    ) -> Result<Record<'r>, ScanError> {
+        let lsn = raw.hdr.lsn;
+        let Stored {
+            record, entries, ..
+        } = stored_commit(raw)?;
+        let Payload::Commit(commit) = &record.payload else {
+            return Err(at(lsn, "inline body replay did not decode a Commit"));
+        };
+        let [
+            Op::SetBody {
+                id: OWNER,
+                old: None,
+                new: Some(hash),
+                ..
+            },
+        ] = commit.ops.as_slice()
+        else {
+            return Err(at(lsn, "expected the owner's first body edit"));
+        };
+        let [body] = entries.as_slice() else {
+            return Err(at(lsn, "expected one inline body descriptor"));
+        };
+        if body.hash != *hash
+            || body.hash != self.arm.body.hash
+            || body.codec != self.arm.codec
+            || body.data.len() != self.arm.stored_len
+            || body.raw_len as usize != BODY_LEN
+        {
+            return Err(at(
+                lsn,
+                "inline body descriptor differs from the admitted fixture",
+            ));
+        }
+        let bytes = body
+            .verify(decoder)
+            .map_err(|err| body_verification_error(lsn, err))?;
+        if bytes.as_ref() != self.arm.body.bytes.as_slice() {
+            return Err(at(lsn, "decoded body differs from the fixture text"));
+        }
+        std::hint::black_box(bytes.as_ref());
+        #[cfg(test)]
+        if let Some(trace) = trace {
+            trace.borrow_mut().push(ReplayEvent::InlineBodyVerified {
+                lsn,
+                codec: body.codec,
+                len: bytes.len(),
+                hash: body.hash,
+            });
+        }
+        Ok(record)
     }
 
     fn verify_decoded_metadata(&self) -> Result<(), ScanError> {
@@ -2251,6 +2354,40 @@ const DRIVER: &str = "m6-tail-metadata";
 const QUANTITY: &str = "tail-metadata.published-pair";
 const GEOMETRY_TAG: &str = "tail-metadata-geometry";
 
+#[derive(Clone, Copy)]
+enum Operation {
+    Metadata,
+    InlineBody,
+}
+
+#[derive(Clone, Copy)]
+struct ReplayDriver {
+    name: &'static str,
+    quantity: &'static str,
+    geometry_tag: &'static str,
+    operation: Operation,
+    usage_operation: &'static str,
+    geometry_operation: &'static str,
+}
+
+const METADATA_DRIVER: ReplayDriver = ReplayDriver {
+    name: DRIVER,
+    quantity: QUANTITY,
+    geometry_tag: GEOMETRY_TAG,
+    operation: Operation::Metadata,
+    usage_operation: "two-group same-process resident reread, including scanner and builder allocations",
+    geometry_operation: "two-group metadata replay, including scanner and builder allocations",
+};
+
+const BODY_DRIVER: ReplayDriver = ReplayDriver {
+    name: "m6-tail-body",
+    quantity: "tail-body.published-pair",
+    geometry_tag: "tail-body-geometry",
+    operation: Operation::InlineBody,
+    usage_operation: "two-group same-process resident reread and inline body verification, including scanner and builder allocations",
+    geometry_operation: "two-group replay and inline body verification, including scanner and builder allocations",
+};
+
 type PublishChild = fn(
     &mut FixtureFiles,
     &Readback,
@@ -2411,12 +2548,13 @@ fn prepare_pair(root: &Path, publish: PublishChild) -> Result<[Prepared; 2], Sca
     Ok([raw, lz4])
 }
 
-struct MetadataArm<'a, T> {
+struct ReplayArm<'a, T> {
     prepared: &'a mut Prepared,
     ticker: T,
+    operation: Operation,
 }
 
-impl<T: Ticker> Arm for MetadataArm<'_, T> {
+impl<T: Ticker> Arm for ReplayArm<'_, T> {
     fn name(&self) -> &str {
         self.prepared.name()
     }
@@ -2434,49 +2572,107 @@ impl<T: Ticker> Arm for MetadataArm<'_, T> {
         #[cfg(test)]
         let expected_trailer = prepared.trailer_override.unwrap_or(expected_trailer);
 
-        window.prepare_source(source);
-        let start = self.ticker.now_ns();
-        let actual = std::hint::black_box(window.replay(source, expected_trailer));
-        let end = self.ticker.now_ns();
-
-        let actual = actual.map_err(|err| ArmError(err.to_string()))?;
-        window
-            .check_result(source, &actual)
-            .map_err(|err| ArmError(err.to_string()))?;
-        #[cfg(test)]
-        source.trace(ReplayEvent::Observed);
-        drop(actual);
-        #[cfg(test)]
-        source.trace(ReplayEvent::Dropped);
-        Ok(end.saturating_sub(start))
+        match self.operation {
+            Operation::Metadata => sample_replay(
+                &window,
+                source,
+                expected_trailer,
+                &mut self.ticker,
+                #[cfg(test)]
+                false,
+                decode_metadata_child,
+            ),
+            Operation::InlineBody => {
+                let mut decoder = Lz4::new(BODY_LEN);
+                #[cfg(test)]
+                let trace = source.trace.clone();
+                sample_replay(
+                    &window,
+                    source,
+                    expected_trailer,
+                    &mut self.ticker,
+                    #[cfg(test)]
+                    true,
+                    |raw| {
+                        window.verify_inline_body(
+                            raw,
+                            &mut decoder,
+                            #[cfg(test)]
+                            trace.as_ref(),
+                        )
+                    },
+                )
+            }
+        }
     }
 }
 
-fn usage(out: &mut dyn Write) {
+fn sample_replay(
+    window: &ReplayWindow<'_>,
+    source: &mut ExtentReader,
+    expected_trailer: u64,
+    ticker: &mut impl Ticker,
+    #[cfg(test)] trace_inline_body: bool,
+    decode_child: impl for<'r> FnMut(&RawRecord<'r>) -> Result<Record<'r>, ScanError>,
+) -> Result<u64, ArmError> {
+    window.prepare_source(source);
+    let start = ticker.now_ns();
+    let actual = std::hint::black_box(window.replay_using(
+        source,
+        expected_trailer,
+        #[cfg(test)]
+        trace_inline_body,
+        decode_child,
+    ));
+    let end = ticker.now_ns();
+
+    let actual = actual.map_err(|err| ArmError(err.to_string()))?;
+    window
+        .check_result(source, &actual)
+        .map_err(|err| ArmError(err.to_string()))?;
+    #[cfg(test)]
+    source.trace(ReplayEvent::Observed);
+    drop(actual);
+    #[cfg(test)]
+    source.trace(ReplayEvent::Dropped);
+    Ok(end.saturating_sub(start))
+}
+
+fn usage(replay: ReplayDriver, out: &mut dyn Write) {
+    let ReplayDriver {
+        name,
+        quantity,
+        usage_operation,
+        ..
+    } = replay;
     let _ = writeln!(
         out,
-        "usage: {DRIVER} --host laptop|hosted --condition idle|loaded|synthetic [--load-log <file>]
-          [--quantity {QUANTITY}] --commit <sha> --toolchain <text> --out <directory>
-       {DRIVER} --smoke [--quantity {QUANTITY}] --commit <sha> --toolchain <text>
-       {DRIVER} --help
-Quantity {QUANTITY}: ns per two-group same-process resident reread, including scanner and builder allocations."
+        "usage: {name} --host laptop|hosted --condition idle|loaded|synthetic [--load-log <file>]
+          [--quantity {quantity}] --commit <sha> --toolchain <text> --out <directory>
+       {name} --smoke [--quantity {quantity}] --commit <sha> --toolchain <text>
+       {name} --help
+Quantity {quantity}: ns per {usage_operation}."
     );
 }
 
-fn write_geometry(out: &mut dyn Write, geometry: &Json) -> Result<(), String> {
-    writeln!(out, "{GEOMETRY_TAG} {geometry}")
+fn write_geometry(
+    replay: ReplayDriver,
+    out: &mut dyn Write,
+    geometry: &Json,
+) -> Result<(), String> {
+    writeln!(out, "{} {geometry}", replay.geometry_tag)
         .and_then(|()| out.flush())
         .map_err(|err| format!("writing replay geometry: {err}"))
 }
 
-fn geometry(arms: &[Prepared; 2], args: &Args) -> Json {
+fn geometry(replay: ReplayDriver, arms: &[Prepared; 2], args: &Args) -> Json {
     json!({
         "measurement": 6,
-        "quantity": QUANTITY,
+        "quantity": replay.quantity,
         "commit": args.commit,
         "toolchain": args.toolchain,
         "unit": "ns",
-        "operation": "two-group metadata replay, including scanner and builder allocations",
+        "operation": replay.geometry_operation,
         "residency": "same-process resident reread",
         "batch": 1,
         "arms": arms.each_ref().map(Prepared::geometry),
@@ -2484,36 +2680,40 @@ fn geometry(arms: &[Prepared; 2], args: &Args) -> Json {
 }
 
 fn smoke<T: Ticker + Clone>(
+    replay: ReplayDriver,
     arms: &mut [Prepared; 2],
     ticker: T,
+    args: &Args,
     out: &mut dyn Write,
-    mut geometry: Json,
 ) -> Result<(), String> {
+    let mut geometry = geometry(replay, arms, args);
     for prepared in arms {
-        let mut arm = MetadataArm {
+        let mut arm = ReplayArm {
             prepared,
             ticker: ticker.clone(),
+            operation: replay.operation,
         };
         arm.begin_block(1).map_err(|err| err.to_string())?;
         arm.sample()
             .map_err(|err| format!("arm {}: {err}", arm.name()))?;
     }
     geometry["mode"] = json!("smoke");
-    write_geometry(out, &geometry)
+    write_geometry(replay, out, &geometry)
 }
 
 fn record<M: Meter, T: Ticker + Clone, R: CommandRunner>(
+    replay: ReplayDriver,
     arms: &mut [Prepared; 2],
     sys: System<'_, M, T, R>,
     args: &Args,
     condition: Condition,
-    mut geometry: Json,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<(), String> {
+    let mut geometry = geometry(replay, arms, args);
     let spec = RunSpec {
         measurement: 6,
-        quantity: QUANTITY.into(),
+        quantity: replay.quantity.into(),
         condition,
         min_tier: None,
     };
@@ -2529,19 +2729,21 @@ fn record<M: Meter, T: Ticker + Clone, R: CommandRunner>(
         commit: args.commit.clone().expect("commit validated by driver"),
     };
     let [raw, lz4] = arms;
-    let mut raw_arm = MetadataArm {
+    let mut raw_arm = ReplayArm {
         prepared: raw,
         ticker: ctx.ticker.clone(),
+        operation: replay.operation,
     };
-    let mut lz4_arm = MetadataArm {
+    let mut lz4_arm = ReplayArm {
         prepared: lz4,
         ticker: ctx.ticker.clone(),
+        operation: replay.operation,
     };
     let start = driver::now_ms();
     let result = measure(&mut ctx, &spec, &mut [&mut raw_arm, &mut lz4_arm]);
     let end = driver::now_ms();
     let mut record = result.map_err(|err| err.to_string())?;
-    driver::set_load_verdict(args, &mut record, start, end, err, DRIVER);
+    driver::set_load_verdict(args, &mut record, start, end, err, replay.name);
     geometry["mode"] = json!("record");
     geometry["record"] = json!({
         "file": record.raw_file_name().map_err(|err| err.to_string())?,
@@ -2550,7 +2752,7 @@ fn record<M: Meter, T: Ticker + Clone, R: CommandRunner>(
         "host": args.host.map(|host| host.as_str()),
         "valid": record.valid(),
     });
-    write_geometry(out, &geometry)?;
+    write_geometry(replay, out, &geometry)?;
     let dir = args
         .out
         .as_deref()
@@ -2561,6 +2763,7 @@ fn record<M: Meter, T: Ticker + Clone, R: CommandRunner>(
 }
 
 fn cli_with<M: Meter, T: Ticker + Clone, R: CommandRunner>(
+    replay: ReplayDriver,
     args: &[OsString],
     sys: System<'_, M, T, R>,
     prepare: impl FnOnce() -> Result<[Prepared; 2], String>,
@@ -2569,23 +2772,30 @@ fn cli_with<M: Meter, T: Ticker + Clone, R: CommandRunner>(
     err: &mut dyn Write,
 ) -> u8 {
     let fail = |err: &mut dyn Write, code, error: String| {
-        let _ = writeln!(err, "{DRIVER}: {error}");
+        let _ = writeln!(err, "{}: {error}", replay.name);
         code
     };
-    let parsed = match driver::parse(args, &[QUANTITY]) {
+    let parsed = match driver::parse(args, &[replay.quantity]) {
         Ok(parsed) => parsed,
         Err(error) => {
             fail(err, EXIT_USAGE, error);
-            usage(err);
+            usage(replay, err);
             return EXIT_USAGE;
         }
     };
     if parsed.help {
-        usage(out);
+        usage(replay, out);
         return EXIT_DONE;
     }
     if !parsed.smoke && parsed.quantity.is_none() {
-        return driver::each_in_own_process(args, &[QUANTITY], sys.spawn, out, err, DRIVER);
+        return driver::each_in_own_process(
+            args,
+            &[replay.quantity],
+            sys.spawn,
+            out,
+            err,
+            replay.name,
+        );
     }
     let condition = if parsed.smoke {
         None
@@ -2599,10 +2809,9 @@ fn cli_with<M: Meter, T: Ticker + Clone, R: CommandRunner>(
         Ok(arms) => arms,
         Err(error) => return fail(err, EXIT_FAILED, error),
     };
-    let geometry = geometry(&arms, &parsed);
     let result = match condition {
-        Some(condition) => record(&mut arms, sys, &parsed, condition, geometry, out, err),
-        None => smoke(&mut arms, sys.ticker, out, geometry),
+        Some(condition) => record(replay, &mut arms, sys, &parsed, condition, out, err),
+        None => smoke(replay, &mut arms, sys.ticker, &parsed, out),
     };
     match result {
         Ok(()) => EXIT_DONE,
@@ -2617,7 +2826,28 @@ pub fn cli<M: Meter, T: Ticker + Clone, R: CommandRunner>(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> u8 {
+    run_cli(METADATA_DRIVER, args, sys, out, err)
+}
+
+/// Runs the standalone paired replay and inline body verification driver.
+pub fn body_cli<M: Meter, T: Ticker + Clone, R: CommandRunner>(
+    args: &[OsString],
+    sys: System<'_, M, T, R>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> u8 {
+    run_cli(BODY_DRIVER, args, sys, out, err)
+}
+
+fn run_cli<M: Meter, T: Ticker + Clone, R: CommandRunner>(
+    replay: ReplayDriver,
+    args: &[OsString],
+    sys: System<'_, M, T, R>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> u8 {
     cli_with(
+        replay,
         args,
         sys,
         || {
@@ -2703,12 +2933,13 @@ fn published_pair_times_native_replay() {
     let lz4_trace = ReplayTrace::default();
     for (prepared, trace) in [(&mut raw, &raw_trace), (&mut lz4, &lz4_trace)] {
         prepared.source.trace = Some(trace.clone());
-        let mut arm = MetadataArm {
+        let mut arm = ReplayArm {
             prepared,
             ticker: TraceTicker {
                 trace: trace.clone(),
                 next: 100,
             },
+            operation: Operation::Metadata,
         };
         assert_eq!(arm.sample().unwrap(), 200);
     }
@@ -2774,6 +3005,9 @@ mod cli_test_support {
         step: u64,
         pub(super) sample_ticks: Rc<Cell<usize>>,
         pub(super) framework_ticks: Rc<Cell<usize>>,
+        arm_traces: Option<[ReplayTrace; 2]>,
+        next_arm: Cell<usize>,
+        trace: Option<ReplayTrace>,
     }
 
     impl Clock {
@@ -2783,17 +3017,35 @@ mod cli_test_support {
                 step: 1,
                 sample_ticks: Rc::default(),
                 framework_ticks: Rc::default(),
+                arm_traces: None,
+                next_arm: Cell::default(),
+                trace: None,
+            }
+        }
+
+        pub(super) fn traced(traces: &[ReplayTrace; 2]) -> Self {
+            Self {
+                arm_traces: Some(traces.clone()),
+                ..Self::new()
             }
         }
     }
 
     impl Clone for Clock {
         fn clone(&self) -> Self {
+            // The driver clones the clock once per arm, raw then LZ4, before
+            // any samples of that arm. Each clone keeps its own tick phase.
+            let trace = self.arm_traces.as_ref().map(|traces| {
+                let arm = self.next_arm.get();
+                self.next_arm.set(arm + 1);
+                traces[arm].clone()
+            });
             Self {
-                now: 0,
                 step: SEC,
                 sample_ticks: self.sample_ticks.clone(),
                 framework_ticks: self.framework_ticks.clone(),
+                trace,
+                ..Self::new()
             }
         }
     }
@@ -2807,6 +3059,14 @@ mod cli_test_support {
             };
             ticks.set(ticks.get() + 1);
             let now = self.now;
+            if let Some(trace) = &self.trace {
+                let event = if (now / self.step).is_multiple_of(2) {
+                    ReplayEvent::TickStart(now)
+                } else {
+                    ReplayEvent::TickEnd(now)
+                };
+                trace.borrow_mut().push(event);
+            }
             self.now += self.step;
             now
         }
@@ -2828,16 +3088,38 @@ mod cli_test_support {
         prepare: impl FnOnce() -> Result<[Prepared; 2], String>,
         condition: impl FnOnce(&Args) -> Result<Condition, (u8, String)>,
     ) -> (u8, String, String) {
+        invoke_for(
+            METADATA_DRIVER,
+            args,
+            clock,
+            runner,
+            spawn,
+            prepare,
+            condition,
+        )
+    }
+
+    pub(super) fn invoke_for<R: CommandRunner>(
+        replay: ReplayDriver,
+        args: &[OsString],
+        clock: &Clock,
+        runner: R,
+        spawn: &mut dyn FnMut(&[OsString]) -> Result<u8, String>,
+        prepare: impl FnOnce() -> Result<[Prepared; 2], String>,
+        condition: impl FnOnce(&Args) -> Result<Condition, (u8, String)>,
+    ) -> (u8, String, String) {
         let meter = FakeMeter::new(8_000_000_000);
         let mut out = Vec::new();
         let mut err = Vec::new();
         let code = cli_with(
+            replay,
             args,
             System {
                 meter: &meter,
                 ticker: Clock {
                     sample_ticks: clock.sample_ticks.clone(),
                     framework_ticks: clock.framework_ticks.clone(),
+                    arm_traces: clock.arm_traces.clone(),
                     ..Clock::new()
                 },
                 runner,
@@ -3380,4 +3662,686 @@ fn readback_rejects_wrong_predecessor_and_body_hash() {
         result.unwrap_err(),
         at(staged.start, "the chain trailer does not match (F05 §4.6)")
     );
+}
+
+#[cfg(test)]
+fn invoke_body<R: CommandRunner>(
+    args: &[OsString],
+    clock: &Clock,
+    runner: R,
+    spawn: &mut dyn FnMut(&[OsString]) -> Result<u8, String>,
+    prepare: impl FnOnce() -> Result<[Prepared; 2], String>,
+    condition: impl FnOnce(&Args) -> Result<Condition, (u8, String)>,
+) -> (u8, String, String) {
+    invoke_for(BODY_DRIVER, args, clock, runner, spawn, prepare, condition)
+}
+
+#[cfg(test)]
+use crate::host::tests::Canned;
+#[cfg(test)]
+use crate::record::RunRecord;
+#[cfg(test)]
+use cli_test_support::*;
+
+#[cfg(test)]
+const HASH_ERROR: &str = "lsn 590: inline body hash does not match the stored descriptor";
+#[cfg(test)]
+const BODY_QUANTITY: &str = "tail-body.published-pair";
+#[cfg(test)]
+const BODY_TAG: &str = "tail-body-geometry";
+
+#[cfg(test)]
+fn locate(events: &[ReplayEvent], expected: ReplayEvent) -> usize {
+    let positions: Vec<_> = events
+        .iter()
+        .enumerate()
+        .filter_map(|(i, event)| (*event == expected).then_some(i))
+        .collect();
+    let [position] = positions.as_slice() else {
+        panic!("TAIL-BODY-NATIVE-TIMED-SPAN: expected exactly one {expected:?}; got {positions:?}");
+    };
+    *position
+}
+
+#[cfg(test)]
+fn assert_body_trace(events: &[ReplayEvent], codec: u8, end: u64, hash: [u8; 16]) {
+    let verified: Vec<_> = events
+        .iter()
+        .enumerate()
+        .filter(|(_, event)| matches!(event, ReplayEvent::InlineBodyVerified { .. }))
+        .collect();
+    let [(verified, actual)] = verified.as_slice() else {
+        panic!(
+            "TAIL-BODY-NATIVE-TIMED-SPAN: expected one completion for codec {codec}; got {}",
+            verified.len()
+        );
+    };
+    let start = events
+        .iter()
+        .position(|event| matches!(event, ReplayEvent::TickStart(_)))
+        .unwrap();
+    let stop = events
+        .iter()
+        .position(|event| matches!(event, ReplayEvent::TickEnd(_)))
+        .unwrap();
+    assert!(
+        start < *verified && *verified < stop,
+        "TAIL-BODY-NATIVE-TIMED-SPAN: codec {codec} completion outside span at {verified}, ticks at {start} and {stop}"
+    );
+    assert_eq!(
+        **actual,
+        ReplayEvent::InlineBodyVerified {
+            lsn: PARENT_END,
+            codec,
+            len: BODY_LEN,
+            hash
+        },
+        "TAIL-BODY-NATIVE-TIMED-SPAN: verified body payload"
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event, ReplayEvent::InlineBodyChildFramed { .. }))
+            .count(),
+        1,
+        "TAIL-BODY-NATIVE-TIMED-SPAN: child framing count"
+    );
+    let framed = locate(
+        events,
+        ReplayEvent::InlineBodyChildFramed {
+            lsn: PARENT_END,
+            end,
+        },
+    );
+    let final_read = events
+        .iter()
+        .rposition(|event| matches!(event, ReplayEvent::Read { .. }))
+        .unwrap();
+    let parent = locate(events, ReplayEvent::Applied(INIT_END));
+    let child = locate(events, ReplayEvent::Applied(PARENT_END));
+    let terminal = events
+        .iter()
+        .position(|event| matches!(event, ReplayEvent::TerminalVerified(_)))
+        .unwrap();
+    let finish = locate(events, ReplayEvent::Finished);
+    assert!(
+        start < parent
+            && parent < framed
+            && final_read < framed
+            && framed < *verified
+            && *verified < child
+            && child < terminal
+            && terminal < finish
+            && finish < stop,
+        "TAIL-BODY-NATIVE-TIMED-SPAN: unexpected ordering {events:?}"
+    );
+}
+
+#[cfg(test)]
+fn assert_body_pair(events: [&[ReplayEvent]; 2], hash: [u8; 16]) {
+    let projected = events.map(|arm| {
+        arm.iter()
+            .copied()
+            .filter(|event| {
+                !matches!(
+                    event,
+                    ReplayEvent::InlineBodyChildFramed { .. }
+                        | ReplayEvent::InlineBodyVerified { .. }
+                )
+            })
+            .collect::<Vec<_>>()
+    });
+    assert_native_replay_trace([&projected[0], &projected[1]]);
+    let completed = events.map(|arm| {
+        arm.iter()
+            .filter(|event| matches!(event, ReplayEvent::InlineBodyVerified { .. }))
+            .count()
+    });
+    assert_eq!(
+        completed,
+        [1, 1],
+        "TAIL-BODY-NATIVE-TIMED-SPAN: verified body events by arm"
+    );
+    for (arm, (codec, end)) in events
+        .into_iter()
+        .zip([(0, RAW_CHILD_END), (1, LZ4_CHILD_END)])
+    {
+        assert_body_trace(arm, codec, end, hash);
+    }
+}
+
+#[cfg(test)]
+fn trace_sample(prepared: &mut Prepared) -> (Result<u64, ArmError>, ReplayTrace) {
+    let trace = ReplayTrace::default();
+    prepared.source.trace = Some(trace.clone());
+    let result = ReplayArm {
+        prepared,
+        ticker: TraceTicker {
+            trace: trace.clone(),
+            next: 100,
+        },
+        operation: Operation::InlineBody,
+    }
+    .sample();
+    (result, trace)
+}
+
+#[test]
+fn published_pair_times_native_inline_body_replay() {
+    let root = ScratchDir::acquire(&std::env::temp_dir()).unwrap();
+    let [mut raw, mut lz4] = prepare_pair(&root.path, publish_clean_child).unwrap();
+    assert_ne!(raw._root.path, lz4._root.path);
+    for prepared in [&mut raw, &mut lz4] {
+        ReplayWindow::new(&prepared.arm, &prepared.tip)
+            .ordinary_controls(&mut prepared.source, prepared.arm.body.hash);
+    }
+    let hash = raw.arm.body.hash;
+    let (raw_sample, raw_trace) = trace_sample(&mut raw);
+    let (lz4_sample, lz4_trace) = trace_sample(&mut lz4);
+    assert_eq!(raw_sample.unwrap(), 200);
+    assert_eq!(lz4_sample.unwrap(), 200);
+    assert_body_pair([&raw_trace.borrow(), &lz4_trace.borrow()], hash);
+    drop((raw, lz4));
+    assert!(root.path.read_dir().unwrap().next().is_none());
+}
+
+#[cfg(test)]
+fn publish_wrong_hash(
+    fixture: &mut FixtureFiles,
+    old: &Readback,
+    tip: &MainTip,
+    text: &str,
+    encoding: Encoding,
+) -> Result<ChildPublication, ScanError> {
+    assert_eq!(encoding, Encoding::Lz4);
+    let wrong = "fixture commit published\n".repeat(32);
+    assert_eq!(wrong.len(), text.len());
+    assert_ne!(blake3_16(wrong.as_bytes()), blake3_16(text.as_bytes()));
+    let staged = prepare_child(old, tip, text, encoding, Some(wrong.as_bytes()));
+    write_all_at(&mut fixture.log, staged.start, &staged.bytes).unwrap();
+    let mut events = Vec::new();
+    sync_staged(fixture, &mut events).unwrap();
+    let slot = control_slot(old, &staged);
+    install_control(fixture, old, &slot);
+    Ok(ChildPublication {
+        staged,
+        slot_bytes: slot.encode().unwrap(),
+        events,
+    })
+}
+
+#[cfg(test)]
+fn prepare_bad_lz4(root: &Path, witness: &BodyWitness, publish: PublishChild) -> Prepared {
+    let mut fixture = FixtureFiles::create(root).unwrap();
+    let old = fixture.readback().unwrap();
+    let tip = require_base(&old).unwrap();
+    let text = normalized_body();
+    assert_eq!(witness.bytes, text.as_bytes());
+    let encoding = Encoding::Lz4;
+    let ChildPublication {
+        staged,
+        slot_bytes,
+        events,
+    } = publish(&mut fixture, &old, &tip, &text, encoding).unwrap();
+    assert_eq!(events, [IoEvent::DataSync]);
+    let (new, source) = fixture.readback_with_source().unwrap();
+    check_published(&old, &new, &staged, trailer(&staged.bytes)).unwrap();
+    assert_eq!(new.selected.slot_bytes(0), old.selected.slot_bytes(0));
+    assert_eq!(new.selected.slot_bytes(1), slot_bytes);
+    let raw = new.child.as_ref().unwrap().raw();
+    let stored = stored_commit(&raw).unwrap();
+    let (stored_len, _) = encoding.check(&raw, &stored);
+    assert_eq!(stored.entries[0].hash, witness.hash);
+    let codec = stored.entries[0].codec;
+    let arm = PublishedArm {
+        old,
+        new,
+        body: BodyWitness {
+            bytes: witness.bytes.clone(),
+            hash: witness.hash,
+            digest: witness.digest,
+            id: witness.id,
+        },
+        codec,
+        stored_len,
+        events,
+        ordered: false,
+    };
+    let FixtureFiles { log, head, root } = fixture;
+    drop((log, head));
+    let mut prepared = Prepared {
+        source,
+        _root: root,
+        arm,
+        tip,
+        encoding,
+        trailer_override: None,
+    };
+    ReplayWindow::new(&prepared.arm, &prepared.tip)
+        .replay_with_selected_trailer(&mut prepared.source)
+        .unwrap();
+    prepared
+}
+
+#[cfg(test)]
+fn assert_failed_trace(events: &[ReplayEvent], end: u64) {
+    let [
+        ReplayEvent::Prepared,
+        ReplayEvent::TickStart(start),
+        in_span @ ..,
+        ReplayEvent::TickEnd(stop),
+    ] = events
+    else {
+        panic!("unexpected failing sample trace: {events:?}");
+    };
+    assert!(start < stop);
+    let [
+        reads_and_parent @ ..,
+        ReplayEvent::InlineBodyChildFramed {
+            lsn: PARENT_END,
+            end: framed_end,
+        },
+    ] = in_span
+    else {
+        panic!("failure did not follow native child framing: {events:?}");
+    };
+    assert_eq!(*framed_end, end);
+    let mut read_end = INIT_END;
+    let mut parents = 0;
+    for event in reads_and_parent {
+        match *event {
+            ReplayEvent::Read { lsn, len } => {
+                assert_eq!(lsn, read_end);
+                assert!((1..=CHUNK).contains(&len));
+                read_end += len as u64;
+            }
+            ReplayEvent::Applied(INIT_END) => parents += 1,
+            _ => panic!("unexpected operation before body failure: {event:?}"),
+        }
+    }
+    assert_eq!((read_end, parents), (end, 1));
+}
+
+#[cfg(test)]
+fn assert_rejected(prepared: &mut Prepared, reason: &str, marker: &str) {
+    let (sample, trace) = trace_sample(prepared);
+    assert_eq!(
+        sample.as_ref().err().map(|error| error.0.as_str()),
+        Some(reason),
+        "{marker}: expected timed body rejection, got {sample:?}"
+    );
+    assert_failed_trace(
+        &trace.borrow(),
+        prepared.arm.new.selected.state.committed_lsn,
+    );
+}
+
+#[test]
+fn inline_body_replay_rejects_wrong_hash() {
+    let root = ScratchDir::acquire(&std::env::temp_dir()).unwrap();
+    let raw = Prepared::build(&root.path, Encoding::Raw, publish_clean_child, None).unwrap();
+    let mut bad = prepare_bad_lz4(&root.path, &raw.arm.body, publish_wrong_hash);
+    assert_rejected(&mut bad, HASH_ERROR, "TAIL-BODY-NATIVE-HASH");
+}
+
+#[test]
+fn inline_body_replay_rejects_wrong_decoded_length() {
+    let root = ScratchDir::acquire(&std::env::temp_dir()).unwrap();
+    let raw = Prepared::build(&root.path, Encoding::Raw, publish_clean_child, None).unwrap();
+    let mut bad = prepare_bad_lz4(&root.path, &raw.arm.body, publish_wrong_decoded_length);
+    assert_rejected(
+        &mut bad,
+        "lsn 590: inline body verification: Length { declared: 800, decoded: 775 }",
+        "TAIL-BODY-NATIVE-LENGTH",
+    );
+}
+
+#[test]
+fn inline_body_replay_rejects_wrong_expected_bytes() {
+    let root = ScratchDir::acquire(&std::env::temp_dir()).unwrap();
+    let [mut raw, _lz4] = prepare_pair(&root.path, publish_clean_child).unwrap();
+    raw.arm.body.bytes[0] ^= 1;
+    assert_rejected(
+        &mut raw,
+        "lsn 590: decoded body differs from the fixture text",
+        "TAIL-BODY-NATIVE-EXPECTED-BYTES",
+    );
+}
+
+#[cfg(test)]
+fn attach_traces(mut arms: [Prepared; 2], traces: &[ReplayTrace; 2]) -> [Prepared; 2] {
+    for (arm, trace) in arms.iter_mut().zip(traces) {
+        arm.source.trace = Some(trace.clone());
+    }
+    arms
+}
+
+#[cfg(test)]
+fn body_args(args: &mut Vec<OsString>) {
+    args.extend(["--quantity", BODY_QUANTITY].map(OsString::from));
+}
+
+#[cfg(test)]
+fn geometry_parts(stdout: &str) -> (&str, Json) {
+    let mut lines = stdout.lines();
+    let (tag, json) = lines.next().unwrap().split_once(' ').unwrap();
+    assert_eq!(lines.next(), None);
+    let geom: Json = serde_json::from_str(json).unwrap();
+    assert_eq!(geom["batch"], 1);
+    assert_eq!(geom["measurement"], 6);
+    assert_eq!(geom["unit"], "ns");
+    assert_eq!(geom["residency"], "same-process resident reread");
+    let arms = geom["arms"].as_array().unwrap();
+    assert_eq!(arms.len(), 2);
+    for (arm, (name, codec)) in arms.iter().zip([("raw", 0), ("lz4", 1)]) {
+        assert_eq!(arm["arm"], name);
+        assert_eq!(arm["codec"], codec);
+        assert_eq!(arm["commit_groups"], 2);
+    }
+    (tag, geom)
+}
+
+#[cfg(test)]
+fn assert_parser_refusal(
+    output: (u8, String, String),
+    driver: &str,
+    quantity: &str,
+    clock: &Clock,
+) {
+    let (code, stdout, stderr) = output;
+    assert_eq!(code, EXIT_USAGE);
+    assert!(stdout.is_empty());
+    assert_eq!(
+        stderr.lines().next(),
+        Some(format!("{driver}: unknown quantity '{quantity}'").as_str())
+    );
+    assert_eq!(clock.sample_ticks.get(), 0);
+    assert_eq!(clock.framework_ticks.get(), 0);
+}
+
+#[test]
+fn inline_body_cli_smoke_accepts_explicit_and_default_quantity() {
+    let blocked = || panic!("a rejected argument cannot prepare native fixtures");
+    let clock = Clock::new();
+    let mut explicit_body = arguments(&["--smoke"]);
+    body_args(&mut explicit_body);
+    assert_parser_refusal(
+        invoke(
+            &explicit_body,
+            &clock,
+            NoSnapshot,
+            &mut refuse_spawn,
+            blocked,
+            refuse_condition,
+        ),
+        DRIVER,
+        BODY_QUANTITY,
+        &clock,
+    );
+    let mut explicit_metadata = arguments(&["--smoke"]);
+    select(&mut explicit_metadata);
+    assert_parser_refusal(
+        invoke_body(
+            &explicit_metadata,
+            &clock,
+            NoSnapshot,
+            &mut refuse_spawn,
+            blocked,
+            refuse_condition,
+        ),
+        "m6-tail-body",
+        QUANTITY,
+        &clock,
+    );
+    let unknown = arguments(&["--smoke", "--quantity", "other"]);
+    assert_parser_refusal(
+        invoke(
+            &unknown,
+            &clock,
+            NoSnapshot,
+            &mut refuse_spawn,
+            blocked,
+            refuse_condition,
+        ),
+        DRIVER,
+        "other",
+        &clock,
+    );
+    assert_parser_refusal(
+        invoke_body(
+            &unknown,
+            &clock,
+            NoSnapshot,
+            &mut refuse_spawn,
+            blocked,
+            refuse_condition,
+        ),
+        "m6-tail-body",
+        "other",
+        &clock,
+    );
+    let outputs = [arguments(&["--smoke"]), explicit_body].map(|args| {
+        let root = ScratchDir::acquire(&std::env::temp_dir()).unwrap();
+        let traces = [ReplayTrace::default(), ReplayTrace::default()];
+        let clock = Clock::traced(&traces);
+        let (code, stdout, stderr) = invoke_body(
+            &args,
+            &clock,
+            NoSnapshot,
+            &mut refuse_spawn,
+            || {
+                prepare_pair(&root.path, publish_clean_child)
+                    .map(|arms| attach_traces(arms, &traces))
+                    .map_err(|error| error.to_string())
+            },
+            refuse_condition,
+        );
+        assert_eq!((code, stderr.as_str()), (EXIT_DONE, ""));
+        let (_, geom) = geometry_parts(&stdout);
+        assert_eq!(geom["mode"], "smoke");
+        assert!(geom.get("record").is_none());
+        assert_eq!(clock.sample_ticks.get(), 4);
+        assert_eq!(clock.framework_ticks.get(), 0);
+        assert_body_pair(
+            [&traces[0].borrow(), &traces[1].borrow()],
+            blake3_16(normalized_body().as_bytes()),
+        );
+        assert!(root.path.read_dir().unwrap().next().is_none());
+        stdout
+    });
+    let labels = outputs.each_ref().map(|stdout| {
+        let (tag, geom) = geometry_parts(stdout);
+        (tag, geom["quantity"].as_str().unwrap().to_owned())
+    });
+    assert_eq!(
+        labels,
+        [
+            (BODY_TAG, BODY_QUANTITY.to_owned()),
+            (BODY_TAG, BODY_QUANTITY.to_owned())
+        ],
+        "TAIL-BODY-CLI-SMOKE-QUANTITY"
+    );
+}
+
+#[cfg(test)]
+fn record_files(path: &Path) -> Vec<PathBuf> {
+    if !path.exists() {
+        return Vec::new();
+    }
+    path.read_dir()
+        .unwrap()
+        .map(|file| file.unwrap().path())
+        .collect()
+}
+
+#[cfg(test)]
+fn check_record(stdout: &str, files: &[PathBuf]) -> RunRecord {
+    let (_, geom) = geometry_parts(stdout);
+    assert_eq!(geom["mode"], "record");
+    let [path] = files else {
+        panic!("expected one paired record: {files:?}")
+    };
+    let value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    let record = RunRecord::from_json(&value).unwrap();
+    assert!(record.valid(), "{:?}", record.reasons);
+    assert_eq!(record.measurement, 6);
+    assert_eq!(geom["quantity"], record.quantity);
+    assert_eq!(
+        record
+            .arms
+            .iter()
+            .map(|arm| (arm.name.as_str(), arm.unit, arm.batch))
+            .collect::<Vec<_>>(),
+        [("raw", Unit::Ns, 1), ("lz4", Unit::Ns, 1)]
+    );
+    assert_eq!(
+        geom["record"]["file"],
+        path.file_name().unwrap().to_str().unwrap()
+    );
+    assert_eq!(geom["record"]["started"], record.started);
+    assert_eq!(geom["record"]["condition"], record.condition.to_json());
+    assert_eq!(geom["record"]["host"], record.host.kind.as_str());
+    assert_eq!(geom["record"]["valid"], true);
+    assert_eq!(geom["commit"], record.commit);
+    assert_eq!(geom["toolchain"], record.toolchain);
+    record
+}
+
+#[cfg(test)]
+fn successful_samples(events: &[ReplayEvent]) -> impl Iterator<Item = &[ReplayEvent]> {
+    events.split_inclusive(|event| *event == ReplayEvent::Dropped)
+}
+
+#[test]
+fn inline_body_cli_records_one_pair_per_process() {
+    let root = ScratchDir::acquire(&std::env::temp_dir()).unwrap();
+    let output = TestRecordOutput::new(&root);
+    let args = recording(&output.path);
+    let clock = Clock::new();
+    let mut forwarded = Vec::new();
+    for (outcome, expected_exit) in [
+        (Ok(7), 7),
+        (Err("synthetic start failure".to_owned()), EXIT_FAILED),
+    ] {
+        let mut children = Vec::new();
+        let (code, stdout, stderr) = invoke_body(
+            &args,
+            &clock,
+            NoSnapshot,
+            &mut |child| {
+                children.push(child.to_vec());
+                outcome.clone()
+            },
+            || panic!("a parent invocation cannot prepare local inputs"),
+            refuse_condition,
+        );
+        assert_eq!(code, expected_exit);
+        let [child] = children.as_slice() else {
+            panic!("expected exactly one child: {children:?}")
+        };
+        assert_eq!(&child[..args.len()], args);
+        assert_eq!(child.len(), args.len() + 2);
+        assert_eq!(child[args.len()], "--quantity");
+        assert!(
+            stdout.contains(&format!(
+                "{} exit {code}",
+                child[args.len() + 1].to_str().unwrap()
+            )),
+            "{stdout}"
+        );
+        assert_eq!(stderr.contains("synthetic start failure"), outcome.is_err());
+        forwarded.push(child[args.len() + 1].clone());
+    }
+    assert_eq!(clock.sample_ticks.get(), 0);
+    assert_eq!(clock.framework_ticks.get(), 0);
+    assert!(root.path.read_dir().unwrap().next().is_none());
+
+    let explicit_root = ScratchDir::acquire(&std::env::temp_dir()).unwrap();
+    let explicit_output = TestRecordOutput::new(&explicit_root);
+    let mut args = recording(&explicit_output.path);
+    body_args(&mut args);
+    let traces = [ReplayTrace::default(), ReplayTrace::default()];
+    let clock = Clock::traced(&traces);
+    let (code, stdout, stderr) = invoke_body(
+        &args,
+        &clock,
+        Canned::good(),
+        &mut refuse_spawn,
+        || {
+            prepare_pair(&explicit_root.path, publish_clean_child)
+                .map(|arms| attach_traces(arms, &traces))
+                .map_err(|error| error.to_string())
+        },
+        idle,
+    );
+    assert_eq!((code, stderr.as_str()), (EXIT_DONE, ""));
+    let record = check_record(&stdout, &record_files(&explicit_output.path));
+    let samples = crate::run::PILOT_SAMPLES + (record.plan.n * record.plan.repetitions) as usize;
+    let raw = traces[0].borrow();
+    let lz4 = traces[1].borrow();
+    assert_eq!(successful_samples(&raw).count(), samples);
+    assert_eq!(successful_samples(&lz4).count(), samples);
+    for (raw, lz4) in successful_samples(&raw).zip(successful_samples(&lz4)) {
+        assert_body_pair([raw, lz4], blake3_16(normalized_body().as_bytes()));
+    }
+    assert_eq!(clock.sample_ticks.get(), 4 * samples);
+    assert!(clock.framework_ticks.get() >= crate::arm::RESOLUTION_READINGS as usize);
+    assert_eq!(
+        forwarded,
+        [BODY_QUANTITY, BODY_QUANTITY],
+        "TAIL-BODY-CLI-RECORD-SELECTOR"
+    );
+    assert_eq!(geometry_parts(&stdout).0, BODY_TAG);
+    assert_eq!(record.quantity, BODY_QUANTITY);
+    drop(explicit_output);
+    assert!(explicit_root.path.read_dir().unwrap().next().is_none());
+}
+
+#[test]
+fn inline_body_cli_refuses_failed_sample_without_record() {
+    let root = ScratchDir::acquire(&std::env::temp_dir()).unwrap();
+    let output = TestRecordOutput::new(&root);
+    let mut args = recording(&output.path);
+    body_args(&mut args);
+    let traces = [ReplayTrace::default(), ReplayTrace::default()];
+    let clock = Clock::traced(&traces);
+    let mut bad_end = 0;
+    let (code, stdout, stderr) = invoke_body(
+        &args,
+        &clock,
+        Canned::good(),
+        &mut refuse_spawn,
+        || {
+            let raw =
+                Prepared::build(&root.path, Encoding::Raw, publish_clean_child, None).unwrap();
+            let bad = prepare_bad_lz4(&root.path, &raw.arm.body, publish_wrong_hash);
+            bad_end = bad.arm.new.selected.state.committed_lsn;
+            Ok(attach_traces([raw, bad], &traces))
+        },
+        idle,
+    );
+    let files = record_files(&output.path);
+    let wanted = format!("m6-tail-body: arm lz4 failed: {HASH_ERROR}\n");
+    assert_eq!(
+        (code, stdout.is_empty(), stderr.as_str(), files.len()),
+        (EXIT_FAILED, true, wanted.as_str(), 0),
+        "TAIL-BODY-CLI-FAILED-SAMPLE-NO-RECORD"
+    );
+    let raw = traces[0].borrow();
+    assert_eq!(successful_samples(&raw).count(), crate::run::PILOT_SAMPLES);
+    for sample in successful_samples(&raw) {
+        assert!(matches!(sample.last(), Some(ReplayEvent::Dropped)));
+        assert_body_trace(
+            sample,
+            0,
+            RAW_CHILD_END,
+            blake3_16(normalized_body().as_bytes()),
+        );
+    }
+    assert_failed_trace(&traces[1].borrow(), bad_end);
+    assert_eq!(
+        clock.sample_ticks.get(),
+        2 * (crate::run::PILOT_SAMPLES + 1)
+    );
+    assert!(root.path.read_dir().unwrap().next().is_none());
 }
