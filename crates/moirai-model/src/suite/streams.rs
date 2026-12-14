@@ -4421,3 +4421,2039 @@ mod i8_question_fixture {
         );
     }
 }
+
+#[test]
+fn i26_ready_marker_independent_fixture() {
+    i26_fixture::replay();
+}
+
+mod i26_fixture {
+    use super::*;
+    use crate::api::{MarkerOut, Snapshot};
+    use crate::dag::{Ref, RefKind};
+    use crate::err::Kv;
+    use crate::lq::eval::{Input, QueryOut, QueryReq, V};
+    use crate::markers::{Cause, MKind};
+    use crate::state::EdgeKey;
+    use std::collections::BTreeSet;
+    use std::io::Read;
+
+    const MAIN: &str = "main";
+    const ORIGIN: &str = "lane/origin";
+    const HOLDER: &str = "lane/holder";
+    const AGED: &str = "lane/age";
+    const TTL: u64 = 60_000;
+    const ADVANCE: u64 = 61_000;
+
+    fn input() -> String {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/canonical/i26-ready-markers-v1.cases");
+        let file = std::fs::File::open(&path).unwrap_or_else(|err| {
+            if err.kind() == std::io::ErrorKind::NotFound {
+                panic!(
+                    "I26_INPUT_ABSENT: pinned independent fixture: {}: {err}",
+                    path.display()
+                );
+            }
+            panic!("I26 open {}: {err}", path.display());
+        });
+        let mut bytes = Vec::new();
+        file.take(2049)
+            .read_to_end(&mut bytes)
+            .unwrap_or_else(|err| panic!("I26 read {}: {err}", path.display()));
+        assert!(bytes.len() <= 2048, "I26 fixture exceeds 2048 bytes");
+        assert!(
+            bytes.iter().all(|b| matches!(b, b'\n' | b' '..=b'~')),
+            "I26 fixture contains non-printable or non-ASCII bytes"
+        );
+        String::from_utf8(bytes).expect("I26 printable ASCII")
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+    enum RefRole {
+        Main,
+        Origin,
+        Holder,
+        Aged,
+    }
+
+    impl RefRole {
+        fn parse(token: &str, scope: &[Self], row: &str) -> Self {
+            let role = match token {
+                "M" => Self::Main,
+                "A" => Self::Origin,
+                "B" => Self::Holder,
+                "D" => Self::Aged,
+                _ => panic!("I26 {row}: unknown ref alias {token}"),
+            };
+            assert!(
+                scope.contains(&role),
+                "I26 {row}: ref alias {token} outside store"
+            );
+            role
+        }
+
+        fn name(self) -> &'static str {
+            match self {
+                Self::Main => MAIN,
+                Self::Origin => ORIGIN,
+                Self::Holder => HOLDER,
+                Self::Aged => AGED,
+            }
+        }
+
+        fn of(name: &str) -> Self {
+            match name {
+                MAIN => Self::Main,
+                ORIGIN => Self::Origin,
+                HOLDER => Self::Holder,
+                AGED => Self::Aged,
+                _ => panic!("I26 unexpected native ref {name}"),
+            }
+        }
+    }
+
+    const CORE: &[RefRole] = &[RefRole::Main, RefRole::Origin, RefRole::Holder];
+    const AGE: &[RefRole] = &[RefRole::Main, RefRole::Aged];
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Caller {
+        Ann,
+        Bob,
+    }
+
+    impl Caller {
+        fn parse(token: &str, row: &str) -> Self {
+            match token {
+                "ann" => Self::Ann,
+                "bob" => Self::Bob,
+                _ => panic!("I26 {row}: invalid holder {token}"),
+            }
+        }
+
+        fn ctx(self, branch: &str) -> Ctx {
+            let name = match self {
+                Self::Ann => "ann",
+                Self::Bob => "bob",
+            };
+            Ctx {
+                branch: Some(branch.into()),
+                agent: Some(name.into()),
+                ..Default::default()
+            }
+        }
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct Ready {
+        unblocked: bool,
+        settled_elsewhere: bool,
+        ready: bool,
+    }
+
+    struct MarkerExpected {
+        kind: MKind,
+        nonlinear: bool,
+        holders: Vec<RefRole>,
+        active_on: Vec<RefRole>,
+    }
+
+    struct LeaseExpected {
+        holder: Caller,
+        role: &'static str,
+        branch: RefRole,
+        live: Live,
+    }
+
+    struct GrantExpected {
+        holder: Caller,
+        branch: RefRole,
+    }
+
+    enum DetailWord<'a> {
+        Literal(&'a str),
+        Task,
+        Branch(RefRole),
+    }
+
+    struct ClaimExpected<'a> {
+        outcome: Outcome,
+        code: &'a str,
+        exit: u8,
+        statement: i64,
+        written: bool,
+        detail: Vec<DetailWord<'a>>,
+    }
+
+    struct Rows<'a>(std::str::Split<'a, char>);
+
+    fn boolean(value: &str, field: &str) -> bool {
+        match value {
+            "true" => true,
+            "false" => false,
+            _ => panic!("I26 {field}: invalid Boolean {value}"),
+        }
+    }
+
+    fn decimal(value: &str, field: &str) -> u64 {
+        assert!(
+            !value.is_empty()
+                && (value == "0" || !value.starts_with('0'))
+                && value.bytes().all(|b| b.is_ascii_digit()),
+            "I26 {field}: noncanonical unsigned decimal {value}"
+        );
+        value
+            .parse()
+            .unwrap_or_else(|_| panic!("I26 {field}: unsigned decimal overflow"))
+    }
+
+    fn kind(value: &str, row: &str) -> MKind {
+        match value {
+            "settled" => MKind::Settled,
+            "cleared" => MKind::Cleared,
+            _ => panic!("I26 {row}: invalid marker kind {value}"),
+        }
+    }
+
+    fn ref_set(value: &str, scope: &[RefRole], row: &str) -> Vec<RefRole> {
+        if value == "-" {
+            return Vec::new();
+        }
+        let refs: Vec<_> = value
+            .split(',')
+            .map(|v| RefRole::parse(v, scope, row))
+            .collect();
+        assert!(
+            refs.windows(2).all(|pair| pair[0] < pair[1]),
+            "I26 {row}: ref set out of order or duplicate"
+        );
+        refs
+    }
+
+    type Vector = Vec<(RefRole, u64)>;
+
+    impl<'a> Rows<'a> {
+        fn new(input: &'a str) -> Self {
+            let input = input.strip_suffix('\n').expect("I26 fixture final LF");
+            let mut rows = input.split('\n');
+            assert_eq!(rows.clone().count(), 54, "I26 fixture record count");
+            for (index, row) in rows.clone().enumerate() {
+                assert!(
+                    row.len() <= 128,
+                    "I26 record {} exceeds 128 bytes",
+                    index + 1
+                );
+                assert!(
+                    !row.is_empty()
+                        && !row.starts_with(' ')
+                        && !row.ends_with(' ')
+                        && !row.contains("  "),
+                    "I26 record {} noncanonical spacing",
+                    index + 1
+                );
+            }
+            assert_eq!(
+                rows.next(),
+                Some("i26-ready-markers-v1"),
+                "I26 fixture version"
+            );
+            Self(rows)
+        }
+
+        fn suffix(&mut self, selector: &str) -> &'a str {
+            let row = self.0.next().expect("I26 missing fixture record");
+            row.strip_prefix(selector)
+                .and_then(|suffix| suffix.strip_prefix(' '))
+                .unwrap_or_else(|| panic!("I26 expected record {selector}, found {row}"))
+        }
+
+        fn fields<const N: usize>(&mut self, selector: &str) -> [&'a str; N] {
+            self.suffix(selector)
+                .split(' ')
+                .collect::<Vec<_>>()
+                .try_into()
+                .unwrap_or_else(|_| panic!("I26 {selector}: expected {N} value fields"))
+        }
+
+        fn ready(&mut self, selector: &str) -> Ready {
+            let [unblocked, settled_elsewhere, ready] = self.fields(selector);
+            Ready {
+                unblocked: boolean(unblocked, selector),
+                settled_elsewhere: boolean(settled_elsewhere, selector),
+                ready: boolean(ready, selector),
+            }
+        }
+
+        fn flag(&mut self, selector: &str) -> bool {
+            let [value] = self.fields(selector);
+            boolean(value, selector)
+        }
+
+        fn count(&mut self, selector: &str) -> u64 {
+            let [value] = self.fields(selector);
+            decimal(value, selector)
+        }
+
+        fn membership(&mut self, selector: &str) -> bool {
+            match self.fields(selector) {
+                ["T"] => true,
+                ["-"] => false,
+                _ => panic!("I26 {selector}: invalid blocking membership"),
+            }
+        }
+
+        fn refs(&mut self, selector: &str, scope: &[RefRole]) -> Vec<RefRole> {
+            let [value] = self.fields(selector);
+            ref_set(value, scope, selector)
+        }
+
+        fn marker(&mut self, selector: &str, scope: &[RefRole]) -> MarkerExpected {
+            let [marker_kind, nonlinear, holders, active_on] = self.fields(selector);
+            MarkerExpected {
+                kind: kind(marker_kind, selector),
+                nonlinear: boolean(nonlinear, selector),
+                holders: ref_set(holders, scope, selector),
+                active_on: ref_set(active_on, scope, selector),
+            }
+        }
+
+        fn event(&mut self, selector: &str) -> MKind {
+            let [event, task, origin, commit] = self.fields(selector);
+            assert_eq!(
+                [task, origin, commit],
+                ["T", "A", "C"],
+                "I26 {selector} key"
+            );
+            kind(event, selector)
+        }
+
+        fn vector(&mut self, selector: &str, scope: &[RefRole]) -> Vector {
+            let [value] = self.fields(selector);
+            if value == "-" {
+                return Vec::new();
+            }
+            let entries: Vector = value
+                .split(',')
+                .map(|entry| {
+                    let (alias, seq) = entry
+                        .split_once(':')
+                        .expect("I26 absorbed entry alias and value");
+                    (
+                        RefRole::parse(alias, scope, selector),
+                        decimal(seq, selector),
+                    )
+                })
+                .collect();
+            assert!(
+                entries.windows(2).all(|pair| pair[0].0 < pair[1].0),
+                "I26 {selector}: vector out of order or duplicate"
+            );
+            entries
+        }
+
+        fn lease(&mut self, selector: &str) -> LeaseExpected {
+            let [holder, role, branch, live] = self.fields(selector);
+            assert_eq!(role, "developer", "I26 {selector}: invalid role");
+            LeaseExpected {
+                holder: Caller::parse(holder, selector),
+                role: "developer",
+                branch: RefRole::parse(branch, &[RefRole::Main], selector),
+                live: match live {
+                    "alive" => Live::Alive,
+                    "deadline" => Live::Deadline,
+                    _ => panic!("I26 {selector}: invalid lease liveness {live}"),
+                },
+            }
+        }
+
+        fn claim(&mut self, selector: &str, branches: &[RefRole]) -> ClaimExpected<'a> {
+            let mut fields = self.suffix(selector).splitn(6, ' ');
+            let [outcome, code, exit, metadata, more, detail] = std::array::from_fn(|_| {
+                fields
+                    .next()
+                    .unwrap_or_else(|| panic!("I26 {selector}: incomplete Claim record"))
+            });
+            assert_eq!(outcome, "refused", "I26 {selector}: invalid outcome");
+            assert!(
+                matches!(
+                    code.as_bytes(),
+                    [b'E', b'0'..=b'9', b'0'..=b'9', b'0'..=b'9']
+                ),
+                "I26 {selector}: invalid E-code"
+            );
+            let exit = u8::try_from(decimal(exit, selector)).expect("I26 Claim exit overflow");
+            let (statement, written) = metadata
+                .strip_prefix("statement=")
+                .and_then(|v| v.split_once(",written="))
+                .expect("I26 Claim metadata shape");
+            let statement =
+                i64::try_from(decimal(statement, selector)).expect("I26 Claim statement overflow");
+            assert_eq!(more, "none", "I26 {selector}: invalid more");
+            let detail = detail
+                .split(' ')
+                .map(|word| match word {
+                    "@T@" => DetailWord::Task,
+                    "@A@" if branches.contains(&RefRole::Origin) => {
+                        DetailWord::Branch(RefRole::Origin)
+                    }
+                    "@B@" if branches.contains(&RefRole::Holder) => {
+                        DetailWord::Branch(RefRole::Holder)
+                    }
+                    _ if !word.contains('@') => DetailWord::Literal(word),
+                    _ => panic!("I26 {selector}: invalid detail placeholder {word}"),
+                })
+                .collect();
+            ClaimExpected {
+                outcome: Outcome::Refused,
+                code,
+                exit,
+                statement,
+                written: boolean(written, selector),
+                detail,
+            }
+        }
+    }
+
+    struct FiniteExpected<'a> {
+        ttl: u64,
+        anchor: AnchorKind,
+        run_scoped: bool,
+        granted: LeaseExpected,
+        live: [bool; 2],
+        refusal: ClaimExpected<'a>,
+        advance: u64,
+        expired: LeaseExpected,
+        after: [bool; 2],
+    }
+
+    struct CoreExpected<'a> {
+        seed_ready: Ready,
+        seed_blocking: bool,
+        seed_exclusion: Vec<RefRole>,
+        seed_inventory: u64,
+        origin_event: MKind,
+        origin_seq: u64,
+        origin: MarkerExpected,
+        origin_vectors: [Vector; 2],
+        origin_exclusion: Vec<RefRole>,
+        origin_ready: Ready,
+        origin_claim: ClaimExpected<'a>,
+        forked: MarkerExpected,
+        retained: MarkerExpected,
+        surviving_clears: u64,
+        retained_vectors: [Vector; 3],
+        retained_exclusions: [Vec<RefRole>; 2],
+        retained_ready: [Ready; 2],
+        retained_blocking: bool,
+        retained_claim: ClaimExpected<'a>,
+        cleared_event: MKind,
+        cleared: MarkerExpected,
+        cleared_vector: Vector,
+        cleared_exclusion: Vec<RefRole>,
+        cleared_ready: Ready,
+        cleared_blocking: bool,
+        grant: GrantExpected,
+    }
+
+    struct AgeExpected {
+        origin_seq: u64,
+        before: MarkerExpected,
+        before_vectors: [Vector; 2],
+        before_exclusion: Vec<RefRole>,
+        advance: u64,
+        after: MarkerExpected,
+        after_vectors: [Vector; 2],
+        after_exclusion: Vec<RefRole>,
+    }
+
+    fn decode(
+        input: &str,
+    ) -> (
+        [Ready; 3],
+        FiniteExpected<'_>,
+        CoreExpected<'_>,
+        AgeExpected,
+    ) {
+        let mut rows = Rows::new(input);
+        let controls = [
+            rows.ready("ready initial M"),
+            rows.ready("ready blocked M"),
+            rows.ready("ready gated M"),
+        ];
+        let [ttl, anchor, run_scoped] = rows.fields("ttl finite");
+        assert_eq!(anchor, "none", "I26 ttl finite anchor");
+        let finite = FiniteExpected {
+            ttl: decimal(ttl, "ttl finite"),
+            anchor: AnchorKind::None,
+            run_scoped: boolean(run_scoped, "ttl finite run-scoped"),
+            granted: rows.lease("lease granted T"),
+            live: [
+                rows.flag("lease-ready live ann"),
+                rows.flag("lease-ready live bob"),
+            ],
+            refusal: rows.claim("claim lease-live", &[]),
+            advance: rows.count("clock-advance lease"),
+            expired: rows.lease("lease expired T"),
+            after: [
+                rows.flag("lease-ready expired ann"),
+                rows.flag("lease-ready expired bob"),
+            ],
+        };
+        let core = CoreExpected {
+            seed_ready: rows.ready("ready before-hold M"),
+            seed_blocking: rows.membership("blocking before-hold M"),
+            seed_exclusion: rows.refs("exclusion before-hold M T", CORE),
+            seed_inventory: rows.count("inventory before-hold T"),
+            origin_event: rows.event("event origin"),
+            origin_seq: rows.count("origin-seq C"),
+            origin: rows.marker("marker origin T A C", CORE),
+            origin_vectors: [
+                rows.vector("vector origin M", CORE),
+                rows.vector("vector origin A", CORE),
+            ],
+            origin_exclusion: rows.refs("exclusion origin M T", CORE),
+            origin_ready: rows.ready("ready origin M"),
+            origin_claim: rows.claim("claim origin", &[RefRole::Origin]),
+            forked: rows.marker("marker forked T A C", CORE),
+            retained: rows.marker("marker retained T A C", CORE),
+            surviving_clears: rows.count("clear-count surviving T A C"),
+            retained_vectors: [
+                rows.vector("vector retained M", CORE),
+                rows.vector("vector retained A", CORE),
+                rows.vector("vector retained B", CORE),
+            ],
+            retained_exclusions: [
+                rows.refs("exclusion retained M T", CORE),
+                rows.refs("exclusion retained A T", CORE),
+            ],
+            retained_ready: [
+                rows.ready("ready retained M"),
+                rows.ready("ready retained A"),
+            ],
+            retained_blocking: rows.membership("blocking retained M"),
+            retained_claim: rows.claim("claim retained", CORE),
+            cleared_event: rows.event("event cleared"),
+            cleared: rows.marker("marker cleared T A C", CORE),
+            cleared_vector: rows.vector("vector cleared B", CORE),
+            cleared_exclusion: rows.refs("exclusion cleared M T", CORE),
+            cleared_ready: rows.ready("ready cleared M"),
+            cleared_blocking: rows.membership("blocking cleared M"),
+            grant: {
+                let [holder, branch] = rows.fields("grant cleared T");
+                GrantExpected {
+                    holder: Caller::parse(holder, "grant cleared"),
+                    branch: RefRole::parse(branch, CORE, "grant cleared"),
+                }
+            },
+        };
+        let age = AgeExpected {
+            origin_seq: rows.count("origin-seq K"),
+            before: rows.marker("marker age-before T D K", AGE),
+            before_vectors: [
+                rows.vector("vector age-before M", AGE),
+                rows.vector("vector age-before D", AGE),
+            ],
+            before_exclusion: rows.refs("exclusion age-before M T", AGE),
+            advance: rows.count("clock-advance marker"),
+            after: rows.marker("marker aged T D K", AGE),
+            after_vectors: [
+                rows.vector("vector aged M", AGE),
+                rows.vector("vector aged D", AGE),
+            ],
+            after_exclusion: rows.refs("exclusion aged M T", AGE),
+        };
+        assert_eq!(rows.0.next(), None, "I26 fixture EOF");
+        (controls, finite, core, age)
+    }
+
+    fn query(s: &S, req: &QueryReq<'_>, ctx: &Ctx, cols: &[&str]) -> QueryOut {
+        let out = s.st.query(req, ctx).expect("I26 ordinary tip query");
+        let branch = ctx.branch.as_deref().expect("explicit I26 query branch");
+        let [view] = out.views.as_slice() else {
+            panic!("I26 single native query view: {:?}", out.views)
+        };
+        assert_eq!(
+            (out.exit, view.branch.as_deref(), view.commit),
+            (0, Some(branch), i8_fixture_tip(s, branch))
+        );
+        assert_eq!(out.cols, cols, "I26 native query columns");
+        out
+    }
+
+    fn readiness(s: &S, task: Nid, ctx: &Ctx) -> (Ready, bool) {
+        let text = format!(
+            "MATCH (x:task) WHERE x.id = {task} RETURN x.id AS id, x.unblocked AS unblocked, \
+             x.settled_elsewhere AS settled_elsewhere, x.ready AS ready, x.claimed AS claimed"
+        );
+        let out = query(
+            s,
+            &QueryReq::lq(&text),
+            ctx,
+            &["id", "unblocked", "settled_elsewhere", "ready", "claimed"],
+        );
+        let [row] = out.rows.as_slice() else {
+            panic!("I26 one readiness row: {:?}", out.rows)
+        };
+        let [
+            V::Node(id),
+            V::Bool(unblocked),
+            V::Bool(settled_elsewhere),
+            V::Bool(ready),
+            V::Bool(claimed),
+        ] = row.as_slice()
+        else {
+            panic!("I26 typed readiness row: {row:?}")
+        };
+        assert_eq!(*id, task, "I26 readiness task");
+        (
+            Ready {
+                unblocked: *unblocked,
+                settled_elsewhere: *settled_elsewhere,
+                ready: *ready,
+            },
+            *claimed,
+        )
+    }
+
+    fn fixed_ready(
+        s: &S,
+        task: Nid,
+        ctx: &Ctx,
+        [unblocked, settled_elsewhere, ready, claimed]: [bool; 4],
+        phase: &str,
+    ) {
+        assert_eq!(
+            readiness(s, task, ctx),
+            (
+                Ready {
+                    unblocked,
+                    settled_elsewhere,
+                    ready
+                },
+                claimed
+            ),
+            "I26 {phase} native readiness"
+        );
+    }
+
+    fn expected_ready(s: &S, task: Nid, ctx: &Ctx, expected: Ready, phase: &str) {
+        let (actual, claimed) = readiness(s, task, ctx);
+        assert_eq!(
+            actual.unblocked, expected.unblocked,
+            "I26 {phase} unblocked"
+        );
+        assert_eq!(
+            actual.settled_elsewhere, expected.settled_elsewhere,
+            "I26 {phase} settled_elsewhere"
+        );
+        assert_eq!(actual.ready, expected.ready, "I26 {phase} ready");
+        assert!(!claimed, "I26 {phase} claimed");
+    }
+
+    fn blocking(s: &S, ctx: &Ctx, task: Nid, wanted: bool, phase: &str) {
+        let out = query(
+            s,
+            &QueryReq {
+                input: Input::Named("blocking"),
+                ..QueryReq::lq("")
+            },
+            ctx,
+            &["t"],
+        );
+        let expected = if wanted {
+            vec![vec![V::Node(task)]]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(out.rows, expected, "I26 {phase} named blocking membership");
+    }
+
+    fn blockers(s: &S, ctx: &Ctx, blocked: Nid, blocker: Option<(Nid, bool)>, phase: &str) {
+        let req = QueryReq {
+            input: Input::Named("blockers"),
+            params: crate::lq::ctx::Params::new().with("id", P::Int(i64::from(blocked.0))),
+            ..QueryReq::lq("")
+        };
+        let out = query(
+            s,
+            &req,
+            ctx,
+            &["blocker", "depth", "via", "reason", "flagged", "elsewhere"],
+        );
+        let expected: Vec<_> = blocker
+            .into_iter()
+            .map(|(id, elsewhere)| {
+                vec![
+                    V::Node(id),
+                    V::Int(1),
+                    V::Absent,
+                    V::text("direct"),
+                    V::Bool(false),
+                    V::Bool(elsewhere),
+                ]
+            })
+            .collect();
+        assert_eq!(out.rows, expected, "I26 {phase} named blockers");
+    }
+
+    fn no_task_lease(runtime: &RuntimeSnap) {
+        assert!(
+            runtime.leases.iter().all(|row| row.lease.task.is_none()),
+            "I26 task lease inventory"
+        );
+    }
+
+    fn no_exclusion(runtime: &RuntimeSnap) {
+        assert!(
+            runtime.exclusions.is_empty() && runtime.markers.is_empty(),
+            "I26 marker and exclusion inventories"
+        );
+    }
+
+    fn plain(snap: &Snapshot, task: Nid, gated: bool, open_blockers: u32) {
+        let node = i8_snap_node(snap, task.0);
+        let derived = node.derived.as_ref().expect("I26 live task");
+        assert_eq!(
+            (node.node.kind.as_str(), i8_pair(node), derived.done),
+            ("task", ("open", "none"), Some(false))
+        );
+        assert!(
+            !node.node.fields.contains_key("defer_until"),
+            "I26 no defer"
+        );
+        assert_eq!(
+            (derived.gated, derived.open_blockers, derived.unblocked),
+            (gated, open_blockers, open_blockers == 0)
+        );
+    }
+
+    fn edge(kind: &str, dst: Nid) -> EdgeKey {
+        EdgeKey {
+            kind: kind.into(),
+            dst,
+            disc: None,
+        }
+    }
+
+    fn ordinary_grant(s: &mut S, task: Nid, actor: &Ctx) -> LeaseSnap {
+        let before = i8_snapshot(s, MAIN);
+        let pre = s.st.runtime();
+        let reply = s.ok(claim_one(task.0, Some("1m")), actor.clone());
+        assert_eq!(
+            (reply.outcome, reply.exit, reply.branch.as_deref()),
+            (Outcome::Ok, 0, Some(MAIN))
+        );
+        assert!(
+            reply.commit == before.commit
+                && reply.rev_new.is_none()
+                && reply.diff.is_empty()
+                && reply.markers.is_empty()
+        );
+        let [grant] = reply.yields.as_slice() else {
+            panic!("I26 single native Claim yield: {:?}", reply.yields)
+        };
+        assert_eq!(grant.proc, "tx.claim");
+        let [values] = grant.rows.as_slice() else {
+            panic!("I26 single native grant row: {:?}", grant.rows)
+        };
+        let (name, lease_id) = &values[0];
+        assert_eq!(name, "lease");
+        let id = lease_id
+            .strip_prefix("L-")
+            .expect("I26 minted lease identifier")
+            .parse::<u64>()
+            .expect("I26 minted lease ordinal");
+        assert!(
+            !pre.leases.iter().any(|entry| entry.lease.id == id),
+            "I26 fresh grant"
+        );
+        let runtime = boot_lease_runtime(s);
+        let row = boot_lease_row(&runtime, task, id);
+        let lease = &row.lease;
+        assert_eq!(
+            (lease.kind, lease.task, lease.token, row.live),
+            (crate::lease::LeaseKind::Task, Some(task), id, Live::Alive)
+        );
+        assert_eq!(
+            (
+                lease.branch.as_str(),
+                lease.holder.as_str(),
+                lease.role.as_str()
+            ),
+            (MAIN, actor.agent.as_deref().unwrap(), "developer")
+        );
+        assert_eq!(
+            (
+                lease.anchor,
+                lease.ttl_ms,
+                lease.session_role,
+                lease.run_scoped
+            ),
+            (AnchorKind::None, TTL, false, false)
+        );
+        assert_eq!(
+            (&lease.session, lease.run, lease.bound, lease.root_session),
+            (&None, None, None, None)
+        );
+        let expires = lease.expires;
+        let values: Vec<_> = values
+            .iter()
+            .map(|(key, value)| (key.as_str(), value.clone()))
+            .collect();
+        assert_eq!(
+            values,
+            [
+                ("lease", format!("L-{id}")),
+                ("token", lease.token.to_string()),
+                ("branch", lease.branch.clone()),
+                (
+                    "expires",
+                    format!("{}/{}/{}", expires.wall, expires.boot_hash, expires.boot_ns)
+                ),
+                ("task", task.to_string()),
+                ("role", lease.role.clone()),
+                ("holder", lease.holder.clone()),
+                ("anchor", lease.anchor.name().into()),
+                ("run", "null".into()),
+                ("reused", "false".into()),
+            ],
+            "I26 native grant yield and Runtime row"
+        );
+        assert_eq!(
+            runtime
+                .leases
+                .iter()
+                .filter(|row| row.lease.task.is_some())
+                .count(),
+            1
+        );
+        assert_eq!(
+            i8_snapshot(s, MAIN),
+            before,
+            "I26 Claim leaves main versioned state and tip unchanged"
+        );
+        row.clone()
+    }
+
+    fn claim_copy(s: &S, task: Nid, actor: &Ctx) -> LeaseSnap {
+        let mut copy = S { st: s.st.clone() };
+        ordinary_grant(&mut copy, task, actor)
+    }
+
+    fn refused(s: &mut S, cmd: Cmd, actor: &Ctx, detail: &str) -> Reply {
+        let before = (i8_snapshot(s, MAIN), s.st.runtime(), s.st.feed.rows.clone());
+        let reply = s.run(cmd, actor.clone());
+        let error = reply.error.as_ref().expect("I26 typed refusal");
+        assert_eq!(
+            (reply.outcome, reply.exit, error.code.as_str(), error.exit),
+            (Outcome::Refused, 6, "E404", 6)
+        );
+        assert_eq!(
+            error.keys,
+            [
+                ("statement".into(), Kv::Int(1)),
+                ("written".into(), Kv::Bool(false))
+            ]
+        );
+        assert!(
+            error.more.is_none(),
+            "I26 absent refusal detail lines and help"
+        );
+        assert_eq!(error.detail, detail, "I26 native guard diagnostic");
+        assert!(reply.branch.is_none(), "I26 refusal branch must be absent");
+        assert!(reply.rev.is_none(), "I26 refusal rev must be absent");
+        assert!(reply.commit.is_none(), "I26 refusal commit must be absent");
+        assert!(
+            reply.rev_new.is_none(),
+            "I26 refusal rev_new must be absent"
+        );
+        assert!(reply.key.is_none(), "I26 refusal key must be absent");
+        assert!(reply.lease.is_none(), "I26 refusal lease must be absent");
+        assert!(
+            reply.targets.is_none(),
+            "I26 refusal targets must be absent"
+        );
+        assert_eq!(reply.data, Data::None, "I26 refusal data");
+        assert!(reply.statements.is_empty(), "I26 refusal statements");
+        assert!(reply.ready.is_empty(), "I26 refusal affected.ready");
+        assert!(reply.other.is_empty(), "I26 refusal affected.other");
+        assert!(reply.diff.is_empty(), "I26 refusal diff");
+        assert!(reply.yields.is_empty(), "I26 refusal yields");
+        assert!(reply.warnings.is_empty(), "I26 refusal warnings");
+        assert!(reply.markers.is_empty(), "I26 refusal markers");
+        assert!(reply.hints.is_empty(), "I26 refusal hints");
+        assert_eq!(
+            (i8_snapshot(s, MAIN), s.st.runtime(), s.st.feed.rows.clone()),
+            before,
+            "I26 refusal preserves graph, runtime and feed"
+        );
+        reply
+    }
+
+    fn fixture_claim(
+        reply: &Reply,
+        expected: &ClaimExpected<'_>,
+        task: Nid,
+        runtime: &RuntimeSnap,
+        phase: &str,
+    ) {
+        let error = reply.error.as_ref().expect("I26 Claim refusal");
+        assert_eq!(
+            (reply.outcome, reply.exit, error.code.as_str(), error.exit),
+            (
+                expected.outcome,
+                expected.exit,
+                expected.code,
+                expected.exit
+            ),
+            "I26 {phase} Claim outcome"
+        );
+        assert_eq!(
+            error.keys,
+            [
+                ("statement".into(), Kv::Int(expected.statement)),
+                ("written".into(), Kv::Bool(expected.written))
+            ],
+            "I26 {phase} Claim metadata"
+        );
+        let task = task.to_string();
+        let detail = expected
+            .detail
+            .iter()
+            .map(|word| match word {
+                DetailWord::Literal(text) => *text,
+                DetailWord::Task => &task,
+                DetailWord::Branch(role) => &native_ref(runtime, role.name()).name,
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert_eq!(error.detail, detail, "I26 {phase} Claim detail");
+    }
+
+    fn controls([initial, blocked, gated]: [Ready; 3]) {
+        let actor = Caller::Bob.ctx(MAIN);
+        let mut structural = S::base();
+        i8_fixture_write(
+            &mut structural,
+            tx(vec![task("t", "Target"), task("p", "Predecessor")]),
+            MAIN,
+            "i26-blocks-seed",
+        );
+        let before = i8_snapshot(&structural, MAIN);
+        let target = i8_fixture_id(&before, "Target");
+        let predecessor = i8_fixture_id(&before, "Predecessor");
+        plain(&before, target, false, 0);
+        plain(&before, predecessor, false, 0);
+        assert!(i8_snap_node(&before, predecessor.0).node.out.is_empty());
+        expected_ready(&structural, target, &actor, initial, "initial,M");
+        blocking(&structural, &actor, target, false, "structural seed");
+        blockers(&structural, &actor, target, None, "structural seed");
+        no_task_lease(&structural.st.runtime());
+        no_exclusion(&structural.st.runtime());
+        claim_copy(&structural, target, &actor);
+
+        i8_fixture_write(
+            &mut structural,
+            tx(vec![link(predecessor.0, "blocks", target.0)]),
+            MAIN,
+            "i26-blocks-link",
+        );
+        let after = i8_snapshot(&structural, MAIN);
+        matched_edge(&before, &after, predecessor, "blocks", target);
+        plain(&after, target, false, 1);
+        assert!(
+            i8_snap_node(&after, predecessor.0)
+                .derived
+                .as_ref()
+                .unwrap()
+                .is_blocker
+        );
+        expected_ready(&structural, target, &actor, blocked, "blocked,M");
+        blocking(&structural, &actor, predecessor, true, "structural edge");
+        blockers(
+            &structural,
+            &actor,
+            target,
+            Some((predecessor, false)),
+            "structural edge",
+        );
+        no_task_lease(&structural.st.runtime());
+        no_exclusion(&structural.st.runtime());
+        refused(
+            &mut structural,
+            claim_one(target.0, Some("1m")),
+            &actor,
+            &format!("{target} is not unblocked on {MAIN}"),
+        );
+
+        let mut ungated = S::base();
+        i8_fixture_write(
+            &mut ungated,
+            tx(vec![
+                task("t", "Target"),
+                node(
+                    "v",
+                    "verdict",
+                    &[("title", t("Review")), ("outcome", t("fail_fixable"))],
+                ),
+            ]),
+            MAIN,
+            "i26-gates-seed",
+        );
+        let before = i8_snapshot(&ungated, MAIN);
+        let target = i8_fixture_id(&before, "Target");
+        let verdict = i8_fixture_id(&before, "Review");
+        let mut connected = S {
+            st: ungated.st.clone(),
+        };
+        i8_fixture_write(
+            &mut connected,
+            tx(vec![link(verdict.0, "gates", target.0)]),
+            MAIN,
+            "i26-gates-link",
+        );
+        let after = i8_snapshot(&connected, MAIN);
+        matched_edge(&before, &after, verdict, "gates", target);
+        let v = i8_snap_node(&after, verdict.0);
+        assert_eq!(
+            (
+                v.node.kind.as_str(),
+                v.node.status.as_str(),
+                v.node.text("outcome")
+            ),
+            ("verdict", "open", Some("fail_fixable"))
+        );
+        plain(&before, target, false, 0);
+        plain(&after, target, true, 0);
+        let baseline = readiness(&ungated, target, &actor);
+        assert_eq!(
+            readiness(&connected, target, &actor),
+            baseline,
+            "I26 gate preserves native readiness"
+        );
+        fixed_ready(
+            &ungated,
+            target,
+            &actor,
+            [true, false, true, false],
+            "ungated",
+        );
+        expected_ready(&connected, target, &actor, gated, "gated,M");
+        for s in [&ungated, &connected] {
+            blocking(s, &actor, target, false, "gate comparison");
+            blockers(s, &actor, target, None, "gate comparison");
+            no_task_lease(&s.st.runtime());
+            no_exclusion(&s.st.runtime());
+            claim_copy(s, target, &actor);
+        }
+        let close = tx(vec![i8_close(target.0)]);
+        refused(
+            &mut connected,
+            close.clone(),
+            &i8_key("i26-gated-close"),
+            &format!("{target} is gated by verdict {verdict}"),
+        );
+        let accepted = i8_fixture_write(&mut ungated, close, MAIN, "i26-ungated-close");
+        let completed = i8_snapshot(&ungated, MAIN);
+        let n = i8_snap_node(&completed, target.0);
+        assert_eq!(
+            (
+                i8_pair(n),
+                n.derived.as_ref().unwrap().done,
+                completed.commit
+            ),
+            (("done", "completed"), Some(true), accepted.commit)
+        );
+        assert_eq!(accepted.markers.len(), 1);
+        assert_eq!(
+            (
+                accepted.markers[0].kind,
+                accepted.markers[0].id,
+                accepted.markers[0].ref_.as_str(),
+                Some(accepted.markers[0].commit)
+            ),
+            (MKind::Settled, target, MAIN, completed.commit)
+        );
+        let runtime = ungated.st.runtime();
+        assert!(runtime.exclusions.is_empty());
+        no_task_lease(&runtime);
+    }
+
+    fn matched_edge(before: &Snapshot, after: &Snapshot, src: Nid, kind: &str, dst: Nid) {
+        assert_eq!(before.nodes.len(), 2);
+        assert_eq!(after.nodes.len(), before.nodes.len());
+        let target = i8_snap_node(after, dst.0);
+        assert_eq!(target.node, i8_snap_node(before, dst.0).node);
+        let mut source = i8_snap_node(after, src.0).node.clone();
+        let props = source
+            .out
+            .remove(&edge(kind, dst))
+            .expect("I26 stored control edge with exact endpoints");
+        assert_eq!(
+            (props.flagged, props.pinned, props.anchor),
+            (false, None, None)
+        );
+        assert_eq!(
+            source,
+            i8_snap_node(before, src.0).node,
+            "I26 link only changes the source edge"
+        );
+    }
+
+    fn advance(s: &mut S, expected: u64, phase: &str) -> (Stamp, Stamp) {
+        let before = s.st.env.now();
+        let boot_no = s.st.env.boot_no;
+        let reply = s.ok(
+            Cmd::EnvClock(EnvClock {
+                advance_ms: Some(ADVANCE),
+                ..Default::default()
+            }),
+            Ctx::default(),
+        );
+        let after = s.st.env.now();
+        let Data::Clock(wall, known, ordinal, hash, monotonic) = reply.data else {
+            panic!("I26 {phase}: native clock result");
+        };
+        assert_eq!(
+            (reply.outcome, reply.exit, known, ordinal, hash),
+            (Outcome::Ok, 0, true, boot_no, before.boot_hash)
+        );
+        assert_ne!(hash, 0, "I26 {phase} known boot identity");
+        assert_eq!(
+            (wall as u64, ordinal, hash, monotonic),
+            (after.wall, s.st.env.boot_no, after.boot_hash, after.boot_ns)
+        );
+        assert_eq!(
+            after.boot_ns - before.boot_ns,
+            ADVANCE * 1_000_000,
+            "I26 measured monotonic advance"
+        );
+        assert_eq!(
+            after.wall - before.wall,
+            expected,
+            "I26 {phase} measured wall advance"
+        );
+        (before, after)
+    }
+
+    fn lease_expected(actual: &LeaseSnap, target: Nid, expected: &LeaseExpected, phase: &str) {
+        let lease = &actual.lease;
+        assert_eq!(
+            (
+                lease.task,
+                Caller::parse(&lease.holder, phase),
+                lease.role.as_str(),
+                RefRole::of(&lease.branch),
+                actual.live
+            ),
+            (
+                Some(target),
+                expected.holder,
+                expected.role,
+                expected.branch,
+                expected.live
+            ),
+            "I26 {phase} observed lease"
+        );
+    }
+
+    fn finite(expected: &FiniteExpected<'_>) {
+        let [ann, bob] = [Caller::Ann.ctx(MAIN), Caller::Bob.ctx(MAIN)];
+        let mut s = S::base();
+        i8_fixture_write(
+            &mut s,
+            tx(vec![task("t", "Finite task")]),
+            MAIN,
+            "i26-finite-seed",
+        );
+        let main = i8_snapshot(&s, MAIN);
+        let target = i8_fixture_id(&main, "Finite task");
+        plain(&main, target, false, 0);
+        no_task_lease(&s.st.runtime());
+        no_exclusion(&s.st.runtime());
+        for actor in [&ann, &bob] {
+            fixed_ready(&s, target, actor, [true, false, true, false], "finite seed");
+        }
+
+        let grant = ordinary_grant(&mut s, target, &ann);
+        let before = boot_lease_runtime(&mut s);
+        no_exclusion(&before);
+        lease_expected(&grant, target, &expected.granted, "lease granted");
+        let lease = &grant.lease;
+        assert_eq!(
+            (lease.ttl_ms, lease.anchor, lease.run_scoped),
+            (expected.ttl, expected.anchor, expected.run_scoped),
+            "I26 finite TTL"
+        );
+        let sample = s.st.env.now();
+        assert_eq!(
+            lease.expires,
+            Stamp {
+                wall: sample.wall + TTL,
+                boot_hash: sample.boot_hash,
+                boot_ns: sample.boot_ns + TTL * 1_000_000,
+            },
+            "I26 original finite deadline"
+        );
+        for (actor, ready) in [(&ann, expected.live[0]), (&bob, expected.live[1])] {
+            fixed_ready(&s, target, actor, [true, false, ready, true], "lease live");
+        }
+        let refused = refused(
+            &mut s,
+            claim_one(target.0, Some("1m")),
+            &bob,
+            &format!("{target} is leased by ann"),
+        );
+        fixture_claim(&refused, &expected.refusal, target, &before, "lease-live");
+
+        let feed = s.st.feed.rows.clone();
+        let (start, end) = advance(&mut s, expected.advance, "lease");
+        let after = boot_lease_runtime(&mut s);
+        let expired = boot_lease_row(&after, target, lease.id);
+        assert_eq!(
+            (&expired.lease, expired.live),
+            (lease, Live::Deadline),
+            "I26 same unended lease with derived deadline"
+        );
+        lease_expected(expired, target, &expected.expired, "lease expired");
+        let deadline = lease.expires;
+        assert_eq!(
+            (start.boot_hash, end.boot_hash),
+            (deadline.boot_hash, deadline.boot_hash)
+        );
+        assert!(start.wall < deadline.wall && deadline.wall < end.wall);
+        assert!(start.boot_ns < deadline.boot_ns && deadline.boot_ns < end.boot_ns);
+        assert_eq!(
+            (after.counters, &after.refs),
+            (before.counters, &before.refs)
+        );
+        assert_eq!(i8_snapshot(&s, MAIN), main);
+        assert_eq!(s.st.feed.rows, feed);
+        no_exclusion(&after);
+        for (actor, ready) in [(&ann, expected.after[0]), (&bob, expected.after[1])] {
+            fixed_ready(
+                &s,
+                target,
+                actor,
+                [true, false, ready, false],
+                "lease expired",
+            );
+        }
+        assert_ne!(
+            claim_copy(&s, target, &bob).lease.id,
+            lease.id,
+            "I26 fresh grant after expiry"
+        );
+        assert_eq!(
+            s.st.runtime(),
+            *after,
+            "I26 copied Claim preserves the expired checkpoint"
+        );
+    }
+
+    fn native_ref<'a>(runtime: &'a RuntimeSnap, name: &str) -> &'a Ref {
+        runtime
+            .refs
+            .iter()
+            .find(|r| r.name == name && !r.deleted)
+            .unwrap_or_else(|| panic!("I26 missing native ref {name}"))
+    }
+
+    fn sorted_roles(names: &[String], phase: &str) -> Vec<RefRole> {
+        let mut roles: Vec<_> = names.iter().map(|name| RefRole::of(name)).collect();
+        roles.sort_unstable();
+        assert!(
+            roles.windows(2).all(|pair| pair[0] != pair[1]),
+            "I26 {phase} duplicate native ref"
+        );
+        roles
+    }
+
+    fn vector(runtime: &RuntimeSnap, branch: &str) -> Vector {
+        let mut by_role: Vector = runtime.absorbed[&native_ref(runtime, branch).id]
+            .iter()
+            .map(|(id, seq)| {
+                let r = runtime
+                    .refs
+                    .iter()
+                    .find(|r| r.id == *id)
+                    .expect("I26 native absorbed ref ID");
+                (RefRole::of(&r.name), *seq)
+            })
+            .collect();
+        by_role.sort_unstable();
+        by_role
+    }
+
+    fn exclusion(
+        runtime: &RuntimeSnap,
+        task: Nid,
+        branch: &str,
+        expected: &[RefRole],
+        phase: &str,
+    ) {
+        let keys: Vec<_> = runtime
+            .exclusions
+            .iter()
+            .filter(|(r, t, _)| r == branch && *t == task)
+            .collect();
+        if let [(_, _, holders)] = keys.as_slice() {
+            assert!(
+                !holders.is_empty(),
+                "I26 {phase} empty native exclusion row"
+            );
+            assert_eq!(
+                sorted_roles(holders, phase),
+                expected,
+                "I26 {phase} definition exclusion"
+            );
+        } else {
+            assert!(
+                keys.is_empty(),
+                "I26 {phase} duplicate native exclusion row"
+            );
+            assert!(
+                expected.is_empty(),
+                "I26 {phase} missing native exclusion {expected:?}"
+            );
+        }
+    }
+
+    fn definition(runtime: &RuntimeSnap, task: Nid, raw_holders: &[&str], phase: &str) {
+        if raw_holders.is_empty() {
+            assert!(
+                runtime.exclusions.is_empty(),
+                "I26 {phase} unexpected DAG exclusions {:?}",
+                runtime.exclusions
+            );
+        } else {
+            let [(branch, id, actual)] = runtime.exclusions.as_slice() else {
+                panic!(
+                    "I26 {phase} single native DAG exclusion: {:?}",
+                    runtime.exclusions
+                );
+            };
+            assert_eq!(
+                (branch.as_str(), *id),
+                (MAIN, task),
+                "I26 {phase} native DAG key"
+            );
+            assert_eq!(actual, raw_holders, "I26 {phase} raw DAG holder order");
+        }
+    }
+
+    fn fork(s: &mut S, name: &str, from: &str, key: &str) -> Ref {
+        let source = i8_fixture_tip(s, from).expect("I26 live fork source");
+        let reply = s.ok(
+            Cmd::BranchCreate {
+                name: name.into(),
+                from: Some(from.into()),
+                kind: None,
+            },
+            i8_on_key(from, key),
+        );
+        let runtime = boot_lease_runtime(s);
+        let actual = native_ref(&runtime, name);
+        assert_eq!(
+            (
+                reply.outcome,
+                reply.exit,
+                reply.branch.as_deref(),
+                reply.rev,
+                reply.commit
+            ),
+            (
+                Outcome::Ok,
+                0,
+                Some(actual.name.as_str()),
+                Some(source),
+                None
+            )
+        );
+        assert_eq!(
+            (actual.kind, actual.fork, actual.tip),
+            (RefKind::Work, Some(source), Some(source))
+        );
+        assert_eq!(
+            reply.data,
+            Data::BranchCreate(actual.name.clone(), actual.id, actual.kind, actual.fork)
+        );
+        assert!(
+            reply.markers.is_empty(),
+            "I26 fork holder bookkeeping must not be public: {:?}",
+            reply.markers
+        );
+        actual.clone()
+    }
+
+    struct Origin {
+        task: Nid,
+        branch: Ref,
+        commit: u64,
+        ref_seq: u64,
+    }
+
+    impl Origin {
+        fn from_close(s: &S, task: Nid, branch: &Ref, reply: &Reply, expected_seq: u64) -> Self {
+            let commit = reply.commit.expect("I26 Work completion landed");
+            let actual = &s.st.dag.commits[&commit];
+            let after = i8_snapshot(s, &branch.name);
+            let r = s.st.dag.live(&branch.name).unwrap();
+            assert_eq!(
+                (actual.seq, actual.ref_id, actual.parents.as_slice()),
+                (commit, branch.id, branch.tip.as_slice())
+            );
+            assert_eq!(
+                (r.kind, r.fork, after.commit),
+                (RefKind::Work, branch.fork, Some(commit))
+            );
+            assert_eq!(i8_pair(i8_snap_node(&after, task.0)), ("done", "completed"));
+            assert_eq!(
+                actual.ref_seq, expected_seq,
+                "I26 independently stored Work origin sequence"
+            );
+            Self {
+                task,
+                branch: r.clone(),
+                commit,
+                ref_seq: actual.ref_seq,
+            }
+        }
+
+        fn key(&self) -> (Nid, u32, u64) {
+            (self.task, self.branch.id, self.commit)
+        }
+
+        fn event(&self, reply: &Reply, kind: MKind, phase: &str) {
+            assert_eq!(
+                reply.markers,
+                [MarkerOut {
+                    kind,
+                    id: self.task,
+                    ref_: self.branch.name.clone(),
+                    commit: self.commit,
+                    outcome: None,
+                    cause: Cause::Ops,
+                }],
+                "I26 {phase} native marker event"
+            );
+        }
+
+        fn marker<'a>(
+            &self,
+            runtime: &'a RuntimeSnap,
+            expected: &MarkerExpected,
+            phase: &str,
+            reply: &Reply,
+        ) -> &'a crate::api::MarkerSnap {
+            let rows: Vec<_> = runtime
+                .markers
+                .iter()
+                .filter(|row| row.marker.key.0 == self.task)
+                .collect();
+            let [row] = rows.as_slice() else {
+                panic!(
+                    "I26 {phase} complete target marker inventory: {rows:?}; reply markers {:?}",
+                    reply.markers
+                )
+            };
+            assert_eq!(
+                runtime.markers.len(),
+                rows.len(),
+                "I26 {phase} unrelated marker rows"
+            );
+            assert_eq!(
+                (row.marker.key, &row.ref_),
+                (self.key(), &self.branch.name),
+                "I26 {phase} marker identity"
+            );
+            assert_eq!(
+                row.marker.ref_seq, self.ref_seq,
+                "I26 {phase} carried marker ref_seq"
+            );
+            assert_eq!(
+                row.marker.kind, expected.kind,
+                "I26 {phase} marker kind; actual reply markers {:?}; maintained row {row:?}",
+                reply.markers
+            );
+            assert_eq!(
+                row.marker.nonlinear, expected.nonlinear,
+                "I26 {phase} marker nonlinear"
+            );
+            assert_eq!(row.marker.status, Some("done"), "I26 {phase} marker status");
+            assert_eq!(
+                (row.marker.actor.as_deref(), row.marker.outcome.as_deref()),
+                (None, None),
+                "I26 {phase} ordinary SET marker metadata"
+            );
+            let cause = if phase == "forked" {
+                Cause::Fork
+            } else {
+                Cause::Ops
+            };
+            assert_eq!(row.marker.cause, cause, "I26 {phase} marker cause");
+            assert!(
+                row.holders.windows(2).all(|pair| pair[0] < pair[1]),
+                "I26 {phase} raw bytewise cache holder order"
+            );
+            assert!(
+                row.active_on.windows(2).all(|pair| pair[0] < pair[1]),
+                "I26 {phase} raw bytewise cache active_on order"
+            );
+            let raw_ids: BTreeSet<_> = row
+                .holders
+                .iter()
+                .map(|name| native_ref(runtime, name).id)
+                .collect();
+            assert_eq!(
+                row.marker.holders, raw_ids,
+                "I26 {phase} raw runtime holder IDs"
+            );
+            assert_eq!(
+                sorted_roles(&row.holders, phase),
+                expected.holders,
+                "I26 {phase} maintained holder set"
+            );
+            assert_eq!(
+                row.marker.active(),
+                !row.holders.is_empty(),
+                "I26 {phase} maintained marker activity"
+            );
+            assert_eq!(
+                sorted_roles(&row.active_on, phase),
+                expected.active_on,
+                "I26 {phase} cache active_on; actual native DAG exclusions {:?}",
+                runtime.exclusions
+            );
+            row
+        }
+    }
+
+    fn ancestry(s: &S, runtime: &RuntimeSnap, branch: &str, tip: u64, ancestors: &[u64]) {
+        let reference = native_ref(runtime, branch);
+        assert_eq!(reference.tip, Some(tip), "I26 {branch} runtime tip");
+        assert_eq!(
+            s.st.dag.live(branch),
+            Some(reference),
+            "I26 {branch} stored ref"
+        );
+        assert_eq!(
+            s.st.dag.ancestors(reference.tip),
+            ancestors.iter().copied().collect::<BTreeSet<_>>(),
+            "I26 {branch} actual DAG ancestry"
+        );
+    }
+
+    fn active_on_agrees(s: &S, runtime: &RuntimeSnap, row: &crate::api::MarkerSnap) {
+        for reference in &runtime.refs {
+            let native = runtime
+                .exclusions
+                .iter()
+                .any(|(branch, task, _)| branch == &reference.name && *task == row.marker.key.0);
+            let (flags, _) = readiness(s, row.marker.key.0, &Caller::Bob.ctx(&reference.name));
+            assert_eq!(
+                row.active_on.contains(&reference.name),
+                native,
+                "I26 {} cache versus DAG",
+                reference.name
+            );
+            assert_eq!(
+                flags.settled_elsewhere, native,
+                "I26 {} native settled_elsewhere versus DAG",
+                reference.name
+            );
+        }
+    }
+
+    fn reopen(s: &mut S, origin: &Origin, branch: &str, key: &str) -> Reply {
+        let reply = i8_fixture_write(s, tx(vec![i8_reopen(origin.task.0)]), branch, key);
+        let after = i8_snapshot(s, branch);
+        let commit = &s.st.dag.commits[&reply.commit.unwrap()];
+        assert_eq!(commit.parents, [origin.commit]);
+        let actual = i8_snap_node(&after, origin.task.0);
+        assert_eq!(i8_pair(actual), ("reopened", "none"));
+        assert_eq!(i8_counter_at(actual), 1);
+        reply
+    }
+
+    struct CoreSeed {
+        main: Snapshot,
+        reference: Ref,
+        target: Nid,
+        dependent: Nid,
+        control_task: Nid,
+    }
+
+    impl CoreSeed {
+        fn verify(&self, s: &S, runtime: &RuntimeSnap, suppressed: bool, phase: &str) {
+            let actual = i8_snapshot(s, MAIN);
+            assert_eq!(actual, self.main, "I26 {phase} full main Snapshot");
+            assert_eq!(
+                native_ref(runtime, MAIN),
+                &self.reference,
+                "I26 {phase} unchanged main ref"
+            );
+            no_task_lease(runtime);
+            let actor = Caller::Bob.ctx(MAIN);
+            fixed_ready(
+                s,
+                self.target,
+                &actor,
+                [true, suppressed, !suppressed, false],
+                phase,
+            );
+            fixed_ready(
+                s,
+                self.dependent,
+                &actor,
+                [false, false, false, false],
+                phase,
+            );
+            fixed_ready(
+                s,
+                self.control_task,
+                &actor,
+                [true, false, true, false],
+                phase,
+            );
+            blockers(
+                s,
+                &actor,
+                self.dependent,
+                Some((self.target, suppressed)),
+                phase,
+            );
+            blocking(s, &actor, self.target, !suppressed, phase);
+        }
+    }
+
+    fn core(expected: &CoreExpected<'_>) {
+        let actor = Caller::Bob.ctx(MAIN);
+        let mut s = S::base();
+        i8_fixture_write(
+            &mut s,
+            tx(vec![
+                task("t", "Target"),
+                task("p", "Dependent"),
+                task("c", "Independent control"),
+                Stmt::Link {
+                    src: Target::Var("t".into()),
+                    kind: "blocks".into(),
+                    dst: Target::Var("p".into()),
+                    pinned: None,
+                },
+            ]),
+            MAIN,
+            "i26-core-seed",
+        );
+        let main = i8_snapshot(&s, MAIN);
+        let target = i8_fixture_id(&main, "Target");
+        let dependent = i8_fixture_id(&main, "Dependent");
+        let control_task = i8_fixture_id(&main, "Independent control");
+        let seed_seq = main.commit.unwrap();
+        plain(&main, target, false, 0);
+        plain(&main, dependent, false, 1);
+        plain(&main, control_task, false, 0);
+        let t = i8_snap_node(&main, target.0);
+        assert!(t.derived.as_ref().unwrap().is_blocker);
+        assert_eq!(t.node.out.len(), 1);
+        let stored = &t.node.out[&edge("blocks", dependent)];
+        assert_eq!(
+            (stored.flagged, stored.pinned, &stored.anchor),
+            (false, None, &None)
+        );
+        assert!(i8_snap_node(&main, dependent.0).node.out.is_empty());
+        assert!(i8_snap_node(&main, control_task.0).node.out.is_empty());
+        assert_eq!(main.nodes.len(), 3);
+
+        let runtime = boot_lease_runtime(&mut s);
+        let seed = CoreSeed {
+            main,
+            reference: native_ref(&runtime, MAIN).clone(),
+            target,
+            dependent,
+            control_task,
+        };
+        seed.verify(&s, &runtime, false, "before-hold");
+        expected_ready(&s, target, &actor, expected.seed_ready, "before-hold,M");
+        blocking(&s, &actor, target, expected.seed_blocking, "before-hold,M");
+        no_exclusion(&runtime);
+        exclusion(
+            &runtime,
+            target,
+            MAIN,
+            &expected.seed_exclusion,
+            "before-hold,M",
+        );
+        assert_eq!(
+            runtime
+                .markers
+                .iter()
+                .filter(|row| row.marker.key.0 == target)
+                .count() as u64,
+            expected.seed_inventory,
+            "I26 before-hold target marker inventory"
+        );
+        claim_copy(&s, target, &actor);
+
+        let a = fork(&mut s, ORIGIN, MAIN, "i26-core-fork-origin");
+        assert_eq!(a.fork, Some(seed_seq));
+        assert_eq!(i8_snapshot(&s, ORIGIN).nodes, seed.main.nodes);
+        let close = i8_fixture_write(
+            &mut s,
+            tx(vec![i8_close(target.0)]),
+            ORIGIN,
+            "i26-core-close",
+        );
+        let origin = Origin::from_close(&s, target, &a, &close, expected.origin_seq);
+        origin.event(&close, expected.origin_event, "origin");
+        let closed_a = i8_snapshot(&s, ORIGIN);
+        let runtime = boot_lease_runtime(&mut s);
+        seed.verify(&s, &runtime, true, "origin");
+        ancestry(&s, &runtime, MAIN, seed_seq, &[seed_seq]);
+        ancestry(
+            &s,
+            &runtime,
+            ORIGIN,
+            origin.commit,
+            &[seed_seq, origin.commit],
+        );
+        definition(&runtime, target, &[ORIGIN], "origin");
+        exclusion(
+            &runtime,
+            target,
+            MAIN,
+            &expected.origin_exclusion,
+            "origin,M",
+        );
+        assert_eq!(
+            vector(&runtime, MAIN),
+            expected.origin_vectors[0],
+            "I26 origin,M vector"
+        );
+        assert_eq!(
+            vector(&runtime, ORIGIN),
+            expected.origin_vectors[1],
+            "I26 origin,A vector"
+        );
+        assert!(
+            !runtime.absorbed[&seed.reference.id].contains_key(&a.id),
+            "I26 main has no origin entry"
+        );
+        expected_ready(&s, target, &actor, expected.origin_ready, "origin,M");
+        let marker = origin.marker(&runtime, &expected.origin, "origin", &close);
+        active_on_agrees(&s, &runtime, marker);
+        let first = refused(
+            &mut s,
+            claim_one(target.0, Some("1m")),
+            &actor,
+            &format!("{target} is done on {}", origin.branch.name),
+        );
+        fixture_claim(&first, &expected.origin_claim, target, &runtime, "origin");
+
+        let b = fork(&mut s, HOLDER, ORIGIN, "i26-core-fork-holder");
+        let closed_b = i8_snapshot(&s, HOLDER);
+        assert_eq!(closed_b.nodes, closed_a.nodes);
+        assert_eq!(closed_b.commit, closed_a.commit);
+        assert_eq!(i8_snapshot(&s, ORIGIN), closed_a);
+        let runtime = boot_lease_runtime(&mut s);
+        seed.verify(&s, &runtime, true, "forked");
+        ancestry(
+            &s,
+            &runtime,
+            ORIGIN,
+            origin.commit,
+            &[seed_seq, origin.commit],
+        );
+        ancestry(
+            &s,
+            &runtime,
+            HOLDER,
+            origin.commit,
+            &[seed_seq, origin.commit],
+        );
+        assert_eq!(
+            vector(&runtime, HOLDER),
+            vector(&runtime, ORIGIN),
+            "I26 fork inherits origin vector"
+        );
+        definition(&runtime, target, &[ORIGIN, HOLDER], "forked");
+        let marker = origin.marker(&runtime, &expected.forked, "forked", &close);
+        assert_eq!(
+            marker.holders,
+            [HOLDER, ORIGIN],
+            "I26 forked raw cache holder order"
+        );
+        active_on_agrees(&s, &runtime, marker);
+
+        let first_reopen = reopen(&mut s, &origin, ORIGIN, "i26-core-reopen-origin");
+        let a_reopened = first_reopen.commit.unwrap();
+        let open_a = i8_snapshot(&s, ORIGIN);
+        assert_eq!(
+            i8_snapshot(&s, HOLDER),
+            closed_b,
+            "I26 surviving Work branch stays closed"
+        );
+        let runtime = boot_lease_runtime(&mut s);
+        seed.verify(&s, &runtime, true, "retained");
+        ancestry(&s, &runtime, MAIN, seed_seq, &[seed_seq]);
+        ancestry(
+            &s,
+            &runtime,
+            ORIGIN,
+            a_reopened,
+            &[seed_seq, origin.commit, a_reopened],
+        );
+        ancestry(
+            &s,
+            &runtime,
+            HOLDER,
+            origin.commit,
+            &[seed_seq, origin.commit],
+        );
+        definition(&runtime, target, &[HOLDER], "retained");
+        for (i, branch) in [MAIN, ORIGIN].into_iter().enumerate() {
+            exclusion(
+                &runtime,
+                target,
+                branch,
+                &expected.retained_exclusions[i],
+                "retained",
+            );
+            expected_ready(
+                &s,
+                target,
+                &Caller::Bob.ctx(branch),
+                expected.retained_ready[i],
+                if branch == MAIN {
+                    "retained,M"
+                } else {
+                    "retained,A"
+                },
+            );
+        }
+        fixed_ready(
+            &s,
+            target,
+            &Caller::Bob.ctx(ORIGIN),
+            [true, false, true, false],
+            "retained reopened origin",
+        );
+        blocking(&s, &actor, target, expected.retained_blocking, "retained,M");
+        for (branch, wanted) in [MAIN, ORIGIN, HOLDER]
+            .into_iter()
+            .zip(&expected.retained_vectors)
+        {
+            assert_eq!(
+                vector(&runtime, branch),
+                *wanted,
+                "I26 retained {branch} vector"
+            );
+        }
+        assert!(!runtime.absorbed[&seed.reference.id].contains_key(&a.id));
+        assert_eq!(runtime.absorbed[&a.id][&a.id], origin.ref_seq + 1);
+        assert_eq!(runtime.absorbed[&b.id][&a.id], origin.ref_seq);
+        // Keep the independent DAG and READY observations above both maintained-cache checks.
+        let marker = origin.marker(&runtime, &expected.retained, "retained", &first_reopen);
+        active_on_agrees(&s, &runtime, marker);
+        let clears = first_reopen
+            .markers
+            .iter()
+            .filter(|m| {
+                (m.kind, m.id, m.ref_.as_str(), m.commit)
+                    == (
+                        MKind::Cleared,
+                        target,
+                        origin.branch.name.as_str(),
+                        origin.commit,
+                    )
+            })
+            .count();
+        assert_eq!(
+            clears as u64, expected.surviving_clears,
+            "I26 surviving clear-count"
+        );
+        assert!(
+            first_reopen.markers.is_empty(),
+            "I26 retained public marker inventory"
+        );
+        let second = refused(
+            &mut s,
+            claim_one(target.0, Some("1m")),
+            &actor,
+            &format!("{target} is done on {}", b.name),
+        );
+        fixture_claim(
+            &second,
+            &expected.retained_claim,
+            target,
+            &runtime,
+            "retained",
+        );
+
+        let last_reopen = reopen(&mut s, &origin, HOLDER, "i26-core-reopen-holder");
+        let b_reopened = last_reopen.commit.unwrap();
+        origin.event(&last_reopen, expected.cleared_event, "cleared");
+        assert_eq!(i8_snapshot(&s, ORIGIN), open_a);
+        let runtime = boot_lease_runtime(&mut s);
+        seed.verify(&s, &runtime, false, "cleared");
+        ancestry(&s, &runtime, MAIN, seed_seq, &[seed_seq]);
+        ancestry(
+            &s,
+            &runtime,
+            ORIGIN,
+            a_reopened,
+            &[seed_seq, origin.commit, a_reopened],
+        );
+        ancestry(
+            &s,
+            &runtime,
+            HOLDER,
+            b_reopened,
+            &[seed_seq, origin.commit, b_reopened],
+        );
+        definition(&runtime, target, &[], "cleared");
+        exclusion(
+            &runtime,
+            target,
+            MAIN,
+            &expected.cleared_exclusion,
+            "cleared,M",
+        );
+        assert_eq!(
+            vector(&runtime, HOLDER),
+            expected.cleared_vector,
+            "I26 cleared,B vector"
+        );
+        assert_eq!(
+            vector(&runtime, MAIN),
+            expected.retained_vectors[0],
+            "I26 cleared main vector unchanged"
+        );
+        assert_eq!(
+            vector(&runtime, ORIGIN),
+            expected.retained_vectors[1],
+            "I26 cleared origin vector unchanged"
+        );
+        assert!(!runtime.absorbed[&seed.reference.id].contains_key(&a.id));
+        assert_eq!(runtime.absorbed[&b.id][&a.id], origin.ref_seq);
+        assert_eq!(
+            runtime.absorbed[&b.id][&b.id],
+            s.st.dag.commits[&b_reopened].ref_seq
+        );
+        let marker = origin.marker(&runtime, &expected.cleared, "cleared", &last_reopen);
+        active_on_agrees(&s, &runtime, marker);
+        expected_ready(&s, target, &actor, expected.cleared_ready, "cleared,M");
+        blocking(&s, &actor, target, expected.cleared_blocking, "cleared,M");
+        let grant = claim_copy(&s, target, &actor);
+        assert_eq!(
+            (
+                grant.lease.task,
+                Caller::parse(&grant.lease.holder, "cleared grant"),
+                RefRole::of(&grant.lease.branch)
+            ),
+            (Some(target), expected.grant.holder, expected.grant.branch),
+            "I26 cleared native grant"
+        );
+        assert_eq!(
+            s.st.runtime(),
+            *runtime,
+            "I26 matched Claim leaves core Runtime unchanged"
+        );
+        assert_eq!(i8_snapshot(&s, MAIN), seed.main);
+    }
+
+    fn aged(expected: &AgeExpected) {
+        let actor = Caller::Bob.ctx(MAIN);
+        let mut s = S::base();
+        i8_fixture_write(
+            &mut s,
+            tx(vec![task("t", "Aged marker task")]),
+            MAIN,
+            "i26-age-seed",
+        );
+        let main = i8_snapshot(&s, MAIN);
+        let target = i8_fixture_id(&main, "Aged marker task");
+        plain(&main, target, false, 0);
+        fixed_ready(&s, target, &actor, [true, false, true, false], "age seed");
+        no_task_lease(&s.st.runtime());
+        no_exclusion(&s.st.runtime());
+
+        let a = fork(&mut s, AGED, MAIN, "i26-age-fork");
+        let close = i8_fixture_write(&mut s, tx(vec![i8_close(target.0)]), AGED, "i26-age-close");
+        let origin = Origin::from_close(&s, target, &a, &close, expected.origin_seq);
+        origin.event(&close, MKind::Settled, "age-before");
+        let before = boot_lease_runtime(&mut s);
+        let work = i8_snapshot(&s, AGED);
+        let seq = main.commit.unwrap();
+        ancestry(&s, &before, MAIN, seq, &[seq]);
+        ancestry(&s, &before, AGED, origin.commit, &[seq, origin.commit]);
+        definition(&before, target, &[AGED], "age-before");
+        exclusion(
+            &before,
+            target,
+            MAIN,
+            &expected.before_exclusion,
+            "age-before,M",
+        );
+        let marker = origin.marker(&before, &expected.before, "age-before", &close);
+        active_on_agrees(&s, &before, marker);
+        assert_eq!(
+            vector(&before, MAIN),
+            expected.before_vectors[0],
+            "I26 age-before,M vector"
+        );
+        assert_eq!(
+            vector(&before, AGED),
+            expected.before_vectors[1],
+            "I26 age-before,D vector"
+        );
+        assert!(!before.absorbed[&native_ref(&before, MAIN).id].contains_key(&a.id));
+        assert_eq!(before.absorbed[&a.id][&a.id], origin.ref_seq);
+        no_task_lease(&before);
+        fixed_ready(
+            &s,
+            target,
+            &actor,
+            [true, true, false, false],
+            "age before clock",
+        );
+        assert_eq!(i8_snapshot(&s, MAIN), main);
+
+        let feed = s.st.feed.rows.clone();
+        advance(&mut s, expected.advance, "marker");
+        let after = boot_lease_runtime(&mut s);
+        definition(&after, target, &[AGED], "aged");
+        exclusion(&after, target, MAIN, &expected.after_exclusion, "aged,M");
+        let marker = origin.marker(&after, &expected.after, "aged", &close);
+        active_on_agrees(&s, &after, marker);
+        assert_eq!(
+            vector(&after, MAIN),
+            expected.after_vectors[0],
+            "I26 aged,M vector"
+        );
+        assert_eq!(
+            vector(&after, AGED),
+            expected.after_vectors[1],
+            "I26 aged,D vector"
+        );
+        assert_eq!(
+            after, before,
+            "I26 marker, vectors, exclusions and refs persist across age"
+        );
+        assert_eq!(i8_snapshot(&s, MAIN), main);
+        assert_eq!(i8_snapshot(&s, AGED), work);
+        assert_eq!(s.st.feed.rows, feed);
+        no_task_lease(&after);
+        fixed_ready(&s, target, &actor, [true, true, false, false], "aged");
+    }
+
+    pub(super) fn replay() {
+        let input = input();
+        let (contrast, lease, markers, age) = decode(&input);
+        controls(contrast);
+        finite(&lease);
+        core(&markers);
+        aged(&age);
+    }
+}
