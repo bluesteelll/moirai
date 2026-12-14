@@ -16,7 +16,7 @@
 //! | `ucd [--check]` | WP-61 | generate the `fold_v1` tables from `fixtures/ucd/17.0.0/` ([`ucd`]); `--check` compares |
 //! | `hex <file.hex>... [-o <out>] \| --digest <file.hex>... \| --check [<path>...]` | WP-20 | the generic fixture assembler ([`hex`], [`hex::USAGE`]) |
 //! | `loadrec start [--max-duration <s>] [--private-dir <dir>] \| stop [--private-dir <dir>] \| check <file>` | WP-51a | measurement 16's load fixture in `/private/load/` ([`loadrec`]) |
-//! | `nightly check [--private-dir <dir>] [--windows <file>] [--now <t>] [--guard <exe>] [--inject-…]... \| run [--private-dir <dir>] [--guard <exe>]` | WP-05 | the profile-L nightly runner ([`nightly`], [`nightly::USAGE`]) |
+//! | `nightly check [--only <name>] [--private-dir <dir>] [--windows <file>] [--now <t>] [--guard <exe>] [--inject-…]... \| run [--only <name>] [--private-dir <dir>] [--guard <exe>]` | WP-05 | the profile-L nightly runner ([`nightly`], [`nightly::USAGE`]) |
 //! | `measure check\|run [--smoke] --plan <file>` | WP-51 | the measurement night's session runner ([`measure`], [`measure::USAGE`]; measurement-protocol.md §9.8) |
 
 mod authors;
@@ -71,8 +71,8 @@ const USAGE: &str = "usage: cargo xtask <subcommand>
   hex <file.hex>... [-o <out.bin>] | --digest <file.hex>... | --check [<file or directory>...]
       (cargo xtask hex --help: the .hex format and the --check rules)
   loadrec start [--max-duration <seconds>] [--private-dir <dir>] | stop [--private-dir <dir>] | check <file>
-  nightly check [--private-dir <dir>] [--windows <file>] [--now <date-time>] [--guard <exe>] [--inject-...]
-        | run [--private-dir <dir>] [--guard <exe>]   (cargo xtask nightly --help)
+  nightly check [--only <name>] [--private-dir <dir>] [--windows <file>] [--now <date-time>] [--guard <exe>] [--inject-...]
+        | run [--only <name>] [--private-dir <dir>] [--guard <exe>]   (--only=<name> also accepted, see cargo xtask nightly --help)
   measure check | run [--smoke] --plan <file>   (cargo xtask measure --help)";
 
 /// A minimal option reader: `--name value` pairs and flags.
