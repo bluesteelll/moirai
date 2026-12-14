@@ -154,6 +154,7 @@ impl World<'_> {
 
     /// The view of a part ([50 §3.9] item 1): its revision, else the caller's resolved branch (or detached head).
     // spec: [50 §3.9]
+    // spec: [F13 §3.6] I18′
     pub fn open(&self, rev: Option<&CExpr>) -> Res<View> {
         let dag = &self.store.dag;
         let alloc = &self.store.alloc;
@@ -320,6 +321,7 @@ impl<'a> Ev<'a> {
     }
 
     /// The from-scratch derived row of a live node ([F13 §6.2]).
+    // spec: [F13 §3.6] I18′
     pub fn row(&self, n: Nid) -> Rc<Row> {
         if let Some(r) = self.rows.borrow().get(&n) {
             return r.clone();
