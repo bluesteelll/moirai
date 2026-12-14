@@ -2229,6 +2229,11 @@ max-minutes = 60
                 "{argv:?}"
             );
         }
+        assert_eq!(visits.get(), 0);
+        assert!(host.captured.is_empty());
+        assert!(host.spawned.is_empty());
+        assert!(!env.private.join(NIGHTLY_DIR).exists());
+
         let select = |argv: &[String]| {
             let (mut out, mut err) = (Vec::new(), Vec::new());
             let (opts, _, cfg) = prepare_invocation(
