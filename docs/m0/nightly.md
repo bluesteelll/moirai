@@ -20,12 +20,16 @@ completes inside an agreed window"). `cargo xtask nightly check` makes the same 
 no job. Both refuse to start when a pre-check fails (§4).
 
 ```
-cargo xtask nightly check [--private-dir <dir>] [--windows <file>] [--now <date-time>] [--guard <exe>]
+cargo xtask nightly check [--only <name> | --only=<name>] [--private-dir <dir>] [--windows <file>] [--now <date-time>] [--guard <exe>]
                           [--inject-available-physical <bytes>] [--inject-volume-available <bytes>]
                           [--inject-dir-size <dir> <bytes>]...
-cargo xtask nightly run   [--private-dir <dir>] [--guard <exe>]
+cargo xtask nightly run   [--only <name> | --only=<name>] [--private-dir <dir>] [--guard <exe>]
 ```
 
+- `--only` selects one exact job name from the fully validated configuration. The attached form also accepts
+  configured names beginning with `-`. Without a selector, both commands use the full list in configured order.
+  A selected `check` previews that job and starts no job process. The job can still skip at execution if its
+  minimum remaining time is unavailable.
 - `--private-dir` names `/private/` (default: the main worktree's, as `xtask private index` finds it).
 - `--guard` names a built `moirai-probes-bin guard`; without it the runner builds the guard into the build lane and
   copies it to `<target root>/nightly/`, outside every lane's target directory, where no cargo build replaces it and no
@@ -164,6 +168,18 @@ the fuzz job is skipped, so a run's verdict is at best `pass-partial`.
 
 A run writes `/private/nightly/<start>.partial/` (`<start>` = `YYYYMMDDTHHMMSSZ`). The private manifest leaves out
 `nightly/run.lock` and every `nightly/*.partial/`, so the pre-commit guard keeps accepting commits while a run writes.
+
+A selected run uses the ordinary record and finish schemas. A completed record has only the selected job's
+outcome. Omitted jobs produce no rows, logs or rotation turns. Selected runs still count under shared retention,
+which can prune an omitted job's last retained turn.
+
+For protected evidence, keep a separate private receipt outside the native run directory and manifest. Pin the
+executed argv, selected name, process identity, start time, working directory, published commit and tree,
+configuration, tool and guard identities, and authorized window. Bind the actual outputs and native directory to
+that launch using its start identity, `started`, `commit` and window fields. Add the observed status and hashes of
+`run.json`, the manifest and `finish.json` when available. For an interruption, bind its attributable `.partial`
+or `.aborted` path and any native record, even when `jobs` is empty. A receipt with unresolved attribution
+does not establish the run's scope.
 
 **The finish**, after the last job: the directories crashed runs left (`<start>.partial`, other than the run's own) are
 renamed `<start>.aborted`; the run's directory is renamed `/private/nightly/<start>/`; the oldest runs beyond

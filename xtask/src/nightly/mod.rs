@@ -4,8 +4,8 @@
 //!
 //! | Command | What it does |
 //! |---|---|
-//! | `nightly check [--private-dir <dir>] [--windows <file>] [--now <date-time>] [--guard <exe>] [--inject-… ]` | the pre-checks and the plan; starts no job |
-//! | `nightly run [--private-dir <dir>] [--guard <exe>]` | the pre-checks, then the job list inside the current window |
+//! | `nightly check [--only <name> \| --only=<name>] [--private-dir <dir>] [--windows <file>] [--now <date-time>] [--guard <exe>] [--inject-… ]` | the pre-checks and the plan; starts no job |
+//! | `nightly run [--only <name> \| --only=<name>] [--private-dir <dir>] [--guard <exe>]` | the pre-checks, then the job list inside the current window |
 //!
 //! **Pre-checks** ([`pre_check`]); every refusal is listed, and any one stops the run before anything starts:
 //! - `host`: the runner runs on the Windows laptop of profile L (it stops process trees with `taskkill.exe`);
@@ -63,16 +63,16 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 /// The usage text.
-pub const USAGE: &str = "usage: cargo xtask nightly check [--private-dir <dir>] [--windows <file>] [--now <date-time>] [--guard <exe>]
+pub const USAGE: &str = "usage: cargo xtask nightly check [--only <name> | --only=<name>] [--private-dir <dir>] [--windows <file>] [--now <date-time>] [--guard <exe>]
                                    [--inject-available-physical <bytes>] [--inject-volume-available <bytes>]
                                    [--inject-dir-size <dir> <bytes>]...
-       cargo xtask nightly run [--private-dir <dir>] [--guard <exe>]
+       cargo xtask nightly run [--only <name> | --only=<name>] [--private-dir <dir>] [--guard <exe>]
 check makes the pre-checks (host, xtask/nightly.toml, the window calendar /private/windows.toml, the run lock, a
 clean tree, idle lanes in an agent-free window, and moirai-probes-bin guard's RAM and disk floors) and prints the plan;
 run makes them and then runs the job list inside the current window, with raw results in /private/nightly/.
 --windows, --now and --inject-* (passed to the guard) are for check only: a real run uses the agreed calendar, the
 clock and real readings; --inject-dir-size names a counted directory (laneA, laneB, fuzz, mutants) or its path.
---guard names a built guard instead of building it. Exit codes: 0 pass (or pass-partial: some jobs skipped),
+--only selects one exact configured name. --guard names a built guard instead of building it. Exit codes: 0 pass (or pass-partial: some jobs skipped),
 1 fail, 2 usage error, 3 refused, 4 internal error, 5 no job ran. See docs/m0/nightly.md.";
 
 /// Exit code: every job that ran passed and at least one ran (`check`: the run would start).
@@ -157,6 +157,7 @@ struct Opts {
     windows: Option<PathBuf>,
     now: Option<i64>,
     guard: Option<PathBuf>,
+    only: Option<String>,
     /// The guard's `--inject-…` arguments, verbatim.
     inject: Vec<String>,
 }
@@ -174,6 +175,7 @@ fn parse_args(args: &[String]) -> Result<Opts, String> {
         windows: None,
         now: None,
         guard: None,
+        only: None,
         inject: Vec::new(),
     };
     let mut it = args[1..].iter();
@@ -185,6 +187,22 @@ fn parse_args(args: &[String]) -> Result<Opts, String> {
         }
     };
     while let Some(a) = it.next() {
+        if a == "--only" || a.starts_with("--only=") {
+            once(o.only.is_some(), "--only")?;
+            let name = match a.strip_prefix("--only=") {
+                Some(name) => name.to_owned(),
+                None => it
+                    .next()
+                    .filter(|name| !name.starts_with('-'))
+                    .cloned()
+                    .ok_or("--only needs a job name")?,
+            };
+            if name.is_empty() {
+                return Err("--only needs a nonempty job name".into());
+            }
+            o.only = Some(name);
+            continue;
+        }
         let mut value = |n: &str| it.next().cloned().ok_or_else(|| format!("{a} needs {n}"));
         match a.as_str() {
             "--private-dir" => {
@@ -1442,20 +1460,20 @@ fn print_pre(out: &mut dyn std::io::Write, env: &Env, cfg: &Config, pre: &PreChe
     }
 }
 
-/// `cargo xtask nightly …` ([`USAGE`]).
-pub fn cli(args: &[String], repo: &Path) -> Result<ExitCode, String> {
-    if matches!(args.first().map(String::as_str), Some("--help" | "help")) {
-        println!("{USAGE}");
-        return Ok(ExitCode::SUCCESS);
-    }
+fn prepare_invocation(
+    args: &[String],
+    repo: &Path,
+    resolve_env: impl FnOnce(&Opts, &Config, &crate::config::Roles) -> Result<Env, String>,
+    stdout: &mut dyn Write,
+    stderr: &mut dyn Write,
+) -> Result<(Opts, Env, Config), u8> {
     let o = match parse_args(args) {
         Ok(o) => o,
         Err(e) => {
-            eprintln!("xtask nightly: {e}\n{USAGE}");
-            return Ok(ExitCode::from(EXIT_USAGE));
+            let _ = writeln!(stderr, "xtask nightly: {e}\n{USAGE}");
+            return Err(EXIT_USAGE);
         }
     };
-    let mut stdout = std::io::stdout().lock();
     let loaded = crate::config::read_toml(&repo.join("xtask/roles.toml"))
         .and_then(|t| crate::config::Roles::from_table(&t))
         .and_then(|roles| {
@@ -1463,45 +1481,93 @@ pub fn cli(args: &[String], repo: &Path) -> Result<ExitCode, String> {
                 .and_then(|t| Config::from_table(&t, &roles.lanes))
                 .map(|cfg| (roles, cfg))
         });
-    let (roles, cfg) = match loaded {
+    let (roles, mut cfg) = match loaded {
         Ok(rc) => rc,
         Err(e) => {
             let _ = writeln!(stdout, "nightly: refused: config: {e}");
-            return Ok(ExitCode::from(EXIT_REFUSED));
+            return Err(EXIT_REFUSED);
         }
     };
-    let env = match resolve(repo, &o, &cfg.lane, &roles.lanes) {
+    if let Some(name) = &o.only {
+        let Some(index) = cfg.jobs.iter().position(|job| job.name == *name) else {
+            let _ = writeln!(
+                stderr,
+                "xtask nightly: unknown nightly job '{name}'\n{USAGE}"
+            );
+            return Err(EXIT_USAGE);
+        };
+        cfg.jobs = vec![cfg.jobs.remove(index)];
+    }
+    let env = match resolve_env(&o, &cfg, &roles) {
         Ok(env) => env,
         Err(e) => {
             let _ = writeln!(stdout, "nightly: error: {e}");
-            return Ok(ExitCode::from(EXIT_INTERNAL));
+            return Err(EXIT_INTERNAL);
         }
     };
-    let mut host = RealHost::new();
+    Ok((o, env, cfg))
+}
+
+fn execute_invocation<H: Host + ?Sized>(
+    o: &Opts,
+    env: &Env,
+    cfg: &Config,
+    host: &mut H,
+    stdout: &mut dyn Write,
+) -> u8 {
     let now = o.now.unwrap_or_else(|| host.now());
-    let pre = pre_check(&mut host, &env, &cfg, now, o.guard.as_deref(), &o.inject);
-    print_pre(&mut stdout, &env, &cfg, &pre);
+    let pre = pre_check(host, env, cfg, now, o.guard.as_deref(), &o.inject);
+    print_pre(stdout, env, cfg, &pre);
     if !pre.refusals.is_empty() {
-        return Ok(ExitCode::from(EXIT_REFUSED));
+        return EXIT_REFUSED;
     }
     if o.mode == Mode::Check {
-        let _ = writeln!(
-            stdout,
-            "nightly: check passed; `cargo xtask nightly run` would start now"
-        );
-        return Ok(ExitCode::from(EXIT_PASS));
+        if let Some(name) = &o.only {
+            let separator = if name.starts_with('-') { "=" } else { " " };
+            let _ = writeln!(
+                stdout,
+                "nightly: check passed; selected run form: `cargo xtask nightly run --only{separator}{name}`"
+            );
+        } else {
+            let _ = writeln!(
+                stdout,
+                "nightly: check passed; `cargo xtask nightly run` would start now"
+            );
+        }
+        return EXIT_PASS;
     }
-    match run(&mut host, &env, &cfg, &pre, &mut stdout) {
-        Ok(code) => Ok(ExitCode::from(code)),
+    match run(host, env, cfg, &pre, stdout) {
+        Ok(code) => code,
         Err(e) => {
             let _ = writeln!(
                 stdout,
                 "nightly: error: {e}; the run's directory in {} stays <start>{PARTIAL} until the next run seals it <start>{ABORTED}",
                 env.private.join(NIGHTLY_DIR).display()
             );
-            Ok(ExitCode::from(EXIT_INTERNAL))
+            EXIT_INTERNAL
         }
     }
+}
+
+/// `cargo xtask nightly …` ([`USAGE`]).
+pub fn cli(args: &[String], repo: &Path) -> Result<ExitCode, String> {
+    if matches!(args.first().map(String::as_str), Some("--help" | "help")) {
+        println!("{USAGE}");
+        return Ok(ExitCode::SUCCESS);
+    }
+    let mut stdout = std::io::stdout().lock();
+    let mut stderr = std::io::stderr().lock();
+    let code = match prepare_invocation(
+        args,
+        repo,
+        |o, cfg, roles| resolve(repo, o, &cfg.lane, &roles.lanes),
+        &mut stdout,
+        &mut stderr,
+    ) {
+        Ok((o, env, cfg)) => execute_invocation(&o, &env, &cfg, &mut RealHost::new(), &mut stdout),
+        Err(code) => code,
+    };
+    Ok(ExitCode::from(code))
 }
 
 #[cfg(test)]
@@ -1887,6 +1953,565 @@ mod tests {
         serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap()
     }
 
+    const GT1: &str = "cargo test --locked --no-fail-fast -p moirai-vfs-sim -p moirai-toylog";
+    const PEER: &str = "cargo test --locked --no-fail-fast -p xtask";
+    const DEFAULT_HINT: &str = "nightly: check passed; `cargo xtask nightly run` would start now";
+
+    fn strings(values: &[&str]) -> Vec<String> {
+        values.iter().map(|value| (*value).to_owned()).collect()
+    }
+
+    fn words(command: &str) -> Vec<String> {
+        command.split_whitespace().map(str::to_owned).collect()
+    }
+
+    fn selector_argv(mode: &str, selected: bool) -> Vec<String> {
+        let mut argv = strings(&[mode, "--guard", "guard"]);
+        if selected {
+            argv.extend(strings(&["--only", "gt1"]));
+        }
+        argv
+    }
+
+    fn selector_config() -> String {
+        let shipped = include_str!("../../nightly.toml");
+        let (second, _) = shipped.match_indices("[[job]]").nth(1).unwrap();
+        format!(
+            "{}{}",
+            &shipped[..second],
+            r#"[[job]]
+name = "peer"
+kind = "cargo-test"
+title = "Independent peer job"
+packages = ["xtask"]
+tier = "nightly"
+ram-budget = "3GB"
+min-minutes = 15
+max-minutes = 60
+"#
+        )
+    }
+
+    fn write_selector_config(d: &TestDir, text: &str) {
+        d.write("repo/xtask/roles.toml", include_str!("../../roles.toml"));
+        d.write("repo/xtask/nightly.toml", text);
+    }
+
+    fn test_invoke_with(
+        env: &Env,
+        host: &mut FakeHost,
+        argv: &[String],
+        resolve: impl FnOnce(&Opts, &Config, &crate::config::Roles) -> Result<Env, String>,
+    ) -> (u8, String, String) {
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let code = match prepare_invocation(argv, &env.repo, resolve, &mut out, &mut err) {
+            Ok((opts, env, cfg)) => {
+                assert_eq!(opts.guard.as_deref(), guard());
+                assert!(!env.rebuild_manifest);
+                execute_invocation(&opts, &env, &cfg, host, &mut out)
+            }
+            Err(code) => code,
+        };
+        (
+            code,
+            String::from_utf8(out).unwrap(),
+            String::from_utf8(err).unwrap(),
+        )
+    }
+
+    fn test_invoke(env: &Env, host: &mut FakeHost, argv: &[String]) -> (u8, String, String) {
+        test_invoke_with(env, host, argv, |_, _, _| Ok(env.clone()))
+    }
+
+    fn read_json(path: &Path) -> Value {
+        serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+    }
+
+    fn recorded_names(record: &Value) -> Vec<&str> {
+        record["jobs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|job| job["name"].as_str().unwrap())
+            .collect()
+    }
+
+    fn planned_jobs(text: &str) -> Vec<&str> {
+        text.lines()
+            .filter_map(|line| line.strip_prefix("  ")?.split_whitespace().next())
+            .collect()
+    }
+
+    fn spawned_commands(host: &FakeHost) -> Vec<Vec<String>> {
+        host.spawned
+            .iter()
+            .map(|cmd| {
+                std::iter::once(cmd.program.clone())
+                    .chain(cmd.args.iter().cloned())
+                    .collect()
+            })
+            .collect()
+    }
+
+    fn assert_record_shape(record: &Value, finish: &Value) {
+        fn assert_keys(value: &Value, expected: &[&str]) {
+            let mut keys: Vec<_> = value
+                .as_object()
+                .unwrap()
+                .keys()
+                .map(String::as_str)
+                .collect();
+            keys.sort_unstable();
+            assert_eq!(keys, expected);
+        }
+        assert_eq!(record["schema"], "moirai-xtask/nightly/1");
+        assert_eq!(finish["schema"], "moirai-xtask/nightly-finish/1");
+        assert_keys(
+            record,
+            &[
+                "aborted_runs_sealed",
+                "branch",
+                "caps",
+                "commit",
+                "counts",
+                "deadline",
+                "ended",
+                "guard",
+                "jobs",
+                "lane",
+                "schema",
+                "started",
+                "tree_changed",
+                "verdict",
+                "window",
+            ],
+        );
+        assert_keys(
+            finish,
+            &[
+                "finish_secs",
+                "inside_window",
+                "left_secs",
+                "manifest",
+                "manifest_secs",
+                "prune_secs",
+                "schema",
+                "seal_aborted_secs",
+                "seal_secs",
+            ],
+        );
+        assert_eq!(finish["inside_window"], true);
+    }
+
+    struct OnlyCall {
+        _dir: TestDir,
+        env: Env,
+        now: i64,
+        code: u8,
+        out: String,
+        err: String,
+    }
+
+    impl OnlyCall {
+        fn begin(label: &str, mode: &str, selected: bool, host: &mut FakeHost) -> Self {
+            let d = TestDir::new(label);
+            let env = env(&d);
+            write_selector_config(&d, &selector_config());
+            let now = host.now();
+            let argv = selector_argv(mode, selected);
+            let (code, out, err) = test_invoke(&env, host, &argv);
+            Self {
+                _dir: d,
+                env,
+                now,
+                code,
+                out,
+                err,
+            }
+        }
+
+        fn sealed(&self) -> PathBuf {
+            self.env
+                .private
+                .join(NIGHTLY_DIR)
+                .join(utc::compact(self.now))
+        }
+
+        fn record(&self) -> Value {
+            let r = record(&self.env, self.now);
+            assert_record_shape(&r, &read_json(&self.sealed().join(FINISH)));
+            assert!(self.err.is_empty(), "{}", self.err);
+            assert_eq!(r["tree_changed"], Value::Null);
+            assert_eq!(
+                r["caps"],
+                json!({"build_jobs":6, "test_threads":4, "parallel":2, "ram_budget":6_000_000_000u64})
+            );
+            assert_eq!(r["deadline"], utc::rfc3339(at("2026-10-14T03:50:00Z")));
+            assert!(!self.sealed().with_extension("partial").exists());
+            r
+        }
+
+        fn assert_files(&self, expected: &[&str]) {
+            let mut names: Vec<_> = std::fs::read_dir(self.sealed())
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                .collect();
+            names.sort_unstable();
+            assert_eq!(names, expected);
+        }
+    }
+
+    fn passing_host(now: i64) -> FakeHost {
+        let mut h = FakeHost::new(now);
+        h.scripts.extend([runs(11, 0), runs(13, 0)]);
+        h
+    }
+
+    fn assert_passing_jobs(call: &OnlyCall, host: &FakeHost, names: &[&str]) {
+        assert_eq!(call.code, EXIT_PASS, "{}", call.out);
+        let r = call.record();
+        assert_eq!(r["verdict"], "pass");
+        assert_eq!(
+            r["counts"],
+            json!({"passed":names.len(),"failed":0,"skipped":0,"not_run":0})
+        );
+        assert_eq!(recorded_names(&r), names);
+        let jobs = r["jobs"].as_array().unwrap();
+        assert_eq!(host.spawned.len(), jobs.len());
+        for (job, cmd) in jobs.iter().zip(&host.spawned) {
+            let command = if job["name"] == "gt1" { GT1 } else { PEER };
+            assert_eq!(cmd.line(), command);
+            assert_eq!(job["commands"], json!([command]));
+            assert_eq!(job["status"], "passed");
+            assert_eq!(job["ram_budget"], 3_000_000_000u64);
+            assert_eq!(job["tier"], "nightly");
+            assert_eq!(cmd.get_env("MOIRAI_TEST_TIER"), Some("nightly"));
+            assert_eq!(cmd.get_env("CARGO_BUILD_JOBS"), Some("6"));
+            assert_eq!(cmd.get_env("RUST_TEST_THREADS"), Some("4"));
+            assert_eq!(job["log"], format!("{}.log", job["name"].as_str().unwrap()));
+            assert!(call.sealed().join(job["log"].as_str().unwrap()).is_file());
+        }
+        assert_eq!(jobs[0]["deadline"], utc::rfc3339(call.now + 240 * 60));
+        assert_eq!(jobs[0]["elapsed_secs"], 11);
+    }
+
+    #[test]
+    fn only_parses_and_selects_one_exact_configured_name() {
+        let d = TestDir::new("nightly-only-parse");
+        let env = env(&d);
+        let visits = Cell::new(0);
+        let blocked = |_: &Opts, _: &Config, _: &crate::config::Roles| {
+            visits.set(visits.get() + 1);
+            Err("unexpected environment resolution".into())
+        };
+        let mut host = FakeHost::new(at(NOW));
+        // Missing configuration distinguishes parser errors from refusals while loading.
+        for (tail, reason) in [
+            (&["--only"][..], "--only needs a job name"),
+            (&["--only", "--guard"], "--only needs a job name"),
+            (&["--only", "--only"], "--only needs a job name"),
+            (&["--only", "--only=gt1"], "--only needs a job name"),
+            (&["--only", ""], "--only needs a nonempty job name"),
+            (&["--only="], "--only needs a nonempty job name"),
+            (&["--only", "gt1", "--only=peer"], "--only is given twice"),
+            (&["--only=gt1", "--only", "peer"], "--only is given twice"),
+            (&["--only=gt1", "--only"], "--only is given twice"),
+        ] {
+            let mut argv = vec!["check".to_owned()];
+            argv.extend(strings(tail));
+            assert_eq!(
+                test_invoke_with(&env, &mut host, &argv, blocked),
+                (
+                    EXIT_USAGE,
+                    String::new(),
+                    format!("xtask nightly: {reason}\n{USAGE}\n")
+                ),
+                "{argv:?}"
+            );
+        }
+        assert_eq!(visits.get(), 0);
+        assert!(host.captured.is_empty());
+        assert!(host.spawned.is_empty());
+        assert!(!env.private.join(NIGHTLY_DIR).exists());
+
+        let select = |argv: &[String]| {
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            let (opts, _, cfg) = prepare_invocation(
+                argv,
+                &env.repo,
+                |_, _, _| Ok(env.clone()),
+                &mut out,
+                &mut err,
+            )
+            .unwrap_or_else(|code| {
+                panic!(
+                    "NIGHTLY-ONLY-PARSE: {argv:?} refused with {code}: {} {}",
+                    String::from_utf8_lossy(&out),
+                    String::from_utf8_lossy(&err)
+                )
+            });
+            assert!(out.is_empty() && err.is_empty());
+            (
+                opts.mode,
+                cfg.jobs.into_iter().map(|job| job.name).collect::<Vec<_>>(),
+            )
+        };
+        let accepted = ["check", "run"]
+            .map(|mode| parse_args(&strings(&[mode, "--only", "gt1"])).map(|opts| opts.mode));
+        assert_eq!(
+            accepted,
+            [Ok(Mode::Check), Ok(Mode::Run)],
+            "NIGHTLY-ONLY-PARSE"
+        );
+        write_selector_config(&d, include_str!("../../nightly.toml"));
+        assert_eq!(
+            select(&strings(&["check"])).1,
+            ["gt1", "gt18", "gt16", "fuzz"]
+        );
+        for (command, mode) in [("check", Mode::Check), ("run", Mode::Run)] {
+            for tail in [&["--only", "gt1"][..], &["--only=gt1"]] {
+                let mut argv = vec![command.to_owned()];
+                argv.extend(strings(tail));
+                assert_eq!(select(&argv), (mode, strings(&["gt1"])));
+            }
+        }
+        write_selector_config(&d, &selector_config());
+        assert_eq!(select(&strings(&["check", "--only", "peer"])).1, ["peer"]);
+        for name in ["all", "--guard", "--only"] {
+            let config =
+                selector_config().replace("name = \"peer\"", &format!("name = \"{name}\""));
+            write_selector_config(&d, &config);
+            let attached = format!("--only={name}");
+            assert_eq!(select(&strings(&["check", &attached])).1, [name]);
+            if name == "all" {
+                assert_eq!(select(&strings(&["run", "--only", name])).1, [name]);
+            } else {
+                let hint_dir = TestDir::new(&format!("nightly-only-hint-{name}"));
+                let hint_env = self::env(&hint_dir);
+                write_selector_config(&hint_dir, &config);
+                let mut hints = Vec::new();
+                let (opts, env, cfg) = prepare_invocation(
+                    &strings(&["check", "--guard", "guard", &attached]),
+                    &hint_env.repo,
+                    |_, _, _| Ok(hint_env.clone()),
+                    &mut Vec::new(),
+                    &mut Vec::new(),
+                )
+                .unwrap();
+                let mut hint_host = FakeHost::new(at(NOW));
+                assert_eq!(
+                    execute_invocation(&opts, &env, &cfg, &mut hint_host, &mut hints),
+                    EXIT_PASS
+                );
+                assert!(String::from_utf8(hints).unwrap().contains(&format!(
+                    "selected run form: `cargo xtask nightly run --only={name}`"
+                )));
+                assert!(hint_host.spawned.is_empty());
+                assert_eq!(
+                    std::fs::read_dir(env.private.join(NIGHTLY_DIR))
+                        .unwrap()
+                        .count(),
+                    1
+                );
+            }
+        }
+        // Use a fresh private directory for the explicit no-lock/no-run-artifact checks.
+        let d = TestDir::new("nightly-only-no-admission");
+        let env = self::env(&d);
+        write_selector_config(&d, &selector_config());
+        for name in ["absent", "GT1", "gt1,peer", "gt"] {
+            let got =
+                test_invoke_with(&env, &mut host, &strings(&["run", "--only", name]), blocked);
+            assert_eq!(
+                (
+                    got,
+                    visits.get(),
+                    host.captured.len(),
+                    host.spawned.len(),
+                    env.private.join(NIGHTLY_DIR).exists()
+                ),
+                (
+                    (
+                        EXIT_USAGE,
+                        String::new(),
+                        format!("xtask nightly: unknown nightly job '{name}'\n{USAGE}\n")
+                    ),
+                    0,
+                    0,
+                    0,
+                    false
+                ),
+                "NIGHTLY-ONLY-UNKNOWN-REFUSAL {name}"
+            );
+        }
+        write_selector_config(
+            &d,
+            &format!("{}unsupported-peer-field = true\n", selector_config()),
+        );
+        for name in ["gt1", "absent"] {
+            let (code, out, err) =
+                test_invoke_with(&env, &mut host, &strings(&["run", "--only", name]), blocked);
+            assert_eq!(code, EXIT_REFUSED);
+            assert!(
+                out.starts_with("nightly: refused: config:")
+                    && out.contains("unsupported-peer-field"),
+                "{out}"
+            );
+            assert!(err.is_empty());
+        }
+        assert_eq!(visits.get(), 0);
+        assert!(
+            host.captured.is_empty()
+                && host.spawned.is_empty()
+                && !env.private.join(NIGHTLY_DIR).exists()
+        );
+    }
+
+    #[test]
+    fn only_previews_and_runs_one_job() {
+        let mut check_host = passing_host(at(NOW));
+        let check = OnlyCall::begin(
+            "nightly-only-selected-check",
+            "check",
+            true,
+            &mut check_host,
+        );
+        assert_eq!(check.code, EXIT_PASS, "{}", check.out);
+        assert!(check.err.is_empty());
+        assert_eq!(check_host.captured.len(), 1);
+        assert!(check_host.spawned.is_empty());
+        assert_eq!(
+            std::fs::read_dir(check.env.private.join(NIGHTLY_DIR))
+                .unwrap()
+                .count(),
+            1
+        );
+
+        let mut host = passing_host(at(NOW));
+        let run = OnlyCall::begin("nightly-only-selected-run", "run", true, &mut host);
+        assert_eq!(run.code, EXIT_PASS, "{}", run.out);
+        let r = run.record();
+        assert!(
+            check
+                .out
+                .contains("selected run form: `cargo xtask nightly run --only gt1`")
+        );
+        assert_eq!(
+            (
+                planned_jobs(&check.out),
+                planned_jobs(&run.out),
+                spawned_commands(&host),
+                recorded_names(&r)
+            ),
+            (vec!["gt1"], vec!["gt1"], vec![words(GT1)], vec!["gt1"]),
+            "NIGHTLY-ONLY-EXECUTION-SCOPE"
+        );
+        assert_passing_jobs(&run, &host, &["gt1"]);
+        run.assert_files(&[FINISH, "gt1.log", RECORD]);
+
+        let mut default_host = passing_host(at(NOW));
+        let default_check = OnlyCall::begin(
+            "nightly-only-default-check",
+            "check",
+            false,
+            &mut default_host,
+        );
+        assert_eq!(default_check.code, EXIT_PASS);
+        assert_eq!(planned_jobs(&default_check.out), ["gt1", "peer"]);
+        assert!(default_check.out.contains(DEFAULT_HINT));
+        assert!(default_host.spawned.is_empty());
+        let default_run =
+            OnlyCall::begin("nightly-only-default-run", "run", false, &mut default_host);
+        assert_eq!(planned_jobs(&default_run.out), ["gt1", "peer"]);
+        assert_passing_jobs(&default_run, &default_host, &["gt1", "peer"]);
+        assert_eq!(spawned_commands(&default_host), [words(GT1), words(PEER)]);
+        default_run.assert_files(&[FINISH, "gt1.log", "peer.log", RECORD]);
+    }
+
+    #[test]
+    fn only_preserves_admission_refusal() {
+        let d = TestDir::new("nightly-only-refused");
+        let env = env(&d);
+        write_selector_config(&d, &selector_config());
+        let mut host = passing_host(at(NOW));
+        host.guards
+            .push_back(guard_refuse(1_000_000_000, "ram-low"));
+        let (code, out, err) = test_invoke(&env, &mut host, &selector_argv("run", true));
+        assert_eq!(code, EXIT_REFUSED);
+        assert!(
+            out.contains("nightly: refused: ram-low: below the floor"),
+            "{out}"
+        );
+        assert!(err.is_empty());
+        assert_eq!(host.captured.len(), 1);
+        assert!(host.spawned.is_empty());
+        let nightly = env.private.join(NIGHTLY_DIR);
+        assert_eq!(std::fs::read_dir(&nightly).unwrap().count(), 1);
+        assert!(nightly.join(RUN_LOCK).is_file());
+        assert!(
+            run_lock(&env.private).unwrap().is_some(),
+            "refusal released its lock"
+        );
+    }
+
+    type SkipObservation<'a> = (
+        u8,
+        &'a str,
+        Value,
+        Vec<Vec<String>>,
+        Vec<(&'a str, &'a str)>,
+    );
+
+    fn skip_observation<'a>(
+        call: &OnlyCall,
+        host: &FakeHost,
+        record: &'a Value,
+    ) -> SkipObservation<'a> {
+        let rows = record["jobs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|job| {
+                (
+                    job["name"].as_str().unwrap(),
+                    job["status"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        (
+            call.code,
+            record["verdict"].as_str().unwrap(),
+            record["counts"].clone(),
+            spawned_commands(host),
+            rows,
+        )
+    }
+
+    #[test]
+    fn only_reports_no_job_ran_when_selected_job_is_skipped() {
+        let mut host = passing_host(at("2026-10-14T03:25:00Z"));
+        let call = OnlyCall::begin("nightly-only-selected-skip", "run", true, &mut host);
+        let jobs = call.record();
+        let got = skip_observation(&call, &host, &jobs);
+        assert_eq!(
+            jobs["jobs"][0]["reason"],
+            "25m are left before the deadline; the job needs at least 30m"
+        );
+        assert_eq!(
+            got,
+            (
+                EXIT_NO_JOB,
+                "no-job-ran",
+                json!({"passed":0,"failed":0,"skipped":1,"not_run":0}),
+                vec![],
+                vec![("gt1", "skipped")]
+            ),
+            "NIGHTLY-ONLY-SELECTED-SKIP"
+        );
+        assert_eq!(host.captured.len(), 1);
+        call.assert_files(&[FINISH, RECORD]);
+    }
+
     #[test]
     fn a_run_executes_the_job_list_inside_the_window() {
         let d = TestDir::new("nightly-run-pass");
@@ -1902,7 +2527,14 @@ mod tests {
         let text = String::from_utf8(out).unwrap();
         assert_eq!(code, EXIT_PASS, "{text}");
         let r = record(&env, pre.now);
-        assert_eq!(r["schema"], RECORD_SCHEMA);
+        let finish = read_json(
+            &env.private
+                .join(NIGHTLY_DIR)
+                .join(utc::compact(pre.now))
+                .join(FINISH),
+        );
+        assert_record_shape(&r, &finish);
+        assert_eq!(recorded_names(&r), ["gt1", "gt16", "fuzz"]);
         // The fuzz job was skipped (no target yet): the verdict says so.
         assert_eq!(r["verdict"], "pass-partial");
         assert_eq!(
