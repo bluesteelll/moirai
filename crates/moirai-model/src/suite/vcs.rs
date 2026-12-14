@@ -11164,7 +11164,13 @@ mod i33p_fixture {
                 assert_eq!(
                     state(s, &reference.name),
                     before.dag.state_at(reference.tip, &before.alloc),
-                    "I33′ {row}: snapshot {}",
+                    "I33′ {row}: stored state {}",
+                    reference.name
+                );
+                assert_eq!(
+                    s.st.snapshot(&reference.name, tip(s, &reference.name)),
+                    before.snapshot(&reference.name, reference.tip),
+                    "I33′ {row}: native versioned snapshot {}",
                     reference.name
                 );
             }
@@ -11205,6 +11211,14 @@ mod i33p_fixture {
             .replace("@T@", &ids[0].to_string())
             .replace("@P@", &ids[1].to_string());
         assert_eq!(error.detail, detail, "I33′ {row}: detail");
+        assert!(
+            error.more.is_none()
+                && reply.branch.is_none()
+                && reply.rev.is_none()
+                && reply.key.is_none()
+                && reply.lease.is_none(),
+            "I33′ {row}: unexpected refusal identity or extra diagnostic: {reply:?}"
+        );
         assert_eq!(
             (reply.commit, reply.rev_new, &reply.data),
             (None, None, &Data::None),
@@ -11926,7 +11940,24 @@ mod i33p_fixture {
             class,
             &stage_name,
         );
+        assert_eq!(
+            (stage_commit.kind, stage_commit.sync_base),
+            ("merge", None),
+            "I33′ stage: ordinary stored merge"
+        );
         let stage_state = state(&staged, &stage_name);
+        let mut expected_stage = plan_graph.as_ref().clone();
+        expected_stage
+            .nodes
+            .get_mut(&target)
+            .unwrap()
+            .fields
+            .insert("assignee".into(), Value::Text(source_name.into()));
+        assert_eq!(
+            stage_state.as_ref(),
+            &expected_stage,
+            "I33′ stage: full candidate state"
+        );
         graph(&stage_state, &expected_graph, "stage");
         observe_assignee(live(&stage_state, target), source_name, "staged assignee");
         assert_eq!(
@@ -11975,7 +12006,12 @@ mod i33p_fixture {
             GRAPH_WORK,
         );
         let graph_tip = graph_src.commit.unwrap();
-        let added_key = Key::Node(verdict, edge(parent, "gates"));
+        let added_edge = EdgeKey {
+            kind: "gates".into(),
+            dst: parent,
+            disc: None,
+        };
+        let added_key = Key::Node(verdict, Aspect::Edge(added_edge.clone()));
         keys(
             &s.st.dag.commits[&graph_tip],
             std::slice::from_ref(&added_key),
@@ -11989,6 +12025,11 @@ mod i33p_fixture {
             "I33′ clean-merge: no staged reply"
         );
         let landed = committed(&s, &merged, PLAN, before.commit_seq, &[plan_tip, graph_tip]);
+        assert_eq!(
+            (landed.kind, landed.sync_base),
+            ("merge", None),
+            "I33′ clean-merge: ordinary stored merge"
+        );
         keys(landed, &[added_key], "clean-merge");
         let added = bind(expected_added_edge, ids);
         let after = state(&s, PLAN);
@@ -12001,6 +12042,18 @@ mod i33p_fixture {
             precedence_edges(&Index::new(&after)).contains(&added),
             presence,
             "I33′ clean-merge: expected edge presence"
+        );
+        let mut expected_landing = plan_graph.as_ref().clone();
+        expected_landing
+            .nodes
+            .get_mut(&verdict)
+            .unwrap()
+            .out
+            .insert(added_edge, crate::state::EdgeProps::default());
+        assert_eq!(
+            after.as_ref(),
+            &expected_landing,
+            "I33′ clean-merge: full Plan state"
         );
         let mut landed_graph = expected_graph.to_vec();
         landed_graph.push(added);
