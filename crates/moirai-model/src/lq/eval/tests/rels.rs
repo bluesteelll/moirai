@@ -199,6 +199,67 @@ fn link_states_follow_the_tree() {
     assert_eq!(code(&e), Some("E302"));
 }
 
+/// Both artifact projections reflect recorded-path access changes at the same graph revision.
+#[test]
+fn file_state_follows_recorded_path_denial() {
+    let mut st = linked();
+    let c = in_tree();
+    let path = "docs/api.md";
+    let mut revision = None;
+
+    for (phase, op, state) in [
+        ("readable", None, "ok"),
+        (
+            "denied",
+            Some(TreeOp::Deny {
+                path: path.into(),
+                on: true,
+            }),
+            "unverified",
+        ),
+        (
+            "recovered",
+            Some(TreeOp::Deny {
+                path: path.into(),
+                on: false,
+            }),
+            "ok",
+        ),
+        ("removed", Some(TreeOp::Rm { path: path.into() }), "missing"),
+    ] {
+        if let Some(op) = op {
+            let reply = st.run(
+                &Cmd::EnvTree {
+                    tree: TREE.into(),
+                    volume: None,
+                    caps: None,
+                    ops: vec![op],
+                },
+                &Ctx::default(),
+            );
+            assert_eq!(reply.outcome, Outcome::Ok, "{phase}: {:?}", reply.error);
+        }
+        let reply = q_with(
+            &mut st,
+            "MATCH (n)-[a:AT]->(f) RETURN f, f.state, link_state(f)",
+            Params::new(),
+            Ablations::default(),
+            &c,
+        );
+        let observed_revision = reply.rev.expect("query read revision");
+        assert_eq!(
+            observed_revision,
+            *revision.get_or_insert(observed_revision),
+            "{phase}"
+        );
+        assert_eq!(
+            out(reply, phase).rows,
+            vec![vec![n(5), V::text(state), V::text(state)]],
+            "{phase}"
+        );
+    }
+}
+
 /// `changes()` and `relevant_to` ([LQ/std §2.15]): `std.changes` and `std.delta` equal the feed's definitions.
 #[test]
 fn the_change_feed_queries_equal_their_definitions() {
