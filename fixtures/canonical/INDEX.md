@@ -420,3 +420,25 @@ The exact insertion orders are `R B A X Y X2 U V` and `R B A D C E0 E P Q T W`. 
 The first six queries expect outer LCAs A,B and the fold A,B over R. The last expects C,D,E, with C and D earlier in generation than E despite E's smaller ID. Both tied pairs have full-ID order opposite their insertion order. Its logical folds are A,B over R, then C,D over A,B, then C,D,E over A,B. Each outer selection is observed even if the typed A,B subfold is memoized. This topology exercises the recursive left fold; its final two inner maximal sets do not discriminate alternative ancestor-closure implementations.
 
 The independent vector follows [F12 §§4.2–4.3, 5.1–5.4] and [F13 §3.5] I31′. The model's dedicated test-only reader constructs the typed DAG from input records and uses the separately authored expectation records only to check actual selection, intermediate states and final typed merge. The abstract IDs carry no F07 hash claim and no Store publication. This fixture does not replace the ordinary E5 Store tests or the M3 gates.
+
+
+## 9. I41′ standalone staging-pair isolation
+
+`i41-staging-pair-v1.cases` is a standalone semantic VCS fixture under WP-21. It uses the canonical case envelope and a dedicated test-only replay of ordinary model operations. Its explicit path sits outside the `cases/` inventory used by the existing canonical byte and ID cases. Acceptance requires the independent named replay, with actual observations for each of the 13 steps. It exercises F13 §3.5 I41′, F12 §§2.2, 4.3, 8.1–8.2, 9.1–9.2 and 9.5, F19 §§10.2–10.3, F07 §10.5 and CFG §10.11. The accepted bytes have SHA-256 `9C54F5ADE66BA367F1506C4ADF186A853E95202FF529AFE7885293ED1F2D4A2A`.
+
+Read at most 1,685 bytes and reject input beyond 1,684 bytes or without EOF. Require printable ASCII and LF only, exactly 52 LF-terminated records, a final LF and at most 77 bytes per line before LF. Reject empty lines. Tokenize with single ASCII spaces, with at most 14 tokens per line and at most 24 bytes per token. Reject missing, empty, extra or reordered fields or records, unknown operations, unresolved aliases and content after the exact end marker.
+
+Start with `%% case i41-staging-pair-v1`. The bare block directives occur once in the order below. Finish with `%% end`. Input records and expected observations are separate.
+
+| Block | Records and meaning |
+| --- | --- |
+| `setup` | Eight successful operations. Configure and read back `merge.strict=true`, create the root task T, set its title and fork or edit the literal work lanes using known aliases. |
+| `initial` | The ordered heads of main, lane/a, lane/b and lane/c, then the empty live stage set. |
+| `steps` | Thirteen consecutive two-digit numbers with `merge <src> <dst> <base>`, `set <ref> T title <value>`, `sync <lane>` or `abort <src> <dst>`. A base of `auto` omits the explicit base. Ref operands are main, lane/a, lane/b and lane/c. |
+| `results` | Thirteen records giving step, exit code, outcome, event alias, four real heads in initial order, the complete comma-separated live stage alias set and a write assertion. Outcomes are staged, staging_exists, set, synced and aborted. `zero` requires an authoritative committed-write observation. `-` omits only that numeric assertion. |
+| `stages` | Seven records giving stage alias, full live name, commit kind, two ordered parent aliases, source commit alias, node, key, typed conflict class, base/ours/theirs text and structural violation count. |
+| `clean-sync` | One record giving commit alias, destination, kind, ordered parents, source commit alias, node, field, old/new values, commit whose state equals the result, derived residue marker, and conflict and violation counts. |
+
+Each `stages` record's sixth field names the source commit identity and agrees with the second parent. Compare actual ordered parents and observed source identity on every row. For Sync, also compare actual stored model `sync_base` to that source commit identity using the model's internal representation. For ordinary Merge, use the actual second parent to verify the source. Apply the same Sync-only stored-field check to `clean-sync`. F12 §§8.1 and 9.2 specify `id16(source)` in the format header. These fixture fields are semantic observations.
+
+Bind each staged alias to its observed ref identity and tip. Compare the complete live staging inventory and the four real heads at every step. Check the exact title conflict and structural violation count. S1, S2, S3 and S6 exercise the ordinary Merge source projection. S4, S5 and S7 exercise the stored Sync-field projection. Aborting S4 removes only that stage. S7 reuses its name with a distinct ref identity. Clean Csync advances only lane/c, with the exact title change from one to two, a reconstructed state equal to M2, empty derived residue and zero conflicts and violations.
