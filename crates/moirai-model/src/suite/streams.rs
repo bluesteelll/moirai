@@ -3709,3 +3709,715 @@ fn i8_reopened_legacy_doors_and_task_lease_reopen_denial() {
         ("confirmed", "none")
     );
 }
+
+/// Independent I8 Question lifecycle, virtual done, and logical-domain observations.
+#[test]
+fn i8_question_status_independent_fixture() {
+    i8_question_fixture::replay();
+}
+
+mod i8_question_fixture {
+    use super::*;
+    use crate::api::SnapNode;
+    use crate::state::{Changeset, EdgeKey, EdgeProps, KState, KVal, Key, State};
+    use crate::value::Value;
+    use std::fs::File;
+    use std::io::{ErrorKind, Read};
+    use std::path::Path;
+    use std::rc::Rc;
+
+    const MAIN: &str = "main";
+    const ANSWER: &str = "Synthetic answer";
+
+    struct Phase<'a> {
+        label: &'static str,
+        pair: I8FixturePair<'a>,
+        note_live: bool,
+        answer_edge: bool,
+        done: bool,
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum Presence {
+        Absent,
+        Present,
+        Zero,
+    }
+
+    impl Presence {
+        fn parse(word: &str) -> Self {
+            match word {
+                "absent" => Self::Absent,
+                "present" => Self::Present,
+                "zero" => Self::Zero,
+                _ => panic!("I8Q invalid counter presence {word}"),
+            }
+        }
+
+        fn check(self, actual: Option<i64>, phase: &str, surface: &str) {
+            let matches = match self {
+                Self::Absent => actual.is_none(),
+                Self::Present => actual.is_some(),
+                Self::Zero => actual == Some(0),
+            };
+            assert!(
+                matches,
+                "I8Q {phase}: {surface} counter expected {self:?}, found {actual:?}"
+            );
+        }
+    }
+
+    struct Sentinel<'a> {
+        role: usize,
+        pair: I8FixturePair<'a>,
+        count: i64,
+    }
+
+    struct Case<'a> {
+        phases: [Phase<'a>; 7],
+        counter: [Presence; 2],
+        sentinels: [Sentinel<'a>; 2],
+        domain: [bool; 3],
+        invalid: (bool, &'a str),
+    }
+
+    fn input() -> String {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/canonical/i8-question-lifecycle-v1.cases");
+        let file = File::open(&path).unwrap_or_else(|err| {
+            if err.kind() == ErrorKind::NotFound {
+                panic!("I8Q_INPUT_ABSENT: pinned independent fixture");
+            }
+            panic!("I8Q open {}: {err}", path.display())
+        });
+        let mut bytes = Vec::new();
+        file.take(769)
+            .read_to_end(&mut bytes)
+            .unwrap_or_else(|err| panic!("I8Q read {}: {err}", path.display()));
+        assert!(bytes.len() <= 768, "I8Q fixture exceeds 768 bytes");
+        assert!(
+            bytes
+                .iter()
+                .all(|b| *b == b'\n' || (b' '..=b'~').contains(b)),
+            "I8Q fixture contains non-printable or non-ASCII bytes"
+        );
+        String::from_utf8(bytes).expect("I8Q printable ASCII")
+    }
+
+    fn boolean(word: &str) -> bool {
+        match word {
+            "true" => true,
+            "false" => false,
+            _ => panic!("I8Q invalid Boolean {word}"),
+        }
+    }
+
+    fn verdict(word: &str) -> bool {
+        match word {
+            "accept" => true,
+            "reject" => false,
+            _ => panic!("I8Q invalid checker verdict {word}"),
+        }
+    }
+
+    fn decode(text: &str) -> Case<'_> {
+        let mut lines = text
+            .strip_suffix('\n')
+            .expect("I8Q fixture final LF")
+            .split('\n');
+        assert_eq!(lines.clone().count(), 15, "I8Q fixture record count");
+        assert!(
+            lines.clone().all(|line| !line.is_empty()
+                && line.len() <= 96
+                && !line.starts_with(' ')
+                && !line.ends_with(' ')
+                && !line.contains("  ")),
+            "I8Q invalid record length or spacing"
+        );
+        assert_eq!(
+            lines.next(),
+            Some("i8-question-lifecycle-v1"),
+            "I8Q fixture version"
+        );
+        let mut record = |label| {
+            let (found, payload) = lines
+                .next()
+                .unwrap()
+                .split_once(' ')
+                .expect("I8Q record payload");
+            assert_eq!(found, label, "I8Q fixture record label");
+            payload
+        };
+        let phases = [
+            "seed",
+            "linked",
+            "answered",
+            "reopened",
+            "dropped",
+            "reopened-dropped",
+            "last-answer",
+        ]
+        .map(|label| {
+            let [phase, status, resolution, live, edge, done] =
+                i8_fixture_fields(record("question"));
+            assert_eq!(phase, label, "I8Q fixture phase");
+            assert!(
+                matches!(status, "open" | "answered" | "dropped" | "reopened"),
+                "I8Q {label}: invalid status"
+            );
+            assert!(
+                matches!(resolution, "none" | "completed"),
+                "I8Q {label}: invalid resolution"
+            );
+            let note_live = match live {
+                "live" => true,
+                "tombstone" => false,
+                _ => panic!("I8Q {label}: invalid Note liveness {live}"),
+            };
+            Phase {
+                label,
+                pair: (status, resolution),
+                note_live,
+                answer_edge: boolean(edge),
+                done: boolean(done),
+            }
+        });
+        let [role, source, canonical] = i8_fixture_fields(record("counter"));
+        assert_eq!(role, "Q", "I8Q counter role");
+        let counter = [source, canonical].map(Presence::parse);
+        let sentinels: [Sentinel<'_>; 2] = std::array::from_fn(|_| {
+            let [role, status, resolution, count] = i8_fixture_fields(record("sentinel"));
+            let role = match role {
+                "P" => 0,
+                "T" => 1,
+                _ => panic!("I8Q invalid sentinel role {role}"),
+            };
+            assert!(
+                matches!(
+                    status,
+                    "open" | "in_progress" | "reopened" | "done" | "cancelled"
+                ),
+                "I8Q invalid Task status"
+            );
+            assert!(
+                matches!(
+                    resolution,
+                    "none"
+                        | "completed"
+                        | "wontdo"
+                        | "duplicate"
+                        | "superseded"
+                        | "obsolete"
+                        | "rework"
+                ),
+                "I8Q invalid Task resolution"
+            );
+            assert!(
+                (1..=2).contains(&count.len())
+                    && count.bytes().all(|b| b.is_ascii_digit())
+                    && (count == "0" || !count.starts_with('0')),
+                "I8Q invalid sentinel count"
+            );
+            Sentinel {
+                role,
+                pair: (status, resolution),
+                count: count.parse().unwrap(),
+            }
+        });
+        assert_ne!(
+            sentinels[0].role, sentinels[1].role,
+            "I8Q duplicate sentinel role"
+        );
+        let domain = ["open", "answered", "dropped"].map(|status| {
+            let [selector, expected] = i8_fixture_fields(record("domain"));
+            assert_eq!(selector, status, "I8Q domain selector");
+            verdict(expected)
+        });
+        let mut invalid = record("invalid").splitn(3, ' ');
+        assert_eq!(
+            invalid.next(),
+            Some("reopened"),
+            "I8Q invalid probe selector"
+        );
+        let accepts = verdict(invalid.next().expect("I8Q invalid probe verdict"));
+        let detail = invalid
+            .next()
+            .and_then(|suffix| suffix.strip_prefix("@Q@: "))
+            .expect("I8Q invalid probe requires its Q identity slot and colon");
+        assert!(
+            !detail.is_empty() && !detail.contains('@'),
+            "I8Q invalid probe diagnostic"
+        );
+        assert!(lines.next().is_none(), "I8Q extra record");
+        Case {
+            phases,
+            counter,
+            sentinels,
+            domain,
+            invalid: (accepts, detail),
+        }
+    }
+
+    fn stored_counter(value: Option<&Value>, phase: &str) -> Option<i64> {
+        match value {
+            None => None,
+            Some(Value::Counter(count)) => Some(*count),
+            other => panic!("I8Q {phase}: unexpected counter value {other:?}"),
+        }
+    }
+
+    struct Question {
+        id: Nid,
+        note: Nid,
+        edge: EdgeKey,
+        tasks: [SnapNode; 2],
+        counter: [Presence; 2],
+    }
+
+    impl Question {
+        fn status_key(&self) -> Key {
+            Key::Node(self.id, Aspect::Status)
+        }
+
+        fn inspect(&self, s: &S, phase: &Phase<'_>, answer: Option<&str>) -> Rc<State> {
+            let label = phase.label;
+            let snap = i8_snapshot(s, MAIN);
+            let seq = snap.commit.expect("I8Q actual committed Question view");
+            let state = s.st.dag.state_at(Some(seq), &s.st.alloc);
+            let question = i8_snap_node(&snap, self.id.0);
+            let note = i8_snap_node(&snap, self.note.0);
+            assert!(
+                question.node.live()
+                    && question.node.kind == "question"
+                    && question.node.parent.is_none()
+                    && !question.node.conflicts.contains_key(&Aspect::Status),
+                "I8Q {label}: plain live root Question"
+            );
+            assert_eq!(
+                i8_pair(question),
+                phase.pair,
+                "I8Q {label}: stored Question pair"
+            );
+            let expected_status = if phase.pair == ("open", "none") {
+                KState::ABSENT
+            } else {
+                i8_pair_value(phase.pair.0, phase.pair.1)
+            };
+            assert_eq!(
+                state.kstate(&self.status_key()),
+                expected_status,
+                "I8Q {label}: canonical Status"
+            );
+            assert_eq!(
+                (note.node.kind.as_str(), note.node.live()),
+                ("note", phase.note_live),
+                "I8Q {label}: Note liveness"
+            );
+            assert_eq!(
+                question.node.fields.get("answer"),
+                answer.map(|text| Value::Text(text.into())).as_ref(),
+                "I8Q {label}: answer text"
+            );
+
+            let mut answers = Vec::new();
+            for node in snap.nodes.iter().filter(|row| row.node.live()) {
+                for (edge, props) in &node.node.out {
+                    if edge.kind == "answers" && edge.dst == self.id && !props.flagged {
+                        answers.push((node.id, edge, props));
+                    }
+                }
+            }
+            if phase.answer_edge {
+                assert_eq!(
+                    answers,
+                    [(self.note, &self.edge, &EdgeProps::default())],
+                    "I8Q {label}: exact live answer"
+                );
+            } else {
+                assert!(
+                    answers.is_empty(),
+                    "I8Q {label}: unexpected live answers {answers:?}"
+                );
+            }
+            let done = question.derived.as_ref().and_then(|row| row.done);
+            assert_eq!(done, Some(phase.done), "I8Q {label}: native derived done");
+
+            let source = stored_counter(question.node.fields.get("reopen_count"), label);
+            let canonical = match state.kstate(&Key::Node(self.id, i8_counter())) {
+                KState::Plain(None) => None,
+                KState::Plain(Some(KVal::Value(value))) => stored_counter(Some(&value), label),
+                other => panic!("I8Q {label}: invalid canonical counter {other:?}"),
+            };
+            self.counter[0].check(source, label, "source");
+            self.counter[1].check(canonical, label, "canonical");
+
+            for task in &self.tasks {
+                assert_eq!(
+                    i8_snap_node(&snap, task.id.0),
+                    task,
+                    "I8Q {label}: unchanged Task {}",
+                    task.id
+                );
+            }
+            println!(
+                "I8Q {label}: s{seq} {:?}, note live {}, live answers {}, derived done {done:?}, counters {source:?}/{canonical:?}",
+                i8_pair(question),
+                note.node.live(),
+                answers.len()
+            );
+            state
+        }
+    }
+
+    fn write(s: &mut S, stmts: Vec<Stmt>, key: &str) -> Reply {
+        let prior = i8_fixture_tip(s, MAIN);
+        let id = s.st.dag.live(MAIN).unwrap().id;
+        let reply = i8_fixture_write(s, tx(stmts), MAIN, key);
+        assert_eq!(
+            (
+                reply.branch.as_deref(),
+                reply.rev,
+                s.st.dag.live(MAIN).unwrap().id
+            ),
+            (Some(MAIN), Some(prior.unwrap_or(0)), id),
+            "I8Q {key}: ordinary write's actual ref and previous tip"
+        );
+        reply
+    }
+
+    fn changes<const N: usize>(
+        s: &S,
+        reply: &Reply,
+        expected: [(Key, (KState, KState)); N],
+        phase: &str,
+    ) {
+        let expected = Changeset::from(expected);
+        assert_eq!(reply.diff, expected, "I8Q {phase}: exact native reply diff");
+        let commit = &s.st.dag.commits[&reply.commit.unwrap()];
+        assert_eq!(
+            commit.changeset, expected,
+            "I8Q {phase}: exact stored changeset"
+        );
+    }
+
+    fn same_checkpoint(s: &S, copy: &S, phase: &str) {
+        assert_eq!(
+            i8_snapshot(s, MAIN),
+            i8_snapshot(copy, MAIN),
+            "I8Q {phase}: exact checkpoint snapshot"
+        );
+        assert_eq!(
+            s.st.runtime(),
+            copy.st.runtime(),
+            "I8Q {phase}: exact checkpoint runtime"
+        );
+        assert_eq!(
+            s.st.dag.commits, copy.st.dag.commits,
+            "I8Q {phase}: exact checkpoint commits"
+        );
+        assert_eq!(
+            s.st.feed.rows, copy.st.feed.rows,
+            "I8Q {phase}: exact checkpoint feed"
+        );
+    }
+
+    fn observe_domain(
+        s: &S,
+        opened: &State,
+        answered: &State,
+        dropped: &State,
+        q: Nid,
+        case: &Case<'_>,
+    ) {
+        for ((label, state), expected) in [
+            ("open", opened),
+            ("answered", answered),
+            ("dropped", dropped),
+        ]
+        .into_iter()
+        .zip(case.domain)
+        {
+            assert_eq!(
+                state.live(q).expect("I8Q legal Question").status,
+                label,
+                "I8Q {label}: committed domain input"
+            );
+            let actual = crate::status::i8_status_machine(state);
+            assert_eq!(actual.is_ok(), expected, "I8Q domain {label}: {actual:?}");
+            println!("I8Q domain {label}: {actual:?}");
+        }
+
+        let replay_tip = i8_fixture_tip(s, MAIN);
+        let mut probe = opened.clone();
+        let original = std::mem::replace(
+            &mut probe.nodes.get_mut(&q).unwrap().status,
+            "reopened".into(),
+        );
+        assert_eq!(
+            original, "open",
+            "I8Q invalid control starts from actual reopened Question"
+        );
+        assert_eq!(
+            probe.nodes[&q].status, "reopened",
+            "I8Q invalid Task-only status"
+        );
+        let result = crate::status::i8_status_machine(&probe);
+        probe.nodes.get_mut(&q).unwrap().status = original;
+        assert_eq!(
+            &probe, opened,
+            "I8Q invalid probe changed only the status slot"
+        );
+        assert_eq!(
+            result.is_ok(),
+            case.invalid.0,
+            "I8Q invalid copied Question domain: {result:?}"
+        );
+        let detail = result
+            .as_ref()
+            .expect_err("I8Q copied Question with Task-only status must be rejected");
+        assert_eq!(
+            detail,
+            &format!("{q}: {}", case.invalid.1),
+            "I8Q invalid Question domain detail"
+        );
+        assert_eq!(
+            i8_fixture_tip(s, MAIN),
+            replay_tip,
+            "I8Q logical checks keep live tip"
+        );
+        assert_eq!(
+            s.st.dag.state_at(replay_tip, &s.st.alloc).as_ref(),
+            opened,
+            "I8Q logical checks keep committed open state"
+        );
+        println!("I8Q invalid reopened copied Question: {result:?}");
+    }
+
+    pub(super) fn replay() {
+        let input = input();
+        let case = decode(&input);
+        let [
+            seed,
+            linked,
+            answered,
+            reopened,
+            dropped,
+            reopened_dropped,
+            last_answer,
+        ] = &case.phases;
+
+        let mut s = S::base();
+        write(
+            &mut s,
+            vec![
+                node("q", "question", &[("title", t("Question Q"))]),
+                node("n", "note", &[("title", t("Answer N"))]),
+                task("p", "Parent P"),
+                child("t", "Child T", Target::Var("p".into())),
+            ],
+            "i8q-seed",
+        );
+        let created = i8_snapshot(&s, MAIN);
+        let [q, n, p, task] = ["Question Q", "Answer N", "Parent P", "Child T"]
+            .map(|title| i8_fixture_id(&created, title));
+        write(
+            &mut s,
+            vec![i8_close(task.0), i8_close(p.0)],
+            "i8q-close-tasks",
+        );
+        let closed = i8_snapshot(&s, MAIN);
+        let tasks = [p, task].map(|id| i8_snap_node(&closed, id.0).clone());
+        assert_eq!(
+            (tasks[0].node.parent, tasks[1].node.parent),
+            (None, Some(p)),
+            "I8Q actual Task hierarchy"
+        );
+        for expected in &case.sentinels {
+            let actual = &tasks[expected.role];
+            assert_eq!(
+                i8_fixture_plain(actual),
+                expected.pair,
+                "I8Q sentinel {}: stored pair",
+                actual.id
+            );
+            assert_eq!(
+                i8_counter_at(actual),
+                expected.count,
+                "I8Q sentinel {}: logical counter",
+                actual.id
+            );
+        }
+        let question = Question {
+            id: q,
+            note: n,
+            edge: EdgeKey {
+                kind: "answers".into(),
+                dst: q,
+                disc: None,
+            },
+            tasks,
+            counter: case.counter,
+        };
+        let seeded = question.inspect(&s, seed, None);
+        assert_eq!(
+            crate::status::i8_status_machine(&seeded),
+            Ok(()),
+            "I8Q actual initial open input"
+        );
+        let status_key = question.status_key();
+        let edge_key = Key::Node(n, Aspect::Edge(question.edge.clone()));
+        let answer_key = Key::Node(q, Aspect::Field("answer".into()));
+        let present_edge = KState::Plain(Some(KVal::Edge(EdgeProps::default())));
+        let dropped_status = i8_pair_value("dropped", "none");
+        let answered_status = i8_pair_value("answered", "none");
+
+        let saved_seed = S { st: s.st.clone() };
+        let mut unlinked = S { st: s.st.clone() };
+        same_checkpoint(&s, &unlinked, "unlinked seed fork");
+        let reply = write(
+            &mut unlinked,
+            vec![set(q.0, &[("status", t("dropped"))])],
+            "i8q-drop",
+        );
+        let dropped_state = question.inspect(&unlinked, dropped, None);
+        changes(
+            &unlinked,
+            &reply,
+            [(status_key.clone(), (KState::ABSENT, dropped_status.clone()))],
+            "dropped",
+        );
+
+        let reply = write(&mut unlinked, vec![i8_reopen(q.0)], "i8q-reopen-dropped");
+        question.inspect(&unlinked, reopened_dropped, None);
+        changes(
+            &unlinked,
+            &reply,
+            [(status_key.clone(), (dropped_status, KState::ABSENT))],
+            "reopened-dropped",
+        );
+        same_checkpoint(&s, &saved_seed, "unlinked copy leaves original seed intact");
+
+        let reply = write(&mut s, vec![link(n.0, "answers", q.0)], "i8q-link");
+        question.inspect(&s, linked, None);
+        changes(
+            &s,
+            &reply,
+            [(edge_key.clone(), (KState::ABSENT, present_edge.clone()))],
+            "linked",
+        );
+
+        let reply = write(
+            &mut s,
+            vec![set(q.0, &[("answer", t(ANSWER))]), i8_close(q.0)],
+            "i8q-answer",
+        );
+        let answered_state = question.inspect(&s, answered, Some(ANSWER));
+        changes(
+            &s,
+            &reply,
+            [
+                (
+                    status_key.clone(),
+                    (KState::ABSENT, answered_status.clone()),
+                ),
+                (
+                    answer_key,
+                    (
+                        KState::ABSENT,
+                        KState::Plain(Some(KVal::Value(Value::Text(ANSWER.into())))),
+                    ),
+                ),
+            ],
+            "answered",
+        );
+
+        let original_answered = S { st: s.st.clone() };
+        let mut reopened_copy = S { st: s.st.clone() };
+        let mut delete_copy = S { st: s.st.clone() };
+        same_checkpoint(&s, &reopened_copy, "answered REOPEN fork");
+        same_checkpoint(&s, &delete_copy, "answered DELETE fork");
+        let reply = write(
+            &mut reopened_copy,
+            vec![i8_reopen(q.0)],
+            "i8q-reopen-answered",
+        );
+        let opened_state = question.inspect(&reopened_copy, reopened, Some(ANSWER));
+        changes(
+            &reopened_copy,
+            &reply,
+            [(
+                status_key.clone(),
+                (answered_status.clone(), KState::ABSENT),
+            )],
+            "reopened",
+        );
+
+        let reply = write(
+            &mut delete_copy,
+            vec![Stmt::Delete {
+                target: Target::Id(n),
+                policy: None,
+                replaced_by: None,
+                release: false,
+                reason: None,
+            }],
+            "i8q-delete-answer",
+        );
+        let deleted_state = question.inspect(&delete_copy, last_answer, Some(ANSWER));
+        let deleted_note = KState::Plain(Some(KVal::Deleted {
+            kind: "note".into(),
+            reason: None,
+            replaced_by: None,
+        }));
+        let note_key = Key::Node(n, Aspect::Existence);
+        changes(
+            &delete_copy,
+            &reply,
+            [
+                (status_key, (answered_status, KState::ABSENT)),
+                (
+                    note_key.clone(),
+                    (
+                        KState::Plain(Some(KVal::Live("note".into()))),
+                        deleted_note.clone(),
+                    ),
+                ),
+                (edge_key.clone(), (present_edge.clone(), KState::ABSENT)),
+            ],
+            "last-answer",
+        );
+        assert_eq!(
+            deleted_state.kstate(&note_key),
+            deleted_note,
+            "I8Q last-answer: typed tombstone readback"
+        );
+        assert_eq!(
+            deleted_state.kstate(&edge_key),
+            KState::ABSENT,
+            "I8Q last-answer: removed edge readback"
+        );
+        assert_eq!(
+            opened_state.kstate(&note_key),
+            KState::Plain(Some(KVal::Live("note".into()))),
+            "I8Q REOPEN copy retains live Note"
+        );
+        assert_eq!(
+            opened_state.kstate(&edge_key),
+            present_edge,
+            "I8Q REOPEN copy retains edge"
+        );
+        same_checkpoint(
+            &s,
+            &original_answered,
+            "archived answered input survives both continuations",
+        );
+        observe_domain(
+            &reopened_copy,
+            &opened_state,
+            &answered_state,
+            &dropped_state,
+            q,
+            &case,
+        );
+    }
+}
