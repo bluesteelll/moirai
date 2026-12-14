@@ -2299,14 +2299,14 @@ fn i8_fixture_merge(s: &mut S, base: u64, l: Nid, fixture: &I8Fixture<'_>, fork:
         ("join", "lane/i8-join-dst", "lane/i8-join-src")
     };
     let before_forks = s.st.commit_seq;
-    for branch in [dst, src] {
+    for (branch, side) in [(dst, "dst"), (src, "src")] {
         let reply = s.run(
             Cmd::BranchCreate {
                 name: branch.into(),
                 from: Some("main".into()),
                 kind: None,
             },
-            i8_on_key("main", branch),
+            i8_on_key("main", &format!("i8-fixture-{label}-fork-{side}")),
         );
         assert_eq!(
             (reply.outcome, reply.exit),
@@ -2318,8 +2318,15 @@ fn i8_fixture_merge(s: &mut S, base: u64, l: Nid, fixture: &I8Fixture<'_>, fork:
         };
         let observed = s.st.dag.live(branch).unwrap();
         assert_eq!(
-            (name.as_str(), at, observed.id, observed.fork, observed.tip),
-            (branch, base, id, Some(base), Some(base)),
+            (
+                name.as_str(),
+                at,
+                observed.id,
+                observed.kind,
+                observed.fork,
+                observed.tip
+            ),
+            (branch, base, id, RefKind::Work, Some(base), Some(base)),
             "I8 {label}: fork at actual reopen"
         );
     }
@@ -2336,7 +2343,7 @@ fn i8_fixture_merge(s: &mut S, base: u64, l: Nid, fixture: &I8Fixture<'_>, fork:
         s,
         tx(vec![set(l.0, &[("status", t("in_progress"))])]),
         dst,
-        dst,
+        &format!("i8-fixture-{label}-edit-dst"),
     );
     let (source_stmt, source_pair) = if fork {
         (
@@ -2346,7 +2353,12 @@ fn i8_fixture_merge(s: &mut S, base: u64, l: Nid, fixture: &I8Fixture<'_>, fork:
     } else {
         (i8_close(l.0), ("done", "completed"))
     };
-    i8_fixture_write(s, tx(vec![source_stmt]), src, src);
+    i8_fixture_write(
+        s,
+        tx(vec![source_stmt]),
+        src,
+        &format!("i8-fixture-{label}-edit-src"),
+    );
     for (branch, pair) in [(dst, ("in_progress", "none")), (src, source_pair)] {
         assert_eq!(
             i8_fixture_plain(i8_snap_node(&i8_snapshot(s, branch), l.0)),
@@ -2364,6 +2376,12 @@ fn i8_fixture_merge(s: &mut S, base: u64, l: Nid, fixture: &I8Fixture<'_>, fork:
     let before_seq = s.st.commit_seq;
     let refs = s.st.dag.refs.clone();
     let commits = s.st.dag.commits.clone();
+    let unrelated: Vec<_> =
+        s.st.dag
+            .live_refs()
+            .filter(|reference| reference.name != dst)
+            .map(|reference| (reference.name.clone(), i8_snapshot(s, &reference.name)))
+            .collect();
     let before_dst = s.st.dag.state_at(Some(dst_tip), &s.st.alloc);
     let reply = s.run(
         Cmd::Merge {
@@ -2374,7 +2392,7 @@ fn i8_fixture_merge(s: &mut S, base: u64, l: Nid, fixture: &I8Fixture<'_>, fork:
             base: None,
             message: String::new(),
         },
-        i8_on_key(dst, label),
+        i8_on_key(dst, &format!("i8-fixture-{label}-merge")),
     );
     assert_eq!(
         (reply.outcome, reply.exit, &reply.error),
@@ -2434,6 +2452,14 @@ fn i8_fixture_merge(s: &mut S, base: u64, l: Nid, fixture: &I8Fixture<'_>, fork:
         assert_eq!(
             s.st.dag.commits[&seq], old,
             "I8 {label}: prior commit {seq}"
+        );
+    }
+
+    for (branch, before) in unrelated {
+        assert_eq!(
+            i8_snapshot(s, &branch),
+            before,
+            "I8 {label}: unrelated live snapshot {branch}"
         );
     }
 
