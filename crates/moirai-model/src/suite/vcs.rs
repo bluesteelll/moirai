@@ -5342,6 +5342,648 @@ fn i37p_store_merge_rederives_implied_edges_after_one_sided_move() {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+struct I37pShape {
+    // P under D, D under P; X is always a root.
+    parents: [bool; 2],
+    // X blocks P, D blocks X.
+    blocks: [bool; 2],
+}
+
+impl I37pShape {
+    fn decode(fields: &[&str], case: &str) -> Self {
+        let [
+            p @ ("-" | "D"),
+            d @ ("-" | "P"),
+            xp @ ("0" | "1"),
+            dx @ ("0" | "1"),
+        ] = fields
+        else {
+            panic!("I37 {case}: malformed topology {fields:?}");
+        };
+        Self {
+            parents: [*p == "D", *d == "P"],
+            blocks: [*xp == "1", *dx == "1"],
+        }
+    }
+
+    fn hierarchy_edges(self, [_, p, d]: [Nid; 3]) -> [(Nid, Nid, bool); 2] {
+        [(p, d, self.parents[0]), (d, p, self.parents[1])]
+    }
+
+    fn stored_edges(self, [x, p, d]: [Nid; 3]) -> [(Nid, Nid, bool); 2] {
+        [(x, p, self.blocks[0]), (d, x, self.blocks[1])]
+    }
+}
+
+#[derive(Clone, Copy)]
+enum I37pViolation {
+    Hierarchy,
+    ImpliedCycle,
+    ExplicitCycle,
+}
+
+impl I37pViolation {
+    fn code(self) -> u8 {
+        match self {
+            Self::Hierarchy => 64,
+            Self::ImpliedCycle | Self::ExplicitCycle => 65,
+        }
+    }
+}
+
+struct I37pCase {
+    name: &'static str,
+    base: I37pShape,
+    src: I37pShape,
+    dst: I37pShape,
+    candidate: I37pShape,
+    staged: bool,
+    implied: bool,
+    violations: Vec<I37pViolation>,
+}
+
+fn i37p_input() -> [I37pCase; 3] {
+    use std::fs::File;
+    use std::io::{ErrorKind, Read};
+
+    const MAX_BYTES: usize = 512;
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/canonical/i37-validator-order-v1.cases");
+    let file = File::open(&path).unwrap_or_else(|error| {
+        if error.kind() == ErrorKind::NotFound {
+            panic!("I37P_INPUT_ABSENT: pinned independent fixture");
+        }
+        panic!("open {}: {error}", path.display());
+    });
+    let mut bytes = Vec::new();
+    file.take((MAX_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+    assert!(
+        bytes.len() <= MAX_BYTES,
+        "I37 fixture exceeds its byte limit"
+    );
+    assert_eq!(
+        bytes.last(),
+        Some(&b'\n'),
+        "I37 fixture requires terminal LF"
+    );
+    assert!(
+        bytes
+            .iter()
+            .all(|b| *b == b'\n' || (b' '..=b'~').contains(b)),
+        "I37 fixture requires printable ASCII and LF"
+    );
+    let input = std::str::from_utf8(&bytes).expect("I37 fixture decoding");
+    let mut lines = input.lines();
+    assert_eq!(lines.clone().count(), 22, "I37 fixture record count");
+    assert_eq!(
+        lines.next(),
+        Some("i37-validator-order-v1"),
+        "I37 fixture header"
+    );
+
+    let cases = ["implied-added", "implied-removed", "joint-repair"].map(|name| {
+        let mut next = || {
+            let line = lines
+                .next()
+                .unwrap_or_else(|| panic!("I37 {name}: truncated case"));
+            assert!(
+                !line.is_empty() && line.len() <= 64,
+                "I37 {name}: record length"
+            );
+            line
+        };
+        assert_eq!(next(), format!("%% case {name}"), "I37 case inventory");
+        let mut shape = |role| {
+            let fields: Vec<_> = next().split(' ').collect();
+            let [tag, shape @ ..] = fields.as_slice() else {
+                panic!("I37 {name}: missing {role} topology");
+            };
+            assert_eq!(*tag, role, "I37 {name}: topology order");
+            I37pShape::decode(shape, name)
+        };
+        let [base, src, dst] = ["base", "src", "dst"].map(&mut shape);
+        let fields: Vec<_> = next().split(' ').collect();
+        let [
+            "expect",
+            outcome @ ("staged" | "landed"),
+            candidate @ ..,
+            implied @ ("-" | "X:D"),
+        ] = fields.as_slice()
+        else {
+            panic!("I37 {name}: malformed outcome {fields:?}");
+        };
+        let candidate = I37pShape::decode(candidate, name);
+        let mut violations: Vec<I37pViolation> = Vec::new();
+        loop {
+            let line = next();
+            if line == "%% end" {
+                break;
+            }
+            let fields: Vec<_> = line.split(' ').collect();
+            let violation = match fields.as_slice() {
+                ["violation", "64", "P.parent", "-", "-", "-"] => I37pViolation::Hierarchy,
+                ["violation", "65", "edge:X:blocks:P", "implied", "X", "D"] => {
+                    I37pViolation::ImpliedCycle
+                }
+                ["violation", "65", "edge:X:blocks:P", "explicit", "X", "P"] => {
+                    I37pViolation::ExplicitCycle
+                }
+                _ => panic!("I37 {name}: malformed violation {line:?}"),
+            };
+            assert!(
+                violations.iter().all(|v| v.code() != violation.code()),
+                "I37 {name}: duplicate violation"
+            );
+            violations.push(violation);
+        }
+        let staged = *outcome == "staged";
+        assert_eq!(
+            staged,
+            !violations.is_empty(),
+            "I37 {name}: stage and violations"
+        );
+        I37pCase {
+            name,
+            base,
+            src,
+            dst,
+            candidate,
+            staged,
+            implied: *implied == "X:D",
+            violations,
+        }
+    });
+    assert!(lines.next().is_none(), "trailing I37 fixture records");
+    cases
+}
+
+fn i37p_write(s: &mut S, cmd: Cmd, branch: &str, case: &str) -> u64 {
+    let before = s.st.commit_seq;
+    let prior = tip(s, branch);
+    let reply = s.run(cmd, fresh_on(branch));
+    assert_eq!(
+        (reply.outcome, reply.exit, &reply.error),
+        (Outcome::Ok, 0, &None),
+        "I37 {case} {branch}: setup write {reply:?}"
+    );
+    let seq = reply
+        .commit
+        .unwrap_or_else(|| panic!("I37 {case} {branch}: missing setup commit"));
+    assert_eq!(
+        (seq, s.st.commit_seq, reply.rev_new, tip(s, branch)),
+        (before + 1, seq, Some(seq), Some(seq)),
+        "I37 {case} {branch}: setup identity"
+    );
+    let commit = &s.st.dag.commits[&seq];
+    assert_eq!(
+        commit.kind, "ordinary",
+        "I37 {case} {branch}: setup commit kind"
+    );
+    assert_eq!(
+        commit.parents.first().copied(),
+        prior,
+        "I37 {case} {branch}: prior tip"
+    );
+    assert_eq!(
+        commit.parents.len(),
+        usize::from(prior.is_some()),
+        "I37 {case} {branch}: setup parents"
+    );
+    seq
+}
+
+fn i37p_apply_shape(
+    s: &mut S,
+    ids: [Nid; 3],
+    branch: &str,
+    old: I37pShape,
+    new: I37pShape,
+    case: &str,
+) -> [Option<u64>; 2] {
+    let moves = std::array::from_fn(|i| {
+        let (node, parent, attached) = new.hierarchy_edges(ids)[i];
+        (attached != old.parents[i])
+            .then(|| i37p_write(s, mv(node.0, attached.then_some(parent.0)), branch, case))
+    });
+    for ((a, b, keep), prior) in new.stored_edges(ids).into_iter().zip(old.blocks) {
+        assert!(
+            !prior || keep,
+            "I37 {case} {branch}: removal outside the fixture grammar"
+        );
+        if keep && !prior {
+            i37p_write(s, tx(vec![link(a.0, "blocks", b.0)]), branch, case);
+        }
+    }
+    moves
+}
+
+fn i37p_topology(
+    state: &crate::state::State,
+    ids: [Nid; 3],
+    shape: I37pShape,
+    implied: bool,
+    acyclic: bool,
+    label: &str,
+) {
+    use crate::derived::{Index, precedence_edges, scc};
+    use std::collections::BTreeMap;
+
+    let [x, _, d] = ids;
+    assert_eq!(state.nodes.len(), ids.len(), "I37 {label}: task set");
+    for id in ids {
+        let node = state
+            .live(id)
+            .unwrap_or_else(|| panic!("I37 {label}: missing task {id}"));
+        assert_eq!(
+            (node.kind.as_str(), node.status.as_str()),
+            ("task", "open"),
+            "I37 {label}: task {id}"
+        );
+    }
+    assert_eq!(state.nodes[&x].parent, None, "I37 {label}: X is a root");
+    let mut expected = Vec::new();
+    for (node, parent, attached) in shape.hierarchy_edges(ids) {
+        assert_eq!(
+            state.nodes[&node].parent,
+            attached.then_some(parent),
+            "I37 {label}: parent of {node}"
+        );
+        if attached {
+            expected.push((node, parent, "parent"));
+        }
+    }
+    let mut stored = Vec::new();
+    for (&from, node) in &state.nodes {
+        for (edge, props) in &node.out {
+            assert_eq!(
+                (edge.kind.as_str(), edge.disc),
+                ("blocks", None),
+                "I37 {label}: stored edge"
+            );
+            assert_eq!(
+                *props,
+                crate::state::EdgeProps::default(),
+                "I37 {label}: stored edge properties"
+            );
+            stored.push((from, edge.dst, "blocks"));
+        }
+    }
+    let mut expected_stored: Vec<_> = shape
+        .stored_edges(ids)
+        .into_iter()
+        .filter_map(|(a, b, present)| present.then_some((a, b, "blocks")))
+        .collect();
+    stored.sort_unstable();
+    expected_stored.sort_unstable();
+    assert_eq!(
+        stored, expected_stored,
+        "I37 {label}: complete stored edges"
+    );
+    expected.extend(expected_stored);
+    if implied {
+        expected.push((x, d, "implied"));
+    }
+    let mut actual = precedence_edges(&Index::new(state));
+    actual.sort_unstable();
+    expected.sort_unstable();
+    assert_eq!(actual, expected, "I37 {label}: complete precedence graph");
+
+    if acyclic {
+        let mut adjacency: BTreeMap<_, Vec<_>> =
+            ids.into_iter().map(|id| (id, Vec::new())).collect();
+        for &(from, to, _) in &actual {
+            adjacency.get_mut(&from).unwrap().push(to);
+        }
+        let component = scc(&adjacency);
+        assert!(
+            actual.iter().all(|(a, b, _)| component[a] != component[b]),
+            "I37 {label}: legal precedence graph"
+        );
+    }
+}
+
+fn i37p_witness(description: &str, ids: [Nid; 3], label: &str) -> (&'static str, Nid, Nid) {
+    let Some(prefix) = description.strip_suffix(" closes a cycle of the precedence graph (I5')")
+    else {
+        panic!("I37 {label}: malformed V03 witness description {description:?}");
+    };
+    let words: Vec<_> = prefix.split(' ').collect();
+    let [from, kind, to] = words.as_slice() else {
+        panic!("I37 {label}: malformed V03 witness {prefix:?}");
+    };
+    let resolve = |token: &str| {
+        ids.into_iter()
+            .find(|id| id.to_string() == token)
+            .unwrap_or_else(|| panic!("I37 {label}: unknown V03 node in {description:?}"))
+    };
+    let provenance = match *kind {
+        "implied" => "implied",
+        "blocks" => "explicit",
+        _ => panic!("I37 {label}: unexpected V03 provenance in {description:?}"),
+    };
+    (provenance, resolve(from), resolve(to))
+}
+
+fn i37p_violations(
+    case: &I37pCase,
+    ids: [Nid; 3],
+    stored: &[crate::merge::Violation],
+    rendered: &[crate::history::ViolationOut],
+) {
+    let [x, p, d] = ids;
+    let name = case.name;
+    let expected_codes: Vec<_> = case.violations.iter().map(|v| v.code()).collect();
+    let stored_codes: Vec<_> = stored.iter().map(|v| v.code).collect();
+    let rendered_codes: Vec<_> = rendered.iter().map(|v| v.code).collect();
+    assert_eq!(
+        stored_codes, expected_codes,
+        "I37 {name}: stored violation order"
+    );
+    assert_eq!(
+        rendered_codes, expected_codes,
+        "I37 {name}: rendered violation order"
+    );
+    for ((expected, stored), rendered) in case.violations.iter().zip(stored).zip(rendered) {
+        let (key, rendered_key, class) = match expected {
+            I37pViolation::Hierarchy => (
+                Key::Node(p, Aspect::Hierarchy),
+                format!("{p}.parent"),
+                "HierarchyCycle",
+            ),
+            _ => (
+                Key::Node(
+                    x,
+                    Aspect::Edge(crate::state::EdgeKey {
+                        kind: "blocks".into(),
+                        dst: p,
+                        disc: None,
+                    }),
+                ),
+                format!("edge:{x}:blocks:{p}"),
+                "Cycle",
+            ),
+        };
+        assert_eq!(
+            (stored.key.as_ref(), stored.class),
+            (Some(&key), class),
+            "I37 {name}: stored violation"
+        );
+        assert_eq!(
+            (rendered.key.as_str(), rendered.class.as_str()),
+            (rendered_key.as_str(), class),
+            "I37 {name}: rendered violation"
+        );
+        let expected_witness = match expected {
+            I37pViolation::Hierarchy => continue,
+            I37pViolation::ImpliedCycle => ("implied", x, d),
+            I37pViolation::ExplicitCycle => ("explicit", x, p),
+        };
+        assert_eq!(
+            i37p_witness(&stored.description, ids, name),
+            expected_witness,
+            "I37 {name}: stored V03 witness provenance: {:?}",
+            stored.description
+        );
+        assert_eq!(
+            i37p_witness(&rendered.description, ids, name),
+            expected_witness,
+            "I37 {name}: rendered V03 witness provenance: {:?}",
+            rendered.description
+        );
+    }
+}
+
+/// I37′: check the order and witnesses of native validators after ordinary merges.
+#[test]
+fn i37p_validator_order_independent_fixture() {
+    use crate::dag::RefKind;
+    use crate::err::Kv;
+
+    const SRC: &str = "lane/src";
+    const DST: &str = "lane/dst";
+    const STAGE: &str = "merge/lane/dst/from/lane/src";
+    for case in i37p_input() {
+        let mut s = S::base();
+        let name = case.name;
+        i37p_write(
+            &mut s,
+            tx(vec![task("x", "X"), task("p", "P"), task("d", "D")]),
+            "main",
+            name,
+        );
+        let initial = state(&s, "main");
+        let ids = ["X", "P", "D"].map(|role| {
+            let title = Value::Text(role.into());
+            let mut matching = initial
+                .nodes
+                .iter()
+                .filter(|(_, node)| node.fields.get("title") == Some(&title));
+            let (id, _) = matching
+                .next()
+                .unwrap_or_else(|| panic!("I37 {name}: missing role {role}"));
+            assert!(
+                matching.next().is_none(),
+                "I37 {name}: duplicate role {role}"
+            );
+            *id
+        });
+        let roots = I37pShape::default();
+        i37p_topology(&initial, ids, roots, false, true, &format!("{name} seed"));
+        i37p_apply_shape(&mut s, ids, "main", roots, case.base, name);
+        let base = tip(&s, "main").unwrap();
+        for lane in [SRC, DST] {
+            let reply = s.run(branch(lane, "main"), fresh_on("main"));
+            assert_eq!(
+                (reply.outcome, reply.exit, &reply.error),
+                (Outcome::Ok, 0, &None),
+                "I37 {name}: fork {lane}: {reply:?}"
+            );
+            let Data::BranchCreate(created, id, RefKind::Work, Some(fork)) = reply.data else {
+                panic!("I37 {name}: unexpected fork reply {reply:?}");
+            };
+            assert_eq!(
+                (created.as_str(), fork),
+                (lane, base),
+                "I37 {name}: fork result"
+            );
+            let observed = s.st.dag.live(lane).unwrap();
+            assert_eq!(
+                (observed.id, observed.fork, observed.tip),
+                (id, Some(base), Some(base)),
+                "I37 {name}: fork state"
+            );
+            assert_eq!(s.st.commit_seq, base, "I37 {name}: fork sequence");
+        }
+        let src_moves = i37p_apply_shape(&mut s, ids, SRC, case.base, case.src, name);
+        let dst_moves = i37p_apply_shape(&mut s, ids, DST, case.base, case.dst, name);
+        for (lane, shape) in [("main", case.base), (SRC, case.src), (DST, case.dst)] {
+            // In these inputs D is P's only possible descendant and X is a root.
+            let implied = shape.parents[1] && shape.blocks[0];
+            i37p_topology(
+                &state(&s, lane),
+                ids,
+                shape,
+                implied,
+                true,
+                &format!("{name} {lane}"),
+            );
+        }
+        let src = tip(&s, SRC).unwrap();
+        let dst = tip(&s, DST).unwrap();
+        assert!(
+            src != dst && src != base && dst != base,
+            "I37 {name}: diverging input commits"
+        );
+        if name == "joint-repair" {
+            let d_move = &s.st.dag.commits[&src_moves[1].expect("I37 joint source move")];
+            let p_move = &s.st.dag.commits[&dst_moves[0].expect("I37 joint destination move")];
+            assert!(
+                d_move.hlc < p_move.hlc,
+                "I37 {name}: source D move must precede destination P move"
+            );
+            assert_eq!(
+                s.st.dag.origin(Some(src), ids[2], &s.st.alloc),
+                (d_move.hlc, d_move.id),
+                "I37 {name}: D move origin"
+            );
+            assert_eq!(
+                s.st.dag.origin(Some(dst), ids[1], &s.st.alloc),
+                (p_move.hlc, p_move.id),
+                "I37 {name}: P move origin"
+            );
+        }
+
+        let before = s.st.commit_seq;
+        let reply = s.run(ordinary_merge(SRC, DST), fresh_on(DST));
+        let (outcome, exit, kind, stage) = if case.staged {
+            (Outcome::Staged, 6, "staged", Some(STAGE))
+        } else {
+            (Outcome::Ok, 0, "landed", None)
+        };
+        assert_eq!(
+            (reply.outcome, reply.exit),
+            (outcome, exit),
+            "I37 {name}: merge result {reply:?}"
+        );
+        let result = data(&reply);
+        assert_eq!(
+            (
+                result.src.as_str(),
+                result.into.as_str(),
+                result.outcome,
+                result.staging_ref.as_deref()
+            ),
+            (SRC, DST, kind, stage),
+            "I37 {name}: merge data"
+        );
+        assert_eq!(result.lca, [base], "I37 {name}: observed LCA");
+        assert!(
+            !result.virtual_base && result.sync.is_none(),
+            "I37 {name}: direct merge"
+        );
+        assert!(
+            result.conflicts.is_empty() && result.hints.is_empty() && reply.hints.is_empty(),
+            "I37 {name}: no conflicts or hints"
+        );
+
+        let merged = reply
+            .commit
+            .unwrap_or_else(|| panic!("I37 {name}: missing merge commit"));
+        assert_eq!(
+            (reply.branch.as_deref(), reply.rev, reply.rev_new),
+            (Some(DST), Some(dst), Some(merged)),
+            "I37 {name}: merge reply identity"
+        );
+        assert_eq!(
+            (merged, s.st.commit_seq),
+            (before + 1, merged),
+            "I37 {name}: global merge sequence"
+        );
+        let commit = &s.st.dag.commits[&merged];
+        assert_eq!(
+            (commit.seq, commit.kind, commit.parents.as_slice()),
+            (merged, "merge", [dst, src].as_slice()),
+            "I37 {name}: stored merge commit"
+        );
+
+        let mut expected_refs = vec![
+            ("main", RefKind::Work, Some(base)),
+            (SRC, RefKind::Work, Some(src)),
+        ];
+        if case.staged {
+            let error = reply.error.as_ref().expect("I37 staged error");
+            assert_eq!(
+                (
+                    error.code.as_str(),
+                    error.exit,
+                    error.get_str("staging_ref")
+                ),
+                ("staged", 6, Some(STAGE)),
+                "I37 {name}: native staged error"
+            );
+            assert_eq!(
+                error.get("conflicts"),
+                Some(&Kv::Int(0)),
+                "I37 {name}: native conflict count"
+            );
+            expected_refs.push((DST, RefKind::Work, Some(dst)));
+            expected_refs.push((STAGE, RefKind::Merge, Some(merged)));
+        } else {
+            assert!(reply.error.is_none(), "I37 {name}: clean merge error");
+            expected_refs.push((DST, RefKind::Work, Some(merged)));
+        }
+        let mut actual_refs: Vec<_> =
+            s.st.dag
+                .live_refs()
+                .map(|r| (r.name.as_str(), r.kind, r.tip))
+                .collect();
+        actual_refs.sort_unstable();
+        expected_refs.sort_unstable();
+        assert_eq!(actual_refs, expected_refs, "I37 {name}: complete live refs");
+        assert_eq!(
+            commit.ref_id,
+            s.st.dag.live(stage.unwrap_or(DST)).unwrap().id,
+            "I37 {name}: landing ref ID"
+        );
+        let candidate = s.st.dag.state_at(Some(merged), &s.st.alloc);
+        i37p_topology(
+            &candidate,
+            ids,
+            case.candidate,
+            case.implied,
+            !case.staged,
+            name,
+        );
+        i37p_violations(&case, ids, &commit.violations, &result.violations);
+        if let Some(error) = &reply.error {
+            let from_data = result
+                .violations
+                .iter()
+                .map(|v| {
+                    Kv::Obj(vec![
+                        ("key".into(), Kv::Str(v.key.clone())),
+                        ("class".into(), Kv::Str(v.class.clone())),
+                        ("code".into(), Kv::Int(i64::from(v.code))),
+                        ("description".into(), Kv::Str(v.description.clone())),
+                        ("suggested".into(), Kv::Str(v.suggested.clone())),
+                    ])
+                })
+                .collect();
+            assert_eq!(
+                error.get("violations"),
+                Some(&Kv::List(from_data)),
+                "I37 {name}: native staged violation payload"
+            );
+        }
+
+        let codes: Vec<_> = result.violations.iter().map(|v| v.code).collect();
+        println!("I37 {name}: {kind}, commit {merged}, validator codes {codes:?}");
+    }
+}
+
 /// The parents of nodes #1 and #2 on a ref.
 fn parents_12(s: &S, r: &str) -> (Option<Nid>, Option<Nid>) {
     let st = state(s, r);
