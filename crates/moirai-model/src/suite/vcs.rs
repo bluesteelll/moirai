@@ -10863,3 +10863,1218 @@ fn i8_reopen_history_carries_recorded_effects_without_new_ancestors() {
     assert_eq!(s.st.feed.rows, feed);
     ids_verify(&s);
 }
+
+/// F13 I33′: exercise the independent Plan-mask fixture through ordinary Store commands.
+#[test]
+fn i33p_plan_mask_independent_fixture() {
+    i33p_fixture::replay();
+}
+
+mod i33p_fixture {
+    use super::*;
+    use crate::api::Store;
+    use crate::dag::{Commit, RefKind};
+    use crate::derived::{Index, precedence_edges};
+    use crate::err::Kv;
+    use crate::state::{EdgeKey, Node, State};
+    use std::fs::File;
+    use std::io::{ErrorKind, Read};
+    use std::path::Path;
+
+    const PLAN: &str = "plan/mask";
+    const MASK_WORK: &str = "lane/mask-work";
+    const GRAPH_WORK: &str = "lane/graph-control";
+    const ROWS: [&str; 23] = [
+        "i33-plan-mask-v1",
+        "base",
+        "status",
+        "work-status",
+        "claim",
+        "work-claim",
+        "combined",
+        "resolution-plan",
+        "resolution-work",
+        "work",
+        "assignee",
+        "work-assignee",
+        "graph",
+        "graph",
+        "graph",
+        "cycle-root",
+        "cycle",
+        "self",
+        "bad-gates",
+        "source",
+        "stage",
+        "destination",
+        "clean-merge",
+    ];
+
+    fn input() -> String {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/canonical/i33-plan-mask-v1.cases");
+        let file = File::open(&path).unwrap_or_else(|err| {
+            if err.kind() == ErrorKind::NotFound {
+                panic!("I33P_INPUT_ABSENT: pinned independent fixture");
+            }
+            panic!("I33′ open {}: {err}", path.display())
+        });
+        let mut bytes = Vec::new();
+        file.take(1537)
+            .read_to_end(&mut bytes)
+            .expect("I33′ fixture read");
+        assert!(bytes.len() <= 1536, "I33′ fixture exceeds 1536 bytes");
+        String::from_utf8(bytes).expect("I33′ fixture UTF-8")
+    }
+
+    fn records(text: &str) -> [&str; 23] {
+        assert!(text.ends_with('\n'), "I33′ fixture final LF");
+        let mut lines = text.split_terminator('\n');
+        assert_eq!(lines.next(), Some(ROWS[0]), "I33′ fixture version");
+        let mut payloads = [""; 23];
+        for (index, label) in ROWS.into_iter().enumerate().skip(1) {
+            let line = lines
+                .next()
+                .unwrap_or_else(|| panic!("I33′ missing {label}"));
+            assert!(line.len() <= 128, "I33′ {label}: row exceeds 128 bytes");
+            let ascii = if label == "cycle" {
+                line.strip_suffix(" (I5′)")
+                    .expect("I33′ cycle prime suffix")
+            } else {
+                line
+            };
+            assert!(
+                ascii.bytes().all(|c| c.is_ascii_graphic() || c == b' ')
+                    && !line.starts_with(' ')
+                    && !line.ends_with(' ')
+                    && !line.contains("  "),
+                "I33′ {label}: invalid row bytes"
+            );
+            let (found, payload) = line.split_once(' ').expect("I33′ label and payload");
+            assert_eq!(found, label, "I33′ row {}", index + 1);
+            payloads[index] = payload;
+        }
+        assert!(lines.next().is_none(), "I33′ unexpected trailing record");
+        payloads
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Role {
+        Task,
+        Parent,
+        Verdict,
+    }
+
+    impl Role {
+        fn parse(word: &str) -> Self {
+            match word {
+                "T" => Self::Task,
+                "P" => Self::Parent,
+                "V" => Self::Verdict,
+                _ => panic!("I33′ invalid role {word}"),
+            }
+        }
+
+        fn id(self, ids: [Nid; 3]) -> Nid {
+            ids[self as usize]
+        }
+    }
+
+    fn words<const N: usize>(row: &str) -> [&str; N] {
+        row.split(' ')
+            .collect::<Vec<_>>()
+            .try_into()
+            .unwrap_or_else(|_| panic!("I33′ expected {N} tokens in {row}"))
+    }
+
+    fn number<T: std::str::FromStr>(word: &str) -> T {
+        assert!(
+            !word.is_empty()
+                && word.bytes().all(|c| c.is_ascii_digit())
+                && (word == "0" || !word.starts_with('0')),
+            "I33′ invalid decimal {word}"
+        );
+        word.parse()
+            .unwrap_or_else(|_| panic!("I33′ decimal out of range {word}"))
+    }
+
+    fn name(word: &str) -> &str {
+        assert!(
+            (1..=12).contains(&word.len()) && word.bytes().all(|c| c.is_ascii_lowercase()),
+            "I33′ invalid person name {word}"
+        );
+        word
+    }
+
+    fn status_pair<'a>(status: &'a str, resolution: &'a str) -> (&'a str, &'a str) {
+        assert!(matches!(
+            status,
+            "open" | "in_progress" | "done" | "cancelled"
+        ));
+        assert!(matches!(resolution, "none" | "completed" | "wontdo"));
+        (status, resolution)
+    }
+
+    fn take_word<'a>(rest: &mut &'a str) -> &'a str {
+        let (word, remaining) = rest.split_once(' ').expect("I33′ missing row field");
+        *rest = remaining;
+        word
+    }
+
+    struct ExpectedRefusal<'a> {
+        code: &'a str,
+        exit: u8,
+        keys: Vec<(String, Kv)>,
+        detail: &'a str,
+    }
+
+    fn refusal<'a, const N: usize>(
+        label: &str,
+        mut rest: &'a str,
+    ) -> (ExpectedRefusal<'a>, [&'a str; N]) {
+        let code = take_word(&mut rest);
+        assert!(
+            code.len() == 4
+                && code.starts_with('E')
+                && code.as_bytes()[1..].iter().all(u8::is_ascii_digit),
+            "I33′ {label}: bad error code"
+        );
+        let exit = number(take_word(&mut rest));
+        let metadata = take_word(&mut rest);
+        let keys = if metadata == "-" {
+            Vec::new()
+        } else {
+            let written = match take_word(&mut rest) {
+                "true" => true,
+                "false" => false,
+                _ => panic!("I33′ {label}: invalid written flag"),
+            };
+            vec![
+                ("statement".into(), Kv::Int(number(metadata))),
+                ("written".into(), Kv::Bool(written)),
+            ]
+        };
+        let fields = std::array::from_fn(|_| take_word(&mut rest));
+        let slots: Vec<_> = rest
+            .split(' ')
+            .enumerate()
+            .filter(|(_, word)| word.contains('@'))
+            .collect();
+        let allowed: &[(usize, &str)] = match label {
+            "cycle" => &[(1, "@P@"), (3, "@T@")],
+            "self" => &[(0, "@T@")],
+            "bad-gates" => &[(5, "\x60@P@\x60"), (7, "\x60@T@\x60")],
+            _ => &[],
+        };
+        assert_eq!(slots, allowed, "I33′ {label}: invalid node slots");
+        (
+            ExpectedRefusal {
+                code,
+                exit,
+                keys,
+                detail: rest,
+            },
+            fields,
+        )
+    }
+
+    fn graph_edge([relation, source, destination]: [&str; 3]) -> (Role, Role, &str) {
+        assert!(matches!(relation, "parent" | "blocks" | "gates"));
+        (Role::parse(source), Role::parse(destination), relation)
+    }
+
+    fn bind((src, dst, kind): (Role, Role, &str), ids: [Nid; 3]) -> (Nid, Nid, &str) {
+        (src.id(ids), dst.id(ids), kind)
+    }
+
+    fn outcome(word: &str) -> Outcome {
+        match word {
+            "staged" => Outcome::Staged,
+            "landed" => Outcome::Ok,
+            _ => panic!("I33′ invalid merge outcome {word}"),
+        }
+    }
+
+    fn fork(s: &mut S, name: &str, from: &str, kind: RefKind) {
+        let base = tip(s, from).expect("I33′ fork source tip");
+        let before = s.st.commit_seq;
+        let reply = s.run(branch(name, from), fresh_on(from));
+        assert_eq!(
+            (reply.outcome, reply.exit, &reply.error),
+            (Outcome::Ok, 0, &None)
+        );
+        let Data::BranchCreate(created, id, actual_kind, Some(fork)) = reply.data else {
+            panic!("I33′ {name}: unexpected fork reply {reply:?}");
+        };
+        assert_eq!((created.as_str(), actual_kind, fork), (name, kind, base));
+        let stored = s.st.dag.live(name).expect("I33′ live fork");
+        assert_ne!(stored.id, s.st.dag.live(from).unwrap().id);
+        assert_eq!(
+            (stored.id, stored.kind, stored.fork, stored.tip),
+            (id, kind, Some(base), Some(base))
+        );
+        assert_eq!(s.st.commit_seq, before, "I33′ {name}: fork commit sequence");
+    }
+
+    fn committed<'a>(
+        s: &'a S,
+        reply: &Reply,
+        lane: &str,
+        before: u64,
+        parents: &[u64],
+    ) -> &'a Commit {
+        let seq = reply
+            .commit
+            .unwrap_or_else(|| panic!("I33′ {lane}: missing commit {reply:?}"));
+        let commit = &s.st.dag.commits[&seq];
+        let reference = s.st.dag.live(lane).unwrap();
+        assert_eq!(
+            (reply.rev_new, reference.tip, commit.ref_id),
+            (Some(seq), Some(seq), reference.id)
+        );
+        assert_eq!(
+            (seq, s.st.commit_seq, commit.parents.as_slice()),
+            (before + 1, seq, parents)
+        );
+        commit
+    }
+
+    fn write(s: &mut S, operation: Cmd, ctx: Ctx, lane: &str) -> Reply {
+        let before = s.st.commit_seq;
+        let parent = tip(s, lane);
+        let reply = s.run(operation, ctx);
+        assert_eq!(
+            (reply.outcome, reply.exit, &reply.error),
+            (Outcome::Ok, 0, &None),
+            "I33′ {lane}: {reply:?}"
+        );
+        committed(s, &reply, lane, before, parent.as_slice());
+        reply
+    }
+
+    fn preserved(s: &S, before: &Store, changed_ref: Option<&str>, row: &str) {
+        for reference in before.dag.live_refs() {
+            if Some(reference.name.as_str()) != changed_ref {
+                assert_eq!(
+                    s.st.dag.live(&reference.name),
+                    Some(reference),
+                    "I33′ {row}: live ref {}",
+                    reference.name
+                );
+                assert_eq!(
+                    state(s, &reference.name),
+                    before.dag.state_at(reference.tip, &before.alloc),
+                    "I33′ {row}: stored state {}",
+                    reference.name
+                );
+                assert_eq!(
+                    s.st.snapshot(&reference.name, tip(s, &reference.name)),
+                    before.snapshot(&reference.name, reference.tip),
+                    "I33′ {row}: native versioned snapshot {}",
+                    reference.name
+                );
+            }
+        }
+        assert!(
+            before
+                .dag
+                .commits
+                .iter()
+                .all(|(seq, commit)| s.st.dag.commits.get(seq) == Some(commit)),
+            "I33′ {row}: original commits"
+        );
+    }
+
+    fn refuse(
+        s: &mut S,
+        operation: Cmd,
+        ctx: Ctx,
+        expected: &ExpectedRefusal<'_>,
+        ids: [Nid; 3],
+        row: &str,
+    ) {
+        let before = s.st.clone();
+        let reply = s.run(operation, ctx);
+        assert_eq!(
+            (reply.outcome, reply.exit),
+            (Outcome::Refused, expected.exit),
+            "I33′ {row}: {reply:?}"
+        );
+        let error = reply.error.as_ref().expect("I33′ native refusal");
+        assert_eq!(
+            (error.code.as_str(), error.exit, &error.keys),
+            (expected.code, expected.exit, &expected.keys),
+            "I33′ {row}: error envelope"
+        );
+        let detail = expected
+            .detail
+            .replace("@T@", &ids[0].to_string())
+            .replace("@P@", &ids[1].to_string());
+        assert_eq!(error.detail, detail, "I33′ {row}: detail");
+        assert!(
+            error.more.is_none()
+                && reply.branch.is_none()
+                && reply.rev.is_none()
+                && reply.key.is_none()
+                && reply.lease.is_none(),
+            "I33′ {row}: unexpected refusal identity or extra diagnostic: {reply:?}"
+        );
+        assert_eq!(
+            (reply.commit, reply.rev_new, &reply.data),
+            (None, None, &Data::None),
+            "I33′ {row}: no committed output"
+        );
+        assert!(
+            reply.statements.is_empty()
+                && reply.diff.is_empty()
+                && reply.yields.is_empty()
+                && reply.markers.is_empty()
+                && reply.ready.is_empty()
+                && reply.other.is_empty()
+                && reply.warnings.is_empty()
+                && reply.hints.is_empty()
+                && reply.targets.is_none(),
+            "I33′ {row}: unexpected reply payload"
+        );
+        assert_eq!(
+            s.st.runtime(),
+            before.runtime(),
+            "I33′ {row}: runtime/fork/lease effects"
+        );
+        assert_eq!(s.st.leases, before.leases, "I33′ {row}: lease table");
+        assert_eq!(
+            s.st.dag.commits, before.dag.commits,
+            "I33′ {row}: commit inventory"
+        );
+        assert_eq!(
+            s.st.feed.rows, before.feed.rows,
+            "I33′ {row}: committed feed"
+        );
+        preserved(s, &before, None, row);
+        println!(
+            "I33′ {row}: {} / {} / {}",
+            error.code, error.exit, error.detail
+        );
+    }
+
+    fn live(st: &State, id: Nid) -> &Node {
+        st.live(id)
+            .unwrap_or_else(|| panic!("I33′ {id}: missing live node"))
+    }
+
+    fn observe_status(node: &Node, pair: (&str, &str), row: &str) {
+        assert_eq!(
+            (node.status.as_str(), node.resolution.as_str()),
+            pair,
+            "I33′ {row}: stored status/resolution"
+        );
+    }
+
+    fn observe_assignee(node: &Node, assignee: &str, row: &str) {
+        assert_eq!(
+            node.fields.get("assignee"),
+            Some(&Value::Text(assignee.into())),
+            "I33′ {row}: stored assignee"
+        );
+    }
+
+    fn edge(dst: Nid, kind: &str) -> Aspect {
+        Aspect::Edge(EdgeKey {
+            kind: kind.into(),
+            dst,
+            disc: None,
+        })
+    }
+
+    fn graph(st: &State, expected: &[(Nid, Nid, &str)], row: &str) {
+        let mut actual = precedence_edges(&Index::new(st));
+        actual.sort_unstable();
+        let mut expected = expected.to_vec();
+        expected.sort_unstable();
+        assert_eq!(actual, expected, "I33′ {row}: complete precedence graph");
+        for (src, dst, kind) in expected {
+            let from = live(st, src);
+            live(st, dst);
+            if kind == "parent" {
+                assert_eq!(from.parent, Some(dst), "I33′ {row}: stored parent");
+            } else {
+                let key = EdgeKey {
+                    kind: kind.into(),
+                    dst,
+                    disc: None,
+                };
+                let props = &from.out[&key];
+                assert!(
+                    !props.flagged && props.pinned.is_none() && props.anchor.is_none(),
+                    "I33′ {row}: stored ordinary {kind}"
+                );
+            }
+        }
+    }
+
+    fn keys(commit: &Commit, expected: &[Key], row: &str) {
+        let mut expected = expected.to_vec();
+        expected.sort_unstable();
+        assert_eq!(
+            commit.changeset.keys().collect::<Vec<_>>(),
+            expected.iter().collect::<Vec<_>>(),
+            "I33′ {row}: typed changeset keys"
+        );
+    }
+
+    fn claim(target: Nid) -> Cmd {
+        Cmd::Claim {
+            ids: vec![Target::Id(target)],
+            next: false,
+            scope: None,
+            role: Some("developer".into()),
+            agent: None,
+            ttl: None,
+            start: false,
+            run: None,
+            session: false,
+        }
+    }
+
+    fn claim_ctx(lane: &str) -> Ctx {
+        Ctx {
+            branch: Some(lane.into()),
+            agent: Some("ann".into()),
+            no_dedupe: true,
+            ..Ctx::default()
+        }
+    }
+
+    fn observe_claim(s: &S, reply: &Reply, expected: (Nid, &str, &str)) {
+        let (task, holder, role) = expected;
+        let [grants] = reply.yields.as_slice() else {
+            panic!("I33′ work-claim: expected one grant yield")
+        };
+        let [grant] = grants.rows.as_slice() else {
+            panic!("I33′ work-claim: expected one grant row")
+        };
+        let field = |key| grant.iter().find(|(k, _)| k == key).unwrap().1.as_str();
+        let lease_id = number::<u64>(
+            field("lease")
+                .strip_prefix("L-")
+                .expect("I33′ work-claim: lease ID"),
+        );
+        assert_eq!(
+            (
+                field("task"),
+                field("holder"),
+                field("role"),
+                field("branch"),
+                field("reused")
+            ),
+            (task.to_string().as_str(), holder, role, "main", "false"),
+            "I33′ work-claim: granted row"
+        );
+        let lease = &s.st.leases[&lease_id];
+        assert_eq!(
+            (
+                lease.id,
+                lease.task,
+                lease.kind,
+                lease.holder.as_str(),
+                lease.role.as_str(),
+                lease.branch.as_str(),
+                lease.ended
+            ),
+            (
+                lease_id,
+                Some(task),
+                crate::lease::LeaseKind::Task,
+                holder,
+                role,
+                "main",
+                None
+            ),
+            "I33′ work-claim: actual lease"
+        );
+        assert!(
+            s.st.runtime()
+                .leases
+                .iter()
+                .any(|entry| &entry.lease == lease && entry.live.is_live()),
+            "I33′ work-claim: live runtime grant"
+        );
+        println!(
+            "I33′ work-claim: #{}, {holder}, {role}, L-{lease_id}",
+            task.0
+        );
+    }
+
+    fn native_merge(s: &mut S, from: &str, expected: (&str, u8)) -> Reply {
+        let source = s.st.dag.live(from).unwrap();
+        let base = source.fork.unwrap();
+        let old_plan = tip(s, PLAN).unwrap();
+        let reply = s.run(ordinary_merge(from, PLAN), fresh_on(PLAN));
+        assert_eq!(
+            (reply.outcome, reply.exit),
+            (outcome(expected.0), expected.1),
+            "I33′ {from}: native merge outcome {reply:?}"
+        );
+        assert_eq!(
+            (reply.branch.as_deref(), reply.rev),
+            (Some(PLAN), Some(old_plan))
+        );
+        let merge = data(&reply);
+        assert_eq!(
+            (
+                merge.src.as_str(),
+                merge.into.as_str(),
+                merge.outcome,
+                merge.lca.as_slice()
+            ),
+            (from, PLAN, expected.0, [base].as_slice()),
+            "I33′ {from}: native merge data"
+        );
+        assert!(
+            !merge.virtual_base
+                && merge.sync.is_none()
+                && merge.conflicts.is_empty()
+                && merge.hints.is_empty()
+                && reply.hints.is_empty(),
+            "I33′ {from}: direct conflict-free merge"
+        );
+        reply
+    }
+
+    fn observe_stage(
+        reply: &Reply,
+        commit: &Commit,
+        role: Nid,
+        field: &str,
+        code: u8,
+        class: &str,
+        stage: &str,
+    ) {
+        let [stored] = commit.violations.as_slice() else {
+            panic!("I33′ stage: expected one stored violation")
+        };
+        let observed_field = match stored.key.as_ref() {
+            Some(Key::Node(n, Aspect::Status)) if *n == role => "status",
+            Some(Key::Node(n, Aspect::Field(name))) if *n == role => name,
+            other => panic!("I33′ stage: wrong typed key {other:?} for {role}.{field}"),
+        };
+        assert_eq!(observed_field, field, "I33′ stage: typed key for {role}");
+        assert_eq!(
+            (stored.code, stored.class),
+            (code, class),
+            "I33′ stage: stored code and class"
+        );
+
+        let key = format!("{role}.{field}");
+        let description = format!("{key} is masked on plan branches");
+        let suggested = format!("moirai resolve '{key}' --take ours");
+        assert_eq!(
+            (&stored.description, &stored.suggested),
+            (&description, &suggested),
+            "I33′ stage: stored violation detail"
+        );
+        let merge = data(reply);
+        let [rendered] = merge.violations.as_slice() else {
+            panic!("I33′ stage: expected one rendered violation")
+        };
+        assert_eq!(
+            (
+                &rendered.key,
+                rendered.class.as_str(),
+                rendered.code,
+                &rendered.description,
+                &rendered.suggested
+            ),
+            (&key, class, code, &description, &suggested),
+            "I33′ stage: rendered violation"
+        );
+
+        let native_error = reply
+            .error
+            .as_ref()
+            .expect("I33′ stage: missing native error");
+        assert_eq!(
+            (
+                native_error.code.as_str(),
+                native_error.exit,
+                &native_error.more
+            ),
+            ("staged", reply.exit, &None),
+            "I33′ stage: native error envelope"
+        );
+        assert_eq!(
+            native_error.detail,
+            format!(
+                "merge of {MASK_WORK} into {PLAN} staged on {stage}: 1 violations, 0 conflicts; {PLAN} did not move"
+            ),
+            "I33′ stage: native error detail"
+        );
+        let violations = Kv::List(vec![Kv::Obj(vec![
+            ("key".into(), Kv::Str(key)),
+            ("class".into(), Kv::from(class)),
+            ("code".into(), Kv::Int(i64::from(code))),
+            ("description".into(), Kv::Str(description)),
+            ("suggested".into(), Kv::Str(suggested)),
+        ])]);
+        assert_eq!(
+            native_error.keys,
+            [
+                ("staging_ref".into(), Kv::from(stage)),
+                ("violations".into(), violations),
+                ("conflicts".into(), Kv::Int(0)),
+            ],
+            "I33′ stage: native ordered error keys"
+        );
+    }
+
+    pub(super) fn replay() {
+        let input = input();
+        let [
+            _,
+            base,
+            status,
+            work_status,
+            claim_row,
+            work_claim,
+            combined,
+            resolution_plan,
+            resolution_work,
+            work,
+            assignee,
+            work_assignee,
+            parent,
+            blocks,
+            gates,
+            cycle_root,
+            cycle,
+            self_row,
+            bad_gates,
+            source,
+            stage,
+            destination,
+            clean_merge,
+        ] = records(&input);
+        let [
+            base_role,
+            initial_status,
+            initial_resolution,
+            initial_assignee,
+        ] = words(base);
+        let base_role = Role::parse(base_role);
+        let base_pair = status_pair(initial_status, initial_resolution);
+        let base_assignee = name(initial_assignee);
+        let (status, []) = refusal("status", status);
+        let [work_status_role, changed_status, changed_resolution] = words(work_status);
+        let work_status_role = Role::parse(work_status_role);
+        let work_status_pair = status_pair(changed_status, changed_resolution);
+        let (claim_row, []) = refusal("claim", claim_row);
+        let [claim_role, holder, granted_role] = words(work_claim);
+        let (claim_role, holder) = (Role::parse(claim_role), name(holder));
+        assert!(
+            granted_role
+                .bytes()
+                .all(|c| c.is_ascii_lowercase() || c == b'-'),
+            "I33′ work-claim: invalid role"
+        );
+        let (combined, []) = refusal("combined", combined);
+        let (resolution_plan, []) = refusal("resolution-plan", resolution_plan);
+        let (resolution_work, []) = refusal("resolution-work", resolution_work);
+        let [work_role, done, reason] = words(work);
+        let (work_role, done_pair) = (Role::parse(work_role), status_pair(done, reason));
+        let (assignee, []) = refusal("assignee", assignee);
+        let [assignee_role, changed_assignee] = words(work_assignee);
+        let (assignee_role, changed_assignee) =
+            (Role::parse(assignee_role), name(changed_assignee));
+        let declared_graph = [parent, blocks, gates].map(|row| graph_edge(words(row)));
+        let [root_role, root_parent] = words(cycle_root);
+        let root_role = Role::parse(root_role);
+        let root_parent = (root_parent != "-").then(|| Role::parse(root_parent));
+        let (cycle, cycle_edge) = refusal("cycle", cycle);
+        let cycle_edge = graph_edge(cycle_edge);
+        let (self_parent, [self_role]) = refusal("self", self_row);
+        let self_role = Role::parse(self_role);
+        let (bad_gates, [bad_from, bad_to]) = refusal("bad-gates", bad_gates);
+        let bad_roles = [bad_from, bad_to].map(Role::parse);
+        let [source_role, source_name] = words(source);
+        let (source_role, source_name) = (Role::parse(source_role), name(source_name));
+        let [
+            stage_outcome,
+            stage_exit,
+            violation_code,
+            class,
+            stage_role,
+            field,
+        ] = words(stage);
+        let stage_expected = (stage_outcome, number(stage_exit));
+        let stage_role = Role::parse(stage_role);
+        let violation_code = number::<u8>(violation_code);
+        outcome(stage_outcome);
+        assert_eq!(class, "PlanMask", "I33′ stage: invalid class token");
+        assert!(
+            matches!(field, "assignee" | "status" | "resolution"),
+            "I33′ stage: invalid field token"
+        );
+        let [destination_role, destination_name] = words(destination);
+        let (destination_role, destination_name) =
+            (Role::parse(destination_role), name(destination_name));
+        let [clean_outcome, clean_exit, relation, from, to, presence] = words(clean_merge);
+        let clean_expected = (clean_outcome, number(clean_exit));
+        outcome(clean_outcome);
+        let expected_added_edge = graph_edge([relation, from, to]);
+        let presence = match presence {
+            "present" => true,
+            "absent" => false,
+            _ => panic!("I33′ clean-merge: invalid presence"),
+        };
+
+        let mut s = S::base();
+        write(
+            &mut s,
+            tx(vec![
+                node("t", "task", &[("title", t("T")), ("assignee", t("ann"))]),
+                task("p", "P"),
+                node(
+                    "v",
+                    "verdict",
+                    &[
+                        ("title", t("V")),
+                        ("role", t("architecture-critic")),
+                        ("outcome", t("fail_fixable")),
+                    ],
+                ),
+            ]),
+            fresh_on("main"),
+            "main",
+        );
+        let seed = state(&s, "main");
+        let ids = ["T", "P", "V"].map(|role| {
+            let matching: Vec<_> = seed
+                .nodes
+                .iter()
+                .filter(|(_, node)| node.live() && node.text("title") == Some(role))
+                .collect();
+            let [(id, _)] = matching.as_slice() else {
+                panic!("I33′ seed: expected one live {role}")
+            };
+            **id
+        });
+        let [target, parent, verdict] = ids;
+        let observe_base = |st: &State, row| {
+            assert_eq!(base_role.id(ids), target, "I33′ {row}: target role");
+            observe_status(live(st, target), base_pair, row);
+            observe_assignee(live(st, target), base_assignee, row);
+        };
+        observe_base(&seed, "base main");
+        fork(&mut s, PLAN, "main", RefKind::Plan);
+        observe_base(&state(&s, PLAN), "base Plan");
+        let pre_graph = s.st.clone();
+        let matched_work = || S {
+            st: pre_graph.clone(),
+        };
+
+        let set_status = || tx(vec![set(target.0, &[("status", t("in_progress"))])]);
+        refuse(&mut s, set_status(), fresh_on(PLAN), &status, ids, "status");
+        let mut work_s = matched_work();
+        write(&mut work_s, set_status(), fresh_on("main"), "main");
+        assert_eq!(
+            work_status_role.id(ids),
+            target,
+            "I33′ work-status: target role"
+        );
+        observe_status(
+            live(&state(&work_s, "main"), target),
+            work_status_pair,
+            "work-status",
+        );
+        preserved(&work_s, &pre_graph, Some("main"), "work-status");
+
+        refuse(
+            &mut s,
+            claim(target),
+            claim_ctx(PLAN),
+            &claim_row,
+            ids,
+            "claim",
+        );
+        let mut work_s = matched_work();
+        let before_claim = tip(&work_s, "main");
+        let grant = work_s.run(claim(target), claim_ctx("main"));
+        assert_eq!(
+            (grant.outcome, grant.exit, &grant.error, &grant.data),
+            (Outcome::Ok, 0, &None, &Data::None),
+            "I33′ work-claim: native outcome"
+        );
+        assert_eq!(
+            (
+                grant.branch.as_deref(),
+                grant.rev,
+                grant.commit,
+                grant.rev_new
+            ),
+            (Some("main"), before_claim, before_claim, None),
+            "I33′ work-claim: lease-only envelope"
+        );
+        assert!(grant.diff.is_empty(), "I33′ work-claim: unchanged graph");
+        assert_eq!(claim_role.id(ids), target, "I33′ work-claim: target role");
+        observe_claim(&work_s, &grant, (target, holder, granted_role));
+        assert_eq!(
+            (
+                work_s.st.commit_seq,
+                &work_s.st.dag.commits,
+                &work_s.st.dag.refs
+            ),
+            (
+                pre_graph.commit_seq,
+                &pre_graph.dag.commits,
+                &pre_graph.dag.refs
+            ),
+            "I33′ work-claim: unchanged graph history and tips"
+        );
+        preserved(&work_s, &pre_graph, None, "work-claim");
+
+        let set_combined = || {
+            tx(vec![set(
+                target.0,
+                &[("status", t("cancelled")), ("resolution", t("wontdo"))],
+            )])
+        };
+        let set_resolution = || tx(vec![set(target.0, &[("resolution", t("wontdo"))])]);
+        refuse(
+            &mut s,
+            set_combined(),
+            fresh_on(PLAN),
+            &combined,
+            ids,
+            "combined",
+        );
+        refuse(
+            &mut s,
+            set_resolution(),
+            fresh_on(PLAN),
+            &resolution_plan,
+            ids,
+            "resolution-plan",
+        );
+        let mut work_s = matched_work();
+        refuse(
+            &mut work_s,
+            set_resolution(),
+            fresh_on("main"),
+            &resolution_work,
+            ids,
+            "resolution-work",
+        );
+        let mut work_s = matched_work();
+        write(&mut work_s, set_combined(), fresh_on("main"), "main");
+        assert_eq!(work_role.id(ids), target, "I33′ work: target role");
+        observe_status(live(&state(&work_s, "main"), target), done_pair, "work");
+        preserved(&work_s, &pre_graph, Some("main"), "work");
+
+        let set_assignee = || tx(vec![set(target.0, &[("assignee", t("bob"))])]);
+        refuse(
+            &mut s,
+            set_assignee(),
+            fresh_on(PLAN),
+            &assignee,
+            ids,
+            "assignee",
+        );
+        let mut work_s = matched_work();
+        write(&mut work_s, set_assignee(), fresh_on("main"), "main");
+        assert_eq!(
+            assignee_role.id(ids),
+            target,
+            "I33′ work-assignee: target role"
+        );
+        observe_assignee(
+            live(&state(&work_s, "main"), target),
+            changed_assignee,
+            "work-assignee",
+        );
+        preserved(&work_s, &pre_graph, Some("main"), "work-assignee");
+        println!(
+            "I33′ Work stored status {work_status_pair:?}, combined {done_pair:?}, assignee {changed_assignee}"
+        );
+
+        let graph_ops = vec![
+            Stmt::Move {
+                target: Target::Id(target),
+                under: Some(Target::Id(parent)),
+                position: None,
+            },
+            link(target.0, "blocks", parent.0),
+            link(verdict.0, "gates", target.0),
+        ];
+        let hierarchy = Key::Node(target, Aspect::Hierarchy);
+        let graph_reply = write(&mut s, tx(graph_ops), fresh_on(PLAN), PLAN);
+        let plan_tip = graph_reply.commit.unwrap();
+        keys(
+            &s.st.dag.commits[&plan_tip],
+            &[
+                hierarchy.clone(),
+                Key::Node(target, edge(parent, "blocks")),
+                Key::Node(verdict, edge(target, "gates")),
+            ],
+            "graph",
+        );
+        let expected_graph = declared_graph.map(|spec| bind(spec, ids));
+        let plan_graph = state(&s, PLAN);
+        graph(&plan_graph, &expected_graph, "graph");
+        observe_base(&plan_graph, "graph retained masks");
+        assert_eq!(s.st.leases, pre_graph.leases, "I33′ graph: leases");
+        preserved(&s, &pre_graph, Some(PLAN), "graph");
+        println!("I33′ graph: {expected_graph:?}, Plan s{plan_tip}");
+
+        let mut detached = S { st: s.st.clone() };
+        assert_eq!(live(&plan_graph, target).parent, Some(parent));
+        assert_eq!(live(&plan_graph, parent).parent, None);
+        let root_reply = write(&mut detached, mv(target.0, None), fresh_on(PLAN), PLAN);
+        keys(
+            &detached.st.dag.commits[&root_reply.commit.unwrap()],
+            &[hierarchy],
+            "cycle-root",
+        );
+        let root_graph = state(&detached, PLAN);
+        assert_eq!(
+            root_role.id(ids),
+            target,
+            "I33′ cycle-root: actual detached task"
+        );
+        assert_eq!(
+            live(&root_graph, target).parent,
+            root_parent.map(|role| role.id(ids)),
+            "I33′ cycle-root: resulting parent"
+        );
+        assert_eq!(
+            live(&root_graph, parent).parent,
+            None,
+            "I33′ cycle-root: already-root P"
+        );
+        let retained: Vec<_> = expected_graph
+            .into_iter()
+            .filter(|edge| *edge != (target, parent, "parent"))
+            .collect();
+        graph(&root_graph, &retained, "cycle-root");
+        assert_eq!(
+            bind(cycle_edge, ids),
+            (parent, target, "blocks"),
+            "I33′ cycle: explicit witness"
+        );
+        refuse(
+            &mut detached,
+            tx(vec![link(parent.0, "blocks", target.0)]),
+            fresh_on(PLAN),
+            &cycle,
+            ids,
+            "cycle",
+        );
+        assert_eq!(
+            self_role.id(ids),
+            target,
+            "I33′ self: actual request identity"
+        );
+        refuse(
+            &mut s,
+            mv(target.0, Some(target.0)),
+            fresh_on(PLAN),
+            &self_parent,
+            ids,
+            "self",
+        );
+        assert_eq!(
+            bad_roles.map(|role| role.id(ids)),
+            [parent, target],
+            "I33′ bad-gates: actual endpoints"
+        );
+        refuse(
+            &mut s,
+            tx(vec![link(parent.0, "gates", target.0)]),
+            fresh_on(PLAN),
+            &bad_gates,
+            ids,
+            "bad-gates",
+        );
+
+        let mut staged = S { st: s.st.clone() };
+        fork(&mut staged, MASK_WORK, PLAN, RefKind::Work);
+        let source_reply = write(&mut staged, set_assignee(), fresh_on(MASK_WORK), MASK_WORK);
+        let source_tip = source_reply.commit.unwrap();
+        let assignee_key = Key::Node(target, Aspect::Field("assignee".into()));
+        keys(
+            &staged.st.dag.commits[&source_tip],
+            std::slice::from_ref(&assignee_key),
+            "source",
+        );
+        let source_state = state(&staged, MASK_WORK);
+        assert_eq!(source_role.id(ids), target, "I33′ source: target role");
+        observe_assignee(live(&source_state, target), source_name, "source");
+        let before = staged.st.clone();
+        let stage_reply = native_merge(&mut staged, MASK_WORK, stage_expected);
+        let stage_name = format!("merge/{PLAN}/from/{MASK_WORK}");
+        let stage_ref = staged
+            .st
+            .dag
+            .live(&stage_name)
+            .expect("I33′ live staging ref");
+        assert_eq!(
+            (stage_ref.kind, stage_ref.fork),
+            (RefKind::Merge, Some(plan_tip))
+        );
+        assert_eq!(
+            data(&stage_reply).staging_ref.as_deref(),
+            Some(stage_name.as_str())
+        );
+        let stage_commit = committed(
+            &staged,
+            &stage_reply,
+            &stage_name,
+            before.commit_seq,
+            &[plan_tip, source_tip],
+        );
+        observe_stage(
+            &stage_reply,
+            stage_commit,
+            stage_role.id(ids),
+            field,
+            violation_code,
+            class,
+            &stage_name,
+        );
+        assert_eq!(
+            (stage_commit.kind, stage_commit.sync_base),
+            ("merge", None),
+            "I33′ stage: ordinary stored merge"
+        );
+        let stage_state = state(&staged, &stage_name);
+        let mut expected_stage = plan_graph.as_ref().clone();
+        expected_stage
+            .nodes
+            .get_mut(&target)
+            .unwrap()
+            .fields
+            .insert("assignee".into(), Value::Text(source_name.into()));
+        assert_eq!(
+            stage_state.as_ref(),
+            &expected_stage,
+            "I33′ stage: full candidate state"
+        );
+        graph(&stage_state, &expected_graph, "stage");
+        observe_assignee(live(&stage_state, target), source_name, "staged assignee");
+        assert_eq!(
+            stage_commit.changeset,
+            std::collections::BTreeMap::from([(
+                assignee_key.clone(),
+                (
+                    plan_graph.kstate(&assignee_key),
+                    source_state.kstate(&assignee_key)
+                )
+            ),]),
+            "I33′ exact staged changeset"
+        );
+        assert_eq!(
+            destination_role.id(ids),
+            target,
+            "I33′ destination: target role"
+        );
+        observe_assignee(
+            live(&state(&staged, PLAN), target),
+            destination_name,
+            "destination",
+        );
+        assert_eq!(staged.st.leases, before.leases, "I33′ stage: leases");
+        preserved(&staged, &before, None, "stage");
+        assert_eq!(
+            staged.st.dag.refs.len(),
+            before.dag.refs.len() + 1,
+            "I33′ one stage ref"
+        );
+        assert_eq!(
+            staged.st.dag.commits.len(),
+            before.dag.commits.len() + 1,
+            "I33′ one stage commit"
+        );
+        println!(
+            "I33′ stage: s{} {:?}, {class}/{violation_code}, {target}.{field}, {source_name}/{destination_name}",
+            stage_commit.seq, stage_commit.parents
+        );
+
+        fork(&mut s, GRAPH_WORK, PLAN, RefKind::Work);
+        let graph_src = write(
+            &mut s,
+            tx(vec![link(verdict.0, "gates", parent.0)]),
+            fresh_on(GRAPH_WORK),
+            GRAPH_WORK,
+        );
+        let graph_tip = graph_src.commit.unwrap();
+        let added_edge = EdgeKey {
+            kind: "gates".into(),
+            dst: parent,
+            disc: None,
+        };
+        let added_key = Key::Node(verdict, Aspect::Edge(added_edge.clone()));
+        keys(
+            &s.st.dag.commits[&graph_tip],
+            std::slice::from_ref(&added_key),
+            "clean source",
+        );
+        let before = s.st.clone();
+        let merged = native_merge(&mut s, GRAPH_WORK, clean_expected);
+        let merge = data(&merged);
+        assert!(
+            merged.error.is_none() && merge.staging_ref.is_none() && merge.violations.is_empty(),
+            "I33′ clean-merge: no staged reply"
+        );
+        let landed = committed(&s, &merged, PLAN, before.commit_seq, &[plan_tip, graph_tip]);
+        assert_eq!(
+            (landed.kind, landed.sync_base),
+            ("merge", None),
+            "I33′ clean-merge: ordinary stored merge"
+        );
+        keys(landed, &[added_key], "clean-merge");
+        let added = bind(expected_added_edge, ids);
+        let after = state(&s, PLAN);
+        assert_eq!(
+            added,
+            (verdict, parent, "gates"),
+            "I33′ clean-merge: actual added edge"
+        );
+        assert_eq!(
+            precedence_edges(&Index::new(&after)).contains(&added),
+            presence,
+            "I33′ clean-merge: expected edge presence"
+        );
+        let mut expected_landing = plan_graph.as_ref().clone();
+        expected_landing
+            .nodes
+            .get_mut(&verdict)
+            .unwrap()
+            .out
+            .insert(added_edge, crate::state::EdgeProps::default());
+        assert_eq!(
+            after.as_ref(),
+            &expected_landing,
+            "I33′ clean-merge: full Plan state"
+        );
+        let mut landed_graph = expected_graph.to_vec();
+        landed_graph.push(added);
+        graph(&after, &landed_graph, "clean-merge");
+        observe_base(&after, "clean-merge retained masks");
+        assert_eq!(s.st.leases, before.leases, "I33′ clean-merge: leases");
+        preserved(&s, &before, Some(PLAN), "clean-merge");
+        let mut refs = before.dag.refs.clone();
+        i41p_append_to(refs.get_mut(&landed.ref_id).unwrap(), landed);
+        assert_eq!(
+            s.st.dag.refs, refs,
+            "I33′ clean-merge: exact ref advancement"
+        );
+        assert_eq!(
+            s.st.dag.commits.len(),
+            before.dag.commits.len() + 1,
+            "I33′ one landed merge commit"
+        );
+        println!(
+            "I33′ clean-merge: Plan s{} {:?}, {added:?}",
+            landed.seq, landed.parents
+        );
+    }
+}
