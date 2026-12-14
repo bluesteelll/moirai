@@ -12342,6 +12342,7 @@ mod i34_directional {
     }
 
     fn exercise(case: Case, wanted: Expected<'_>, row: &mut Row<'_>) {
+        let prior_failures = row.failures.len();
         // The input supplies observations to compare. Case selection and the writes are fixed here.
         let (mut s, id, parent, origin) = history(case);
         let original = s.st.clone();
@@ -12458,6 +12459,11 @@ mod i34_directional {
             reply.outcome, outcome,
             "I34P_OUTCOME {}: {:?}",
             row.label, reply.error
+        );
+        row.eq(
+            "OUTCOME_EXIT",
+            reply.exit,
+            if case.structural() { 6 } else { 0 },
         );
         row.eq("EXIT", reply.exit, wanted.exit);
         let written = reply
@@ -12713,8 +12719,15 @@ mod i34_directional {
                         KState::Plain(conflict.theirs.clone()),
                     ) != directional
                 {
+                    // A side mismatch qualifies only after the actual landing and
+                    // saved-state controls pass. Keep the typed mismatch visible in either case.
+                    let diagnostic = if row.failures.len() == prior_failures {
+                        "I34P_SAVED_SIDES"
+                    } else {
+                        "I34P_DATA_SIDES_WITH_CONTROL_FAILURE"
+                    };
                     row.failures.push(format!(
-                        "I34P_SAVED_SIDES {}: ours/theirs expected ({ours:?}, {theirs:?}), actual {observed:?}, committed directional values {directional:?}",
+                        "{diagnostic} {}: ours/theirs expected ({ours:?}, {theirs:?}), actual {observed:?}, committed directional values {directional:?}",
                         row.label
                     ));
                 }
