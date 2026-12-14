@@ -815,9 +815,31 @@ fn write_all_at(file: &mut File, offset: u64, data: &[u8]) -> io::Result<()> {
     file.write_all(data)
 }
 
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum CleanupEvent {
+    ReaderClosed,
+    ScratchDeletionStarted,
+}
+
+#[cfg(test)]
+type CleanupTrace = std::rc::Rc<std::cell::RefCell<Vec<CleanupEvent>>>;
+
+#[cfg(test)]
+struct ReaderCloseMarker(CleanupTrace);
+
+#[cfg(test)]
+impl Drop for ReaderCloseMarker {
+    fn drop(&mut self) {
+        self.0.borrow_mut().push(CleanupEvent::ReaderClosed);
+    }
+}
+
 struct ScratchDir {
     path: PathBuf,
     files: Vec<&'static str>,
+    #[cfg(test)]
+    deletion_trace: Option<CleanupTrace>,
 }
 
 impl ScratchDir {
@@ -834,6 +856,8 @@ impl ScratchDir {
                     return Ok(Self {
                         path,
                         files: Vec::new(),
+                        #[cfg(test)]
+                        deletion_trace: None,
                     });
                 }
                 Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
@@ -855,6 +879,12 @@ impl ScratchDir {
 
 impl Drop for ScratchDir {
     fn drop(&mut self) {
+        #[cfg(test)]
+        if let Some(trace) = &self.deletion_trace {
+            trace
+                .borrow_mut()
+                .push(CleanupEvent::ScratchDeletionStarted);
+        }
         for name in &self.files {
             let _ = fs::remove_file(self.path.join(name));
         }
@@ -991,6 +1021,9 @@ fn assert_native_replay_trace(traces: [&[ReplayEvent]; 2]) {
 
 struct ExtentReader {
     file: File,
+    // Struct fields drop in declaration order. Observe the actual File's close.
+    #[cfg(test)]
+    close_marker: Option<ReaderCloseMarker>,
     bounds: Range<u64>,
     read_end: Option<u64>,
     // Admission keeps a receipt. Samples need only the complete-consumption check.
@@ -1176,6 +1209,8 @@ impl FixtureFiles {
         assert_eq!(file.metadata().unwrap().len(), geo.e());
         ExtentReader {
             file,
+            #[cfg(test)]
+            close_marker: None,
             read_end: Some(bounds.start),
             bounds,
             reads: Some(Vec::new()),
@@ -1809,6 +1844,74 @@ fn selected_slot_exposes_exactly_the_synced_commit_pair() {
         raw_arm.events,
         lz4_arm.events,
     );
+    assert_preparation_cleanup_on_failure();
+}
+
+#[cfg(test)]
+fn assert_preparation_cleanup_on_failure() {
+    fn missing_sync_event(
+        fixture: &mut FixtureFiles,
+        old: &Readback,
+        tip: &MainTip,
+        text: &str,
+        encoding: Encoding,
+    ) -> Result<ChildPublication, ScanError> {
+        let mut publication = publish_clean_child(fixture, old, tip, text, encoding)?;
+        assert_eq!(publication.events.remove(0), IoEvent::DataSync);
+        Ok(publication)
+    }
+
+    let root = ScratchDir::acquire(&std::env::temp_dir()).unwrap();
+    let order = PreparationProbe {
+        trace: CleanupTrace::default(),
+        fail_bindings: false,
+    };
+    let Err(err) = Prepared::build(&root.path, Encoding::Raw, missing_sync_event, Some(&order))
+    else {
+        panic!("unordered publication reached the arm handoff");
+    };
+    assert_eq!(
+        err,
+        at(
+            PARENT_END,
+            "fixture publication did not sync data before writing the selected slot",
+        )
+    );
+
+    let bindings = PreparationProbe {
+        trace: CleanupTrace::default(),
+        fail_bindings: true,
+    };
+    let Err(panic) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        Prepared::build(
+            &root.path,
+            Encoding::Lz4,
+            publish_clean_child,
+            Some(&bindings),
+        )
+    })) else {
+        panic!("the physical-binding sentinel did not unwind");
+    };
+    let message = panic.downcast_ref::<String>().unwrap();
+    assert!(
+        message.contains(&format!("left: ({BINDING_SENTINEL}, {PARENT_END})"))
+            && message.contains(&format!("right: ({INIT_END}, {PARENT_END})")),
+        "unrelated physical-binding panic: {message}",
+    );
+
+    let expected = [
+        CleanupEvent::ReaderClosed,
+        CleanupEvent::ScratchDeletionStarted,
+    ];
+    assert_eq!(
+        [
+            order.trace.borrow().as_slice(),
+            bindings.trace.borrow().as_slice()
+        ],
+        [expected.as_slice(), expected.as_slice()],
+        "TAIL-META-PREPARATION-CLEANUP: order refusal, physical-binding unwind",
+    );
+    assert!(root.path.read_dir().unwrap().next().is_none());
 }
 
 const EMPTY_BASE: Base = Base {
@@ -2167,8 +2270,22 @@ struct Prepared {
     trailer_override: Option<u64>,
 }
 
+#[cfg(test)]
+const BINDING_SENTINEL: u64 = u64::MAX;
+
+#[cfg(test)]
+struct PreparationProbe {
+    trace: CleanupTrace,
+    fail_bindings: bool,
+}
+
 impl Prepared {
-    fn build(root: &Path, encoding: Encoding, publish: PublishChild) -> Result<Self, ScanError> {
+    fn build(
+        root: &Path,
+        encoding: Encoding,
+        publish: PublishChild,
+        #[cfg(test)] cleanup_probe: Option<&PreparationProbe>,
+    ) -> Result<Self, ScanError> {
         let mut fixture = FixtureFiles::create(root).map_err(|err| {
             at(
                 0,
@@ -2176,8 +2293,15 @@ impl Prepared {
             )
         })?;
         let (arm, tip, source) = admit_published(&mut fixture, encoding, publish)?;
-        let FixtureFiles { log, head, root } = fixture;
-        drop((log, head));
+        #[cfg(test)]
+        let source = {
+            let mut source = source;
+            if let Some(probe) = cleanup_probe {
+                fixture.root.deletion_trace = Some(probe.trace.clone());
+                source.close_marker = Some(ReaderCloseMarker(probe.trace.clone()));
+            }
+            source
+        };
         if !arm.ordered {
             return Err(at(
                 PARENT_END,
@@ -2185,6 +2309,14 @@ impl Prepared {
             ));
         }
         let window = ReplayWindow::new(&arm, &tip);
+        #[cfg(test)]
+        let window = {
+            let mut window = window;
+            if cleanup_probe.is_some_and(|probe| probe.fail_bindings) {
+                window.from = BINDING_SENTINEL;
+            }
+            window
+        };
         match encoding {
             Encoding::Raw => {
                 window.assert_physical_bindings(0, BODY_LEN, RAW_CHILD_END, 0x90d7_c4d9_8122_0bad)
@@ -2193,6 +2325,9 @@ impl Prepared {
                 window.assert_physical_bindings(1, 39, LZ4_CHILD_END, 0xa3ea_cb77_10b0_84cb)
             }
         }
+        // Keep the scratch owner in the fixture until the admitted reader is ready for handoff.
+        let FixtureFiles { log, head, root } = fixture;
+        drop((log, head));
         Ok(Self {
             source,
             _root: root,
@@ -2244,8 +2379,20 @@ impl Prepared {
 }
 
 fn prepare_pair(root: &Path, publish: PublishChild) -> Result<[Prepared; 2], ScanError> {
-    let mut raw = Prepared::build(root, Encoding::Raw, publish)?;
-    let mut lz4 = Prepared::build(root, Encoding::Lz4, publish)?;
+    let mut raw = Prepared::build(
+        root,
+        Encoding::Raw,
+        publish,
+        #[cfg(test)]
+        None,
+    )?;
+    let mut lz4 = Prepared::build(
+        root,
+        Encoding::Lz4,
+        publish,
+        #[cfg(test)]
+        None,
+    )?;
     if raw.arm.old != lz4.arm.old || raw.arm.body != lz4.arm.body {
         return Err(at(
             PARENT_END,
@@ -2904,14 +3051,36 @@ fn metadata_cli_record_without_quantity_spawns_one_child() {
     assert!(root.path.read_dir().unwrap().next().is_none());
 }
 
+#[cfg(test)]
+struct TestRecordOutput<'a> {
+    path: PathBuf,
+    _root: &'a ScratchDir,
+}
+
+#[cfg(test)]
+impl<'a> TestRecordOutput<'a> {
+    fn new(root: &'a ScratchDir) -> Self {
+        let path = root.path.join("records");
+        assert!(!path.exists());
+        Self { path, _root: root }
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestRecordOutput<'_> {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
 #[test]
 fn metadata_cli_record_explicit_quantity_writes_one_pair() {
     use crate::host::tests::Canned;
     use crate::record::RunRecord;
     use cli_test_support::*;
     let root = ScratchDir::acquire(&std::env::temp_dir()).unwrap();
-    let output = root.path.join("records");
-    let mut args = recording(&output);
+    let output = TestRecordOutput::new(&root);
+    let mut args = recording(&output.path);
     select(&mut args);
     let clock = Clock::new();
     let (code, stdout, stderr) = invoke(
@@ -2926,6 +3095,7 @@ fn metadata_cli_record_explicit_quantity_writes_one_pair() {
     let geom = geometry_row(&stdout);
     assert_eq!(geom["mode"], "record");
     let files: Vec<_> = output
+        .path
         .read_dir()
         .unwrap()
         .map(|file| file.unwrap().path())
@@ -2961,9 +3131,23 @@ fn metadata_cli_record_explicit_quantity_writes_one_pair() {
     assert_eq!(clock.sample_ticks.get(), 2 * samples);
     assert!(clock.framework_ticks.get() >= crate::arm::RESOLUTION_READINGS as usize);
 
-    fs::remove_file(path).unwrap();
-    fs::remove_dir(output).unwrap();
+    drop(output);
     assert!(root.path.read_dir().unwrap().next().is_none());
+
+    let unwind = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let output = TestRecordOutput::new(&root);
+        let path = driver::write_record(&record, &output.path).unwrap();
+        assert!(path.is_file());
+        panic!("TAIL-META-RECORD-UNWIND");
+    }));
+    assert_eq!(
+        unwind.unwrap_err().downcast_ref::<&str>(),
+        Some(&"TAIL-META-RECORD-UNWIND"),
+    );
+    assert!(
+        !root.path.join("records").exists(),
+        "TAIL-META-RECORD-CLEANUP: a written record survived unwind",
+    );
 }
 
 #[test]
@@ -2971,7 +3155,8 @@ fn metadata_cli_refuses_selected_trailer_mismatch_without_record() {
     use crate::host::tests::Canned;
     use cli_test_support::*;
     let root = ScratchDir::acquire(&std::env::temp_dir()).unwrap();
-    let mut args = recording(&root.path.join("records"));
+    let output = TestRecordOutput::new(&root);
+    let mut args = recording(&output.path);
     select(&mut args);
     let clock = Clock::new();
     let trace = ReplayTrace::default();
