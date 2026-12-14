@@ -71,6 +71,12 @@ fn spellings_and_names_do_not_change_the_hash() {
         "MATCH (a)-[:BLOCKS*]->(b) RETURN b",
         "MATCH (a)-[:BLOCKS]->+(b) RETURN b",
     );
+    // The card-2 spellings agree, and changing the lower bound changes the encoding.
+    let card_2_cypher = "MATCH (x:task)-[:BLOCKS*1..]->(#51) WHERE x.unfinished RETURN x";
+    let card_2_gql = "MATCH (x:task)-[:BLOCKS]->+(#51) WHERE x.unfinished RETURN x";
+    let card_2_gql_min_two = "MATCH (x:task)-[:BLOCKS]->{2,}(#51) WHERE x.unfinished RETURN x";
+    same_cast(card_2_cypher, card_2_gql);
+    assert_ne!(bytes_of(card_2_cypher), bytes_of(card_2_gql_min_two));
     // `!=`, NOT IN, IS NOT NULL, exists(), pattern predicates, node literals (§3.1).
     same_cast(
         "MATCH (t) WHERE t.assignee != 'x' RETURN t",
