@@ -1,6 +1,6 @@
 //! The node-40 table of [AR §5d.3] as the owner-signed fixture rows of [RULES/delete-policy-matrix] `n40-nodes`,
-//! `n40-edges`, `n40-cases` and `n40-expect`, run through the Store API. The cases whose action is a merge, a revert or
-//! an image import need WP-91 and M5; the suite checks that exactly those are left for them.
+//! `n40-edges`, `n40-cases` and `n40-expect`, run through the Store API. The suite runs the C6 merge and tracks the
+//! remaining merge, revert and image import cases.
 
 use super::*;
 use crate::coord::{self, Oracle};
@@ -382,20 +382,90 @@ fn property(x: &N40, reply: &Reply, r: &str, subject: &str, prop: &str) -> Optio
     })
 }
 
-/// Every `n40-expect` row of every case whose action this work package runs holds; the rest need merges, reverts or
-/// imports.
+/// Every `n40-expect` row for a supported action holds, including all six rows after the C6 merge.
 #[test]
 fn node_40_rows_hold() {
     let r = rules();
     let mut checked = 0;
     let mut later = Vec::new();
+    let mut c6_checked = Vec::new();
     for case in &r.table("n40-cases").rows {
         let name = case.tok("case");
         let Some(mut x) = start(case.tok("after")) else {
             later.push(name.to_string());
             continue;
         };
-        let Some(reply) = run_action(&mut x, case.tok("ref"), case.tok("action")) else {
+        let reply = if case.id == "NC-010" {
+            assert_eq!(
+                (name, case.tok("ref"), case.tok("after"), case.tok("action")),
+                ("C6", "main", "C5", "merge:lane/x")
+            );
+            let dag = &x.s.st.dag;
+            let main_ref_id = dag.live("main").expect("C5 main is live").id;
+            let [pre_main, pre_lane_x, pre_lane_y] = ["main", "lane/x", "lane/y"].map(|r| {
+                dag.live(r)
+                    .and_then(|branch| branch.tip)
+                    .unwrap_or_else(|| panic!("C5 {r} has no tip"))
+            });
+            assert_eq!(pre_main, pre_lane_y);
+            assert_ne!(pre_main, pre_lane_x);
+            let source = dag.state_at(Some(pre_lane_x), &x.s.st.alloc);
+            assert!(
+                source
+                    .nodes
+                    .get(&x.id("#40"))
+                    .is_some_and(|node| node.tomb.is_some()),
+                "C5 lane/x holds the #40 tombstone"
+            );
+
+            let reply = x.s.run(
+                Cmd::Merge {
+                    src: "lane/x".into(),
+                    into: Some("main".into()),
+                    policy: None,
+                    strict: None,
+                    base: None,
+                    message: String::new(),
+                },
+                orch_on("main"),
+            );
+            assert_eq!(
+                (reply.outcome, reply.exit),
+                (Outcome::Ok, 0),
+                "{:?}",
+                reply.error
+            );
+            let crate::api::Data::Merge(merge) = &reply.data else {
+                panic!("C6 expected a typed merge reply, got {:?}", reply.data);
+            };
+            assert_eq!(merge.src, "lane/x");
+            assert_eq!(merge.into, "main", "C6 must land on main");
+            assert_eq!(merge.outcome, "landed");
+            assert!(
+                merge.sync.is_none() && merge.staging_ref.is_none(),
+                "{merge:?}"
+            );
+            assert!(
+                merge.conflicts.is_empty() && merge.violations.is_empty(),
+                "{merge:?}"
+            );
+
+            let merged = reply.commit.expect("C6 returned the landed commit");
+            assert_ne!(merged, pre_main);
+            assert_ne!(merged, pre_lane_x);
+            let dag = &x.s.st.dag;
+            let main = dag.live("main").expect("C6 main is live");
+            assert_eq!((main.id, main.tip), (main_ref_id, Some(merged)));
+            let commit = &dag.commits[&merged];
+            assert_eq!(commit.kind, "merge");
+            assert_eq!(commit.ref_id, main_ref_id);
+            assert_eq!(commit.parents, [pre_main, pre_lane_x]);
+            assert_eq!(dag.live("lane/x").and_then(|r| r.tip), Some(pre_lane_x));
+            assert_eq!(dag.live("lane/y").and_then(|r| r.tip), Some(pre_lane_y));
+            reply
+        } else if let Some(reply) = run_action(&mut x, case.tok("ref"), case.tok("action")) {
+            reply
+        } else {
             later.push(name.to_string());
             continue;
         };
@@ -424,20 +494,28 @@ fn node_40_rows_hold() {
                         e.tok("property")
                     );
                     checked += 1;
+                    if name == "C6" {
+                        c6_checked.push(e.id.as_str());
+                    }
                 }
                 None => later.push(e.id.clone()),
             }
         }
     }
     assert!(checked >= 50, "{checked} rows checked");
-    // What remains is the merge, revert and import cases (C6, C7a–C7b, C8a–C8b, C11, C12) of WP-91 and M5.
+    assert_eq!(
+        c6_checked,
+        ["NX-049", "NX-050", "NX-051", "NX-052", "NX-053", "NX-054"],
+        "C6-CHECKED-NX-049-054"
+    );
+    // The remaining deferred rows cover the other merge cases and the revert and import cases.
     for l in &later {
         let case = r
             .table("n40-expect")
             .row(l)
             .map_or(l.as_str(), |e| e.tok("case"));
         assert!(
-            ["C6", "C7a", "C7b", "C8a", "C8b", "C11", "C12"].contains(&case),
+            ["C7a", "C7b", "C8a", "C8b", "C11", "C12"].contains(&case),
             "{l} ({case}) is not a merge, revert or import case"
         );
     }
