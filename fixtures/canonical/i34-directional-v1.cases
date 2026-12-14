@@ -1,0 +1,5 @@
+i34-directional-v1
+cherry-pick not-found task.field.priority staged 6 NotFound 76 3 2 4 absent
+revert not-found task.field.priority staged 6 NotFound 76 3 2 4 P0
+cherry-pick data task.field.priority ok 0 FieldEdit 3 2 4 P1 absent P1 P3
+revert data task.field.priority ok 0 FieldEdit 4 3 5 P3 P0 P3 P1
