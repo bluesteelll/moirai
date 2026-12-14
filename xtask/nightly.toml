@@ -9,8 +9,9 @@
 version = 1
 
 [run]
-# The lane (xtask/roles.toml [lanes]) whose target directory the runner builds in; cargo's build-directory lock is the
-# lane's build semaphore (PLAN §2.1), so the runner's builds queue behind the lane's.
+# The lane (xtask/roles.toml [lanes]) whose target directory the runner builds in. Ordinary cargo-test jobs share
+# the gate's build cache and lock. A job selecting a Cargo profile uses its own build directory and lock in the
+# same counted lane, so it runs only in an agent-free window after the idle-lane check.
 lane = "A"
 # Every job ends this long before its window does; the finish (sealing the results, rebuilding the private manifest)
 # must fit in it (E10: a nightly run completes inside an agreed window). Each run's finish.json records how long the
@@ -76,6 +77,7 @@ kind = "cargo-test"
 title = "GT1 full: the crash enumerator's nightly tier, on its own mini log and on the toy log with every seeded bug (WP-32, WP-40)"
 packages = ["moirai-vfs-sim", "moirai-toylog"]
 tier = "nightly"
+profile = "gt1-nightly"
 ram-budget = "3GB"
 min-minutes = 30
 max-minutes = 240

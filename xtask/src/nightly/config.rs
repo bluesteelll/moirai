@@ -94,6 +94,7 @@ pub enum JobKind {
     CargoTest {
         packages: Vec<String>,
         tier: Tier,
+        profile: Option<String>,
         /// Arguments for the test binaries (after `--`), such as test-name filters.
         args: Vec<String>,
     },
@@ -192,6 +193,23 @@ fn string(t: &Table, key: &str, what: &str) -> Result<String, String> {
         .and_then(Value::as_str)
         .map(str::to_string)
         .ok_or_else(|| format!("{FILE}: [{what}] needs the string '{key}'"))
+}
+
+fn cargo_profile(t: &Table, what: &str) -> Result<Option<String>, String> {
+    if !t.contains_key("profile") {
+        return Ok(None);
+    }
+    let profile = string(t, "profile", what)?;
+    if profile.is_empty()
+        || !profile
+            .chars()
+            .all(|c| c.is_alphanumeric() || c == '_' || c == '-')
+    {
+        return Err(format!(
+            "{FILE}: [{what}] 'profile' must contain only letters, numbers, underscores and hyphens and cannot be empty"
+        ));
+    }
+    Ok(Some(profile))
 }
 
 fn bytes(t: &Table, key: &str, what: &str) -> Result<u64, String> {
@@ -308,12 +326,13 @@ fn job(j: &Table, i: usize) -> Result<Job, String> {
         "cargo-test" => {
             known(
                 j,
-                &[&common[..], &["packages", "tier", "args"]].concat(),
+                &[&common[..], &["packages", "tier", "profile", "args"]].concat(),
                 &what,
             )?;
             JobKind::CargoTest {
                 packages: package_list(j, &what)?,
                 tier: tier(j, &what)?,
+                profile: cargo_profile(j, &what)?,
                 args: strings(j, "args", &what, false)?,
             }
         }
@@ -642,6 +661,18 @@ max-minutes = 0
                 .iter()
                 .any(|j| matches!(j.kind, JobKind::Mutants { .. }))
         );
+        let profiled: Vec<_> = c
+            .jobs
+            .iter()
+            .filter_map(|j| match &j.kind {
+                JobKind::CargoTest {
+                    profile: Some(profile),
+                    ..
+                } => Some((j.name.as_str(), profile.as_str())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(profiled, [("gt1", "gt1-nightly")]);
         assert!(c.beside_agents.ram_budget <= BESIDE_AGENTS_LIMIT);
     }
 
@@ -721,6 +752,16 @@ max-minutes = 0
                 "unknown key 'args'",
             ),
             (
+                "max-targets = 2",
+                "max-targets = 2\nprofile = \"probe\"",
+                "unknown key 'profile'",
+            ),
+            (
+                "shards = 32",
+                "shards = 32\nprofile = \"probe\"",
+                "unknown key 'profile'",
+            ),
+            (
                 "parallel = 2",
                 "parallel = 7",
                 "parallel 7 exceeds build-jobs 6",
@@ -733,6 +774,17 @@ max-minutes = 0
         ] {
             let e = with(edit, by).unwrap_err();
             assert!(e.contains(needle), "{edit} -> {by}: {e}");
+        }
+        for (invalid, needle) in [
+            ("7", "needs the string 'profile'"),
+            ("\"\"", "cannot be empty"),
+            ("\"two words\"", "'profile' must contain only"),
+            ("\"path/name\"", "'profile' must contain only"),
+            ("\"name.dot\"", "'profile' must contain only"),
+        ] {
+            let tier = "tier = \"nightly\"";
+            let e = with(tier, &format!("{tier}\nprofile = {invalid}")).unwrap_err();
+            assert!(e.contains(needle), "profile = {invalid}: {e}");
         }
     }
 

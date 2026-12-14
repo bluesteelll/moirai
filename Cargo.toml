@@ -88,4 +88,12 @@ opt-level = 3
 [profile.dev.package.moirai-vfs-sim]
 opt-level = 2
 
+[profile.gt1-nightly]
+inherits = "dev"
+debug-assertions = true
+overflow-checks = true
+
+[profile.gt1-nightly.package.moirai-toylog]
+opt-level = 2
+
 # Clippy runs with its default lint set; the gate runs `clippy --workspace --all-targets -D warnings` (WP-02).

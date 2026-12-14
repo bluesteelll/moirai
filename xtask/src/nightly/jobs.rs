@@ -87,12 +87,18 @@ pub fn guard_built(ctx: &Ctx) -> PathBuf {
 
 /// A cargo-test job's command.
 // spec: [PLAN §3.2 WP-05] (GT1 full, GT18 long), [PLAN §2.1] (MOIRAI_TEST_TIER)
-pub fn cargo_test(ctx: &Ctx, pkgs: &[String], tier: Tier, args: &[String]) -> Cmd {
-    let mut c = packages(
-        ctx.root_cargo(&["test", "--locked", "--no-fail-fast"]),
-        pkgs,
-    )
-    .env("MOIRAI_TEST_TIER", tier.as_str());
+pub fn cargo_test(
+    ctx: &Ctx,
+    pkgs: &[String],
+    tier: Tier,
+    profile: Option<&str>,
+    args: &[String],
+) -> Cmd {
+    let mut c = ctx.root_cargo(&["test", "--locked", "--no-fail-fast"]);
+    if let Some(profile) = profile {
+        c = c.args([format!("--profile={profile}")]);
+    }
+    c = packages(c, pkgs).env("MOIRAI_TEST_TIER", tier.as_str());
     if !args.is_empty() {
         c = c.args(["--"]).args(args);
     }
@@ -326,6 +332,7 @@ mod tests {
             &ctx(),
             &strs(&["moirai-vfs-sim", "moirai-toylog"]),
             Tier::Nightly,
+            None,
             &[],
         );
         assert_eq!(
@@ -346,6 +353,7 @@ mod tests {
             &ctx(),
             &strs(&["m"]),
             Tier::Pr,
+            None,
             &strs(&["gt18", "--skip", "slow"]),
         );
         assert!(c.line().ends_with("-p m -- gt18 --skip slow"));
