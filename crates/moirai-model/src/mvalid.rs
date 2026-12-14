@@ -55,6 +55,7 @@ impl V<'_> {
 /// Runs V01–V13 on the candidate `st` of a merge whose sides are `[b, o, t]` ([F13 §5]).
 // rule: VA-001, VA-002, VA-003, VA-004, VA-005, VA-006, VA-007, VA-008, VA-009, VA-010, VA-011, VA-012, VA-013
 // rule: VA-014, VA-015, VA-016, PC-001, PC-002, PC-003, PC-004, PC-005
+// spec: [F13 §5] I37′
 pub fn validate(
     st: &mut State,
     sides: [&State; 3],
