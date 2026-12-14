@@ -568,6 +568,222 @@ fn file_add_registers_and_reports_existing_nodes() {
     s.refused(add(&["docs/none.md"]), in_tree(), "not_found");
 }
 
+/// A settle records reused-path ambiguity for the next live read without rebinding the artifact ([F20 §5.4.2]).
+#[test]
+fn links_sync_records_reused_path_for_live_reads() {
+    use crate::r4::cascade::Detail;
+    use crate::r4::strings::State as LinkState;
+    use crate::r4::text::oid;
+    use crate::r4::tree::StatOut;
+
+    const P: &str = "docs/notes.md";
+    const Q: &str = "docs/original-notes.md";
+    const ORIGINAL: &str = "notes\n";
+    const REPLACEMENT: &str = "unrelated fresh text\n";
+
+    // Run the same-ID control in its own store before testing a different ID at P.
+    for reused in [false, true] {
+        let mut s = bound();
+        bind(&mut s);
+        let ctx = in_tree();
+        let caller = s.st.resolve(&ctx, false).unwrap();
+        let tc = s.st.tree_ctx(&caller, &ctx).expect("canonical tree");
+        assert_eq!((caller.branch.as_str(), tc.root.as_str()), ("main", TREE));
+        assert!(tc.eligible && tc.writer);
+        assert!(ctx.key.is_none() && !ctx.dry);
+
+        let added = s.ok(
+            Cmd::FileAdd {
+                paths: vec![P.into()],
+                kind: None,
+                root: None,
+            },
+            ctx.clone(),
+        );
+        let Data::FileAdd(files) = &added.data else {
+            panic!("expected FileAdd, got {:?}", added.data);
+        };
+        let [(path, artifact, true)] = files.as_slice() else {
+            panic!("expected one newly registered artifact, got {files:?}");
+        };
+        let artifact = *artifact;
+        assert_eq!((path.root.as_str(), path.text.as_str()), ("project", P));
+        let state = tip_state(&s);
+        let live_artifacts: Vec<_> = state
+            .nodes
+            .iter()
+            .filter(|(_, node)| node.live() && node.kind == "artifact")
+            .map(|(n, _)| *n)
+            .collect();
+        assert_eq!(live_artifacts, [artifact]);
+        assert!(
+            state
+                .nodes
+                .values()
+                .filter(|node| node.live())
+                .all(|node| { node.out.keys().all(|edge| edge.kind != "at") })
+        );
+        let original_uid = state.live(artifact).unwrap().uid;
+        let versioned = file_node(&s, artifact.0);
+        assert_eq!(
+            (versioned.root.as_str(), versioned.path.as_str()),
+            ("project", P)
+        );
+        let tip = s.st.dag.live("main").unwrap().tip;
+        assert!(tip.is_some());
+        assert_eq!(tip, added.rev_new);
+
+        let key = (artifact.0, tc.root.clone());
+        let prior = s.st.files.rt.fileobs[&key].clone();
+        let tree = &s.st.files.fs.trees[&tc.root];
+        assert_eq!(tree.root, tc.root);
+        assert!(tree.caps.id_locate);
+        let StatOut::Present(original) = tree.stat(P) else {
+            panic!("missing registered path");
+        };
+        assert_eq!(tree.stat(Q), StatOut::Absent);
+        let original_bytes = tree.read(P).unwrap();
+        assert_eq!(original_bytes, ORIGINAL.as_bytes());
+        let original_oid = oid(Algo::Sha1, original_bytes);
+        assert_eq!(prior.last_oid.as_ref(), Some(&original_oid));
+        assert_eq!(versioned.oid.as_ref(), Some(&original_oid));
+        assert!(prior.file_id.as_ref().unwrap().same(&original.id));
+        assert_eq!(
+            (prior.size, prior.mtime_ns),
+            (original.size, original.mtime_ns)
+        );
+        assert!(prior.recorded.is_none());
+
+        // Both texts have one line, below the replaced-file gate's minimum.
+        i14_clock(&mut s, 2000);
+        let ops = if reused {
+            vec![mv(P, Q), w(P, REPLACEMENT)]
+        } else {
+            vec![w(P, REPLACEMENT)]
+        };
+        s.ok(env_tree(ops), Ctx::default());
+        let tree = &s.st.files.fs.trees[&tc.root];
+        let StatOut::Present(current) = tree.stat(P) else {
+            panic!("missing updated path");
+        };
+        let current_bytes = tree.read(P).unwrap();
+        assert_eq!(current_bytes, REPLACEMENT.as_bytes());
+        let current_oid = oid(Algo::Sha1, current_bytes);
+        assert_ne!(current_oid, original_oid);
+        assert_ne!(current.size, original.size);
+        assert!(current.mtime_ns.abs_diff(original.mtime_ns) >= tree.caps.granularity());
+        assert_ne!(current.id.kind, 0);
+        assert_eq!(current.id.same(&original.id), !reused);
+        if reused {
+            let StatOut::Present(moved) = tree.stat(Q) else {
+                panic!("missing original at move destination");
+            };
+            assert_eq!(moved.disk_path, Q);
+            assert_ne!(moved.disk_path, current.disk_path);
+            assert!(moved.id.same(&original.id));
+            assert_eq!((moved.size, moved.mtime_ns), (prior.size, prior.mtime_ns));
+            assert_eq!(tree.read(Q).unwrap(), ORIGINAL.as_bytes());
+        } else {
+            assert_eq!(tree.stat(Q), StatOut::Absent);
+        }
+
+        let (expected_state, expected_code, histogram) = if reused {
+            (LinkState::Ambiguous, 4, r#"{"ambiguous":1}"#)
+        } else {
+            (LinkState::Ok, 1, r#"{"ok":1}"#)
+        };
+        let preview = s.run(
+            i14_sync(),
+            Ctx {
+                dry: true,
+                ..ctx.clone()
+            },
+        );
+        assert_eq!((preview.outcome, preview.exit), (Outcome::Dry, 0));
+        assert_eq!(row(&preview, "states"), histogram);
+        assert_eq!(row(&preview, "rebound"), "[]");
+        assert_eq!(s.st.files.rt.fileobs[&key], prior);
+        assert_eq!(s.st.dag.live("main").unwrap().tip, tip);
+
+        let landed = s.ok(
+            Cmd::LinksSync {
+                scope: None,
+                budget_ms: None,
+                since: None,
+                deep: false,
+                all: true,
+                force: false,
+            },
+            ctx.clone(),
+        );
+        let observed = &s.st.files.rt.fileobs[&key];
+        let detail = Detail {
+            paths: vec![Q.into()],
+            ..Detail::code(29)
+        };
+        if reused {
+            assert_eq!(
+                observed.recorded.as_ref(),
+                Some(&(LinkState::Ambiguous, vec![detail.clone()])),
+                "R14-REUSE-LANDED-DETAIL"
+            );
+        }
+        let (recorded, details) = observed.recorded.as_ref().expect("recorded settle state");
+        assert_eq!(
+            (*recorded, recorded.code()),
+            (expected_state, expected_code)
+        );
+        assert_eq!(details.iter().any(|d| d.code == 29), reused);
+        assert_eq!((landed.outcome, landed.exit), (Outcome::Ok, 0));
+        assert_eq!(row(&landed, "states"), histogram);
+        assert_eq!(row(&landed, "rebound"), "[]");
+        assert_eq!(row(&landed, "commit"), "null");
+        assert_eq!(
+            (landed.rev, landed.rev_new, landed.commit),
+            (tip, None, tip)
+        );
+        assert!(landed.diff.is_empty());
+
+        assert!(observed.file_id.as_ref().unwrap().same(&current.id));
+        assert_eq!(observed.parent_dir, Some(current.parent));
+        assert_eq!(
+            (observed.size, observed.mtime_ns),
+            (current.size, current.mtime_ns)
+        );
+        assert_eq!(observed.creation_ns, Some(current.btime_ns));
+        assert_eq!(observed.last_oid.as_ref(), Some(&current_oid));
+        assert_eq!(observed.path_seen, None);
+        assert_eq!(observed.readback.as_ref().unwrap().disk_path, P);
+        let landed_observation = observed.clone();
+
+        let read_tip = s.st.dag.live("main").unwrap().tip;
+        assert_eq!(read_tip, tip);
+        let state = tip_state(&s);
+        assert_eq!(state.live(artifact).unwrap().uid, original_uid);
+        assert_eq!(file_node(&s, artifact.0), versioned);
+        let read_tree = s.st.tree_ctx(&caller, &ctx).expect("live read tree");
+        assert_eq!(read_tree, tc);
+        assert_eq!(
+            s.st.files.fs.trees[&read_tree.root].stat(P),
+            StatOut::Present(current)
+        );
+        let read =
+            s.st.resolve_node(&state, read_tip, &read_tree, &caller.branch, artifact);
+        assert_eq!(
+            (read.state, read.state.code()),
+            (expected_state, expected_code)
+        );
+        assert_eq!(read.at.as_deref(), Some(P));
+        if reused {
+            assert_eq!(read.details, [detail]);
+        } else {
+            assert!(read.details.iter().all(|d| d.code != 29));
+        }
+        assert_eq!(s.st.files.rt.fileobs[&key], landed_observation);
+        assert_eq!(s.st.dag.live("main").unwrap().tip, tip);
+    }
+}
+
 fn delete_replacement_fixture() -> (S, Nid, Nid, Nid) {
     let mut s = bound();
     bind(&mut s);
