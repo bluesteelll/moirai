@@ -2372,6 +2372,10 @@ pub(crate) mod i25p {
         (result, frames)
     }
 
+    pub(crate) fn frame_count() -> Option<usize> {
+        CAPTURE.with_borrow(|slot| slot.as_ref().map(Vec::len))
+    }
+
     pub(super) fn active() -> bool {
         CAPTURE.with_borrow(Option::is_some)
     }

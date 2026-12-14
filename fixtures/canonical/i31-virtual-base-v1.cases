@@ -1,0 +1,64 @@
+# schema i31-virtual-base-v1
+%% case criss-cross
+%% task
+1a000000000000000000000000000001 task "I31 synthetic task" int 7
+%% dag
+R 0000000000000000000000000000000000000000000000000000000000000001 - : value enum P1
+B 0000000000000000000000000000000000000000000000000000000000000020 R : value enum P4
+A 0000000000000000000000000000000000000000000000000000000000000010 R : value enum P0
+X 0000000000000000000000000000000000000000000000000000000000000030 B A : value enum P0
+Y 0000000000000000000000000000000000000000000000000000000000000031 A B : value enum P4
+X2 0000000000000000000000000000000000000000000000000000000000000032 A B : value enum P0
+U 0000000000000000000000000000000000000000000000000000000000000033 A B : conflict FieldEdit enum P1 enum P0 enum P4
+V 0000000000000000000000000000000000000000000000000000000000000034 B A : conflict FieldEdit enum P1 enum P4 enum P0
+%% queries
+equal X X2
+dst-holds-forward U Y
+dst-holds-reverse V X
+src-holds-forward Y U
+src-holds-reverse X V
+different X Y
+%% expect
+equal lcas A B
+equal fold A B / R / conflict FieldEdit enum P1 enum P0 enum P4
+equal result clean value enum P0
+dst-holds-forward lcas A B
+dst-holds-forward fold A B / R / conflict FieldEdit enum P1 enum P0 enum P4
+dst-holds-forward result clean value enum P4
+dst-holds-reverse lcas A B
+dst-holds-reverse fold A B / R / conflict FieldEdit enum P1 enum P0 enum P4
+dst-holds-reverse result clean value enum P0
+src-holds-forward lcas A B
+src-holds-forward fold A B / R / conflict FieldEdit enum P1 enum P0 enum P4
+src-holds-forward result clean value enum P4
+src-holds-reverse lcas A B
+src-holds-reverse fold A B / R / conflict FieldEdit enum P1 enum P0 enum P4
+src-holds-reverse result clean value enum P0
+different lcas A B
+different fold A B / R / conflict FieldEdit enum P1 enum P0 enum P4
+different result field-edit conflict FieldEdit enum P1 enum P0 enum P4
+%% end
+%% case nested
+%% task
+1a000000000000000000000000000001 task "I31 synthetic task" int 7
+%% dag
+R 0000000000000000000000000000000000000000000000000000000000000001 - : value enum P1
+B 0000000000000000000000000000000000000000000000000000000000000020 R : value enum P4
+A 0000000000000000000000000000000000000000000000000000000000000010 R : value enum P0
+D 0000000000000000000000000000000000000000000000000000000000000050 A B : value enum P4
+C 0000000000000000000000000000000000000000000000000000000000000040 B A : value enum P0
+E0 0000000000000000000000000000000000000000000000000000000000000051 B A : value enum P2
+E 0000000000000000000000000000000000000000000000000000000000000005 E0 : value enum P2
+P 0000000000000000000000000000000000000000000000000000000000000060 C D : conflict FieldEdit enum P1 enum P0 enum P4
+Q 0000000000000000000000000000000000000000000000000000000000000061 D C : conflict FieldEdit enum P1 enum P4 enum P0
+T 0000000000000000000000000000000000000000000000000000000000000070 P E : value enum P2
+W 0000000000000000000000000000000000000000000000000000000000000071 E Q : value enum P3
+%% queries
+nested-order T W
+%% expect
+nested-order lcas C D E
+nested-order fold A B / R / conflict FieldEdit enum P1 enum P0 enum P4
+nested-order fold C D / A B / conflict FieldEdit enum P1 enum P0 enum P4
+nested-order fold C D E / A B / value enum P2
+nested-order result clean value enum P3
+%% end
