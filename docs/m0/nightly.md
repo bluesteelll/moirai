@@ -80,7 +80,7 @@ states cannot be widened: `max-targets` ≤ 2, `rss-limit-mb` ≤ 256, `[window.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `[run] lane` | `"A"` | the lane whose target directory the runner builds in; cargo's build-directory lock there is the lane's build semaphore (PLAN §2.1) |
+| `[run] lane` | `"A"` | the lane whose target directory the runner builds in. Ordinary cargo-test jobs share the gate's build cache and lock (PLAN §2.1). Jobs that select a profile use that profile's build directory and lock in the same counted lane |
 | `[run] finish-margin-minutes` | 10 | every job ends this long before the window does; the finish (§6) must fit in it. Each run's `finish.json` records how long the finish took, so the margin is sized from the first real runs |
 | `[run] watch-seconds` | 30 | the RAM watchdog's period while a job runs |
 | `[run] log-cap` | `"8MiB"` | a longer job log keeps its first quarter, a line saying how much was left out, and its last three quarters |
@@ -91,7 +91,7 @@ states cannot be widened: `max-targets` ≤ 2, `rss-limit-mb` ≤ 256, `[window.
 | `[window.<kind>] test-threads` | 4, 2 | `RUST_TEST_THREADS`, shared the same way |
 | `[window.<kind>] parallel` | 2, 1 | the processes one job runs side by side (cargo-mutants `--jobs`); at most `build-jobs` |
 | `[window.<kind>] ram-budget` | 6 GB, 1 GB | the largest RAM budget a job may declare in that kind of window; a larger one is skipped |
-| `[[job]]` | §5 | `name`, `kind`, `title`, `ram-budget`, `min-minutes` (start only with this much time left), `max-minutes` (0: to the deadline), and the kind's keys: `packages`, `tier` and optional `args` (cargo-test); `packages`, `shards`, `tier` (mutants); `max-targets`, `rss-limit-mb`, `grace-seconds` (fuzz: 60 to 3600, default 120) |
+| `[[job]]` | §5 | `name`, `kind`, `title`, `ram-budget`, `min-minutes` (start only with this much time left), `max-minutes` (0: to the deadline), and the kind's keys: `packages`, `tier`, optional `profile` and `args` (cargo-test); `packages`, `shards`, `tier` (mutants); `max-targets`, `rss-limit-mb`, `grace-seconds` (fuzz: 60 to 3600, default 120) |
 
 ## 4. Pre-checks
 
@@ -106,7 +106,7 @@ Every refusal is listed; any one stops the runner before anything starts (exit 3
 | `window-ending` | the current window ends within the finish margin |
 | `run-locked` | another runner holds `/private/nightly/run.lock`. Pre-checks that pass keep the lock, and `run` holds it until it ends, so a second runner is refused here (exit 3) even while the first builds its guard |
 | `dirty-tree` | the working tree has a change or an untracked file, or `HEAD` names no commit: the results must name the commit they tested |
-| `lane-busy` | agent-free windows only: a cargo build holds a lane's build-directory lock (`<lane>/<profile>/.cargo-lock` or `<lane>/<triple>/<profile>/.cargo-lock`). Beside agents a held lock is no refusal: the runner's cargo waits on it, within the job's deadline |
+| `lane-busy` | agent-free windows only: a cargo build holds a lane's build-directory lock (`<lane>/<profile>/.cargo-lock` or `<lane>/<triple>/<profile>/.cargo-lock`). Beside agents ordinary cargo-test builds wait on their shared lock within the job's deadline. A cargo-test job selecting a profile is skipped in that window |
 | `ram-low`, `disk-low`, `ram-unreadable`, `disk-unreadable`, `dir-unreadable` | the guard's refusals ([MP §8.1]): below 1.5 GB of available physical memory, or below 25 GB of disk headroom on the target root's volume after reserving each counted directory's growth up to its cap |
 | `guard` | the guard cannot be built or run, or its output is not `moirai-probes/guard/1` with an agreeing exit code: the runner fails closed, as the guard does |
 
@@ -122,9 +122,10 @@ tests cover them (`moirai-probes`).
 
 ## 5. The run and the jobs
 
-The jobs run one at a time in file order, under the caps of the window's kind. A job is **skipped** when its RAM budget
-exceeds the window's, or when less than its `min-minutes` is left before the deadline (the window's end less the finish
-margin). Its own deadline is the earlier of the window's deadline and its start plus `max-minutes`; a job still running
+The jobs run one at a time in file order, under the caps of the window's kind. A cargo-test job with `profile` is
+**skipped** beside agents regardless of its declared RAM budget. A job is also **skipped** when its RAM budget exceeds
+the window's or when less than its `min-minutes` is left before the deadline (the window's end less the finish margin).
+Its own deadline is the earlier of the window's deadline and its start plus `max-minutes`; a job still running
 then is stopped with its process tree and is **timed-out**. The guard checks the RAM floor alone before each job and
 every `watch-seconds` while it runs; a refusal stops the job (**stopped**) and the run, and the jobs after it are
 **not-run** ([60 §3.15]: "everything refused below 1.5 GB free"). Since the jobs never overlap, a job's RAM budget is the
@@ -148,9 +149,14 @@ a window skips none.
 
 | Kind | Job (default list) | Command |
 |---|---|---|
-| `cargo-test` | `gt1`: GT1 full, the crash enumerator's nightly tier on its own mini log and on the toy log with every seeded bug (WP-32, WP-40); `gt18`: GT18 long, the model's suites at the nightly tier, its state oracles among them (WP-94) | `cargo test --locked --no-fail-fast -p …` in the build lane's target directory, at the job's `MOIRAI_TEST_TIER`, under the gate's poisoned C toolchain variables so the lane's build is shared with the gate's `test` step; optional `args` for the test binaries |
+| `cargo-test` | `gt1`: GT1 full, the crash enumerator's nightly tier on its own mini log and on the toy log with every seeded bug (WP-32, WP-40); `gt18`: GT18 long, the model's suites at the nightly tier, its state oracles among them (WP-94) | `cargo test --locked --no-fail-fast -p …` in the build lane's target directory, at the job's `MOIRAI_TEST_TIER` and under the gate's poisoned C toolchain variables. When configured, `--profile=<name>` precedes the packages. Optional `args` go to the test binaries after `--` |
 | `mutants` | `gt16`: GT16's sample over FL-1 (`moirai-files`, `moirai-diff`) | `cargo mutants --shard k/n --sharding round-robin --gitignore true --jobserver false --jobs <parallel> --output <run>/<job> -p …`, k = the job's turn mod n; `CARGO_TARGET_DIR` removed and `TMP`/`TEMP` in the mutants directory, never `--in-place`; each of the `--jobs` processes gets `CARGO_BUILD_JOBS` = build-jobs / parallel and `RUST_TEST_THREADS` = test-threads / parallel (tools.md §5); `.cargo/mutants.toml` applies when WP-65 adds it. In an agent-free window the job first removes the scratch copies (`cargo-mutants-*.tmp`) an earlier, stopped mutants job left in the mutants directory and records their names (`scratch_removed`) |
 | `fuzz` | `fuzz`: GT5, at most two targets | for each of the turn's targets (k consecutive `[[bin]]` names of `fuzz/Cargo.toml` from position turn × k mod n): `cargo fuzz build -s none <t>`, then `cargo fuzz run -s none <t> -- -rss_limit_mb=256 -max_total_time=<s> -print_final_stats=1`, s an equal share of the time left before the deadline less `grace-seconds`; from `fuzz/` on its pinned nightly (`RUSTUP_TOOLCHAIN`), in the fuzz directory, unpoisoned |
+
+**Cargo profile.** GT1 selects `gt1-nightly`, which inherits from `dev`, keeps debug assertions and overflow checks,
+and builds `moirai-toylog` at opt-level 2. A profile name must be nonempty and contain only letters, numbers,
+underscores and hyphens. Cargo resolves the name at launch. Jobs with `profile` omitted use the ordinary Cargo test
+profile and share the gate's test build cache.
 
 **The fuzz grace.** cargo-fuzz's start and cargo's freshness check come before libFuzzer's clock starts, and libFuzzer
 checks `-max_total_time` only about once a second, so a target given the time up to the deadline would always outlast

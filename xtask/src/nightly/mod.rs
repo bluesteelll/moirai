@@ -640,8 +640,23 @@ pub fn pre_check<H: Host + ?Sized>(
     }
 }
 
+fn profile_skip_reason(kind: WindowKind, job: &Job) -> Option<&'static str> {
+    (kind == WindowKind::BesideAgents
+        && matches!(
+            job.kind,
+            JobKind::CargoTest {
+                profile: Some(_),
+                ..
+            }
+        ))
+    .then_some("a Cargo profile requires an agent-free window")
+}
+
 /// The plan line of one job: what it would run, or why it is skipped.
 fn plan_line(env: &Env, cfg: &Config, w: &Window, job: &Job) -> String {
+    if let Some(reason) = profile_skip_reason(w.kind, job) {
+        return format!("skipped: {reason}");
+    }
     let caps = kind_caps(cfg, w.kind);
     if job.ram_budget > caps.ram_budget {
         return format!(
@@ -656,7 +671,12 @@ fn plan_line(env: &Env, cfg: &Config, w: &Window, job: &Job) -> String {
     };
     let ctx = jobs_ctx(env, cfg, w, turn);
     match &job.kind {
-        JobKind::CargoTest { packages, tier, args } => jobs::cargo_test(&ctx, packages, *tier, args).line(),
+        JobKind::CargoTest {
+            packages,
+            tier,
+            profile,
+            args,
+        } => jobs::cargo_test(&ctx, packages, *tier, profile.as_deref(), args).line(),
         JobKind::Mutants { packages, shards, tier } => format!(
             "turn {turn}: {}",
             jobs::mutants(&ctx, packages, *shards, *tier, Path::new("<run>")).line()
@@ -840,6 +860,9 @@ fn run_job<H: Host + ?Sized>(
     turn: u64,
     watch: &mut Watch,
 ) -> JobOutcome {
+    if let Some(reason) = profile_skip_reason(w.kind, job) {
+        return skipped(job, reason.into());
+    }
     let caps = kind_caps(cfg, w.kind);
     if job.ram_budget > caps.ram_budget {
         return skipped(
@@ -889,9 +912,10 @@ fn run_job<H: Host + ?Sized>(
         JobKind::CargoTest {
             packages,
             tier,
+            profile,
             args,
         } => {
-            let c = jobs::cargo_test(&ctx, packages, *tier, args);
+            let c = jobs::cargo_test(&ctx, packages, *tier, profile.as_deref(), args);
             commands.push(c.line());
             extra.insert("tier".into(), json!(tier.as_str()));
             Status::of(&exec::run_cmd(host, &c, &log, job_deadline, watch), |x| {
@@ -1978,7 +2002,7 @@ mod tests {
         let (second, _) = shipped.match_indices("[[job]]").nth(1).unwrap();
         format!(
             "{}{}",
-            &shipped[..second],
+            shipped[..second].replace("profile = \"gt1-nightly\"\n", ""),
             r#"[[job]]
 name = "peer"
 kind = "cargo-test"
@@ -2426,6 +2450,109 @@ max-minutes = 60
         assert_passing_jobs(&default_run, &default_host, &["gt1", "peer"]);
         assert_eq!(spawned_commands(&default_host), [words(GT1), words(PEER)]);
         default_run.assert_files(&[FINISH, "gt1.log", "peer.log", RECORD]);
+    }
+
+    #[test]
+    fn cargo_test_profile_is_previewed_and_spawned() {
+        let (settings, _) = include_str!("../../nightly.toml")
+            .split_once("[[job]]")
+            .unwrap();
+        let job = r#"[[job]]
+name = "profile-probe"
+kind = "cargo-test"
+title = "Profile probe"
+packages = ["xtask"]
+tier = "pr"
+args = ["--list"]
+ram-budget = "1GB"
+min-minutes = 15
+max-minutes = 30
+"#;
+        let default = "cargo test --locked --no-fail-fast -p xtask -- --list";
+        let profiled =
+            "cargo test --locked --no-fail-fast --profile=probe2_test-profile -p xtask -- --list";
+        let reason = "a Cargo profile requires an agent-free window";
+        for (now, kind, profile, build_jobs, threads) in [
+            (NOW, WindowKind::AgentFree, true, "6", "4"),
+            (NOW, WindowKind::AgentFree, false, "6", "4"),
+            (
+                "2026-10-12T09:00:00Z",
+                WindowKind::BesideAgents,
+                false,
+                "2",
+                "2",
+            ),
+            (
+                "2026-10-12T09:00:00Z",
+                WindowKind::BesideAgents,
+                true,
+                "2",
+                "2",
+            ),
+        ] {
+            let d = TestDir::new("nightly-cargo-test-profile");
+            let env = env(&d);
+            let profile_key = if profile {
+                "profile = \"probe2_test-profile\"\n"
+            } else {
+                ""
+            };
+            write_selector_config(&d, &format!("{settings}{job}{profile_key}"));
+            let now = at(now);
+            let argv = |mode| strings(&[mode, "--guard", "guard", "--only", "profile-probe"]);
+            let mut check_host = passing_host(now);
+            let (code, preview, err) = test_invoke(&env, &mut check_host, &argv("check"));
+            assert_eq!(code, EXIT_PASS, "{preview}{err}");
+            assert!(err.is_empty(), "{err}");
+            assert!(check_host.spawned.is_empty());
+
+            let mut run_host = passing_host(now);
+            let (code, out, err) = test_invoke(&env, &mut run_host, &argv("run"));
+            assert!(err.is_empty(), "{out}{err}");
+            let receipt = record(&env, now);
+            assert_eq!(receipt["window"]["kind"], kind.as_str());
+            assert_eq!(recorded_names(&receipt), ["profile-probe"]);
+            let recorded = &receipt["jobs"][0];
+            let plan = preview
+                .lines()
+                .find(|line| line.starts_with("  profile-probe "));
+            if profile && kind == WindowKind::BesideAgents {
+                assert_eq!(
+                    (
+                        plan,
+                        code,
+                        run_host.spawned.len(),
+                        recorded["status"].as_str()
+                    ),
+                    (
+                        Some(format!("  profile-probe skipped: {reason}").as_str()),
+                        EXIT_NO_JOB,
+                        0,
+                        Some("skipped")
+                    )
+                );
+                assert_eq!(recorded["reason"], reason);
+                assert!(recorded.get("commands").is_none());
+                assert_eq!(receipt["verdict"], "no-job-ran");
+            } else {
+                let expected = if profile { profiled } else { default };
+                assert_eq!(plan, Some(format!("  profile-probe {expected}").as_str()));
+                assert_eq!(code, EXIT_PASS, "{out}");
+                assert_eq!(recorded["status"], "passed");
+                let [cmd] = run_host.spawned.as_slice() else {
+                    panic!("expected one cargo command: {:?}", run_host.spawned);
+                };
+                assert_eq!(cmd.program, "cargo");
+                assert_eq!(cmd.args, words(expected)[1..]);
+                assert_eq!(cmd.cwd, env.repo);
+                assert_eq!(cmd.get_env("MOIRAI_TEST_TIER"), Some("pr"));
+                assert_eq!(cmd.get_env("CARGO_BUILD_JOBS"), Some(build_jobs));
+                assert_eq!(cmd.get_env("RUST_TEST_THREADS"), Some(threads));
+                assert_eq!(cmd.get_env("CARGO_TARGET_DIR"), env.lane_dir.to_str());
+                assert_eq!(cmd.get_env("CC"), Some(crate::cargo::POISON));
+                assert_eq!(recorded["commands"], json!([expected]));
+            }
+        }
     }
 
     #[test]
