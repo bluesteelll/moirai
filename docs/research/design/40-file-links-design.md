@@ -550,7 +550,7 @@ The tree-relative states `missing`, `absent-in-tree`, `pending`, `planned` and `
 **Effect on referrers.** There are two separate mechanisms, because only one of them is a function of graph state:
 
 - **Graph-derived `suspect`** ([AR §3.5], maintained eagerly in the write path): an `at` edge whose file node is `removed` or deleted makes its source `suspect`. It is a function of graph state only, so it can live in the header flag and in bitsets.
-- **Tree-derived link staleness**: `stale-anchor`, `missing`, `ambiguous`, `replaced`. It depends on the file system, so it is a *read-time* predicate, like [AR]'s `stale`. It is never stored in the header, never gates `ready`, and is valid only at branch tips with a resolved tree ("unknown at past views", matching [16 §4.5] for `stale`). Packs show it. `merge-check --strict-links` can gate on it (§5.4).
+- **Tree-derived link staleness**: `stale-anchor`, `missing`, `ambiguous`, `replaced`. It depends on the file system, so it is a *read-time* predicate, like [AR]'s `stale`. It is never stored in the header, never gates `ready`, and is valid only at branch tips with an eligible tree. An LQ read that uses this tree-derived state at a past view raises E302 (§6.5). Packs show it. `merge-check --strict-links` can gate on it (§5.4).
 
 Removing a file on purpose (`deleted`) is therefore visible to the engine's derived state on every branch that receives the commit. A file that vanished, was replaced, or whose cited text was edited is visible at every read.
 
@@ -1669,9 +1669,9 @@ The engine's deterministic simulation enumerates a crash at every write, flush a
 
 This is combined with sharing-violation and delay injection from the `ProjectFs` simulator and with OS-crash semantics for namespace operations: the simulator implements fault-model item (2), so a rename or delete not followed by its barrier can be lost while the commit survives, and the test asserts that the protocol's `MOVEFILE_WRITE_THROUGH` and directory flush make that impossible ([72 M8]); GT15 — deferred to after the release by the owner review of 2026-09-27 — will compare `FsIntent` outcomes with the file system after every reboot; until it runs, this enumeration certifies the intent protocol, and `doctor` compares recent `FsIntentDone` outcomes with the file system after a real boot change.
 
-#### 8.3.6 Performance gates and M0 measurements
+#### 8.3.6 Performance gates and measurement 15
 
-§7.4, run on the owner's laptop (Windows 11 with Defender on, profile L), idle and under the replayed 16-agent load fixture ([60 §5.1]). [60] M0 measurement item 15 (file-system costs through the `Vfs`) is extended with: `OpenFileById` on directories (measured here, §0.3), creation-time behaviour of `mv`, `cp`, Claude Code tools and tunneling on the owner's D: volume, directory-id stability on D:, and the attribute bits of a OneDrive placeholder read without hydration.
+§7.4, run on the owner's laptop (Windows 11 with Defender on, profile L), idle and under the replayed 16-agent load fixture ([60 §5.1]). Measurement 15 ([60 §5.2], PLAN WP-55) is an M0·B entry gate before M6 (PLAN §5, R-23 and R-54). The item (file-system costs through the `Vfs`) is extended with: `OpenFileById` on directories (measured here, §0.3), creation-time behaviour of `mv`, `cp`, Claude Code tools and tunneling on the owner's D: volume, directory-id stability on D:, and the attribute bits of a OneDrive placeholder read without hydration.
 
 ### 8.4 Consequential edits for other documents
 

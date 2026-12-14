@@ -1,19 +1,30 @@
-//! Exact synthetic F04/F05/F16 initialization and published Commit fixtures.
+//! Exact synthetic F04/F05/F16 publication fixtures and their paired metadata replay probe.
 
 use super::*;
+use crate::arm::{Arm, ArmError, Ticker};
+use crate::condition::Condition;
+use crate::host::CommandRunner;
+use crate::m1::driver::{self, Args, EXIT_DONE, EXIT_FAILED, EXIT_USAGE};
 use crate::m6::codec::{Codec, Lz4};
+use crate::m6_body::System;
+#[cfg(test)]
+use crate::overlay::Probe;
 use crate::overlay::{
-    AllocRow, Base, Builder, Key, NodeEntry, Overlay, PlusMinus, Probe, Symbol, UidxRow, Value,
-    kind_key, sets,
+    AllocRow, Base, Builder, Key, NodeEntry, Overlay, UidxRow, Value, kind_key, sets,
 };
+use crate::run::{Context, RunSpec, measure};
 use crate::tail::commit::{
     Affected, Body, BodyVerification, Image, Op, Parent, StoredBody, TValue, blake3_16,
 };
 use crate::tail::head::{self, HeadSlot, SLOT_LEN, SlotFile};
 use crate::tail::{HEAD_LEN, PrevLoc, ROTATION_RESERVE};
+use crate::units::Unit;
+use moirai_vfs::Meter;
+use serde_json::{Value as Json, json};
+use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::tail::Params;
@@ -278,6 +289,7 @@ fn read_empty_main(group: &GroupView<'_>) -> Result<EmptyMain, ScanError> {
     }
 }
 
+#[cfg(test)]
 fn scan_bootstrap(bytes: &[u8]) -> Result<(ExtentHead, EmptyMain, u64), ScanError> {
     let mut log = MemLog::new(0, bytes);
     let expect = init_expect();
@@ -803,47 +815,76 @@ fn write_all_at(file: &mut File, offset: u64, data: &[u8]) -> io::Result<()> {
     file.write_all(data)
 }
 
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum CleanupEvent {
+    ReaderClosed,
+    ScratchDeletionStarted,
+}
+
+#[cfg(test)]
+type CleanupTrace = std::rc::Rc<std::cell::RefCell<Vec<CleanupEvent>>>;
+
+#[cfg(test)]
+struct ReaderCloseMarker(CleanupTrace);
+
+#[cfg(test)]
+impl Drop for ReaderCloseMarker {
+    fn drop(&mut self) {
+        self.0.borrow_mut().push(CleanupEvent::ReaderClosed);
+    }
+}
+
 struct ScratchDir {
     path: PathBuf,
     files: Vec<&'static str>,
+    #[cfg(test)]
+    deletion_trace: Option<CleanupTrace>,
 }
 
 impl ScratchDir {
-    fn acquire() -> Self {
+    fn acquire(root: &Path) -> io::Result<Self> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         loop {
-            let path = std::env::temp_dir().join(format!(
+            let path = root.join(format!(
                 "moirai-published-commit-{}-{}",
                 std::process::id(),
                 NEXT.fetch_add(1, Ordering::Relaxed)
             ));
             match fs::create_dir(&path) {
                 Ok(()) => {
-                    return Self {
+                    return Ok(Self {
                         path,
                         files: Vec::new(),
-                    };
+                        #[cfg(test)]
+                        deletion_trace: None,
+                    });
                 }
                 Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
-                Err(err) => panic!("create owned fixture directory {}: {err}", path.display()),
+                Err(err) => return Err(err),
             }
         }
     }
 
-    fn create_file(&mut self, name: &'static str) -> File {
+    fn create_file(&mut self, name: &'static str) -> io::Result<File> {
         let file = OpenOptions::new()
             .create_new(true)
             .read(true)
             .write(true)
-            .open(self.path.join(name))
-            .unwrap();
+            .open(self.path.join(name))?;
         self.files.push(name);
-        file
+        Ok(file)
     }
 }
 
 impl Drop for ScratchDir {
     fn drop(&mut self) {
+        #[cfg(test)]
+        if let Some(trace) = &self.deletion_trace {
+            trace
+                .borrow_mut()
+                .push(CleanupEvent::ScratchDeletionStarted);
+        }
         for name in &self.files {
             let _ = fs::remove_file(self.path.join(name));
         }
@@ -894,27 +935,126 @@ impl SlotFile for SlotWriter<'_> {
     }
 }
 
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ReplayEvent {
+    Prepared,
+    TickStart(u64),
+    Read { lsn: u64, len: usize },
+    Applied(u64),
+    Finished,
+    TerminalVerified(u64),
+    TickEnd(u64),
+    Observed,
+    Dropped,
+}
+
+#[cfg(test)]
+type ReplayTrace = std::rc::Rc<std::cell::RefCell<Vec<ReplayEvent>>>;
+
+#[cfg(test)]
+fn assert_native_replay_trace(traces: [&[ReplayEvent]; 2]) {
+    for (events, (end, trailer)) in traces.iter().zip([
+        (RAW_CHILD_END, 0x90d7_c4d9_8122_0bad),
+        (LZ4_CHILD_END, 0xa3ea_cb77_10b0_84cb),
+    ]) {
+        let mut read_end = INIT_END;
+        let mut applies = Vec::new();
+        let mut terminals = Vec::new();
+        let mut finishes = 0;
+        for event in *events {
+            match *event {
+                ReplayEvent::Read { lsn, len } => {
+                    assert_eq!(lsn, read_end);
+                    assert!((1..=CHUNK).contains(&len));
+                    read_end += len as u64;
+                }
+                ReplayEvent::Applied(lsn) => applies.push(lsn),
+                ReplayEvent::Finished => finishes += 1,
+                ReplayEvent::TerminalVerified(chain) => terminals.push(chain),
+                _ => {}
+            }
+        }
+        assert_eq!(read_end, end);
+        assert_eq!(applies, [INIT_END, PARENT_END]);
+        assert_eq!(finishes, 1);
+        assert_eq!(terminals, [trailer]);
+    }
+
+    fn timed(events: &[ReplayEvent]) -> bool {
+        matches!(
+            events,
+            [
+                ReplayEvent::Prepared,
+                ReplayEvent::TickStart(start),
+                work @ ..,
+                ReplayEvent::TickEnd(end),
+                ReplayEvent::Observed,
+                ReplayEvent::Dropped,
+            ] if start <= end && work.iter().all(|event| matches!(
+                event,
+                ReplayEvent::Read { .. } | ReplayEvent::Applied(_) |
+                ReplayEvent::Finished | ReplayEvent::TerminalVerified(_)
+            ))
+        )
+    }
+
+    let tick_counts = traces.map(|events| {
+        (
+            events
+                .iter()
+                .filter(|e| matches!(e, ReplayEvent::TickStart(_)))
+                .count(),
+            events
+                .iter()
+                .filter(|e| matches!(e, ReplayEvent::TickEnd(_)))
+                .count(),
+        )
+    });
+    assert!(
+        traces.into_iter().all(timed),
+        "TAIL-META-NATIVE-TIMED-SPAN: (start, end) tick counts {tick_counts:?}; raw={:?}; lz4={:?}",
+        traces[0],
+        traces[1],
+    );
+}
+
 struct ExtentReader {
     file: File,
+    // Struct fields drop in declaration order. Observe the actual File's close.
+    #[cfg(test)]
+    close_marker: Option<ReaderCloseMarker>,
     bounds: Range<u64>,
-    reads: Vec<(u64, usize)>,
+    read_end: Option<u64>,
+    // Admission keeps a receipt. Samples need only the complete-consumption check.
+    reads: Option<Vec<(u64, usize)>>,
+    #[cfg(test)]
+    trace: Option<ReplayTrace>,
 }
 
 impl ExtentReader {
-    fn assert_contiguous_reads(&self) {
-        let mut read_end = self.bounds.start;
-        for &(start, len) in &self.reads {
-            assert_eq!(start, read_end);
-            read_end += len as u64;
+    fn check_complete(&self) -> Result<(), ScanError> {
+        if self.read_end != Some(self.bounds.end) {
+            return Err(at(
+                self.bounds.end,
+                "incomplete read of the selected extent window",
+            ));
         }
-        assert_eq!(read_end, self.bounds.end);
+        Ok(())
+    }
+
+    #[cfg(test)]
+    fn trace(&self, event: ReplayEvent) {
+        if let Some(trace) = &self.trace {
+            trace.borrow_mut().push(event);
+        }
     }
 }
 
 impl LogSource for ExtentReader {
     fn read_at(&mut self, lsn: u64, buf: &mut [u8]) -> Result<usize, String> {
-        self.reads.push((lsn, buf.len()));
-        if lsn < self.bounds.start || lsn + buf.len() as u64 > self.bounds.end {
+        let end = lsn + buf.len() as u64;
+        if lsn < self.bounds.start || end > self.bounds.end {
             return Err(format!(
                 "read at {lsn} of {} bytes outside {:?}",
                 buf.len(),
@@ -922,6 +1062,15 @@ impl LogSource for ExtentReader {
             ));
         }
         read_exact_at(&mut self.file, lsn, buf).map_err(|err| err.to_string())?;
+        self.read_end = (self.read_end == Some(lsn)).then_some(end);
+        if let Some(reads) = &mut self.reads {
+            reads.push((lsn, buf.len()));
+        }
+        #[cfg(test)]
+        self.trace(ReplayEvent::Read {
+            lsn,
+            len: buf.len(),
+        });
         Ok(buf.len())
     }
 }
@@ -975,16 +1124,21 @@ impl CommitFold {
 }
 
 impl FixtureFiles {
+    #[cfg(test)]
     fn new() -> Self {
-        let mut root = ScratchDir::acquire();
-        let mut log = root.create_file("log.1");
-        let mut head = root.create_file("HEAD");
+        Self::create(&std::env::temp_dir()).unwrap()
+    }
+
+    fn create(root: &Path) -> io::Result<Self> {
+        let mut root = ScratchDir::acquire(root)?;
+        let mut log = root.create_file("log.1")?;
+        let mut head = root.create_file("HEAD")?;
         let expect = init_expect();
-        log.set_len(expect.geo.e()).unwrap();
+        log.set_len(expect.geo.e())?;
 
         let prefix = bootstrap(1);
-        write_all_at(&mut log, 0, &prefix).unwrap();
-        log.sync_all().unwrap();
+        write_all_at(&mut log, 0, &prefix)?;
+        log.sync_all()?;
         let init_a = HeadSlot {
             format: 1,
             epoch: EPOCH,
@@ -1006,9 +1160,8 @@ impl FixtureFiles {
             slot_seq: 2,
             ..init_a.clone()
         };
-        head.write_all(&head::image(&init_a, &init_b).unwrap())
-            .unwrap();
-        head.sync_all().unwrap();
+        head.write_all(&head::image(&init_a, &init_b).unwrap())?;
+        head.sync_all()?;
 
         let mut fixture = Self { log, head, root };
         let parent = root_commit();
@@ -1031,12 +1184,14 @@ impl FixtureFiles {
         assert!(stored.entries.is_empty());
         let fold = CommitFold::from_record(&raw, &parent);
         assert_eq!(fold.end, PARENT_END);
-        write_all_at(&mut fixture.log, fold.start, &root_bytes).unwrap();
-        fixture.log.sync_data().unwrap();
+        write_all_at(&mut fixture.log, fold.start, &root_bytes)?;
+        fixture.log.sync_data()?;
         let selected = fixture.fresh_select();
         assert_eq!((selected.index, &selected.state), (1, &init_b));
-        fixture.publish(&selected, fold, &mut Vec::new());
         fixture
+            .publish(&selected, fold, &mut Vec::new())
+            .map_err(io::Error::other)?;
+        Ok(fixture)
     }
 
     fn open_read(&self, name: &str) -> File {
@@ -1054,8 +1209,13 @@ impl FixtureFiles {
         assert_eq!(file.metadata().unwrap().len(), geo.e());
         ExtentReader {
             file,
+            #[cfg(test)]
+            close_marker: None,
+            read_end: Some(bounds.start),
             bounds,
-            reads: Vec::new(),
+            reads: Some(Vec::new()),
+            #[cfg(test)]
+            trace: None,
         }
     }
 
@@ -1107,7 +1267,7 @@ impl FixtureFiles {
         .unwrap();
         let selected_trailer = u64::from_le_bytes(trailer_bytes);
         assert_eq!(chain, selected_trailer);
-        source.assert_contiguous_reads();
+        source.check_complete()?;
         let (main, bootstrap_chain) =
             main.ok_or_else(|| at(UPDATE_LSN, "missing empty main group"))?;
         let receipt = Readback {
@@ -1118,7 +1278,7 @@ impl FixtureFiles {
             parent: parent.ok_or_else(|| at(INIT_END, "missing parent Commit"))?,
             child,
             chain: selected_trailer,
-            reads: std::mem::take(&mut source.reads),
+            reads: source.reads.take().unwrap(),
         };
         Ok((receipt, source))
     }
@@ -1128,7 +1288,7 @@ impl FixtureFiles {
         old: &Selected,
         fold: CommitFold,
         events: &mut Vec<IoEvent>,
-    ) -> head::Published {
+    ) -> Result<head::Published, String> {
         let published = head::publish(
             &mut SlotWriter {
                 file: &mut self.head,
@@ -1139,10 +1299,9 @@ impl FixtureFiles {
                 assert_eq!(*state, old.state);
                 fold.apply(state);
             },
-        )
-        .unwrap();
+        )?;
         assert_eq!(published.slot, 1 - old.index);
-        published
+        Ok(published)
     }
 
     fn bytes_at(&self, offset: u64, len: usize) -> Vec<u8> {
@@ -1151,6 +1310,7 @@ impl FixtureFiles {
         bytes
     }
 
+    #[cfg(test)]
     fn write_control_slots(&mut self, a: &HeadSlot, b: &HeadSlot) {
         write_all_at(&mut self.head, 0, &head::image(a, b).unwrap()).unwrap();
     }
@@ -1266,6 +1426,7 @@ struct Staged {
     bytes: Vec<u8>,
 }
 
+#[cfg(test)]
 fn prepare_child(
     old: &Readback,
     tip: &MainTip,
@@ -1273,22 +1434,29 @@ fn prepare_child(
     encoding: Encoding,
     substituted_body: Option<&[u8]>,
 ) -> Staged {
+    prepare_child_with(old, tip, text, encoding, |raw| {
+        let input = substituted_body.unwrap_or(raw);
+        assert_eq!(input.len(), raw.len());
+        lz4_block(input)
+    })
+}
+
+fn prepare_child_with(
+    old: &Readback,
+    tip: &MainTip,
+    text: &str,
+    encoding: Encoding,
+    compress: impl FnMut(&[u8]) -> Result<Vec<u8>, String>,
+) -> Staged {
     assert_eq!(text.len(), BODY_LEN);
     let commit = body_commit(old, tip, text);
     let payload = match encoding {
         Encoding::Raw => {
-            assert!(substituted_body.is_none());
             let mut payload = Vec::new();
             commit.encode(&mut payload).unwrap();
             payload
         }
-        Encoding::Lz4 => commit
-            .encode_candidate(&[text], |raw| {
-                let input = substituted_body.unwrap_or(raw);
-                assert_eq!(input.len(), raw.len());
-                lz4_block(input)
-            })
-            .unwrap(),
+        Encoding::Lz4 => commit.encode_candidate(&[text], compress).unwrap(),
     };
 
     let geo = old.selected.expect().geo;
@@ -1511,9 +1679,10 @@ fn check_published(
     verify_child_fold(old, new)
 }
 
-fn sync_staged(fixture: &FixtureFiles, events: &mut Vec<IoEvent>) {
-    fixture.log.sync_data().unwrap();
+fn sync_staged(fixture: &FixtureFiles, events: &mut Vec<IoEvent>) -> io::Result<()> {
+    fixture.log.sync_data()?;
     events.push(IoEvent::DataSync);
+    Ok(())
 }
 
 struct PublishedArm {
@@ -1522,36 +1691,82 @@ struct PublishedArm {
     body: BodyWitness,
     codec: u8,
     stored_len: usize,
+    #[cfg(test)]
     events: Vec<IoEvent>,
     ordered: bool,
 }
 
+#[cfg(test)]
 fn publish_clean(fixture: &mut FixtureFiles, encoding: Encoding) -> PublishedArm {
     publish_clean_with(fixture, encoding, |arm, _, _| arm)
 }
 
+#[cfg(test)]
 fn publish_clean_with<T>(
     fixture: &mut FixtureFiles,
     encoding: Encoding,
     after_validation: impl FnOnce(PublishedArm, &MainTip, &mut ExtentReader) -> T,
 ) -> T {
-    let old = fixture.readback().unwrap();
-    let tip = require_base(&old).unwrap();
-    let text = normalized_body();
-    let staged = prepare_child(&old, &tip, &text, encoding, None);
-    write_all_at(&mut fixture.log, staged.start, &staged.bytes).unwrap();
-    let mut events = Vec::new();
-    sync_staged(fixture, &mut events);
+    let (arm, tip, mut source) = admit_published(fixture, encoding, publish_clean_child).unwrap();
+    after_validation(arm, &tip, &mut source)
+}
 
-    let staged_old = fixture.readback().unwrap();
-    assert_eq!(staged_old, old);
+struct ChildPublication {
+    staged: Staged,
+    slot_bytes: [u8; SLOT_LEN],
+    events: Vec<IoEvent>,
+}
+
+fn publish_clean_child(
+    fixture: &mut FixtureFiles,
+    old: &Readback,
+    tip: &MainTip,
+    text: &str,
+    encoding: Encoding,
+) -> Result<ChildPublication, ScanError> {
+    let staged = prepare_child_with(old, tip, text, encoding, lz4_block);
+    let io_error = |err: io::Error| at(staged.start, err.to_string());
+    write_all_at(&mut fixture.log, staged.start, &staged.bytes).map_err(io_error)?;
+    let mut events = Vec::new();
+    sync_staged(fixture, &mut events).map_err(io_error)?;
+
+    let staged_old = fixture.readback()?;
+    assert_eq!(staged_old, *old);
     assert_eq!(
         fixture.bytes_at(staged.start, staged.bytes.len()),
         staged.bytes
     );
 
-    let fold = staged_fold(fixture, &old, &staged);
-    let written = fixture.publish(&old.selected, fold, &mut events);
+    let fold = staged_fold(fixture, old, &staged);
+    let written = fixture
+        .publish(&old.selected, fold, &mut events)
+        .map_err(|err| at(staged.start, err))?;
+    Ok(ChildPublication {
+        staged,
+        slot_bytes: written.bytes,
+        events,
+    })
+}
+
+fn admit_published(
+    fixture: &mut FixtureFiles,
+    encoding: Encoding,
+    publish_child: impl FnOnce(
+        &mut FixtureFiles,
+        &Readback,
+        &MainTip,
+        &str,
+        Encoding,
+    ) -> Result<ChildPublication, ScanError>,
+) -> Result<(PublishedArm, MainTip, ExtentReader), ScanError> {
+    let old = fixture.readback()?;
+    let tip = require_base(&old)?;
+    let text = normalized_body();
+    let ChildPublication {
+        staged,
+        slot_bytes,
+        events,
+    } = publish_child(fixture, &old, &tip, &text, encoding)?;
     let ordered = events
         == [
             IoEvent::DataSync,
@@ -1560,52 +1775,33 @@ fn publish_clean_with<T>(
                 len: SLOT_LEN,
             },
         ];
-    let (new, mut source) = fixture.readback_with_source().unwrap();
-    check_published(&old, &new, &staged, trailer(&staged.bytes)).unwrap();
-    assert_eq!(written.bytes, new.selected.slot_bytes(1));
+    let (new, source) = fixture.readback_with_source()?;
+    check_published(&old, &new, &staged, trailer(&staged.bytes))?;
+    assert_eq!(slot_bytes, new.selected.slot_bytes(1));
     let child = new.child.as_ref().unwrap();
-    let body = verify_child(&old, &tip, child, &text, encoding).unwrap();
+    let body = verify_child(&old, &tip, child, &text, encoding)?;
 
     let raw = child.raw();
-    let stored = stored_commit(&raw).unwrap();
+    let stored = stored_commit(&raw)?;
     let (stored_len, _) = encoding.check(&raw, &stored);
     let codec = stored.entries[0].codec;
-    println!(
-        "{encoding:?} root={} extent=log.1 E={} epoch={:#x} init={:02x?} locator={:?} \
-         old_slot={}/{} old_end={} new_slot={}/{} new_end={} parent_lsn={} child_lsn={} \
-         incoming={:#018x} outgoing={:#018x} codec={codec} stored_len={stored_len}",
-        fixture.root.path.display(),
-        new.selected.expect().geo.e(),
-        new.selected.state.epoch,
-        new.selected.state.init,
-        raw.locator,
-        old.selected.index,
-        old.selected.state.slot_seq,
-        staged.start,
-        new.selected.index,
-        new.selected.state.slot_seq,
-        staged.end,
-        tip.lsn,
-        raw.hdr.lsn,
-        old.chain,
-        new.chain,
-    );
-    println!("actual data sync before selective HEAD write: {ordered}, {events:?}");
-    after_validation(
+    Ok((
         PublishedArm {
             old,
             new,
             body,
             codec,
             stored_len,
+            #[cfg(test)]
             events,
             ordered,
         },
-        &tip,
-        &mut source,
-    )
+        tip,
+        source,
+    ))
 }
 
+#[cfg(test)]
 fn control_slot(old: &Readback, staged: &Staged) -> HeadSlot {
     let mut slot = old.selected.state.clone();
     slot.slot_seq = 4;
@@ -1618,6 +1814,7 @@ fn control_slot(old: &Readback, staged: &Staged) -> HeadSlot {
     slot
 }
 
+#[cfg(test)]
 fn install_control(fixture: &mut FixtureFiles, old: &Readback, new: &HeadSlot) {
     fixture.write_control_slots(&old.selected.state, new);
     let observed = fixture.fresh_select();
@@ -1647,6 +1844,74 @@ fn selected_slot_exposes_exactly_the_synced_commit_pair() {
         raw_arm.events,
         lz4_arm.events,
     );
+    assert_preparation_cleanup_on_failure();
+}
+
+#[cfg(test)]
+fn assert_preparation_cleanup_on_failure() {
+    fn missing_sync_event(
+        fixture: &mut FixtureFiles,
+        old: &Readback,
+        tip: &MainTip,
+        text: &str,
+        encoding: Encoding,
+    ) -> Result<ChildPublication, ScanError> {
+        let mut publication = publish_clean_child(fixture, old, tip, text, encoding)?;
+        assert_eq!(publication.events.remove(0), IoEvent::DataSync);
+        Ok(publication)
+    }
+
+    let root = ScratchDir::acquire(&std::env::temp_dir()).unwrap();
+    let order = PreparationProbe {
+        trace: CleanupTrace::default(),
+        fail_bindings: false,
+    };
+    let Err(err) = Prepared::build(&root.path, Encoding::Raw, missing_sync_event, Some(&order))
+    else {
+        panic!("unordered publication reached the arm handoff");
+    };
+    assert_eq!(
+        err,
+        at(
+            PARENT_END,
+            "fixture publication did not sync data before writing the selected slot",
+        )
+    );
+
+    let bindings = PreparationProbe {
+        trace: CleanupTrace::default(),
+        fail_bindings: true,
+    };
+    let Err(panic) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        Prepared::build(
+            &root.path,
+            Encoding::Lz4,
+            publish_clean_child,
+            Some(&bindings),
+        )
+    })) else {
+        panic!("the physical-binding sentinel did not unwind");
+    };
+    let message = panic.downcast_ref::<String>().unwrap();
+    assert!(
+        message.contains(&format!("left: ({BINDING_SENTINEL}, {PARENT_END})"))
+            && message.contains(&format!("right: ({INIT_END}, {PARENT_END})")),
+        "unrelated physical-binding panic: {message}",
+    );
+
+    let expected = [
+        CleanupEvent::ReaderClosed,
+        CleanupEvent::ScratchDeletionStarted,
+    ];
+    assert_eq!(
+        [
+            order.trace.borrow().as_slice(),
+            bindings.trace.borrow().as_slice()
+        ],
+        [expected.as_slice(), expected.as_slice()],
+        "TAIL-META-PREPARATION-CLEANUP: order refusal, physical-binding unwind",
+    );
+    assert!(root.path.read_dir().unwrap().next().is_none());
 }
 
 const EMPTY_BASE: Base = Base {
@@ -1655,6 +1920,7 @@ const EMPTY_BASE: Base = Base {
     statuses: 0,
 };
 const LZ4_CHILD_END: u64 = 860;
+#[cfg(test)]
 const CODEC_REFUSAL: &str = "body codec 1: outside the probe's subset (at byte 188)";
 const TRAILER_MISMATCH: &str = "metadata replay chain differs from selected trailer";
 
@@ -1670,8 +1936,10 @@ struct ReplayWindow<'a> {
 #[derive(Debug, Eq, PartialEq)]
 struct MetadataReplay {
     overlay: Overlay,
-    parent: Vec<(Key, Value)>,
+    parent_lsn: u64,
+    parent_id: [u8; 32],
     child_lsn: u64,
+    child_id: [u8; 32],
     body_hash: [u8; 16],
 }
 
@@ -1695,20 +1963,21 @@ impl<'a> ReplayWindow<'a> {
 
     fn prepare_source(&self, source: &mut ExtentReader) {
         source.bounds = self.from..self.to;
-        source.reads.clear();
+        source.read_end = Some(self.from);
+        #[cfg(test)]
+        source.trace(ReplayEvent::Prepared);
     }
 
     fn replay(
         &self,
         source: &mut ExtentReader,
         expected_trailer: u64,
-        callbacks: &mut Vec<u64>,
     ) -> Result<MetadataReplay, ScanError> {
-        self.prepare_source(source);
-        assert!(callbacks.is_empty());
         let mut builder = Builder::new(self.from, EMPTY_BASE);
         let mut parent = None;
         let mut child = None;
+        #[cfg(test)]
+        let trace = source.trace.clone();
         let chain = scan(
             source,
             &self.expect,
@@ -1718,55 +1987,84 @@ impl<'a> ReplayWindow<'a> {
             CHUNK,
             &mut |group| {
                 let raw = one_commit_record(group)?;
-                match callbacks.as_slice() {
-                    [] if raw.hdr.lsn == self.from
-                        && group.end() == self.child
-                        && trailer(group.bytes) == self.arm.old.chain =>
+                let record = match (parent, child) {
+                    (None, None)
+                        if raw.hdr.lsn == self.from
+                            && group.end() == self.child
+                            && trailer(group.bytes) == self.arm.old.chain =>
                     {
-                        callbacks.push(raw.hdr.lsn);
-                        let record = decode_record(&raw)?;
-                        parent = Some(self.observe_parent(&record));
-                        builder.apply(&record);
+                        decode_record(&raw)?
                     }
-                    [first]
-                        if *first == self.from
-                            && raw.hdr.lsn == self.child
-                            && group.end() == self.to =>
-                    {
-                        callbacks.push(raw.hdr.lsn);
-                        // Publication read-back already verified the full body on this
-                        // retained extent. F05 still checks the exact stored group bytes.
-                        let (record, _) =
-                            decode_record_using(&raw, Commit::decode_verified_fixture_prefix)?;
-                        let hash = self.observe_child(&record)?;
-                        child = Some((raw.hdr.lsn, hash));
-                        builder.apply(&record);
+                    (Some(_), None) if raw.hdr.lsn == self.child && group.end() == self.to => {
+                        // This same retained extent already supplied the fully verified body.
+                        // F05 still checks the exact stored group bytes on each reread.
+                        decode_record_using(&raw, Commit::decode_verified_fixture_prefix)?.0
                     }
                     _ => return Err(at(group.start, "unexpected group in metadata replay")),
+                };
+                let Payload::Commit(commit) = &record.payload else {
+                    return Err(at(record.lsn, "metadata replay did not decode a Commit"));
+                };
+                if parent.is_none() {
+                    parent = Some((record.lsn, commit.commit_id));
+                } else {
+                    let [
+                        Op::SetBody {
+                            id: OWNER,
+                            old: None,
+                            new: Some(hash),
+                            ..
+                        },
+                    ] = commit.ops.as_slice()
+                    else {
+                        return Err(at(
+                            record.lsn,
+                            "metadata replay did not decode the owner's SetBody",
+                        ));
+                    };
+                    child = Some((record.lsn, commit.commit_id, *hash));
+                }
+                builder.apply(&record);
+                #[cfg(test)]
+                if let Some(trace) = &trace {
+                    trace.borrow_mut().push(ReplayEvent::Applied(raw.hdr.lsn));
                 }
                 Ok(())
             },
         )?;
-        let (Some(parent), Some((child_lsn, body_hash))) = (parent, child) else {
+        let (Some((parent_lsn, parent_id)), Some((child_lsn, child_id, body_hash))) =
+            (parent, child)
+        else {
             return Err(at(self.to, "metadata replay did not observe both Commits"));
         };
-        source.assert_contiguous_reads();
-        println!(
-            "completed metadata scan [{},{}) callbacks={callbacks:?} terminal={chain:#018x}",
-            self.from, self.to
-        );
         if chain != expected_trailer {
             return Err(at(self.to, TRAILER_MISMATCH));
         }
+        #[cfg(test)]
+        source.trace(ReplayEvent::TerminalVerified(chain));
+        let overlay = builder.finish();
+        #[cfg(test)]
+        source.trace(ReplayEvent::Finished);
         Ok(MetadataReplay {
-            overlay: builder.finish(),
-            parent,
+            overlay,
+            parent_lsn,
+            parent_id,
             child_lsn,
+            child_id,
             body_hash,
         })
     }
 
-    fn observe_parent(&self, record: &Record<'_>) -> Vec<(Key, Value)> {
+    fn verify_decoded_metadata(&self) -> Result<(), ScanError> {
+        let parent = decode_record(&self.arm.new.parent.raw())?;
+        self.observe_parent(&parent);
+        let raw_child = self.arm.new.child.as_ref().unwrap().raw();
+        let (child, _) = decode_record_using(&raw_child, Commit::decode_verified_fixture_prefix)?;
+        self.observe_child(&child)?;
+        Ok(())
+    }
+
+    fn observe_parent(&self, record: &Record<'_>) {
         let Payload::Commit(commit) = &record.payload else {
             unreachable!()
         };
@@ -1782,7 +2080,6 @@ impl<'a> ReplayWindow<'a> {
                 (Key::Field(1), Value::Field(TValue::text(TITLE).0.to_vec())),
             ]
         );
-        effects
     }
 
     fn observe_child(&self, record: &Record<'_>) -> Result<[u8; 16], ScanError> {
@@ -1839,6 +2136,7 @@ impl<'a> ReplayWindow<'a> {
         Ok(*hash)
     }
 
+    #[cfg(test)]
     fn ordinary_controls(&self, source: &mut ExtentReader, body_hash: [u8; 16]) {
         for replay in [Overlay::replay::<ExtentReader>, Overlay::replay_at] {
             self.prepare_source(source);
@@ -1851,7 +2149,7 @@ impl<'a> ReplayWindow<'a> {
                 EMPTY_BASE,
                 CHUNK,
             );
-            source.assert_contiguous_reads();
+            source.check_complete().unwrap();
             match self.arm.codec {
                 0 => assert_eq!(
                     actual.unwrap().get(source, OWNER, &Key::Body).unwrap(),
@@ -1869,70 +2167,467 @@ impl<'a> ReplayWindow<'a> {
         assert_eq!((self.to, self.arm.new.chain), (end, chain));
         assert_eq!(self.arm.old.chain, 0x82aa_d90a_4873_a44a);
         assert_eq!(self.arm.old.bootstrap_chain, self.arm.new.bootstrap_chain);
-        println!(
-            "metadata replay codec={codec} stored_len={stored_len} bounds={:?} \
-             bootstrap={:#018x} predecessor={:#018x} selected_trailer={chain:#018x}",
-            self.from..self.to,
-            self.arm.new.bootstrap_chain,
-            self.arm.old.chain,
-        );
     }
 
-    fn replay_with_selected_trailer(&self, source: &mut ExtentReader) -> MetadataReplay {
-        let mut callbacks = Vec::new();
-        let actual = self.replay(source, self.arm.new.chain, &mut callbacks);
-        assert_eq!(
-            callbacks,
-            [self.from, self.child],
-            "scan result: {actual:?}"
+    fn check_result(
+        &self,
+        source: &ExtentReader,
+        actual: &MetadataReplay,
+    ) -> Result<(), ScanError> {
+        source.check_complete()?;
+        if (
+            actual.parent_lsn,
+            actual.parent_id,
+            actual.child_lsn,
+            actual.child_id,
+            actual.body_hash,
+        ) != (
+            self.from,
+            self.tip.id,
+            self.child,
+            self.arm.body.id,
+            self.arm.body.hash,
+        ) {
+            return Err(at(
+                self.to,
+                "metadata replay changed the admitted Commit identities",
+            ));
+        }
+        let overlay = &actual.overlay;
+        let matching_kind = matches!(
+            overlay.plus_minus(),
+            [entry] if entry.key == kind_key(TASK)
+                && entry.plus.as_ref() == [OWNER] && entry.minus.is_empty()
         );
-        let actual = actual.unwrap_or_else(|err| panic!("metadata callbacks {callbacks:?}: {err}"));
-        assert_eq!(actual.child_lsn, self.child);
-        assert_eq!(
-            actual.overlay.nodes(),
-            [NodeEntry {
+        let matching_symbol = matches!(
+            overlay.symbols(),
+            [entry] if (entry.class, entry.id, entry.text.as_ref()) == (NAME, 1, "title")
+        );
+        if overlay.nodes()
+            != [NodeEntry {
                 n: OWNER,
-                lsn: actual.child_lsn
+                lsn: actual.child_lsn,
             }]
-        );
-        assert_eq!(
-            actual.overlay.alloc(),
-            (
-                OWNER,
-                [AllocRow {
+            || overlay.alloc()
+                != (
+                    OWNER,
+                    [AllocRow {
+                        uid: self.tip.owner_uid,
+                        ref_id: self.arm.old.main.ref_id,
+                        create_seq: 1,
+                    }]
+                    .as_slice(),
+                )
+            || overlay.uidx()
+                != [UidxRow {
                     uid: self.tip.owner_uid,
-                    ref_id: self.arm.old.main.ref_id,
-                    create_seq: 1
+                    n: OWNER,
                 }]
-                .as_slice()
-            )
-        );
-        assert_eq!(
-            actual.overlay.uidx(),
-            [UidxRow {
-                uid: self.tip.owner_uid,
-                n: OWNER
-            }]
-        );
-        assert_eq!(
-            actual.overlay.plus_minus(),
-            [PlusMinus {
-                key: kind_key(TASK),
-                plus: Box::new([OWNER]),
-                minus: Box::new([])
-            }]
-        );
-        assert_eq!(
-            actual.overlay.symbols(),
-            [Symbol {
-                class: NAME,
-                id: 1,
-                text: "title".into()
-            }]
-        );
-        assert!(actual.overlay.at().is_empty());
-        actual
+            || !matching_kind
+            || !matching_symbol
+            || !overlay.at().is_empty()
+        {
+            return Err(at(
+                self.to,
+                "metadata replay changed the fixture overlay effects",
+            ));
+        }
+        Ok(())
     }
+
+    fn replay_with_selected_trailer(
+        &self,
+        source: &mut ExtentReader,
+    ) -> Result<MetadataReplay, ScanError> {
+        self.verify_decoded_metadata()?;
+        self.prepare_source(source);
+        let actual = self.replay(source, self.arm.new.chain)?;
+        self.check_result(source, &actual)?;
+        Ok(actual)
+    }
+}
+
+const DRIVER: &str = "m6-tail-metadata";
+const QUANTITY: &str = "tail-metadata.published-pair";
+const GEOMETRY_TAG: &str = "tail-metadata-geometry";
+
+type PublishChild = fn(
+    &mut FixtureFiles,
+    &Readback,
+    &MainTip,
+    &str,
+    Encoding,
+) -> Result<ChildPublication, ScanError>;
+
+struct Prepared {
+    // Drop the admitted read handle before deleting its extent, even on failure.
+    source: ExtentReader,
+    _root: ScratchDir,
+    arm: PublishedArm,
+    tip: MainTip,
+    encoding: Encoding,
+    #[cfg(test)]
+    trailer_override: Option<u64>,
+}
+
+#[cfg(test)]
+const BINDING_SENTINEL: u64 = u64::MAX;
+
+#[cfg(test)]
+struct PreparationProbe {
+    trace: CleanupTrace,
+    fail_bindings: bool,
+}
+
+impl Prepared {
+    fn build(
+        root: &Path,
+        encoding: Encoding,
+        publish: PublishChild,
+        #[cfg(test)] cleanup_probe: Option<&PreparationProbe>,
+    ) -> Result<Self, ScanError> {
+        let mut fixture = FixtureFiles::create(root).map_err(|err| {
+            at(
+                0,
+                format!("creating the fixture under {}: {err}", root.display()),
+            )
+        })?;
+        let (arm, tip, source) = admit_published(&mut fixture, encoding, publish)?;
+        #[cfg(test)]
+        let source = {
+            let mut source = source;
+            if let Some(probe) = cleanup_probe {
+                fixture.root.deletion_trace = Some(probe.trace.clone());
+                source.close_marker = Some(ReaderCloseMarker(probe.trace.clone()));
+            }
+            source
+        };
+        if !arm.ordered {
+            return Err(at(
+                PARENT_END,
+                "fixture publication did not sync data before writing the selected slot",
+            ));
+        }
+        let window = ReplayWindow::new(&arm, &tip);
+        #[cfg(test)]
+        let window = {
+            let mut window = window;
+            if cleanup_probe.is_some_and(|probe| probe.fail_bindings) {
+                window.from = BINDING_SENTINEL;
+            }
+            window
+        };
+        match encoding {
+            Encoding::Raw => {
+                window.assert_physical_bindings(0, BODY_LEN, RAW_CHILD_END, 0x90d7_c4d9_8122_0bad)
+            }
+            Encoding::Lz4 => {
+                window.assert_physical_bindings(1, 39, LZ4_CHILD_END, 0xa3ea_cb77_10b0_84cb)
+            }
+        }
+        // Keep the scratch owner in the fixture until the admitted reader is ready for handoff.
+        let FixtureFiles { log, head, root } = fixture;
+        drop((log, head));
+        Ok(Self {
+            source,
+            _root: root,
+            arm,
+            tip,
+            encoding,
+            #[cfg(test)]
+            trailer_override: None,
+        })
+    }
+
+    fn name(&self) -> &'static str {
+        match self.encoding {
+            Encoding::Raw => "raw",
+            Encoding::Lz4 => "lz4",
+        }
+    }
+
+    fn geometry(&self) -> Json {
+        let window = ReplayWindow::new(&self.arm, &self.tip);
+        fn hex(bytes: &[u8]) -> String {
+            use std::fmt::Write as _;
+            let mut out = String::with_capacity(bytes.len() * 2);
+            for b in bytes {
+                write!(out, "{b:02x}").unwrap();
+            }
+            out
+        }
+        json!({
+            "arm": self.name(),
+            "from_lsn": window.from,
+            "to_lsn": window.to,
+            "read_bytes": window.to - window.from,
+            "extent_bytes": window.expect.geo.e(),
+            "chunk_bytes": CHUNK,
+            "codec": self.arm.codec,
+            "raw_body_bytes": BODY_LEN,
+            "stored_body_bytes": self.arm.stored_len,
+            "parent_id": hex(&self.tip.id),
+            "parent_lsn": window.from,
+            "child_id": hex(&self.arm.body.id),
+            "child_lsn": window.child,
+            "bootstrap_chain": format!("{:016x}", self.arm.new.bootstrap_chain),
+            "predecessor": format!("{:016x}", self.arm.old.chain),
+            "terminal_trailer": format!("{:016x}", self.arm.new.chain),
+            "commit_groups": 2,
+        })
+    }
+}
+
+fn prepare_pair(root: &Path, publish: PublishChild) -> Result<[Prepared; 2], ScanError> {
+    let mut raw = Prepared::build(
+        root,
+        Encoding::Raw,
+        publish,
+        #[cfg(test)]
+        None,
+    )?;
+    let mut lz4 = Prepared::build(
+        root,
+        Encoding::Lz4,
+        publish,
+        #[cfg(test)]
+        None,
+    )?;
+    if raw.arm.old != lz4.arm.old || raw.arm.body != lz4.arm.body {
+        return Err(at(
+            PARENT_END,
+            "the two published fixtures differ in admitted metadata or body",
+        ));
+    }
+    let warm = |arm: &mut Prepared| {
+        ReplayWindow::new(&arm.arm, &arm.tip).replay_with_selected_trailer(&mut arm.source)
+    };
+    if warm(&mut raw)? != warm(&mut lz4)? {
+        return Err(at(
+            PARENT_END,
+            "the two published fixtures produced different metadata overlays",
+        ));
+    }
+    Ok([raw, lz4])
+}
+
+struct MetadataArm<'a, T> {
+    prepared: &'a mut Prepared,
+    ticker: T,
+}
+
+impl<T: Ticker> Arm for MetadataArm<'_, T> {
+    fn name(&self) -> &str {
+        self.prepared.name()
+    }
+
+    fn unit(&self) -> Unit {
+        Unit::Ns
+    }
+
+    // Batch stays at 1. The runner refuses a pilot below the batch-1 resolution threshold.
+    fn sample(&mut self) -> Result<u64, ArmError> {
+        let prepared = &mut self.prepared;
+        let window = ReplayWindow::new(&prepared.arm, &prepared.tip);
+        let source = &mut prepared.source;
+        let expected_trailer = prepared.arm.new.chain;
+        #[cfg(test)]
+        let expected_trailer = prepared.trailer_override.unwrap_or(expected_trailer);
+
+        window.prepare_source(source);
+        let start = self.ticker.now_ns();
+        let actual = std::hint::black_box(window.replay(source, expected_trailer));
+        let end = self.ticker.now_ns();
+
+        let actual = actual.map_err(|err| ArmError(err.to_string()))?;
+        window
+            .check_result(source, &actual)
+            .map_err(|err| ArmError(err.to_string()))?;
+        #[cfg(test)]
+        source.trace(ReplayEvent::Observed);
+        drop(actual);
+        #[cfg(test)]
+        source.trace(ReplayEvent::Dropped);
+        Ok(end.saturating_sub(start))
+    }
+}
+
+fn usage(out: &mut dyn Write) {
+    let _ = writeln!(
+        out,
+        "usage: {DRIVER} --host laptop|hosted --condition idle|loaded|synthetic [--load-log <file>]
+          [--quantity {QUANTITY}] --commit <sha> --toolchain <text> --out <directory>
+       {DRIVER} --smoke [--quantity {QUANTITY}] --commit <sha> --toolchain <text>
+       {DRIVER} --help
+Quantity {QUANTITY}: ns per two-group same-process resident reread, including scanner and builder allocations."
+    );
+}
+
+fn write_geometry(out: &mut dyn Write, geometry: &Json) -> Result<(), String> {
+    writeln!(out, "{GEOMETRY_TAG} {geometry}")
+        .and_then(|()| out.flush())
+        .map_err(|err| format!("writing replay geometry: {err}"))
+}
+
+fn geometry(arms: &[Prepared; 2], args: &Args) -> Json {
+    json!({
+        "measurement": 6,
+        "quantity": QUANTITY,
+        "commit": args.commit,
+        "toolchain": args.toolchain,
+        "unit": "ns",
+        "operation": "two-group metadata replay, including scanner and builder allocations",
+        "residency": "same-process resident reread",
+        "batch": 1,
+        "arms": arms.each_ref().map(Prepared::geometry),
+    })
+}
+
+fn smoke<T: Ticker + Clone>(
+    arms: &mut [Prepared; 2],
+    ticker: T,
+    out: &mut dyn Write,
+    mut geometry: Json,
+) -> Result<(), String> {
+    for prepared in arms {
+        let mut arm = MetadataArm {
+            prepared,
+            ticker: ticker.clone(),
+        };
+        arm.begin_block(1).map_err(|err| err.to_string())?;
+        arm.sample()
+            .map_err(|err| format!("arm {}: {err}", arm.name()))?;
+    }
+    geometry["mode"] = json!("smoke");
+    write_geometry(out, &geometry)
+}
+
+fn record<M: Meter, T: Ticker + Clone, R: CommandRunner>(
+    arms: &mut [Prepared; 2],
+    sys: System<'_, M, T, R>,
+    args: &Args,
+    condition: Condition,
+    mut geometry: Json,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<(), String> {
+    let spec = RunSpec {
+        measurement: 6,
+        quantity: QUANTITY.into(),
+        condition,
+        min_tier: None,
+    };
+    let mut ctx = Context {
+        meter: sys.meter,
+        ticker: sys.ticker,
+        runner: sys.runner,
+        host: args.host.expect("recording host validated by driver"),
+        toolchain: args
+            .toolchain
+            .clone()
+            .expect("toolchain validated by driver"),
+        commit: args.commit.clone().expect("commit validated by driver"),
+    };
+    let [raw, lz4] = arms;
+    let mut raw_arm = MetadataArm {
+        prepared: raw,
+        ticker: ctx.ticker.clone(),
+    };
+    let mut lz4_arm = MetadataArm {
+        prepared: lz4,
+        ticker: ctx.ticker.clone(),
+    };
+    let start = driver::now_ms();
+    let result = measure(&mut ctx, &spec, &mut [&mut raw_arm, &mut lz4_arm]);
+    let end = driver::now_ms();
+    let mut record = result.map_err(|err| err.to_string())?;
+    driver::set_load_verdict(args, &mut record, start, end, err, DRIVER);
+    geometry["mode"] = json!("record");
+    geometry["record"] = json!({
+        "file": record.raw_file_name().map_err(|err| err.to_string())?,
+        "condition": record.condition.to_json(),
+        "started": record.started,
+        "host": args.host.map(|host| host.as_str()),
+        "valid": record.valid(),
+    });
+    write_geometry(out, &geometry)?;
+    let dir = args
+        .out
+        .as_deref()
+        .expect("output directory validated by driver");
+    driver::write_record(&record, dir)
+        .map_err(|err| format!("the record could not be written: {err}"))?;
+    Ok(())
+}
+
+fn cli_with<M: Meter, T: Ticker + Clone, R: CommandRunner>(
+    args: &[OsString],
+    sys: System<'_, M, T, R>,
+    prepare: impl FnOnce() -> Result<[Prepared; 2], String>,
+    condition: impl FnOnce(&Args) -> Result<Condition, (u8, String)>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> u8 {
+    let fail = |err: &mut dyn Write, code, error: String| {
+        let _ = writeln!(err, "{DRIVER}: {error}");
+        code
+    };
+    let parsed = match driver::parse(args, &[QUANTITY]) {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            fail(err, EXIT_USAGE, error);
+            usage(err);
+            return EXIT_USAGE;
+        }
+    };
+    if parsed.help {
+        usage(out);
+        return EXIT_DONE;
+    }
+    if !parsed.smoke && parsed.quantity.is_none() {
+        return driver::each_in_own_process(args, &[QUANTITY], sys.spawn, out, err, DRIVER);
+    }
+    let condition = if parsed.smoke {
+        None
+    } else {
+        match condition(&parsed) {
+            Ok(condition) => Some(condition),
+            Err((code, error)) => return fail(err, code, error),
+        }
+    };
+    let mut arms = match prepare() {
+        Ok(arms) => arms,
+        Err(error) => return fail(err, EXIT_FAILED, error),
+    };
+    let geometry = geometry(&arms, &parsed);
+    let result = match condition {
+        Some(condition) => record(&mut arms, sys, &parsed, condition, geometry, out, err),
+        None => smoke(&mut arms, sys.ticker, out, geometry),
+    };
+    match result {
+        Ok(()) => EXIT_DONE,
+        Err(error) => fail(err, EXIT_FAILED, error),
+    }
+}
+
+/// Runs the standalone paired metadata replay driver with arguments excluding the executable name.
+pub fn cli<M: Meter, T: Ticker + Clone, R: CommandRunner>(
+    args: &[OsString],
+    sys: System<'_, M, T, R>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> u8 {
+    cli_with(
+        args,
+        sys,
+        || {
+            let root = std::env::current_dir().map_err(|err| err.to_string())?;
+            prepare_pair(&root, publish_clean_child).map_err(|err| err.to_string())
+        },
+        driver::condition,
+        out,
+        err,
+    )
 }
 
 #[test]
@@ -1954,13 +2649,579 @@ fn published_pair_replays_equal_metadata() {
             let lz4 = ReplayWindow::new(&lz4, lz4_tip);
             raw.assert_physical_bindings(0, 800, RAW_CHILD_END, 0x90d7_c4d9_8122_0bad);
             lz4.assert_physical_bindings(1, 39, LZ4_CHILD_END, 0xa3ea_cb77_10b0_84cb);
-            let raw_result = raw.replay_with_selected_trailer(raw_source);
+            let raw_result = raw.replay_with_selected_trailer(raw_source).unwrap();
             raw.ordinary_controls(raw_source, raw_result.body_hash);
             lz4.ordinary_controls(lz4_source, raw_result.body_hash);
-            let lz4_result = lz4.replay_with_selected_trailer(lz4_source);
+            let lz4_result = lz4.replay_with_selected_trailer(lz4_source).unwrap();
             assert_eq!(raw_result, lz4_result);
         })
     });
+}
+
+#[cfg(test)]
+fn applied(events: &[ReplayEvent]) -> Vec<u64> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            ReplayEvent::Applied(lsn) => Some(*lsn),
+            _ => None,
+        })
+        .collect()
+}
+
+#[cfg(test)]
+struct TraceTicker {
+    trace: ReplayTrace,
+    next: u64,
+}
+
+#[cfg(test)]
+impl Ticker for TraceTicker {
+    fn now_ns(&mut self) -> u64 {
+        let now = self.next;
+        let event = if now == 100 {
+            ReplayEvent::TickStart(now)
+        } else {
+            ReplayEvent::TickEnd(now)
+        };
+        self.trace.borrow_mut().push(event);
+        self.next += 200;
+        now
+    }
+}
+
+#[test]
+fn published_pair_times_native_replay() {
+    let root = ScratchDir::acquire(&std::env::temp_dir()).unwrap();
+    let [mut raw, mut lz4] = prepare_pair(&root.path, publish_clean_child).unwrap();
+    assert_ne!(raw._root.path, lz4._root.path);
+    for prepared in [&mut raw, &mut lz4] {
+        let window = ReplayWindow::new(&prepared.arm, &prepared.tip);
+        window.ordinary_controls(&mut prepared.source, prepared.arm.body.hash);
+    }
+    let raw_trace = ReplayTrace::default();
+    let lz4_trace = ReplayTrace::default();
+    for (prepared, trace) in [(&mut raw, &raw_trace), (&mut lz4, &lz4_trace)] {
+        prepared.source.trace = Some(trace.clone());
+        let mut arm = MetadataArm {
+            prepared,
+            ticker: TraceTicker {
+                trace: trace.clone(),
+                next: 100,
+            },
+        };
+        assert_eq!(arm.sample().unwrap(), 200);
+    }
+    assert_native_replay_trace([&raw_trace.borrow(), &lz4_trace.borrow()]);
+    drop((raw, lz4));
+    assert!(root.path.read_dir().unwrap().next().is_none());
+}
+
+#[cfg(test)]
+fn publish_wrong_decoded_length(
+    fixture: &mut FixtureFiles,
+    old: &Readback,
+    tip: &MainTip,
+    text: &str,
+    encoding: Encoding,
+) -> Result<ChildPublication, ScanError> {
+    if encoding == Encoding::Raw {
+        return publish_clean_child(fixture, old, tip, text, encoding);
+    }
+    let staged = prepare_child_with(old, tip, text, encoding, |raw| {
+        let block = lz4_block(&raw[..775])?;
+        assert!(!block.is_empty() && block.len() < BODY_LEN);
+        Ok(block)
+    });
+    let raw = staged_record(&staged.bytes);
+    let stored = stored_commit(&raw).unwrap();
+    assert_eq!(
+        (stored.entries[0].codec, stored.entries[0].raw_len),
+        (1, 800)
+    );
+    assert_eq!(stored.entries[0].hash, blake3_16(text.as_bytes()));
+    let mut events = Vec::new();
+    write_all_at(&mut fixture.log, staged.start, &staged.bytes).unwrap();
+    sync_staged(fixture, &mut events).unwrap();
+    let slot = control_slot(old, &staged);
+    install_control(fixture, old, &slot);
+    Ok(ChildPublication {
+        staged,
+        slot_bytes: slot.encode().unwrap(),
+        events,
+    })
+}
+
+#[cfg(test)]
+mod cli_test_support {
+    use super::*;
+    use crate::host::SystemCommand;
+    use crate::testkit::FakeMeter;
+    use crate::units::SEC;
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    pub(super) struct NoSnapshot;
+
+    impl CommandRunner for NoSnapshot {
+        fn run(&mut self, _: &SystemCommand) -> Result<Vec<u8>, String> {
+            panic!("this invocation cannot request a host snapshot");
+        }
+    }
+
+    pub(super) struct Clock {
+        now: u64,
+        step: u64,
+        pub(super) sample_ticks: Rc<Cell<usize>>,
+        pub(super) framework_ticks: Rc<Cell<usize>>,
+    }
+
+    impl Clock {
+        pub(super) fn new() -> Self {
+            Self {
+                now: 0,
+                step: 1,
+                sample_ticks: Rc::default(),
+                framework_ticks: Rc::default(),
+            }
+        }
+    }
+
+    impl Clone for Clock {
+        fn clone(&self) -> Self {
+            Self {
+                now: 0,
+                step: SEC,
+                sample_ticks: self.sample_ticks.clone(),
+                framework_ticks: self.framework_ticks.clone(),
+            }
+        }
+    }
+
+    impl Ticker for Clock {
+        fn now_ns(&mut self) -> u64 {
+            let ticks = if self.step == 1 {
+                &self.framework_ticks
+            } else {
+                &self.sample_ticks
+            };
+            ticks.set(ticks.get() + 1);
+            let now = self.now;
+            self.now += self.step;
+            now
+        }
+    }
+
+    pub(super) fn refuse_spawn(_: &[OsString]) -> Result<u8, String> {
+        panic!("this invocation cannot spawn");
+    }
+
+    pub(super) fn refuse_condition(_: &Args) -> Result<Condition, (u8, String)> {
+        panic!("this invocation cannot read the run condition");
+    }
+
+    pub(super) fn invoke<R: CommandRunner>(
+        args: &[OsString],
+        clock: &Clock,
+        runner: R,
+        spawn: &mut dyn FnMut(&[OsString]) -> Result<u8, String>,
+        prepare: impl FnOnce() -> Result<[Prepared; 2], String>,
+        condition: impl FnOnce(&Args) -> Result<Condition, (u8, String)>,
+    ) -> (u8, String, String) {
+        let meter = FakeMeter::new(8_000_000_000);
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let code = cli_with(
+            args,
+            System {
+                meter: &meter,
+                ticker: Clock {
+                    sample_ticks: clock.sample_ticks.clone(),
+                    framework_ticks: clock.framework_ticks.clone(),
+                    ..Clock::new()
+                },
+                runner,
+                spawn,
+            },
+            prepare,
+            condition,
+            &mut out,
+            &mut err,
+        );
+        (
+            code,
+            String::from_utf8(out).unwrap(),
+            String::from_utf8(err).unwrap(),
+        )
+    }
+
+    pub(super) fn recording(out: &Path) -> Vec<OsString> {
+        let mut args = arguments(&["--host", "laptop", "--condition", "idle", "--out"]);
+        args.push(out.as_os_str().to_owned());
+        args
+    }
+
+    pub(super) fn arguments(flags: &[&str]) -> Vec<OsString> {
+        ["--commit", "c0ffee", "--toolchain", "rustc 1.98.1"]
+            .into_iter()
+            .chain(flags.iter().copied())
+            .map(OsString::from)
+            .collect()
+    }
+
+    pub(super) fn select(args: &mut Vec<OsString>) {
+        args.extend(["--quantity", QUANTITY].map(OsString::from));
+    }
+
+    pub(super) fn idle(args: &Args) -> Result<Condition, (u8, String)> {
+        assert_eq!(args.condition, Some(crate::condition::ConditionKind::Idle));
+        Ok(Condition::Idle)
+    }
+
+    pub(super) fn geometry_row(output: &str) -> Json {
+        let mut lines = output.lines();
+        let geom: Json = serde_json::from_str(
+            lines
+                .next()
+                .unwrap()
+                .strip_prefix(GEOMETRY_TAG)
+                .unwrap()
+                .strip_prefix(' ')
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(lines.next(), None);
+        assert_eq!(geom["quantity"], QUANTITY);
+        assert_eq!(geom["batch"], 1);
+        assert_eq!(geom["unit"], "ns");
+        assert_eq!(geom["residency"], "same-process resident reread");
+        assert!(
+            geom["operation"]
+                .as_str()
+                .unwrap()
+                .contains("scanner and builder allocations")
+        );
+        let arms = geom["arms"].as_array().unwrap();
+        assert_eq!(arms.len(), 2);
+        for (arm, (name, end, codec, stored, trailer)) in arms.iter().zip([
+            ("raw", 1622, 0, 800, "90d7c4d981220bad"),
+            ("lz4", 860, 1, 39, "a3eacb7710b084cb"),
+        ]) {
+            assert_eq!(arm["arm"], name);
+            assert_eq!(arm["from_lsn"], 387);
+            assert_eq!(arm["to_lsn"], end);
+            assert_eq!(arm["read_bytes"], end - 387);
+            assert_eq!(arm["parent_lsn"], 387);
+            assert_eq!(arm["child_lsn"], 590);
+            assert_eq!(arm["extent_bytes"], 65_536);
+            assert_eq!(arm["chunk_bytes"], 97);
+            assert_eq!(arm["codec"], codec);
+            assert_eq!(arm["raw_body_bytes"], 800);
+            assert_eq!(arm["stored_body_bytes"], stored);
+            assert_eq!(arm["commit_groups"], 2);
+            assert_eq!(arm["predecessor"], "82aad90a4873a44a");
+            assert_eq!(arm["terminal_trailer"], trailer);
+        }
+        for field in ["parent_id", "child_id"] {
+            assert_eq!(arms[0][field].as_str().unwrap().len(), 64);
+            assert_eq!(arms[0][field], arms[1][field]);
+        }
+        assert_ne!(arms[0]["parent_id"], arms[0]["child_id"]);
+        geom
+    }
+}
+
+#[test]
+fn published_pair_rejects_wrong_decoded_length() {
+    use cli_test_support::*;
+    let root = ScratchDir::acquire(&std::env::temp_dir()).unwrap();
+    let output = root.path.join("records");
+    let mut args = recording(&output);
+    select(&mut args);
+    let clock = Clock::new();
+    let (code, stdout, stderr) = invoke(
+        &args,
+        &clock,
+        NoSnapshot,
+        &mut refuse_spawn,
+        || match prepare_pair(&root.path, publish_wrong_decoded_length) {
+            Ok(_) => panic!("a bad body reached the arm handoff"),
+            Err(err) => {
+                assert_eq!(
+                    err,
+                    at(
+                        PARENT_END,
+                        "inline body verification: Length { declared: 800, decoded: 775 }"
+                    ),
+                );
+                Err(err.to_string())
+            }
+        },
+        idle,
+    );
+    assert_eq!(code, EXIT_FAILED);
+    assert!(stdout.is_empty());
+    assert!(
+        stderr.contains("Length { declared: 800, decoded: 775 }"),
+        "{stderr}"
+    );
+    assert_eq!(clock.sample_ticks.get(), 0);
+    assert_eq!(clock.framework_ticks.get(), 0);
+    assert!(root.path.read_dir().unwrap().next().is_none());
+}
+
+#[test]
+fn metadata_cli_smoke_accepts_explicit_and_default_quantity() {
+    use cli_test_support::*;
+    for explicit in [false, true] {
+        let root = ScratchDir::acquire(&std::env::temp_dir()).unwrap();
+        let traces = [ReplayTrace::default(), ReplayTrace::default()];
+        let clock = Clock::new();
+        let mut args = arguments(&["--smoke"]);
+        if explicit {
+            select(&mut args);
+        }
+        let (code, stdout, stderr) = invoke(
+            &args,
+            &clock,
+            NoSnapshot,
+            &mut refuse_spawn,
+            || {
+                let mut arms = prepare_pair(&root.path, publish_clean_child).unwrap();
+                for (arm, trace) in arms.iter_mut().zip(&traces) {
+                    arm.source.trace = Some(trace.clone());
+                }
+                Ok(arms)
+            },
+            refuse_condition,
+        );
+        assert_eq!((code, stderr.as_str()), (EXIT_DONE, ""));
+        let geom = geometry_row(&stdout);
+        assert_eq!(geom["mode"], "smoke");
+        assert!(geom.get("record").is_none());
+        assert_eq!(clock.sample_ticks.get(), 4);
+        assert_eq!(clock.framework_ticks.get(), 0);
+        for trace in traces {
+            let events = trace.borrow();
+            assert_eq!(applied(&events), [INIT_END, PARENT_END]);
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(|e| **e == ReplayEvent::Observed)
+                    .count(),
+                1
+            );
+        }
+        assert!(root.path.read_dir().unwrap().next().is_none());
+    }
+}
+
+#[test]
+fn metadata_cli_record_without_quantity_spawns_one_child() {
+    use cli_test_support::*;
+    let root = ScratchDir::acquire(&std::env::temp_dir()).unwrap();
+    let args = recording(&root.path.join("records"));
+    let mut expected = args.clone();
+    select(&mut expected);
+    let clock = Clock::new();
+    for result in [Ok(7), Err("synthetic start failure".to_owned())] {
+        let mut calls = 0;
+        let (code, stdout, stderr) = invoke(
+            &args,
+            &clock,
+            NoSnapshot,
+            &mut |child| {
+                calls += 1;
+                assert_eq!(child, expected);
+                result.clone()
+            },
+            || panic!("a parent invocation cannot prepare local inputs"),
+            refuse_condition,
+        );
+        assert_eq!(calls, 1);
+        assert_eq!(code, result.as_ref().copied().unwrap_or(EXIT_FAILED));
+        assert!(
+            stdout.contains(&format!("{QUANTITY} exit {code}")),
+            "{stdout}"
+        );
+        assert_eq!(stderr.contains("synthetic start failure"), result.is_err());
+    }
+    assert_eq!(clock.sample_ticks.get(), 0);
+    assert_eq!(clock.framework_ticks.get(), 0);
+    assert!(root.path.read_dir().unwrap().next().is_none());
+}
+
+#[cfg(test)]
+struct TestRecordOutput<'a> {
+    path: PathBuf,
+    _root: &'a ScratchDir,
+}
+
+#[cfg(test)]
+impl<'a> TestRecordOutput<'a> {
+    fn new(root: &'a ScratchDir) -> Self {
+        let path = root.path.join("records");
+        assert!(!path.exists());
+        Self { path, _root: root }
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestRecordOutput<'_> {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+#[test]
+fn metadata_cli_record_explicit_quantity_writes_one_pair() {
+    use crate::host::tests::Canned;
+    use crate::record::RunRecord;
+    use cli_test_support::*;
+    let root = ScratchDir::acquire(&std::env::temp_dir()).unwrap();
+    let output = TestRecordOutput::new(&root);
+    let mut args = recording(&output.path);
+    select(&mut args);
+    let clock = Clock::new();
+    let (code, stdout, stderr) = invoke(
+        &args,
+        &clock,
+        Canned::good(),
+        &mut refuse_spawn,
+        || prepare_pair(&root.path, publish_clean_child).map_err(|err| err.to_string()),
+        idle,
+    );
+    assert_eq!((code, stderr.as_str()), (EXIT_DONE, ""));
+    let geom = geometry_row(&stdout);
+    assert_eq!(geom["mode"], "record");
+    let files: Vec<_> = output
+        .path
+        .read_dir()
+        .unwrap()
+        .map(|file| file.unwrap().path())
+        .collect();
+    let [path] = files.as_slice() else {
+        panic!("expected one paired record: {files:?}")
+    };
+    let value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    let record = RunRecord::from_json(&value).unwrap();
+    assert!(record.valid(), "{:?}", record.reasons);
+    assert_eq!(record.measurement, 6);
+    assert_eq!(record.quantity, QUANTITY);
+    assert_eq!(
+        record
+            .arms
+            .iter()
+            .map(|arm| (arm.name.as_str(), arm.unit, arm.batch))
+            .collect::<Vec<_>>(),
+        [("raw", Unit::Ns, 1), ("lz4", Unit::Ns, 1)]
+    );
+    assert_eq!(
+        geom["record"]["file"],
+        path.file_name().unwrap().to_str().unwrap()
+    );
+    assert_eq!(geom["record"]["started"], record.started);
+    assert_eq!(geom["record"]["condition"], record.condition.to_json());
+    assert_eq!(geom["record"]["host"], record.host.kind.as_str());
+    assert_eq!(geom["record"]["valid"], true);
+    assert_eq!(geom["commit"], record.commit);
+    assert_eq!(geom["toolchain"], record.toolchain);
+    let samples =
+        2 * (crate::run::PILOT_SAMPLES + (record.plan.n * record.plan.repetitions) as usize);
+    assert_eq!(clock.sample_ticks.get(), 2 * samples);
+    assert!(clock.framework_ticks.get() >= crate::arm::RESOLUTION_READINGS as usize);
+
+    drop(output);
+    assert!(root.path.read_dir().unwrap().next().is_none());
+
+    let unwind = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let output = TestRecordOutput::new(&root);
+        let path = driver::write_record(&record, &output.path).unwrap();
+        assert!(path.is_file());
+        panic!("TAIL-META-RECORD-UNWIND");
+    }));
+    assert_eq!(
+        unwind.unwrap_err().downcast_ref::<&str>(),
+        Some(&"TAIL-META-RECORD-UNWIND"),
+    );
+    assert!(
+        !root.path.join("records").exists(),
+        "TAIL-META-RECORD-CLEANUP: a written record survived unwind",
+    );
+}
+
+#[test]
+fn metadata_cli_refuses_selected_trailer_mismatch_without_record() {
+    use crate::host::tests::Canned;
+    use cli_test_support::*;
+    let root = ScratchDir::acquire(&std::env::temp_dir()).unwrap();
+    let output = TestRecordOutput::new(&root);
+    let mut args = recording(&output.path);
+    select(&mut args);
+    let clock = Clock::new();
+    let trace = ReplayTrace::default();
+    let (code, stdout, stderr) = invoke(
+        &args,
+        &clock,
+        Canned::good(),
+        &mut refuse_spawn,
+        || {
+            let mut arms = prepare_pair(&root.path, publish_clean_child).unwrap();
+            let raw = &mut arms[0];
+            raw.source.trace = Some(trace.clone());
+            raw.trailer_override = Some(raw.arm.new.chain ^ 1);
+            Ok(arms)
+        },
+        idle,
+    );
+    let events = trace.borrow();
+    assert_eq!(
+        applied(&events).get(..2),
+        Some([INIT_END, PARENT_END].as_slice())
+    );
+    assert_eq!(
+        code, EXIT_FAILED,
+        "paired recording unexpectedly completed: {stdout}"
+    );
+    assert!(stderr.contains(TRAILER_MISMATCH), "{stderr}");
+    assert!(stdout.is_empty());
+    assert_eq!(applied(&events), [INIT_END, PARENT_END]);
+    assert!(matches!(
+        events.last(),
+        Some(ReplayEvent::Applied(PARENT_END))
+    ));
+    assert_eq!(clock.sample_ticks.get(), 2);
+    assert!(root.path.read_dir().unwrap().next().is_none());
+}
+
+#[test]
+fn metadata_cli_refuses_invalid_args_without_work() {
+    use cli_test_support::*;
+    let clock = Clock::new();
+    for (args, reason) in [
+        (
+            arguments(&["--smoke", "--quantity", "other"]),
+            "unknown quantity",
+        ),
+        (
+            arguments(&["--host", "laptop", "--condition", "idle"]),
+            "needs --out",
+        ),
+    ] {
+        let (code, stdout, stderr) = invoke(
+            &args,
+            &clock,
+            NoSnapshot,
+            &mut refuse_spawn,
+            || panic!("invalid arguments cannot prepare native fixtures"),
+            refuse_condition,
+        );
+        assert_eq!(code, EXIT_USAGE);
+        assert!(stderr.contains(reason), "{stderr}");
+        assert!(stdout.is_empty());
+    }
+    assert_eq!(clock.sample_ticks.get(), 0);
+    assert_eq!(clock.framework_ticks.get(), 0);
 }
 
 #[test]
@@ -1969,11 +3230,13 @@ fn metadata_replay_requires_selected_trailer() {
     publish_clean_with(&mut fixture, Encoding::Raw, |arm, tip, source| {
         assert!(arm.ordered);
         let replay = ReplayWindow::new(&arm, tip);
-        replay.replay_with_selected_trailer(source);
-        let wrong_trailer = arm.new.chain ^ 1;
-        let mut callbacks = Vec::new();
-        let actual = replay.replay(source, wrong_trailer, &mut callbacks);
-        assert_eq!(callbacks, [replay.from, replay.child]);
+        replay.replay_with_selected_trailer(source).unwrap();
+        let trace = ReplayTrace::default();
+        source.trace = Some(trace.clone());
+        replay.prepare_source(source);
+        let actual = replay.replay(source, arm.new.chain ^ 1);
+        source.check_complete().unwrap();
+        assert_eq!(applied(&trace.borrow()), [replay.from, replay.child]);
         assert_eq!(actual.unwrap_err(), at(replay.to, TRAILER_MISMATCH));
     });
 }
