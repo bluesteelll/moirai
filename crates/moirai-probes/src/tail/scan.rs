@@ -9,7 +9,7 @@
 
 mod published_commit;
 
-pub use published_commit::cli as metadata_cli;
+pub use published_commit::{body_cli, cli as metadata_cli};
 
 use std::ops::Range;
 
