@@ -7,8 +7,9 @@
 //! of the log ([F05 §5.3]): the scan returns an error. A kind outside the probe's subset is refused with an
 //! error that says so.
 
-#[cfg(test)]
 mod published_commit;
+
+pub use published_commit::cli as metadata_cli;
 
 use std::ops::Range;
 

@@ -1337,7 +1337,6 @@ impl Commit<'_> {
     }
 }
 
-#[cfg(test)]
 impl Commit<'_> {
     /// Projects metadata for the published fixture's already verified child on its held extent.
     pub(super) fn decode_verified_fixture_prefix(
@@ -1398,7 +1397,6 @@ impl Commit<'_> {
     }
 }
 
-#[cfg(test)]
 #[derive(Debug, Eq, PartialEq)]
 pub(super) enum BodyVerification {
     Codec(String),
@@ -1406,7 +1404,6 @@ pub(super) enum BodyVerification {
     Hash,
 }
 
-#[cfg(test)]
 impl<'a> StoredBody<'a> {
     /// Explicit integrity verification, outside the scanner's metadata walk.
     pub(super) fn verify(
