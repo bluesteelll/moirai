@@ -420,9 +420,8 @@ fn create_probe(
     }
 }
 
-/// Steps 3–5 of [OS/env §5] with the nonce names a, b and c; `Ok(Some(refusal))` for a refused call. Every name the probe
-/// creates is pushed to `made`, so the clean-up (step 6) removes exactly the probe's own files and never a concurrent
-/// prober's.
+/// Steps 3–5 of [OS/env §5] with the nonce names a, b and c; `Ok(Some(refusal))` for a refused call. The clean-up
+/// list `made` records the names this probe currently owns.
 fn probe_calls(
     v: &OsVfs,
     store: &OsRoot,
@@ -454,15 +453,35 @@ fn probe_calls(
     //    its name exists); `tmp/probe.b → tmp/probe.c` must fail with `AlreadyExists`.
     let (c, fc) = create_probe(v, store, &[a], made)?;
     drop(fc);
+    probe_renames(
+        a,
+        c,
+        &name_a,
+        made,
+        || draw(v),
+        |from, to, retry| v.rename_noreplace(store, rel(from), store, rel(to), retry),
+    )
+}
+
+/// Run the two no-replace renames against the cleanup list for a and c.
+fn probe_renames(
+    a: u64,
+    c: u64,
+    name_a: &str,
+    made: &mut Vec<String>,
+    mut draw_nonce: impl FnMut() -> u64,
+    mut rename_noreplace: impl FnMut(&str, &str, ShareRetry) -> Result<(), VfsError>,
+) -> Result<Option<Refusal>, VfsError> {
     let name_c = probe_name(c);
     let name_b = loop {
-        let b = draw(v);
+        let b = draw_nonce();
         if b == a || b == c {
             continue;
         }
         let name_b = probe_name(b);
-        match v.rename_noreplace(store, rel(&name_a), store, rel(&name_b), ShareRetry::None) {
+        match rename_noreplace(name_a, &name_b, ShareRetry::None) {
             Ok(()) => {
+                made.retain(|name| name != name_a);
                 made.push(name_b.clone());
                 break name_b;
             }
@@ -474,8 +493,11 @@ fn probe_calls(
             Err(e) => return Err(e),
         }
     };
-    match v.rename_noreplace(store, rel(&name_b), store, rel(&name_c), ShareRetry::None) {
-        Ok(()) => Ok(Some(Refusal::NoNoReplaceRename { os: OsCode::NONE })),
+    match rename_noreplace(&name_b, &name_c, ShareRetry::None) {
+        Ok(()) => {
+            made.retain(|name| name != &name_b);
+            Ok(Some(Refusal::NoNoReplaceRename { os: OsCode::NONE }))
+        }
         Err(e) if e.kind == VfsErrorKind::AlreadyExists => Ok(None),
         Err(e) if e.kind == VfsErrorKind::Unsupported => {
             Ok(Some(Refusal::NoNoReplaceRename { os: e.os }))
@@ -548,8 +570,8 @@ impl EnvGuard for OsVfs {
         // [F02 §6.3]'s grammar, which the orphan sweep removes ([F02 §5.3]).
         let mut made: Vec<String> = Vec::with_capacity(3);
         let r = probe_calls(self, store, &mut made);
-        // 6. Clean-up, whatever the outcome: unlink this probe's own files (a renamed one is absent, which is fine), then
-        // `sync_dir(tmp)`. A clean-up failure never turns `Admitted` into an error or a refusal ([OS/env §5] step 6,
+        // 6. Clean-up, whatever the outcome: unlink the names this probe currently owns, then `sync_dir(tmp)`.
+        // A clean-up failure never turns `Admitted` into an error or a refusal ([OS/env §5] step 6,
         // spec sync 2a): steps 3–5 have already proved the location; a file whose unlink still fails after the bound
         // (Defender or the indexer holding it) stays for the orphan sweep, and a failed `sync_dir(tmp)` only leaves the
         // unlinks pending, which a crash may undo with the same result. Neither goes to `fail_stop`.
@@ -642,5 +664,103 @@ mod tests {
         assert_eq!(rel(&probe_name(42)).as_str(), "tmp/probe.42");
         let (a, b) = (draw(&OsVfs), draw(&OsVfs));
         assert_ne!(a, b, "two draws of 64 random bits");
+    }
+
+    const A: &str = "tmp/probe.1";
+    const B: &str = "tmp/probe.2";
+    const C: &str = "tmp/probe.3";
+
+    fn scripted_probe_renames<const D: usize, const R: usize>(
+        draws: [u64; D],
+        renames: [(&str, &str, Result<(), VfsError>); R],
+        made: &mut Vec<String>,
+    ) -> Result<Option<Refusal>, VfsError> {
+        let mut draws = draws.into_iter();
+        let mut renames = renames.into_iter();
+        let outcome = probe_renames(
+            1,
+            3,
+            A,
+            made,
+            || draws.next().expect("unexpected nonce draw"),
+            |from, to, retry| {
+                let (expected_from, expected_to, outcome) =
+                    renames.next().expect("unexpected probe rename");
+                assert_eq!(
+                    (from, to, retry),
+                    (expected_from, expected_to, ShareRetry::None)
+                );
+                outcome
+            },
+        );
+        assert_eq!(draws.len(), 0, "unused nonce draws");
+        assert_eq!(renames.len(), 0, "unused probe renames");
+        outcome
+    }
+
+    #[test]
+    fn successful_probe_rename_transfers_cleanup_ownership() {
+        let collision = VfsError::new(VfsErrorKind::AlreadyExists, OsCode(183), "MoveFileExW");
+        let unsupported = VfsError::new(VfsErrorKind::Unsupported, OsCode(50), "MoveFileExW");
+        let denied = VfsError::new(VfsErrorKind::AccessDenied, OsCode(5), "MoveFileExW");
+        let cases = [
+            (
+                Err(collision),
+                Ok(None),
+                &[C, B][..],
+                "PROBE-RENAME-OWNED-AFTER-SUCCESS",
+            ),
+            (
+                Err(unsupported),
+                Ok(Some(Refusal::NoNoReplaceRename { os: OsCode(50) })),
+                &[C, B][..],
+                "PROBE-RENAME-OWNED-AFTER-SECOND-REFUSAL",
+            ),
+            (
+                Err(denied.clone()),
+                Err(denied),
+                &[C, B][..],
+                "PROBE-RENAME-OWNED-AFTER-SECOND-ERROR",
+            ),
+            (
+                Ok(()),
+                Ok(Some(Refusal::NoNoReplaceRename { os: OsCode::NONE })),
+                &[C][..],
+                "PROBE-RENAME-OWNED-AFTER-SECOND-SUCCESS",
+            ),
+        ];
+        for (second_rename, expected_outcome, expected_owned, marker) in cases {
+            let mut made = vec![A.to_owned(), C.to_owned()];
+            let outcome =
+                scripted_probe_renames([2], [(A, B, Ok(())), (B, C, second_rename)], &mut made);
+            assert_eq!(outcome, expected_outcome);
+            assert_eq!(made, expected_owned, "{marker}");
+        }
+    }
+
+    #[test]
+    fn failed_probe_rename_preserves_cleanup_ownership() {
+        let collision = VfsError::new(VfsErrorKind::AlreadyExists, OsCode(183), "MoveFileExW");
+        let denied = VfsError::new(VfsErrorKind::AccessDenied, OsCode(5), "MoveFileExW");
+        let mut made = vec![A.to_owned(), C.to_owned()];
+        let outcome = scripted_probe_renames(
+            [2, 4],
+            [
+                (A, B, Err(collision)),
+                (A, "tmp/probe.4", Err(denied.clone())),
+            ],
+            &mut made,
+        );
+        assert_eq!(outcome, Err(denied));
+        assert_eq!(made, [A, C], "PROBE-RENAME-OWNED-AFTER-FAILURE");
+
+        let unsupported = VfsError::new(VfsErrorKind::Unsupported, OsCode(50), "MoveFileExW");
+        let mut made = vec![A.to_owned(), C.to_owned()];
+        let outcome = scripted_probe_renames([2], [(A, B, Err(unsupported))], &mut made);
+        assert_eq!(
+            outcome,
+            Ok(Some(Refusal::NoNoReplaceRename { os: OsCode(50) }))
+        );
+        assert_eq!(made, [A, C], "PROBE-RENAME-OWNED-AFTER-FAILURE");
     }
 }
