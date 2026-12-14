@@ -1461,6 +1461,7 @@ impl Conf {
     /// The effective value of a key instance and its source ([CFG §5.1] rules 3–5 and "User-lower"), `None` for an
     /// unset key whose default is `none`. The model has no flags and no environment for configuration (rules 1, 2).
     // spec: [CFG §5.1]
+    // spec: [CFG §5]
     pub fn effective(&self, key: &str, proc: Proc) -> Option<(String, Source)> {
         let (d, _) = find(key)?;
         let v = if d.reload == Reload::Init && d.param.is_none() {

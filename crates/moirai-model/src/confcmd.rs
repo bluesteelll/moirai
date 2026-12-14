@@ -134,6 +134,7 @@ impl Store {
     /// the new value in place ([CFG §5.3]), writes the file, and refreshes the configuration snapshot.
     // spec: [API §8.2]
     // spec: [CFG §7.2]
+    // spec: [CFG §6]
     pub fn config_set(&mut self, key: &str, value: &str, scope: FileScope) -> Res<Reply> {
         let (d, inner, file_key) = target(&self.conf, key, scope)?;
         let p = registry::validate(d, &inner, value).ok_or_else(|| {
@@ -165,6 +166,7 @@ impl Store {
     /// `ConfigUnset` ([API §8.2]; [CFG §7.1]): removes every entry of the key from the file; the result's `value` is
     /// the value that applies without it. An unset that would make a constraint fail is refused like a set.
     // spec: [API §8.2]
+    // spec: [CFG §6]
     pub fn config_unset(&mut self, key: &str, scope: FileScope) -> Res<Reply> {
         let (_, inner, file_key) = target(&self.conf, key, scope)?;
         let previous = self.conf.effective(&inner, Proc::Cli).map(|x| x.0);
