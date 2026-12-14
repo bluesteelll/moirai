@@ -1152,6 +1152,309 @@ fn append_hlc_follows_global_seq_under_wall_steps() {
     }
 }
 
+const I43P_WALL_MS: i64 = 1_790_000_010_000;
+
+struct I43pRow {
+    lane: &'static str,
+    wall_ms: i64,
+    seq_delta: u64,
+    append_hlc: (u64, u16),
+}
+
+fn i43p_input() -> [I43pRow; 4] {
+    use std::fs::File;
+    use std::io::{ErrorKind, Read};
+
+    const MAX_BYTES: usize = 170;
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/canonical/i43-append-hlc-v1.cases");
+    let file = File::open(&path).unwrap_or_else(|error| {
+        if error.kind() == ErrorKind::NotFound {
+            panic!("I43P_INPUT_ABSENT: pinned independent fixture");
+        }
+        panic!("open {}: {error}", path.display());
+    });
+    let mut bytes = Vec::new();
+    file.take((MAX_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+    assert!(
+        bytes.len() <= MAX_BYTES,
+        "I43 fixture exceeds its byte limit"
+    );
+    assert_eq!(
+        bytes.last(),
+        Some(&b'\n'),
+        "I43 fixture requires terminal LF"
+    );
+    assert!(
+        bytes
+            .iter()
+            .all(|b| *b == b'\n' || (b' '..=b'~').contains(b)),
+        "I43 fixture requires printable ASCII and LF"
+    );
+    let input = std::str::from_utf8(&bytes).expect("I43 fixture decoding");
+    let mut lines = input.lines();
+    assert_eq!(
+        lines.next(),
+        Some("i43-append-hlc-v1"),
+        "I43 fixture header"
+    );
+
+    let inputs = [
+        ("A", "main", I43P_WALL_MS),
+        ("B", "lane/clock", I43P_WALL_MS),
+        ("A", "main", I43P_WALL_MS - 1),
+        ("B", "lane/clock", I43P_WALL_MS + 1),
+    ];
+    let rows = std::array::from_fn(|index| {
+        let row = index + 1;
+        let line = lines
+            .next()
+            .unwrap_or_else(|| panic!("missing I43 row {row}"));
+        assert!(
+            !line.is_empty() && line.len() <= 37,
+            "I43 row {row}: line length"
+        );
+        let fields: Vec<_> = line.split(' ').collect();
+        let [branch, wall, delta, physical, counter] = fields.as_slice() else {
+            panic!("I43 row {row}: expected five single-space-delimited fields");
+        };
+        let ms = |token: &str| {
+            assert!(
+                token.len() == 13
+                    && !token.starts_with('0')
+                    && token.bytes().all(|b| b.is_ascii_digit()),
+                "I43 row {row}: invalid milliseconds {token:?}"
+            );
+            token.parse::<u64>().expect("I43 milliseconds fit in u64")
+        };
+        let (expected_branch, lane, expected_wall) = inputs[index];
+        let wall_ms = ms(wall) as i64;
+        assert_eq!(
+            (*branch, wall_ms),
+            (expected_branch, expected_wall),
+            "I43 row {row}: input"
+        );
+        assert!(
+            matches!(delta.as_bytes(), [b'1'..=b'9']),
+            "I43 row {row}: invalid sequence delta"
+        );
+        let seq_delta = delta.parse::<u64>().expect("I43 sequence delta is a digit");
+        assert!(
+            (*counter == "0" || !counter.starts_with('0'))
+                && counter.bytes().all(|b| b.is_ascii_digit()),
+            "I43 row {row}: invalid counter {counter:?}"
+        );
+        let counter = counter
+            .parse::<u16>()
+            .unwrap_or_else(|_| panic!("I43 row {row}: counter must fit in u16"));
+        I43pRow {
+            lane,
+            wall_ms,
+            seq_delta,
+            append_hlc: (ms(physical), counter),
+        }
+    });
+    assert!(lines.next().is_none(), "trailing I43 fixture records");
+    rows
+}
+
+/// Replay the independent I43′ local append-clock case using ordinary Store commands.
+#[test]
+fn i43p_append_hlc_independent_fixture() {
+    use crate::clock::EnvClock;
+
+    const LANE: &str = "lane/clock";
+    let rows = i43p_input();
+    let mut s = S::base();
+    let cli = |branch| Ctx {
+        no_dedupe: true,
+        ..orch_on(branch)
+    };
+    let reply = s.run(tx(vec![task("seed", "I43 seed")]), cli("main"));
+    assert_eq!(
+        (reply.outcome, reply.exit),
+        (Outcome::Ok, 0),
+        "I43 seed: {reply:?}"
+    );
+    let seed = reply.commit.expect("I43 seed appends a commit");
+    assert_eq!(reply.rev_new, Some(seed), "I43 seed reply");
+    assert_eq!(s.st.commit_seq, seed, "I43 seed sequence");
+    let main = s.st.dag.live("main").expect("I43 main ref");
+    assert_eq!(main.tip, Some(seed), "I43 main seed tip");
+    let main_id = main.id;
+    assert_eq!(s.st.dag.commits[&seed].ref_id, main_id, "I43 seed ref ID");
+    let seeded = s.st.dag.state_at(Some(seed), &s.st.alloc);
+    let mut nodes = seeded.nodes.iter();
+    let (&nid, node) = nodes.next().expect("I43 seed creates a task");
+    assert!(
+        nodes.next().is_none() && node.live(),
+        "I43 seed has one live node"
+    );
+    assert_eq!(
+        (node.kind.as_str(), node.status.as_str()),
+        ("task", "open"),
+        "I43 seed node"
+    );
+
+    let fork = s.run(
+        Cmd::BranchCreate {
+            name: LANE.into(),
+            from: Some("main".into()),
+            kind: None,
+        },
+        cli("main"),
+    );
+    assert_eq!(
+        (fork.outcome, fork.exit),
+        (Outcome::Ok, 0),
+        "I43 fork: {fork:?}"
+    );
+    let Data::BranchCreate(name, lane_id, RefKind::Work, Some(fork_seq)) = fork.data else {
+        panic!("I43 lane fork: {fork:?}");
+    };
+    assert_eq!((name.as_str(), fork_seq), (LANE, seed), "I43 fork reply");
+    let lane = s.st.dag.live(LANE).expect("I43 lane ref");
+    assert_eq!(
+        (lane.id, lane.fork, lane.tip),
+        (lane_id, Some(seed), Some(seed)),
+        "I43 stored fork"
+    );
+    assert_ne!(lane_id, main_id, "I43 distinct refs");
+    assert_eq!(
+        s.st.dag.live("main").unwrap().tip,
+        Some(seed),
+        "I43 main tip after fork"
+    );
+    assert_eq!(s.st.commit_seq, seed, "I43 fork does not append a commit");
+    assert!(
+        s.st.hlc.seq.max(s.st.hlc.commit) < ((I43P_WALL_MS as u64) << 16),
+        "I43 setup clocks precede first wall input"
+    );
+
+    let key = Key::Node(nid, Aspect::Field("title".into()));
+    let mut previous_append = s.st.dag.commits[&seed].append_hlc;
+    for (index, row) in rows.into_iter().enumerate() {
+        let step = index + 1;
+        let branch = row.lane;
+        let (peer, ref_id) = if branch == "main" {
+            (LANE, main_id)
+        } else {
+            ("main", lane_id)
+        };
+        let before_seq = s.st.commit_seq;
+        let before_maxima = (s.st.hlc.seq, s.st.hlc.commit);
+        let before_tip =
+            s.st.dag
+                .live(branch)
+                .and_then(|r| r.tip)
+                .expect("I43 prior destination tip");
+        let peer_tip =
+            s.st.dag
+                .live(peer)
+                .and_then(|r| r.tip)
+                .expect("I43 prior other tip");
+        let clock = s.run(
+            Cmd::EnvClock(EnvClock {
+                set_wall_ms: Some(row.wall_ms),
+                ..Default::default()
+            }),
+            Ctx::default(),
+        );
+        assert_eq!(
+            (clock.outcome, clock.exit),
+            (Outcome::Ok, 0),
+            "I43 row {step}: clock: {clock:?}"
+        );
+        let Data::Clock(wall, ..) = clock.data else {
+            panic!("I43 row {step}: expected native clock result");
+        };
+        assert_eq!(
+            (wall, s.st.env.wall_ms),
+            (row.wall_ms, row.wall_ms),
+            "I43 row {step}: wall"
+        );
+        assert_eq!(
+            s.st.commit_seq, before_seq,
+            "I43 row {step}: clock commit sequence"
+        );
+        assert_eq!(
+            (s.st.hlc.seq, s.st.hlc.commit),
+            before_maxima,
+            "I43 row {step}: clock maxima"
+        );
+
+        let title = format!("I43 title {step}");
+        let reply = s.run(tx(vec![set(nid.0, &[("title", t(&title))])]), cli(branch));
+        assert_eq!(
+            (reply.outcome, reply.exit),
+            (Outcome::Ok, 0),
+            "I43 row {step}: edit: {reply:?}"
+        );
+        let seq = reply
+            .commit
+            .unwrap_or_else(|| panic!("I43 row {step}: missing edit commit"));
+        assert_eq!(reply.rev_new, Some(seq), "I43 row {step}: edit reply");
+        let stored = &s.st.dag.commits[&seq];
+        assert_eq!(
+            (stored.seq, s.st.commit_seq),
+            (seq, seq),
+            "I43 row {step}: appended sequence"
+        );
+        assert_eq!(
+            stored.seq,
+            before_seq + 1,
+            "I43 row {step}: one new global commit"
+        );
+        assert_eq!(
+            stored.seq,
+            seed + row.seq_delta,
+            "I43 row {step}: fixture sequence delta"
+        );
+        assert_eq!(stored.ref_id, ref_id, "I43 row {step}: commit ref ID");
+        assert_eq!(
+            stored.parents,
+            [before_tip],
+            "I43 row {step}: destination parent"
+        );
+        assert_eq!(
+            s.st.dag.live(branch).unwrap().tip,
+            Some(seq),
+            "I43 row {step}: destination tip"
+        );
+        assert_eq!(
+            s.st.dag.live(peer).unwrap().tip,
+            Some(peer_tip),
+            "I43 row {step}: other tip"
+        );
+        let state = s.st.dag.state_at(Some(seq), &s.st.alloc);
+        assert_eq!(
+            state.kstate(&key),
+            KState::Plain(Some(KVal::Value(Value::Text(title)))),
+            "I43 row {step}: edited title"
+        );
+
+        let actual = (stored.append_hlc >> 16, stored.append_hlc as u16);
+        assert_eq!(
+            actual, row.append_hlc,
+            "I43 row {step} {branch}, ref {ref_id}, seq {seq}: stored append_hlc"
+        );
+        assert!(
+            stored.append_hlc > previous_append,
+            "I43 row {step}: strict append order"
+        );
+        assert_eq!(stored.hlc, stored.append_hlc, "I43 row {step}: local HLC");
+        assert_eq!(
+            (s.st.hlc.seq, s.st.hlc.commit),
+            (stored.append_hlc, stored.append_hlc),
+            "I43 row {step}: maxima"
+        );
+        previous_append = stored.append_hlc;
+        println!("I43 row {step} {branch}, ref {ref_id}, seq {seq}: stored append_hlc {actual:?}");
+    }
+}
+
 /// [API §9.1]: a counter assigned is E103; WR-009's role check on the created node precedes WR-011's invariants.
 #[test]
 fn counters_and_the_order_of_checks() {
