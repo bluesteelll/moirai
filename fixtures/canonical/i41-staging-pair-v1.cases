@@ -1,0 +1,52 @@
+%% case i41-staging-pair-v1
+%% setup
+config merge.strict true
+create R main task T title zero
+set M1 main T title one
+fork lane/a M1
+fork lane/b M1
+fork lane/c M1
+set A lane/a T title alpha
+set B lane/b T title beta
+%% initial
+heads M1 A B M1
+live -
+%% steps
+01 merge lane/a main R
+02 merge lane/a main M1
+03 merge lane/b main R
+04 set main T title two
+05 merge lane/b lane/a M1
+06 sync lane/a
+07 sync lane/a
+08 merge main lane/a auto
+09 sync lane/b
+10 sync lane/c
+11 merge lane/a lane/c M1
+12 abort main lane/a
+13 sync lane/a
+%% results
+01 6 staged S1 M1 A B M1 S1 -
+02 6 staging_exists S1 M1 A B M1 S1 zero
+03 6 staged S2 M1 A B M1 S1,S2 -
+04 0 set M2 M2 A B M1 S1,S2 -
+05 6 staged S3 M2 A B M1 S1,S2,S3 -
+06 6 staged S4 M2 A B M1 S1,S2,S3,S4 -
+07 6 staging_exists S4 M2 A B M1 S1,S2,S3,S4 zero
+08 6 staging_exists S4 M2 A B M1 S1,S2,S3,S4 zero
+09 6 staged S5 M2 A B M1 S1,S2,S3,S4,S5 -
+10 0 synced Csync M2 A B Csync S1,S2,S3,S4,S5 -
+11 6 staged S6 M2 A B Csync S1,S2,S3,S4,S5,S6 -
+12 0 aborted S4 M2 A B Csync S1,S2,S3,S5,S6 -
+13 6 staged S7 M2 A B Csync S1,S2,S3,S5,S6,S7 -
+%% stages
+S1 merge/main/from/lane/a merge M1 A A T title FieldEdit zero one alpha 0
+S2 merge/main/from/lane/b merge M1 B B T title FieldEdit zero one beta 0
+S3 merge/lane/a/from/lane/b merge A B B T title FieldEdit one alpha beta 0
+S4 merge/lane/a/from/main sync A M2 M2 T title FieldEdit one alpha two 0
+S5 merge/lane/b/from/main sync B M2 M2 T title FieldEdit one beta two 0
+S6 merge/lane/c/from/lane/a merge Csync A A T title FieldEdit one two alpha 0
+S7 merge/lane/a/from/main sync A M2 M2 T title FieldEdit one alpha two 0
+%% clean-sync
+Csync lane/c sync M1 M2 M2 T title one two M2 empty 0 0
+%% end

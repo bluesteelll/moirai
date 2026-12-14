@@ -2908,6 +2908,762 @@ fn i41_sync_ignores_same_destination_other_source_stage() {
     ids_verify(&s);
 }
 
+const I41P_HEADS: [&str; 4] = ["main", "lane/a", "lane/b", "lane/c"];
+
+fn i41p_input() -> String {
+    use std::fs::File;
+    use std::io::{ErrorKind, Read};
+
+    const SIZE: usize = 1684;
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/canonical/i41-staging-pair-v1.cases");
+    let file = File::open(&path).unwrap_or_else(|error| {
+        if error.kind() == ErrorKind::NotFound {
+            panic!("I41P_INPUT_ABSENT: pinned independent fixture");
+        }
+        panic!("open {}: {error}", path.display());
+    });
+    let mut bytes = Vec::new();
+    file.take((SIZE + 1) as u64)
+        .read_to_end(&mut bytes)
+        .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+    assert_eq!(bytes.len(), SIZE, "I41 fixture length");
+    assert!(
+        bytes
+            .iter()
+            .all(|b| *b == b'\n' || (b' '..=b'~').contains(b)),
+        "I41 fixture ASCII/LF"
+    );
+    assert_eq!(bytes.iter().filter(|&&b| b == b'\n').count(), 52);
+    assert_eq!(bytes.last(), Some(&b'\n'));
+    String::from_utf8(bytes).expect("I41 fixture decoding")
+}
+
+fn i41p_section<'a, const N: usize>(lines: &mut std::str::Lines<'a>, header: &str) -> [&'a str; N] {
+    assert_eq!(lines.next(), Some(header), "I41 section order");
+    std::array::from_fn(|_| lines.next().expect("truncated I41 section"))
+}
+
+fn i41p_words(line: &str) -> Vec<&str> {
+    let words: Vec<_> = line.split(' ').collect();
+    assert!(
+        line.len() <= 77
+            && words.len() <= 14
+            && words
+                .iter()
+                .all(|word| !word.is_empty() && word.len() <= 24),
+        "malformed I41 fixture line {line:?}"
+    );
+    words
+}
+
+fn i41p_ok(reply: &Reply) {
+    assert_eq!(
+        (reply.outcome, reply.exit, &reply.error),
+        (Outcome::Ok, 0, &None)
+    );
+}
+
+fn i41p_text(value: &str) -> Option<KVal> {
+    Some(KVal::Value(Value::Text(value.into())))
+}
+
+fn i41p_title(nid: Nid) -> Key {
+    Key::Node(nid, Aspect::Field("title".into()))
+}
+
+fn i41p_edit(nid: Nid, value: &str) -> Cmd {
+    tx(vec![set(nid.0, &[("title", P::Text(value.into()))])])
+}
+
+fn i41p_setup<'a>(s: &mut S, setup: &[&'a str]) -> (Nid, std::collections::BTreeMap<&'a str, u64>) {
+    use crate::confcmd::FileScope;
+    use crate::dag::RefKind;
+    use crate::registry::{Proc, Source};
+    use std::collections::BTreeMap;
+
+    let [config, create, main, fork_a, fork_b, fork_c, edit_a, edit_b] = setup else {
+        panic!("expected eight I41 setup records");
+    };
+    let config = i41p_words(config);
+    let ["config", key @ "merge.strict", value @ "true"] = config.as_slice() else {
+        panic!("bad I41 config: {config:?}");
+    };
+    let reply = s.run(
+        Cmd::ConfigSet {
+            key: (*key).into(),
+            value: (*value).into(),
+            scope: FileScope::Store,
+        },
+        fresh_on("main"),
+    );
+    i41p_ok(&reply);
+    assert!(matches!(reply.data, Data::Config(c) if c.key == *key && c.scope == FileScope::Store));
+    assert_eq!(
+        s.st.conf.effective(key, Proc::Cli),
+        Some(((*value).into(), Source::Store))
+    );
+    assert!(s.st.conf.flag(key));
+
+    let create = i41p_words(create);
+    let [
+        "create",
+        root @ "R",
+        dst @ "main",
+        "task",
+        name @ "T",
+        "title",
+        value,
+    ] = create.as_slice()
+    else {
+        panic!("bad I41 task setup: {create:?}");
+    };
+    let reply = s.run(tx(vec![task(name, value)]), fresh_on(dst));
+    i41p_ok(&reply);
+    let [statement] = reply.statements.as_slice() else {
+        panic!("I41 task creation must return one statement");
+    };
+    let [nid] = statement.targets.as_slice() else {
+        panic!("I41 task creation must bind one node");
+    };
+    let nid = *nid;
+    assert_eq!(
+        field(s, dst, nid.0, "title"),
+        KState::Plain(i41p_text(value))
+    );
+    let mut commits = BTreeMap::from([(*root, reply.commit.expect("creation commit"))]);
+    let edit = |s: &mut S, row: &'a str, label, lane| {
+        let words = i41p_words(row);
+        let ["set", expected, dst, task, "title", value] = words.as_slice() else {
+            panic!("bad I41 setup edit: {row}");
+        };
+        assert_eq!((*expected, *dst, *task), (label, lane, *name));
+        let reply = s.run(i41p_edit(nid, value), fresh_on(dst));
+        i41p_ok(&reply);
+        assert_eq!(
+            field(s, dst, nid.0, "title"),
+            KState::Plain(i41p_text(value))
+        );
+        (*expected, reply.commit.expect("setup edit commit"))
+    };
+    let (main_label, main_tip) = edit(s, main, "M1", "main");
+    assert!(commits.insert(main_label, main_tip).is_none());
+    for (row, lane) in [fork_a, fork_b, fork_c].into_iter().zip(&I41P_HEADS[1..]) {
+        let words = i41p_words(row);
+        let ["fork", dst, from] = words.as_slice() else {
+            panic!("bad I41 fork: {row}");
+        };
+        assert_eq!((*dst, *from), (*lane, main_label));
+        let reply = s.run(
+            branch(dst, &format!("s{}", commits[from])),
+            fresh_on("main"),
+        );
+        i41p_ok(&reply);
+        let Data::BranchCreate(name, id, RefKind::Work, Some(fork)) = reply.data else {
+            panic!("I41 fork returned {reply:?}");
+        };
+        assert_eq!((name.as_str(), fork), (*dst, main_tip));
+        let reference = &s.st.dag.refs[&id];
+        assert_eq!(
+            (reference.name.as_str(), reference.fork, reference.tip),
+            (*dst, Some(fork), Some(fork))
+        );
+    }
+    for (row, label, lane) in [(edit_a, "A", "lane/a"), (edit_b, "B", "lane/b")] {
+        let (label, seq) = edit(s, row, label, lane);
+        assert!(commits.insert(label, seq).is_none());
+    }
+    (nid, commits)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct I41pLive {
+    ref_id: u32,
+    tip: u64,
+    tip_id: [u8; 32],
+    ref_seq: u64,
+    kind: crate::dag::RefKind,
+    operation: &'static str,
+}
+
+fn i41p_live(s: &S, row: &str) -> std::collections::BTreeMap<String, I41pLive> {
+    use crate::dag::RefKind;
+    use std::collections::BTreeMap;
+
+    let mut observed = 0;
+    let mut live = BTreeMap::new();
+    for reference in s.st.dag.live_refs() {
+        let name = &reference.name;
+        assert_eq!(
+            name.starts_with("merge/"),
+            reference.kind == RefKind::Merge,
+            "{row} {name}"
+        );
+        let seq = reference.tip.expect("a live fixture ref has a tip");
+        let commit = &s.st.dag.commits[&seq];
+        observed += 1;
+        let old = live.insert(
+            name.clone(),
+            I41pLive {
+                ref_id: reference.id,
+                tip: seq,
+                tip_id: commit.id,
+                ref_seq: commit.ref_seq,
+                kind: reference.kind,
+                operation: commit.kind,
+            },
+        );
+        assert!(old.is_none(), "{row}: duplicate live name {name}");
+    }
+    assert_eq!(live.len(), observed, "{row}: projected live refs");
+    live
+}
+
+fn i41p_append_to(reference: &mut crate::dag::Ref, commit: &crate::dag::Commit) {
+    use crate::dag::{MoveReason, RefMove};
+
+    assert_eq!(commit.ref_id, reference.id);
+    assert_eq!(commit.ref_seq, reference.ref_seq_next);
+    let old = reference.tip.replace(commit.seq);
+    reference.ref_seq_next += 1;
+    reference.moves.push(RefMove {
+        old,
+        new: Some(commit.seq),
+        reason: MoveReason::Commit,
+        actor: commit.actor.clone(),
+        hlc: commit.append_hlc,
+    });
+}
+
+fn i41p_merge_reply<'a>(
+    reply: &'a Reply,
+    dst: &str,
+    src: &str,
+    before: u64,
+    seq: u64,
+    row: &str,
+) -> &'a MergeData {
+    assert_eq!(
+        (
+            reply.branch.as_deref(),
+            reply.rev,
+            reply.commit,
+            reply.rev_new
+        ),
+        (Some(dst), Some(before), Some(seq), Some(seq)),
+        "{row}: direct merge-family envelope"
+    );
+    let result = data(reply);
+    assert_eq!(
+        (result.into.as_str(), result.src.as_str()),
+        (dst, src),
+        "{row}"
+    );
+    assert!(result.sync.is_none(), "{row}: unexpected step-0 sync");
+    result
+}
+
+fn i41p_sync_base(s: &S, commit: &crate::dag::Commit, source: u64, row: &str) {
+    let seq = commit.sync_base.expect("sync stores its base");
+    let found = s.st.dag.commits[&seq].id;
+    let expected = s.st.dag.commits[&source].id;
+    assert_eq!((seq, found), (source, expected), "{row}: stored sync base");
+    assert_eq!(commit.parents.get(1), Some(&seq), "{row}: sync source");
+    assert_eq!(
+        crate::value::hex(&found[..16]),
+        crate::value::hex(&expected[..16]),
+        "{row}: sync base id16"
+    );
+}
+
+fn i41p_stage(
+    s: &S,
+    commit: &crate::dag::Commit,
+    result: &MergeData,
+    nid: Nid,
+    words: &[&str],
+    row: &str,
+) {
+    let [_, name, _, _, _, _, details @ ..] = words else {
+        panic!("{row}: malformed stage header {words:?}");
+    };
+    let [
+        "T",
+        "title",
+        class @ "FieldEdit",
+        base,
+        ours,
+        theirs,
+        violations,
+    ] = details
+    else {
+        panic!("{row}: malformed stage conflict {details:?}");
+    };
+    let count = violations.parse::<usize>().expect("stage violation count");
+    assert_eq!(count, 0, "{row}: stage scope");
+    assert_eq!(commit.violations.len(), count, "{row}: stored violations");
+    assert_eq!(result.violations.len(), count, "{row}: reply violations");
+    assert_eq!(result.outcome, "staged", "{row}");
+    assert_eq!(result.staging_ref.as_deref(), Some(*name), "{row}");
+    assert_eq!(
+        result.conflicts,
+        [(format!("#{}.title", nid.0), (*class).into())],
+        "{row}"
+    );
+    let staged = s.st.dag.state_at(Some(commit.seq), &s.st.alloc);
+    let key = i41p_title(nid);
+    let value = staged.kstate(&key);
+    let KState::Conflict(conflict) = &value else {
+        panic!("{row}: the stage has no title conflict");
+    };
+    let before =
+        s.st.dag
+            .state_at(commit.parents.first().copied(), &s.st.alloc);
+    assert_eq!(
+        commit.changeset,
+        std::collections::BTreeMap::from([(key.clone(), (before.kstate(&key), value.clone()))]),
+        "{row}: staged changeset"
+    );
+    assert_eq!(conflict.class, *class, "{row}");
+    assert_eq!(
+        (&conflict.base, &conflict.ours, &conflict.theirs),
+        (&i41p_text(base), &i41p_text(ours), &i41p_text(theirs)),
+        "{row}: conflict sides"
+    );
+}
+
+/// F13 I41′: replay the independent staging-pair fixture through ordinary commands.
+#[test]
+fn i41p_staging_pair_isolation_fixture() {
+    use crate::dag::{MoveReason, Ref, RefKind, RefMove};
+    use crate::err::Kv;
+    use crate::state::diff;
+    use std::collections::BTreeMap;
+
+    let input = i41p_input();
+    let mut lines = input.lines();
+    assert_eq!(lines.next(), Some("%% case i41-staging-pair-v1"));
+    let setup = i41p_section::<8>(&mut lines, "%% setup");
+    let [initial_heads, initial_live] = i41p_section(&mut lines, "%% initial");
+    let steps = i41p_section::<13>(&mut lines, "%% steps");
+    let results = i41p_section::<13>(&mut lines, "%% results");
+    let mut stage_rows = i41p_section::<7>(&mut lines, "%% stages").into_iter();
+    let [clean] = i41p_section(&mut lines, "%% clean-sync");
+    let mut clean_row = Some(clean);
+    assert_eq!(lines.next(), Some("%% end"));
+    assert_eq!(lines.next(), None, "trailing I41 fixture records");
+
+    let mut s = S::base();
+    let (nid, mut aliases) = i41p_setup(&mut s, &setup);
+    let initial = i41p_words(initial_heads);
+    let ["heads", main, a, b, c] = initial.as_slice() else {
+        panic!("malformed I41 initial heads");
+    };
+    assert_eq!(initial_live, "live -");
+    let mut live = i41p_live(&s, "initial");
+    assert_eq!(live.len(), I41P_HEADS.len(), "initial live refs");
+    for (name, label) in I41P_HEADS.into_iter().zip([main, a, b, c]) {
+        assert_eq!(
+            (live[name].kind, live[name].tip),
+            (RefKind::Work, aliases[label]),
+            "initial {name}"
+        );
+    }
+    let mut stages = BTreeMap::<&str, (&str, u32, u64)>::new();
+    for (index, (step, result)) in steps.into_iter().zip(results).enumerate() {
+        let step = i41p_words(step);
+        let result = i41p_words(result);
+        let [
+            row,
+            exit,
+            expected,
+            label,
+            main,
+            a,
+            b,
+            c,
+            stage_list,
+            writes,
+        ] = result.as_slice()
+        else {
+            panic!("malformed I41 result: {result:?}");
+        };
+        assert_eq!(*row, format!("{:02}", index + 1), "I41 result inventory");
+        assert_eq!(step.first(), Some(row), "I41 operation order");
+        let (dst, src, operation, forced, cmd) = match &step[1..] {
+            ["merge", src, dst, base] => {
+                let forced = (*base != "auto").then(|| aliases[base]);
+                let cmd = Cmd::Merge {
+                    src: (*src).into(),
+                    into: Some((*dst).into()),
+                    policy: None,
+                    strict: None,
+                    base: forced
+                        .map(|seq| format!("c{}", crate::value::hex(&s.st.dag.commits[&seq].id))),
+                    message: String::new(),
+                };
+                (*dst, Some(*src), "merge", forced, cmd)
+            }
+            ["sync", dst] => (*dst, Some("main"), "sync", None, sync(dst)),
+            ["set", "main", "T", "title", value] => {
+                ("main", None, "ordinary", None, i41p_edit(nid, value))
+            }
+            ["abort", src, dst] => (
+                *dst,
+                Some(*src),
+                "abort",
+                None,
+                Cmd::MergeAbort {
+                    src: Some((*src).into()),
+                    into: Some((*dst).into()),
+                },
+            ),
+            _ => panic!("{row}: malformed I41 operation {step:?}"),
+        };
+        let dst_tip = live[dst].tip;
+        let dst_id = live[dst].ref_id;
+        let source_tip = src.map(|name| live[name].tip);
+        let pair = src.map(|src| format!("merge/{dst}/from/{src}"));
+        let ctx = fresh_on(dst);
+        let actor =
+            s.st.resolve(&ctx, false)
+                .expect("authorized I41 caller")
+                .actor;
+        let write_hlc = s.st.hlc.peek(s.st.env.wall_ms);
+        let mut next_id = s.st.next_ref_id;
+        let mut seq = s.st.commit_seq;
+        let mut refs = s.st.dag.refs.clone();
+        let mut commits = s.st.dag.commits.clone();
+        let reply = s.run(cmd, ctx);
+        let expected_exit: u8 = exit.parse().expect("I41 result exit");
+        let expected_outcome = match *expected {
+            "staged" => Outcome::Staged,
+            "staging_exists" => Outcome::Refused,
+            "set" | "synced" | "aborted" => Outcome::Ok,
+            _ => panic!("{row}: unknown result {expected}"),
+        };
+        assert_eq!(
+            (reply.outcome, reply.exit),
+            (expected_outcome, expected_exit),
+            "I41 operation {row}: {reply:?}"
+        );
+
+        match *expected {
+            "staging_exists" => {
+                assert!(matches!(operation, "merge" | "sync"), "{row}");
+                assert_eq!(*writes, "zero", "{row}");
+                let (name, id, tip) = stages[label];
+                assert_eq!(pair.as_deref(), Some(name), "{row}");
+                assert_eq!((live[name].ref_id, live[name].tip), (id, tip), "{row}");
+                let error = reply.error.as_ref().expect("I41 refusal has an error");
+                assert_eq!(
+                    (error.code.as_str(), error.exit),
+                    (*expected, 6),
+                    "{row}: {error:?}"
+                );
+                assert_eq!(
+                    error.keys,
+                    [("staging_ref".into(), Kv::Str(name.into()))],
+                    "{row}: {error:?}"
+                );
+                assert!(
+                    matches!(
+                        reply,
+                        Reply {
+                            branch: None,
+                            rev: None,
+                            commit: None,
+                            rev_new: None,
+                            key: None,
+                            lease: None,
+                            targets: None,
+                            data: Data::None,
+                            ..
+                        }
+                    ),
+                    "{row}: refusal identity or data: {reply:?}"
+                );
+                assert_eq!(
+                    [
+                        reply.statements.len(),
+                        reply.ready.len(),
+                        reply.other.len(),
+                        reply.diff.len(),
+                        reply.yields.len(),
+                        reply.warnings.len(),
+                        reply.markers.len(),
+                        reply.hints.len(),
+                    ],
+                    [0; 8],
+                    "{row}: refusal payload: {reply:?}"
+                );
+            }
+            "aborted" => {
+                assert_eq!((operation, *writes), ("abort", "-"), "{row}");
+                i41p_ok(&reply);
+                let (name, id, tip) = stages[label];
+                assert_eq!(pair.as_deref(), Some(name), "{row}");
+                assert_eq!((live[name].ref_id, live[name].tip), (id, tip), "{row}");
+                assert_eq!(reply.data, Data::MergeAbort(name.into()), "{row}");
+                assert_eq!(
+                    (
+                        reply.branch.as_deref(),
+                        reply.rev,
+                        reply.commit,
+                        reply.rev_new
+                    ),
+                    (Some(dst), Some(dst_tip), None, None),
+                    "{row}"
+                );
+                let victim = refs.get_mut(&id).expect("original stage is retained");
+                victim.deleted = true;
+                victim.moves.push(RefMove {
+                    old: Some(tip),
+                    new: None,
+                    reason: MoveReason::Delete,
+                    actor,
+                    hlc: write_hlc,
+                });
+            }
+            _ => {
+                assert_eq!(*writes, "-", "{row}");
+                seq += 1;
+                assert_eq!(
+                    (reply.commit, reply.rev_new),
+                    (Some(seq), Some(seq)),
+                    "{row}"
+                );
+                let commit = &s.st.dag.commits[&seq];
+                assert_eq!(
+                    (commit.seq, commit.kind, &commit.actor),
+                    (seq, operation, &actor),
+                    "{row}"
+                );
+                assert!(
+                    commits.insert(seq, commit.clone()).is_none(),
+                    "{row}: fresh commit"
+                );
+                match *expected {
+                    "staged" => {
+                        let record = i41p_words(stage_rows.next().expect("I41 stage inventory"));
+                        let [stage_label, name, kind, first, second, source, ..] =
+                            record.as_slice()
+                        else {
+                            panic!("{row}: malformed I41 stage {record:?}");
+                        };
+                        assert_eq!(
+                            (*stage_label, *kind, Some(*name)),
+                            (*label, operation, pair.as_deref()),
+                            "{row}"
+                        );
+                        assert_eq!(
+                            *label,
+                            format!("S{}", stages.len() + 1),
+                            "{row}: stage order"
+                        );
+                        let parents = [aliases[first], aliases[second]];
+                        assert_eq!(commit.parents, parents, "{row}: ordered stage parents");
+                        assert_eq!(
+                            [Some(parents[0]), Some(parents[1])],
+                            [Some(dst_tip), source_tip],
+                            "{row}"
+                        );
+                        assert_eq!(
+                            commit.parents.get(1),
+                            Some(&aliases[source]),
+                            "{row}: stage source"
+                        );
+                        let options = commit.stage.as_ref().expect("stage retains its options");
+                        assert_eq!(
+                            (options.base, options.policy.as_deref(), options.strict),
+                            (forced, None, true),
+                            "{row}: stage options"
+                        );
+                        if operation == "sync" {
+                            assert_eq!(*source, "M2", "{row}: sync window");
+                            i41p_sync_base(&s, commit, aliases[source], row);
+                        } else {
+                            assert_eq!(operation, "merge", "{row}");
+                            assert_eq!(commit.sync_base, None, "{row}: ordinary merge sync base");
+                        }
+                        let d = i41p_merge_reply(&reply, dst, src.unwrap(), dst_tip, seq, row);
+                        i41p_stage(&s, commit, d, nid, &record, row);
+                        let error = reply.error.as_ref().expect("stage has a native error");
+                        assert_eq!((error.code.as_str(), error.exit), ("staged", 6), "{row}");
+                        assert_eq!(
+                            error.keys,
+                            [
+                                ("staging_ref".into(), Kv::Str((*name).into())),
+                                ("violations".into(), Kv::List(vec![])),
+                                ("conflicts".into(), Kv::Int(1)),
+                            ],
+                            "{row}"
+                        );
+                        let mut reference = Ref {
+                            id: next_id,
+                            name: (*name).into(),
+                            kind: RefKind::Merge,
+                            tip: Some(dst_tip),
+                            ref_seq_next: 1,
+                            fork: Some(dst_tip),
+                            deleted: false,
+                            message: None,
+                            pinned: false,
+                            moves: vec![RefMove {
+                                old: None,
+                                new: Some(dst_tip),
+                                reason: MoveReason::Create,
+                                actor,
+                                hlc: write_hlc,
+                            }],
+                        };
+                        i41p_append_to(&mut reference, commit);
+                        assert!(
+                            refs.insert(next_id, reference).is_none(),
+                            "{row}: reused ref ID"
+                        );
+                        assert!(
+                            stages.insert(label, (name, next_id, seq)).is_none(),
+                            "{row}: reused stage label"
+                        );
+                        next_id += 1;
+                    }
+                    "set" => {
+                        i41p_ok(&reply);
+                        let ["04", "set", "main", "T", "title", value] = step.as_slice() else {
+                            panic!("{row}: malformed main edit");
+                        };
+                        assert_eq!(*label, "M2", "{row}");
+                        assert_eq!(commit.parents, [dst_tip], "{row}");
+                        assert!(commit.sync_base.is_none(), "{row}");
+                        assert!(commit.stage.is_none(), "{row}: main edit stage options");
+                        let key = i41p_title(nid);
+                        let before = s.st.dag.state_at(Some(dst_tip), &s.st.alloc);
+                        assert_eq!(
+                            commit.changeset,
+                            BTreeMap::from([(
+                                key.clone(),
+                                (before.kstate(&key), KState::Plain(i41p_text(value)),)
+                            )]),
+                            "{row}: main edit changeset"
+                        );
+                        assert!(aliases.insert(label, seq).is_none(), "{row}");
+                        i41p_append_to(refs.get_mut(&dst_id).unwrap(), commit);
+                    }
+                    "synced" => {
+                        i41p_ok(&reply);
+                        assert!(commit.stage.is_none(), "{row}: clean sync stage options");
+                        let words = i41p_words(clean_row.take().expect("one I41 clean sync"));
+                        let [alias, lane, "sync", first, second, source, details @ ..] =
+                            words.as_slice()
+                        else {
+                            panic!("{row}: malformed clean sync header {words:?}");
+                        };
+                        let ["T", "title", old, new, equal, "empty", "0", "0"] = details else {
+                            panic!("{row}: malformed clean sync result {details:?}");
+                        };
+                        assert_eq!((*alias, *lane, operation), (*label, dst, "sync"), "{row}");
+                        let parents = [aliases[first], aliases[second]];
+                        assert_eq!(commit.parents, parents, "{row}");
+                        assert_eq!(
+                            [Some(parents[0]), Some(parents[1])],
+                            [Some(dst_tip), source_tip],
+                            "{row}"
+                        );
+                        assert_eq!(*source, "M2", "{row}: sync window");
+                        i41p_sync_base(&s, commit, aliases[source], row);
+                        let d = i41p_merge_reply(&reply, dst, src.unwrap(), dst_tip, seq, row);
+                        assert_eq!(
+                            (d.outcome, d.staging_ref.as_deref()),
+                            ("landed", None),
+                            "{row}"
+                        );
+                        assert!(d.conflicts.is_empty(), "{row}: sync reply conflicts");
+                        assert!(d.violations.is_empty(), "{row}: sync reply violations");
+                        assert!(
+                            commit.violations.is_empty(),
+                            "{row}: stored sync violations"
+                        );
+                        let read = |seq| s.st.dag.state_at(Some(seq), &s.st.alloc);
+                        let landed = read(seq);
+                        let main = read(aliases[equal]);
+                        assert_eq!(landed, main, "{row}: sync state equals fixture revision");
+                        assert!(
+                            diff(&read(aliases[source]), &landed).is_empty(),
+                            "{row}: sync deviation"
+                        );
+                        let change = BTreeMap::from([(
+                            i41p_title(nid),
+                            (KState::Plain(i41p_text(old)), KState::Plain(i41p_text(new))),
+                        )]);
+                        assert_eq!(
+                            diff(&read(parents[0]), &landed),
+                            change,
+                            "{row}: clean sync diff"
+                        );
+                        assert_eq!(
+                            diff(&read(parents[0]), &main),
+                            change,
+                            "{row}: main window diff"
+                        );
+                        assert_eq!(commit.changeset, change, "{row}: stored sync changeset");
+                        assert!(aliases.insert(label, seq).is_none(), "{row}");
+                        i41p_append_to(refs.get_mut(&dst_id).unwrap(), commit);
+                    }
+                    _ => unreachable!("checked I41 result vocabulary"),
+                }
+            }
+        }
+        assert_eq!(
+            (s.st.commit_seq, s.st.next_ref_id),
+            (seq, next_id),
+            "{row}: allocation scope"
+        );
+        assert_eq!(s.st.dag.refs, refs, "{row}: entire ref table");
+        assert_eq!(s.st.dag.commits, commits, "{row}: entire commit table");
+
+        live = i41p_live(&s, row);
+        let mut names = BTreeMap::new();
+        let live_entry = |id, seq| {
+            let commit = &commits[&seq];
+            I41pLive {
+                ref_id: id,
+                tip: seq,
+                tip_id: commit.id,
+                ref_seq: commit.ref_seq,
+                kind: refs[&id].kind,
+                operation: commit.kind,
+            }
+        };
+        for (name, head) in I41P_HEADS.into_iter().zip([main, a, b, c]) {
+            assert!(
+                names
+                    .insert(name.into(), live_entry(live[name].ref_id, aliases[head]))
+                    .is_none(),
+                "{row}"
+            );
+        }
+        let mut prior = "";
+        for stage in stage_list.split(',') {
+            assert!(
+                prior < stage,
+                "{row}: malformed or duplicate live stage {stage}"
+            );
+            let (name, id, seq) = stages[stage];
+            assert!(
+                names.insert(name.into(), live_entry(id, seq)).is_none(),
+                "{row}: duplicate expected live name {name}"
+            );
+            prior = stage;
+        }
+        assert_eq!(live, names, "{row}: complete live refs and four heads");
+    }
+    assert!(
+        stage_rows.next().is_none() && clean_row.is_none(),
+        "unconsumed I41 result records"
+    );
+}
+
 #[test]
 fn merge_abort_drops_the_staging_ref() {
     let mut s = two_tasks();
