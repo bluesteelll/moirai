@@ -12078,3 +12078,692 @@ mod i33p_fixture {
         );
     }
 }
+
+#[test]
+fn i34p_directional_apply_independent_fixture() {
+    i34_directional::check();
+}
+
+mod i34_directional {
+    use super::*;
+    use crate::dag::{MoveReason, Provenance, RefKind};
+    use std::fmt::Debug;
+    use std::fs::File;
+    use std::io::{ErrorKind, Read};
+    use std::path::Path;
+
+    const MAIN: &str = "main";
+    const LANE: &str = "lane/x";
+
+    #[derive(Clone, Copy)]
+    enum Case {
+        PickStructural,
+        RevertStructural,
+        PickData,
+        RevertData,
+    }
+
+    impl Case {
+        fn reverts(self) -> bool {
+            matches!(self, Self::RevertStructural | Self::RevertData)
+        }
+
+        fn structural(self) -> bool {
+            matches!(self, Self::PickStructural | Self::RevertStructural)
+        }
+
+        fn operation(self) -> &'static str {
+            if self.reverts() {
+                "revert"
+            } else {
+                "cherry-pick"
+            }
+        }
+
+        fn category(self) -> &'static str {
+            if self.structural() {
+                "not-found"
+            } else {
+                "data"
+            }
+        }
+    }
+
+    struct Expected<'a> {
+        aspect: Aspect,
+        exit: u8,
+        class: &'a str,
+        seqs: [u64; 3],
+        values: Values,
+    }
+
+    enum Values {
+        Structural { code: u8, retained: Option<KVal> },
+        Data(Box<DataSides>),
+    }
+
+    struct DataSides {
+        old: Option<KVal>,
+        base: Option<KVal>,
+        ours: Option<KVal>,
+        theirs: Option<KVal>,
+    }
+
+    fn input() -> String {
+        const MAX_BYTES: usize = 355;
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/canonical/i34-directional-v1.cases");
+        let file = File::open(&path).unwrap_or_else(|error| {
+            if error.kind() == ErrorKind::NotFound {
+                panic!("I34P_INPUT_ABSENT: open {}: {error}", path.display());
+            }
+            panic!("I34P_INPUT_OPEN: {}: {error}", path.display());
+        });
+        let mut bytes = Vec::new();
+        file.take((MAX_BYTES + 1) as u64)
+            .read_to_end(&mut bytes)
+            .unwrap_or_else(|error| panic!("I34P_INPUT_READ: {}: {error}", path.display()));
+        assert!(
+            bytes.len() <= MAX_BYTES,
+            "I34P_INPUT_SIZE: at most {MAX_BYTES} bytes"
+        );
+        assert!(
+            bytes
+                .iter()
+                .all(|b| *b == b'\n' || (b' '..=b'~').contains(b)),
+            "I34P_INPUT_BYTES: expected printable ASCII and LF"
+        );
+        assert_eq!(
+            bytes.last(),
+            Some(&b'\n'),
+            "I34P_INPUT_RECORDS: missing terminal LF"
+        );
+        let text = String::from_utf8(bytes).expect("I34P_INPUT_BYTES: ASCII text");
+        assert_eq!(
+            text.lines().count(),
+            5,
+            "I34P_INPUT_RECORDS: expected five records"
+        );
+        for (index, line) in text.lines().enumerate() {
+            assert!(
+                !line.is_empty()
+                    && line.len() <= 90
+                    && line.split(' ').all(|token| !token.is_empty()),
+                "I34P_INPUT_LINE: record {} requires 1–90 bytes and single spaces",
+                index + 1
+            );
+        }
+        assert_eq!(
+            text.lines().next(),
+            Some("i34-directional-v1"),
+            "I34P_INPUT_VERSION"
+        );
+        text
+    }
+
+    fn expected<'a>(case: Case, line: &'a str) -> Expected<'a> {
+        let row = format!("{} {}", case.operation(), case.category());
+        let tokens: Vec<_> = line.split(' ').collect();
+        let [operation, category, key, outcome, exit, class, tail @ ..] = tokens.as_slice() else {
+            panic!("I34P_INPUT_RECORD {row}: wrong arity");
+        };
+        assert_eq!(
+            (*operation, *category),
+            (case.operation(), case.category()),
+            "I34P_INPUT_ORDER"
+        );
+        let number = |token: &str, low: u8, high: u8, field| {
+            let value = token
+                .parse::<u8>()
+                .unwrap_or_else(|_| panic!("I34P_INPUT_TOKEN {row}: invalid {field} {token:?}"));
+            assert!(
+                (low..=high).contains(&value) && token == value.to_string(),
+                "I34P_INPUT_TOKEN {row}: invalid {field} {token:?}"
+            );
+            value
+        };
+        let priority = |token: &str, field| match token {
+            "absent" => None,
+            "P0" | "P1" | "P2" | "P3" | "P4" => Some(KVal::Value(Value::Enum(token.into()))),
+            _ => panic!("I34P_INPUT_TOKEN {row}: invalid {field} {token:?}"),
+        };
+        let (seqs, values) = match (*outcome, *class, tail) {
+            ("staged", "NotFound", [code, before, origin, written, retained])
+                if case.structural() =>
+            {
+                (
+                    [*before, *origin, *written],
+                    Values::Structural {
+                        code: number(code, 1, 255, "violation code"),
+                        retained: priority(retained, "retained"),
+                    },
+                )
+            }
+            ("ok", "FieldEdit", [before, origin, written, old, base, ours, theirs])
+                if !case.structural() =>
+            {
+                (
+                    [*before, *origin, *written],
+                    Values::Data(Box::new(DataSides {
+                        old: priority(old, "old"),
+                        base: priority(base, "base"),
+                        ours: priority(ours, "ours"),
+                        theirs: priority(theirs, "theirs"),
+                    })),
+                )
+            }
+            _ => panic!("I34P_INPUT_RECORD {row}: wrong outcome, class, or arity"),
+        };
+        let aspect = match *key {
+            "task.field.priority" => Aspect::Field("priority".into()),
+            "task.field.title" => Aspect::Field("title".into()),
+            "task.existence" => Aspect::Existence,
+            _ => panic!("I34P_INPUT_TOKEN {row}: invalid key {key:?}"),
+        };
+        let fields = ["beforeSeq", "originSeq", "writtenSeq"];
+        let seqs = std::array::from_fn(|i| u64::from(number(seqs[i], 1, 99, fields[i])));
+        Expected {
+            aspect,
+            exit: number(exit, 0, 255, "exit code"),
+            class,
+            seqs,
+            values,
+        }
+    }
+
+    struct Row<'a> {
+        label: String,
+        failures: &'a mut Vec<String>,
+    }
+
+    impl Row<'_> {
+        fn eq<T: Debug + PartialEq>(&mut self, field: &str, actual: T, expected: T) {
+            if actual != expected {
+                self.failures.push(format!(
+                    "I34P_{field} {}: expected {expected:?}, actual {actual:?}",
+                    self.label
+                ));
+            }
+        }
+    }
+
+    fn history(case: Case) -> (S, Nid, u64, u64) {
+        let mut s = S::base();
+        let title = "directional apply task";
+        let seed = s.ok(tx(vec![task("a", title)]), orch());
+        let [id] = seed.statements[0].targets.as_slice() else {
+            panic!("I34P_SETUP: expected one allocated task");
+        };
+        let id = *id;
+        let seeded = state(&s, MAIN);
+        let task = seeded.live(id).expect("I34P_SETUP: live seeded task");
+        assert_eq!(
+            (task.kind.as_str(), task.text("title")),
+            ("task", Some(title))
+        );
+        assert_eq!(field(&s, MAIN, id.0, "priority"), KState::ABSENT);
+
+        let set_priority = |s: &mut S, reference, priority| {
+            s.ok(
+                tx(vec![set(id.0, &[("priority", P::Int(priority))])]),
+                fresh_on(reference),
+            )
+            .commit
+            .expect("I34P_SETUP: committed priority write")
+        };
+        let source = if case.reverts() { MAIN } else { LANE };
+        if !case.reverts() {
+            s.ok(branch("x", MAIN), orch());
+        }
+        if matches!(case, Case::RevertData) {
+            set_priority(&mut s, MAIN, 1);
+        }
+        let parent = tip(&s, source).expect("I34P_SETUP: origin's first parent");
+        let origin = set_priority(
+            &mut s,
+            source,
+            if matches!(case, Case::PickData) { 3 } else { 0 },
+        );
+        if case.structural() {
+            s.ok(
+                tx(vec![Stmt::Delete {
+                    target: Target::Id(id),
+                    policy: None,
+                    replaced_by: None,
+                    release: false,
+                    reason: Some("directional apply deletion".into()),
+                }]),
+                orch(),
+            );
+        } else {
+            set_priority(&mut s, MAIN, if case.reverts() { 3 } else { 1 });
+        }
+        (s, id, parent, origin)
+    }
+
+    fn exercise(case: Case, wanted: Expected<'_>, row: &mut Row<'_>) {
+        let prior_failures = row.failures.len();
+        // The input supplies observations to compare. Case selection and the writes are fixed here.
+        let (mut s, id, parent, origin) = history(case);
+        let original = s.st.clone();
+        let old_main = original.dag.live(MAIN).unwrap();
+        let before = old_main.tip.unwrap();
+        let origin_commit = &original.dag.commits[&origin];
+        let source_ref = original
+            .dag
+            .live(if case.reverts() { MAIN } else { LANE })
+            .unwrap();
+        row.eq("SOURCE_REF", origin_commit.ref_id, source_ref.id);
+        row.eq(
+            "SOURCE_PARENT",
+            origin_commit.parents.as_slice(),
+            [parent].as_slice(),
+        );
+        row.eq(
+            "SOURCE_KIND",
+            (
+                origin_commit.provenance,
+                origin_commit.stmt_origin,
+                origin_commit.origin,
+            ),
+            (Provenance::Local, "tx", None),
+        );
+        if case.reverts() {
+            row.eq(
+                "REVERT_DEST_PARENT",
+                original.dag.commits[&before].parents.as_slice(),
+                [origin].as_slice(),
+            );
+        } else {
+            row.eq(
+                "PICK_SOURCE",
+                (source_ref.fork, source_ref.tip),
+                (Some(parent), Some(origin)),
+            );
+        }
+        let parent_view = original
+            .dag
+            .state_from_scratch(Some(parent), &original.alloc);
+        let origin_view = original
+            .dag
+            .state_from_scratch(Some(origin), &original.alloc);
+        let destination = state(&s, MAIN);
+        row.eq(
+            "SOURCE_TASK",
+            (
+                parent_view.live(id).is_some(),
+                origin_view.live(id).is_some(),
+            ),
+            (true, true),
+        );
+        let aspect = Aspect::Field("priority".into());
+        let key = Key::Node(id, aspect.clone());
+        let (parent_priority, selected_priority, old_priority) = match case {
+            Case::PickStructural => (KState::ABSENT, prio("P0"), KState::ABSENT),
+            Case::RevertStructural => (KState::ABSENT, prio("P0"), prio("P0")),
+            Case::PickData => (KState::ABSENT, prio("P3"), prio("P1")),
+            Case::RevertData => (prio("P1"), prio("P0"), prio("P3")),
+        };
+        row.eq(
+            "SOURCE_PARENT_VALUE",
+            parent_view.kstate(&key),
+            parent_priority.clone(),
+        );
+        row.eq(
+            "SOURCE_VALUE",
+            origin_view.kstate(&key),
+            selected_priority.clone(),
+        );
+        row.eq(
+            "SOURCE_EDIT",
+            origin_commit.changeset.get(&key),
+            Some(&(parent_priority, selected_priority)),
+        );
+        row.eq("DESTINATION_VALUE", destination.kstate(&key), old_priority);
+        let (base_view, source_view) = if case.reverts() {
+            (&origin_view, &parent_view)
+        } else {
+            (&parent_view, &origin_view)
+        };
+
+        let operation = case.operation();
+        let selected = format!("c{}", crate::value::hex(&origin_commit.id));
+        let staging = format!("merge/{MAIN}/from/{selected}");
+        row.eq(
+            "NO_PRIOR_STAGE",
+            original.dag.live(&staging).is_none(),
+            true,
+        );
+        let onto = Some(MAIN.into());
+        let command = if case.reverts() {
+            Cmd::Revert {
+                commit: selected.clone(),
+                onto,
+                mainline: None,
+                message: String::new(),
+            }
+        } else {
+            Cmd::CherryPick {
+                commit: selected.clone(),
+                onto,
+                message: String::new(),
+            }
+        };
+        let reply = s.run(command, fresh_on(MAIN));
+        let (outcome, merge_outcome) = if case.structural() {
+            (Outcome::Staged, "staged")
+        } else {
+            (Outcome::Ok, "landed")
+        };
+        assert_eq!(
+            reply.outcome, outcome,
+            "I34P_OUTCOME {}: {:?}",
+            row.label, reply.error
+        );
+        row.eq(
+            "OUTCOME_EXIT",
+            reply.exit,
+            if case.structural() { 6 } else { 0 },
+        );
+        row.eq("EXIT", reply.exit, wanted.exit);
+        let written = reply
+            .commit
+            .expect("I34P_COMMIT: expected an appended commit");
+        row.eq(
+            "REPLY",
+            (reply.branch.as_deref(), reply.rev, reply.rev_new),
+            (Some(MAIN), Some(before), Some(written)),
+        );
+        let merged = data(&reply);
+        row.eq(
+            "MERGE_REPLY",
+            (
+                merged.outcome,
+                merged.src.as_str(),
+                merged.into.as_str(),
+                merged.origin,
+            ),
+            (merge_outcome, selected.as_str(), MAIN, Some(origin)),
+        );
+
+        let dag = &s.st.dag;
+        let commit = &dag.commits[&written];
+        row.eq(
+            "COMMIT_LINKAGE",
+            (commit.kind, commit.origin, commit.parents.as_slice()),
+            (operation, Some(origin), [before].as_slice()),
+        );
+        row.eq(
+            "COMMIT_LOCAL",
+            (commit.provenance, commit.seq),
+            (Provenance::Local, written),
+        );
+        row.eq(
+            "COMMIT_IDS",
+            (dag.seq_of(&origin_commit.id), dag.seq_of(&commit.id)),
+            (Some(origin), Some(written)),
+        );
+        row.eq(
+            "APPEND",
+            (s.st.commit_seq, written, dag.commits.len()),
+            (
+                original.commit_seq + 1,
+                original.commit_seq + 1,
+                original.dag.commits.len() + 1,
+            ),
+        );
+        for (seq, old) in &original.dag.commits {
+            row.eq("PRESERVED_COMMIT", &dag.commits[seq], old);
+        }
+        let actual_seqs = [
+            dag.commits[&before].seq,
+            dag.commits[&origin].seq,
+            commit.seq,
+        ];
+        let fields = ["BEFORE_SEQ", "ORIGIN_SEQ", "WRITTEN_SEQ"];
+        for i in 0..fields.len() {
+            row.eq(fields[i], actual_seqs[i], wanted.seqs[i]);
+        }
+        row.eq("ALLOCATOR", s.st.next_id, original.next_id);
+        row.eq("ALLOCATED_ROWS", &s.st.alloc.rows, &original.alloc.rows);
+        row.eq("LEASES", &s.st.leases, &original.leases);
+        for (ref_id, old) in &original.dag.refs {
+            if *ref_id != old_main.id || case.structural() {
+                row.eq("PRESERVED_REF", &dag.refs[ref_id], old);
+            }
+        }
+
+        let main = dag.live(MAIN).expect("I34P_REF: main survives");
+        row.eq("MAIN_ID", main.id, old_main.id);
+        let expected_key = Key::Node(id, wanted.aspect);
+        match wanted.values {
+            Values::Structural { code, retained } => {
+                let staged = dag
+                    .live(&staging)
+                    .expect("I34P_STAGE: actual origin-named ref");
+                row.eq(
+                    "STAGE_REPLY",
+                    merged.staging_ref.as_deref(),
+                    Some(staging.as_str()),
+                );
+                row.eq(
+                    "STAGE_REF",
+                    (
+                        staged.kind,
+                        staged.fork,
+                        staged.tip,
+                        staged.id,
+                        staged.ref_seq_next,
+                    ),
+                    (
+                        RefKind::Merge,
+                        Some(before),
+                        Some(written),
+                        original.next_ref_id,
+                        2,
+                    ),
+                );
+                row.eq(
+                    "STAGE_APPEND",
+                    (commit.ref_id, commit.ref_seq),
+                    (staged.id, 1),
+                );
+                row.eq(
+                    "STAGE_REF_COUNT",
+                    (s.st.next_ref_id, dag.refs.len()),
+                    (original.next_ref_id + 1, original.dag.refs.len() + 1),
+                );
+                row.eq("STAGE_MAIN_TIP", main.tip, Some(before));
+                row.eq(
+                    "STAGE_MAIN_SNAPSHOT",
+                    s.st.snapshot(MAIN, main.tip),
+                    original.snapshot(MAIN, Some(before)),
+                );
+
+                let stage_view = state(&s, &staging);
+                row.eq(
+                    "STAGE_TOMBSTONE",
+                    (
+                        destination.nodes[&id].tomb.is_some(),
+                        stage_view.nodes[&id].tomb.is_some(),
+                    ),
+                    (true, true),
+                );
+                let priority = stage_view.kstate(&key);
+                row.eq(
+                    "STAGE_DESTINATION_PRIORITY",
+                    &priority,
+                    &destination.kstate(&key),
+                );
+                row.eq("RETAINED", priority, KState::Plain(retained));
+                let [violation] = commit.violations.as_slice() else {
+                    panic!(
+                        "I34P_SAVED_VIOLATION {}: expected exactly one saved violation",
+                        row.label
+                    );
+                };
+                let saved_key = violation
+                    .key
+                    .as_ref()
+                    .expect("I34P_SAVED_KEY: typed violation key");
+                row.eq("SAVED_KEY", saved_key, &expected_key);
+                row.eq("SAVED_CLASS", violation.class, wanted.class);
+                row.eq("SAVED_CODE", violation.code, code);
+
+                let carrier = match saved_key {
+                    Key::Node(owner, Aspect::Field(field)) => format!("{owner}.{field}"),
+                    Key::Node(owner, Aspect::Existence) => format!("{owner}.existence"),
+                    _ => panic!(
+                        "I34P_SAVED_DESCRIPTION {}: unexpected key {saved_key:?}",
+                        row.label
+                    ),
+                };
+                row.eq(
+                    "SAVED_DESCRIPTION",
+                    &violation.description,
+                    &format!("the {operation} changes {carrier}, whose node is gone on {MAIN}"),
+                );
+                row.eq(
+                    "REPLY_CONTEXT",
+                    merged
+                        .conflicts
+                        .contains(&(format!("{id}.existence"), "DeleteVsModify".into())),
+                    true,
+                );
+            }
+            Values::Data(sides) => {
+                let DataSides {
+                    old,
+                    base,
+                    ours,
+                    theirs,
+                } = *sides;
+                row.eq(
+                    "DATA_STAGE",
+                    (merged.staging_ref.as_deref(), dag.live(&staging)),
+                    (None, None),
+                );
+                row.eq(
+                    "DATA_VIOLATIONS",
+                    (commit.violations.len(), merged.violations.len()),
+                    (0, 0),
+                );
+                row.eq(
+                    "DATA_REF_COUNT",
+                    (s.st.next_ref_id, dag.refs.len()),
+                    (original.next_ref_id, original.dag.refs.len()),
+                );
+                row.eq(
+                    "DATA_MAIN_REF",
+                    (main.kind, main.fork, main.tip),
+                    (old_main.kind, old_main.fork, Some(written)),
+                );
+                row.eq(
+                    "DATA_APPEND",
+                    (commit.ref_id, commit.ref_seq, main.ref_seq_next),
+                    (main.id, old_main.ref_seq_next, old_main.ref_seq_next + 1),
+                );
+                let (last_move, earlier_moves) =
+                    main.moves.split_last().expect("I34P_DATA: main ref move");
+                row.eq(
+                    "DATA_EARLIER_MOVES",
+                    earlier_moves,
+                    old_main.moves.as_slice(),
+                );
+                row.eq(
+                    "DATA_MOVE",
+                    (last_move.reason, last_move.old, last_move.new),
+                    (MoveReason::Commit, Some(before), Some(written)),
+                );
+
+                let (saved_key, (saved_old, saved_after)) = commit
+                    .changeset
+                    .get_key_value(&key)
+                    .expect("I34P_SAVED_KEY: actual priority changeset entry");
+                let KState::Conflict(conflict) = saved_after else {
+                    panic!(
+                        "I34P_SAVED_DATA {}: after-value must be a conflict",
+                        row.label
+                    );
+                };
+                row.eq("SAVED_KEY", saved_key, &expected_key);
+                row.eq("SAVED_CLASS", conflict.class.as_str(), wanted.class);
+                row.eq("SAVED_OLD_WITNESS", saved_old, &destination.kstate(&key));
+                row.eq(
+                    "SAVED_BASE_WITNESS",
+                    KState::Plain(conflict.base.clone()),
+                    base_view.kstate(&key),
+                );
+                row.eq("SAVED_PROVENANCE", conflict.prov.as_ref(), None);
+
+                let cached = dag.state_at(main.tip, &s.st.alloc);
+                let cold = dag.state_from_scratch(Some(written), &s.st.alloc);
+                row.eq("COLD_FOLD", cached.as_ref(), &cold);
+                for view in [cached.as_ref(), &cold] {
+                    row.eq("SAVED_MATERIALIZED", &view.kstate(&key), saved_after);
+                    let node = view.live(id).expect("I34P_DATA: live conflicted task");
+                    row.eq(
+                        "PROVISIONAL",
+                        &node.get(&view.schema, &aspect),
+                        &conflict.ours,
+                    );
+                }
+
+                row.eq("SAVED_OLD", saved_old, &KState::Plain(old));
+                row.eq("SAVED_BASE", &conflict.base, &base);
+                let observed = (&conflict.ours, &conflict.theirs);
+                let directional = (destination.kstate(&key), source_view.kstate(&key));
+                if observed != (&ours, &theirs)
+                    || (
+                        KState::Plain(conflict.ours.clone()),
+                        KState::Plain(conflict.theirs.clone()),
+                    ) != directional
+                {
+                    // A side mismatch qualifies only after the actual landing and
+                    // saved-state controls pass. Keep the typed mismatch visible in either case.
+                    let diagnostic = if row.failures.len() == prior_failures {
+                        "I34P_SAVED_SIDES"
+                    } else {
+                        "I34P_DATA_SIDES_WITH_CONTROL_FAILURE"
+                    };
+                    row.failures.push(format!(
+                        "{diagnostic} {}: ours/theirs expected ({ours:?}, {theirs:?}), actual {observed:?}, committed directional values {directional:?}",
+                        row.label
+                    ));
+                }
+            }
+        }
+    }
+
+    pub(super) fn check() {
+        let text = input();
+        let cases = [
+            Case::PickStructural,
+            Case::RevertStructural,
+            Case::PickData,
+            Case::RevertData,
+        ];
+        let mut lines = text.lines().skip(1);
+        let records = cases.map(|case| expected(case, lines.next().expect("I34P_INPUT_RECORDS")));
+        let mut failures = Vec::new();
+        for (case, wanted) in cases.into_iter().zip(records) {
+            let prior = failures.len();
+            let label = format!("{} {}", case.operation(), case.category());
+            exercise(
+                case,
+                wanted,
+                &mut Row {
+                    label: label.clone(),
+                    failures: &mut failures,
+                },
+            );
+            let status = if failures.len() == prior {
+                "pass"
+            } else {
+                "mismatch"
+            };
+            println!("I34P_ROW {label}: {status}");
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+}

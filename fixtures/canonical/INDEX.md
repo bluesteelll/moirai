@@ -538,3 +538,17 @@ The closed Task parent and child form their own legal hierarchy. Their stored pa
 i26-ready-markers-v1.cases is a standalone canonical semantic case for F13 §3.4 I26′ and §4.1, §4.2, plus API §10.1 and §15.7. It records actual readiness, finite task lease expiry, definition-derived marker exclusions, the maintained marker cache lifecycle, and a separate aged marker observation.
 
 The case is fixed to 54 printable ASCII records with LF endings and a final LF. Its observations include actual marker keys and fields, holder and active_on sets, absorbed vectors, origin sequence, native exclusion and blocking results, typed Claim refusals, and lease and clock readings. The consumer checks the actual Runtime projection and independent definition output separately; the fixture supplies expected observations only.
+## 16. I34′ directional revert and cherry-pick
+
+`i34-directional-v1.cases` is a standalone canonical semantic case for F13 §3.5 I34′, F12 §§6.1 and 9.6, and the DM-012 and DM-013 merge rows. The named consumer reads it as a sibling of `cases/`. Each row supplies expectations for a separate, fixed ordinary Store replay on one Task. The fixture has SHA-256 `03C315CDF6C3E6DD6D2F02477520847CDA1136B64D667AB1B4DA4F60ABDBE0DF`.
+
+Start with `i34-directional-v1`. Probe at most 356 bytes and require EOF within 355 bytes. Require five nonempty LF-terminated records, each with at most 90 bytes before LF. Use printable ASCII and exactly one ASCII space between tokens. Read the cherry-pick and revert `not-found` rows, then the cherry-pick and revert `data` rows. Reject padding, comments and surplus input.
+
+| Shape | Fields after operation and shape |
+| --- | --- |
+| `not-found` | Typed task key, `staged`, exit code, `NotFound`, violation code, before/origin/written global sequence numbers, retained tombstone priority. |
+| `data` | Typed task key, `ok`, exit code, `FieldEdit`, before/origin/written global sequence numbers, old destination value, base, ours and theirs. |
+
+The key tokens are `task.field.priority`, `task.field.title` and `task.existence`. Numbers are canonical unsigned ASCII decimal. Exit is 0–255, violation is 1–255 and each sequence is 1–99. Priority tokens are `absent` or `P0`–`P4`. Bind the task role to the actual node identity. `data` names a scenario shape. Its saved conflict class is `FieldEdit`.
+
+For structural rows check the sole saved `NotFound` and its typed key, the retained tombstone priority and the unchanged `main` tip and state. Require `merge/main/from/<commit>`, using the actual selected commit’s canonical ID for `<commit>`. Check the fork and sole parent at the old `main` tip, ref sequence 1, saved operation and selected origin. For DATA rows check the saved conflict’s old value and ordered base, ours and theirs, its agreement with the materialized conflict, the saved operation and origin, and the sole advancement of `main`. Require zero structural violations and no stage in the DATA rows. A separate reply conflict on task existence cannot supply the saved `NotFound` observation.
