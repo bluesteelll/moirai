@@ -747,6 +747,73 @@ pub struct Body<'a> {
     pub data: Cow<'a, [u8]>,
 }
 
+/// A borrowed F06 body entry, whose `data` is still in its stored encoding.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct StoredBody<'a> {
+    pub(super) hash: [u8; 16],
+    pub(super) codec: u8,
+    pub(super) raw_len: u32,
+    pub(super) data: &'a [u8],
+}
+
+fn encode_bodies<'a>(
+    entries: impl ExactSizeIterator<Item = StoredBody<'a>>,
+    out: &mut Vec<u8>,
+) -> Result<(), String> {
+    put_uvar(out, entries.len() as u64);
+    let mut previous = None;
+    for entry in entries {
+        if previous.is_some_and(|last| last >= entry.hash) {
+            return Err("bodies are not strictly ascending by hash (BD-1)".into());
+        }
+        if entry.raw_len > BODY_RAW_CAP {
+            return Err("a body above the 64 KiB cap".into());
+        }
+        out.extend_from_slice(&entry.hash);
+        out.push(entry.codec);
+        put_uvar(out, u64::from(entry.raw_len));
+        put_vbytes(out, entry.data);
+        previous = Some(entry.hash);
+    }
+    Ok(())
+}
+
+fn decode_bodies<'a, T, const ALLOW_LZ4: bool>(
+    mut r: Reader<'a>,
+    project: impl Fn(StoredBody<'a>) -> T,
+) -> Result<Vec<T>, DecodeError> {
+    let n_bodies = r.uvar32()?;
+    let mut bodies = Vec::with_capacity(n_bodies.min(1 << 10) as usize);
+    let mut previous = None;
+    for _ in 0..n_bodies {
+        let hash = r.array()?;
+        if previous.is_some_and(|last| last >= hash) {
+            return Err(r.err("bodies are not strictly ascending by hash (BD-1)"));
+        }
+        let codec = r.u8()?;
+        if codec != 0 && !(ALLOW_LZ4 && codec == 1) {
+            return Err(subset(&r, format_args!("body codec {codec}")));
+        }
+        let raw_len = r.uvar32()?;
+        if raw_len > BODY_RAW_CAP {
+            return Err(r.err(format!("a body raw_len of {raw_len}, above 64 KiB")));
+        }
+        let data = r.vbytes()?;
+        if codec == 0 && data.len() != raw_len as usize {
+            return Err(r.err("codec none with len(data) ≠ raw_len (BD-2)"));
+        }
+        bodies.push(project(StoredBody {
+            hash,
+            codec,
+            raw_len,
+            data,
+        }));
+        previous = Some(hash);
+    }
+    r.end()?;
+    Ok(bodies)
+}
+
 /// BLAKE3-128: the first 16 bytes of BLAKE3-256 ([F01 §5.6]).
 pub fn blake3_16(b: &[u8]) -> [u8; 16] {
     let mut h = [0u8; 16];
@@ -887,6 +954,19 @@ impl Commit<'_> {
     }
 
     fn encode_with<K: SpanSink>(&self, out: &mut Vec<u8>, sink: &mut K) -> Result<(), String> {
+        self.encode_prefix(out, sink)?;
+        encode_bodies(
+            self.bodies.iter().map(|b| StoredBody {
+                hash: b.hash,
+                codec: 0,
+                raw_len: u32::try_from(b.data.len()).unwrap_or(u32::MAX),
+                data: &b.data,
+            }),
+            out,
+        )
+    }
+
+    fn encode_prefix<K: SpanSink>(&self, out: &mut Vec<u8>, sink: &mut K) -> Result<(), String> {
         let start = out.len();
         put_u32(out, self.presence());
         out.extend_from_slice(&self.commit_id);
@@ -1011,19 +1091,6 @@ impl Commit<'_> {
                 self.form
             ));
         }
-        put_uvar(out, self.bodies.len() as u64);
-        for (i, b) in self.bodies.iter().enumerate() {
-            if i > 0 && self.bodies[i - 1].hash >= b.hash {
-                return Err("bodies are not strictly ascending by hash (BD-1)".into());
-            }
-            if b.data.len() > BODY_RAW_CAP as usize {
-                return Err("a body above the 64 KiB cap".into());
-            }
-            out.extend_from_slice(&b.hash);
-            out.push(0); // codec none
-            put_uvar(out, b.data.len() as u64);
-            put_vbytes(out, &b.data);
-        }
         Ok(())
     }
 
@@ -1050,6 +1117,19 @@ impl Commit<'_> {
         form: Locator,
         sink: &mut K,
     ) -> Result<Commit<'p>, DecodeError> {
+        let (mut commit, r) = Self::decode_prefix(payload, form, sink)?;
+        commit.bodies = decode_bodies::<_, false>(r, |entry| Body {
+            hash: entry.hash,
+            data: Cow::Borrowed(entry.data),
+        })?;
+        Ok(commit)
+    }
+
+    fn decode_prefix<'p, K: SpanSink>(
+        payload: &'p [u8],
+        form: Locator,
+        sink: &mut K,
+    ) -> Result<(Commit<'p>, Reader<'p>), DecodeError> {
         let mut r = Reader::new(payload);
         let p = r.u32()?;
         if p & presence::RESERVED != 0 {
@@ -1222,60 +1302,126 @@ impl Commit<'_> {
             ops.push(op);
         }
         nf_folding(&ops).map_err(|w| r.err(w))?;
-        let n_bodies = r.uvar32()?;
-        let mut bodies: Vec<Body<'_>> = Vec::with_capacity(n_bodies.min(1 << 10) as usize);
-        for _ in 0..n_bodies {
-            let hash: [u8; 16] = r.array()?;
-            if bodies.last().is_some_and(|b| b.hash >= hash) {
-                return Err(r.err("bodies are not strictly ascending by hash (BD-1)"));
+        Ok((
+            Commit {
+                commit_id,
+                parent,
+                gen_no,
+                seq,
+                ref_sym,
+                ref_id,
+                ref_old,
+                prev_on_ref,
+                ref_seq,
+                hlc,
+                actor,
+                role,
+                session,
+                schema_version,
+                git,
+                idem,
+                stmt_origin,
+                actor_src,
+                stmt_sym,
+                stmt_hash,
+                msg,
+                affected,
+                changeset_digest,
+                ops,
+                form,
+                locs,
+                bodies: Vec::new(),
+            },
+            r,
+        ))
+    }
+}
+
+#[cfg(test)]
+impl Commit<'_> {
+    /// Allow the experimental codec while keeping wire entries separate from raw bodies.
+    pub(super) fn decode_stored<'p>(
+        payload: &'p [u8],
+        form: Locator,
+        sink: &mut impl SpanSink,
+    ) -> Result<(Commit<'p>, Vec<StoredBody<'p>>), DecodeError> {
+        let (commit, r) = Self::decode_prefix(payload, form, sink)?;
+        let bodies = decode_bodies::<_, true>(r, |entry| entry)?;
+        Ok((commit, bodies))
+    }
+
+    /// Candidate writer. Only the compressor output is replaceable in selector tests.
+    pub(super) fn encode_candidate(
+        &self,
+        texts: &[&str],
+        mut compress: impl FnMut(&[u8]) -> Result<Vec<u8>, String>,
+    ) -> Result<Vec<u8>, String> {
+        let mut bodies = Vec::new();
+        for text in texts {
+            let raw = text.replace("\r\n", "\n").replace('\r', "\n").into_bytes();
+            if raw.is_empty() || raw.len() > BODY_RAW_CAP as usize {
+                return Err("candidate body must have 1–65,536 normalized bytes".into());
             }
-            let codec = r.u8()?;
-            if codec != 0 {
-                return Err(subset(&r, format_args!("body codec {codec}")));
-            }
-            let raw_len = r.uvar32()?;
-            if raw_len > BODY_RAW_CAP {
-                return Err(r.err(format!("a body raw_len of {raw_len}, above 64 KiB")));
-            }
-            let data = r.vbytes()?;
-            if data.len() != raw_len as usize {
-                return Err(r.err("codec none with len(data) ≠ raw_len (BD-2)"));
-            }
-            bodies.push(Body {
-                hash,
-                data: Cow::Borrowed(data),
-            });
+            let hash = blake3_16(&raw);
+            let raw_len = raw.len() as u32;
+            let encoded = compress(&raw)?;
+            let (codec, data) = if encoded.len() < raw.len() {
+                (1, encoded)
+            } else {
+                (0, raw)
+            };
+            bodies.push((hash, codec, raw_len, data));
         }
-        r.end()?;
-        Ok(Commit {
-            commit_id,
-            parent,
-            gen_no,
-            seq,
-            ref_sym,
-            ref_id,
-            ref_old,
-            prev_on_ref,
-            ref_seq,
-            hlc,
-            actor,
-            role,
-            session,
-            schema_version,
-            git,
-            idem,
-            stmt_origin,
-            actor_src,
-            stmt_sym,
-            stmt_hash,
-            msg,
-            affected,
-            changeset_digest,
-            ops,
-            form,
-            locs,
-            bodies,
-        })
+        bodies.sort_unstable_by_key(|entry| entry.0);
+        let mut payload = Vec::new();
+        self.encode_prefix(&mut payload, &mut NoSpans)?;
+        encode_bodies(
+            bodies
+                .iter()
+                .map(|(hash, codec, raw_len, data)| StoredBody {
+                    hash: *hash,
+                    codec: *codec,
+                    raw_len: *raw_len,
+                    data,
+                }),
+            &mut payload,
+        )?;
+        Ok(payload)
+    }
+}
+
+#[cfg(test)]
+#[derive(Debug, Eq, PartialEq)]
+pub(super) enum BodyVerification {
+    Codec(String),
+    Length { declared: usize, decoded: usize },
+    Hash,
+}
+
+#[cfg(test)]
+impl<'a> StoredBody<'a> {
+    /// Explicit integrity verification, outside the scanner's metadata walk.
+    pub(super) fn verify(
+        self,
+        lz4: &mut impl crate::m6::codec::Codec<'a>,
+    ) -> Result<Cow<'a, [u8]>, BodyVerification> {
+        let declared = self.raw_len as usize;
+        let (raw, decoded) = if self.codec == 1 {
+            let mut raw = vec![0; declared];
+            let decoded = lz4
+                .decode(self.data, &mut raw)
+                .map_err(BodyVerification::Codec)?;
+            (Cow::Owned(raw), decoded)
+        } else {
+            (Cow::Borrowed(self.data), self.data.len())
+        };
+        if decoded != declared {
+            return Err(BodyVerification::Length { declared, decoded });
+        }
+        if blake3_16(&raw) != self.hash {
+            return Err(BodyVerification::Hash);
+        }
+        Ok(raw)
     }
 }
 
