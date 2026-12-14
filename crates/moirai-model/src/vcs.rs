@@ -144,7 +144,7 @@ impl Dag {
     }
 
     /// Items 1–9 of a stored commit ([F07 §12.1]): its kind, its parents' ids, its `hlc`, actor, role, session, git
-    /// provenance, message, schema version and origin.
+    /// provenance, message, schema version, origin and foreign object ID.
     pub fn header(&self, c: &Commit) -> Header {
         Header {
             kind: c.kind.to_string(),
@@ -157,7 +157,7 @@ impl Dag {
             message: c.message.clone(),
             schema_version: c.schema_version,
             origin: c.origin.map(|o| self.commits[&o].id),
-            foreign: None,
+            foreign: c.foreign_oid.clone(),
         }
     }
 

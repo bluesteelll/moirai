@@ -263,6 +263,7 @@ impl Env {
         }
         if a.reboot {
             self.boot_no += 1;
+            self.unknown = false;
             self.boot_ns = 1_000_000_000;
             self.slots.clear();
         }
@@ -402,6 +403,7 @@ impl Hlc {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::api::{Cmd, Ctx, Data, Outcome, Store};
 
     #[test]
     fn the_stream_starts_at_the_initial_clock() {
@@ -482,5 +484,215 @@ mod tests {
             ..Default::default()
         });
         assert_eq!(e.anchor_liveness("claude:s1", bh), Liveness::Dead);
+    }
+
+    const INITIAL_WALL: i64 = 1_790_000_000_000;
+    const INITIAL_BOOT_NS: u64 = 1_000_000_000;
+
+    fn run_env(store: &mut Store, cmd: Cmd) -> Data {
+        let reply = store.run(&cmd, &Ctx::default());
+        assert_eq!(reply.outcome, Outcome::Ok);
+        assert_eq!(reply.exit, 0);
+        assert_eq!(reply.error, None);
+        assert_eq!(reply.commit, None);
+        reply.data
+    }
+
+    fn assert_stamp(store: &Store, wall_ms: i64, boot_hash: u64, boot_ns: u64) {
+        assert_eq!(
+            store.env.now(),
+            Stamp {
+                wall: u64::try_from(wall_ms).unwrap(),
+                boot_hash,
+                boot_ns,
+            }
+        );
+    }
+
+    #[test]
+    fn envclock_bare_reboot_restores_known_boot_and_clears_slots() {
+        let mut store = Store::new();
+        let reboot = Cmd::EnvClock(EnvClock {
+            reboot: true,
+            ..Default::default()
+        });
+        let hash2 = boot_hash(&boot_id(2));
+        let hash3 = boot_hash(&boot_id(3));
+
+        assert_eq!(
+            run_env(&mut store, reboot.clone()),
+            Data::Clock(INITIAL_WALL, true, 2, hash2, INITIAL_BOOT_NS)
+        );
+        let wall = INITIAL_WALL + 37;
+        let elapsed_ns = INITIAL_BOOT_NS + 37_000_000;
+        assert_eq!(
+            run_env(
+                &mut store,
+                Cmd::EnvClock(EnvClock {
+                    advance_ms: Some(37),
+                    ..Default::default()
+                })
+            ),
+            Data::Clock(wall, true, 2, hash2, elapsed_ns)
+        );
+        let held = vec!["claude:s1".into(), "codex:s2".into()];
+        run_env(
+            &mut store,
+            Cmd::EnvSlots(EnvSlots {
+                hold: held.clone(),
+                readable: Some(false),
+                ..Default::default()
+            }),
+        );
+
+        assert_eq!(
+            run_env(
+                &mut store,
+                Cmd::EnvClock(EnvClock {
+                    boot_unknown: Some(true),
+                    ..Default::default()
+                })
+            ),
+            Data::Clock(wall, false, 2, 0, elapsed_ns)
+        );
+        assert_stamp(&store, wall, 0, 0);
+        assert_eq!(
+            run_env(&mut store, Cmd::EnvSlots(EnvSlots::default())),
+            Data::Slots(SlotsResult {
+                held,
+                unheld: vec![],
+                readable: false,
+            })
+        );
+
+        let rebooted = run_env(&mut store, reboot);
+        let Data::Clock(actual_wall, known, ordinal, hash, boot_ns) = rebooted else {
+            panic!("expected EnvClock data, got {rebooted:?}");
+        };
+        assert!(known, "ENVCLK-REBOOT-RESTORES-KNOWN: {rebooted:?}");
+        assert_eq!((ordinal, hash), (3, hash3), "ENVCLK-REBOOT-NEW-ORDINAL");
+        assert_eq!((actual_wall, boot_ns), (wall, INITIAL_BOOT_NS));
+        assert_stamp(&store, wall, hash3, INITIAL_BOOT_NS);
+        assert_eq!(
+            run_env(&mut store, Cmd::EnvSlots(EnvSlots::default())),
+            Data::Slots(SlotsResult {
+                held: vec![],
+                unheld: vec![],
+                readable: false,
+            }),
+            "ENVCLK-REBOOT-CLEARS-SLOTS"
+        );
+
+        assert_eq!(
+            run_env(
+                &mut store,
+                Cmd::EnvClock(EnvClock {
+                    advance_ms: Some(11),
+                    ..Default::default()
+                })
+            ),
+            Data::Clock(wall + 11, true, 3, hash3, INITIAL_BOOT_NS + 11_000_000)
+        );
+    }
+
+    #[test]
+    fn envclock_reboot_then_applies_explicit_mode() {
+        let mut store = Store::new();
+        assert_eq!(
+            run_env(
+                &mut store,
+                Cmd::EnvClock(EnvClock {
+                    advance_ms: Some(19),
+                    ..Default::default()
+                })
+            ),
+            Data::Clock(
+                INITIAL_WALL + 19,
+                true,
+                1,
+                boot_hash(&boot_id(1)),
+                INITIAL_BOOT_NS + 19_000_000
+            )
+        );
+        let old_slot = Data::Slots(SlotsResult {
+            held: vec!["claude:s1".into()],
+            unheld: vec![],
+            readable: true,
+        });
+        assert_eq!(
+            run_env(
+                &mut store,
+                Cmd::EnvSlots(EnvSlots {
+                    hold: vec!["claude:s1".into()],
+                    ..Default::default()
+                })
+            ),
+            old_slot
+        );
+
+        let wall = INITIAL_WALL + 30;
+        assert_eq!(
+            run_env(
+                &mut store,
+                Cmd::EnvClock(EnvClock {
+                    advance_ms: Some(11),
+                    reboot: true,
+                    boot_unknown: Some(true),
+                    ..Default::default()
+                })
+            ),
+            Data::Clock(wall, false, 2, 0, INITIAL_BOOT_NS),
+            "ENVCLK-REBOOT-EXPLICIT-UNKNOWN-WINS"
+        );
+        assert_stamp(&store, wall, 0, 0);
+        assert_eq!(
+            run_env(&mut store, Cmd::EnvSlots(EnvSlots::default())),
+            Data::Slots(SlotsResult {
+                held: vec![],
+                unheld: vec![],
+                readable: true,
+            })
+        );
+
+        let held = vec!["codex:s2".into()];
+        run_env(
+            &mut store,
+            Cmd::EnvSlots(EnvSlots {
+                hold: held.clone(),
+                ..Default::default()
+            }),
+        );
+        assert_eq!(
+            run_env(
+                &mut store,
+                Cmd::EnvClock(EnvClock {
+                    advance_ms: Some(7),
+                    ..Default::default()
+                })
+            ),
+            Data::Clock(wall + 7, false, 2, 0, INITIAL_BOOT_NS)
+        );
+        assert_stamp(&store, wall + 7, 0, 0);
+
+        let hash2 = boot_hash(&boot_id(2));
+        assert_eq!(
+            run_env(
+                &mut store,
+                Cmd::EnvClock(EnvClock {
+                    boot_unknown: Some(false),
+                    ..Default::default()
+                })
+            ),
+            Data::Clock(wall + 7, true, 2, hash2, INITIAL_BOOT_NS)
+        );
+        assert_stamp(&store, wall + 7, hash2, INITIAL_BOOT_NS);
+        assert_eq!(
+            run_env(&mut store, Cmd::EnvSlots(EnvSlots::default())),
+            Data::Slots(SlotsResult {
+                held,
+                unheld: vec![],
+                readable: true,
+            })
+        );
     }
 }
