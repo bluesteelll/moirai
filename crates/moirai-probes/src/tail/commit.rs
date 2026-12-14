@@ -1339,6 +1339,14 @@ impl Commit<'_> {
 
 #[cfg(test)]
 impl Commit<'_> {
+    /// Projects metadata for the published fixture's already verified child on its held extent.
+    pub(super) fn decode_verified_fixture_prefix(
+        payload: &[u8],
+        form: Locator,
+    ) -> Result<Commit<'_>, DecodeError> {
+        Self::decode_prefix(payload, form, &mut NoSpans).map(|(commit, _)| commit)
+    }
+
     /// Allow the experimental codec while keeping wire entries separate from raw bodies.
     pub(super) fn decode_stored<'p>(
         payload: &'p [u8],
