@@ -6,6 +6,11 @@
 //! encoder's, its markers the cache's rules (RE-003, RE-004), and dst's absorbed vector VR-003's. `Undo` and `OpRestore`
 //! move refs through [`crate::refmove`] with their markers recomputed in both directions (ME-006, ME-013).
 
+mod image;
+
+pub(crate) use image::ForeignBinding;
+pub use image::{ForeignAdmission, ForeignAdmissionError, ForeignNodeRemoval, ForeignOutcome};
+
 use crate::api::{Caller, Ctx, Data, MarkerOut, Outcome, Reply, Store};
 use crate::dag::{Commit, Dag, MoveReason, Ref, RefKind, RefMove, Stage};
 use crate::derived;
@@ -18,6 +23,34 @@ use crate::value::{Nid, Uid, Value, hex};
 use crate::vcs::{Bases, RevCtx};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
+
+fn staging_ref(
+    id: u32,
+    name: String,
+    kind: RefKind,
+    at: Option<u64>,
+    actor: &str,
+    hlc: u64,
+) -> Ref {
+    Ref {
+        id,
+        name,
+        kind,
+        tip: at,
+        ref_seq_next: 1,
+        fork: at,
+        deleted: false,
+        message: None,
+        pinned: false,
+        moves: vec![RefMove {
+            old: None,
+            new: at,
+            reason: MoveReason::Create,
+            actor: actor.to_string(),
+            hlc,
+        }],
+    }
+}
 
 /// A violation as a merge-family result lists it ([API §11.7] `violations`; [F19 §12.6]).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -760,27 +793,13 @@ impl Store {
         let id = self.next_ref_id;
         self.next_ref_id += 1;
         let hlc = self.hlc.record(self.env.wall_ms);
-        self.dag.refs.insert(
-            id,
-            Ref {
-                id,
-                name: name.to_string(),
-                kind: RefKind::Merge,
-                tip: at,
-                ref_seq_next: 1,
-                fork: at,
-                deleted: false,
-                message: None,
-                pinned: false,
-                moves: vec![RefMove {
-                    old: None,
-                    new: at,
-                    reason: MoveReason::Create,
-                    actor: actor.to_string(),
-                    hlc,
-                }],
-            },
-        );
+        let r = staging_ref(id, name.to_string(), RefKind::Merge, at, actor, hlc);
+        self.publish_staging(r);
+    }
+
+    fn publish_staging(&mut self, r: Ref) {
+        let (id, at, hlc) = (r.id, r.tip, r.moves[0].hlc);
+        self.dag.refs.insert(id, r);
         let y = self.dag.refs[&id].clone();
         let st = self.dag.state_at(at, &self.alloc);
         let entries = self.markers.fork(

@@ -7,6 +7,12 @@
 //! of the log ([F05 §5.3]): the scan returns an error. A kind outside the probe's subset is refused with an
 //! error that says so.
 
+mod published_commit;
+
+pub use published_commit::cli as metadata_cli;
+
+use std::ops::Range;
+
 use super::rec::{
     ExtentHead, Payload, RecHdr, Record, chain, decode_symdefs, lazy_kind, record_checksum,
 };
@@ -223,6 +229,30 @@ pub fn scan<S: LogSource>(
     chunk: usize,
     on_group: &mut dyn FnMut(&GroupView<'_>) -> Result<(), ScanError>,
 ) -> Result<u64, ScanError> {
+    scan_using(
+        source,
+        expect,
+        from..to,
+        chain_in,
+        chunk,
+        check_kind,
+        on_group,
+    )
+}
+
+fn scan_using<S: LogSource>(
+    source: &mut S,
+    expect: &Expect,
+    bounds: Range<u64>,
+    chain_in: u64,
+    chunk: usize,
+    validate_kind: impl Fn(&RecHdr) -> Result<(), String>,
+    on_group: &mut dyn FnMut(&GroupView<'_>) -> Result<(), ScanError>,
+) -> Result<u64, ScanError> {
+    let Range {
+        start: from,
+        end: to,
+    } = bounds;
     let geo = expect.geo;
     let mut w = Window {
         source,
@@ -256,7 +286,7 @@ pub fn scan<S: LogSource>(
             if hdr.group_end() && len < MIN_GROUP_LEN {
                 return bad(format!("a group-ending record of {len} bytes (rule 2)"));
             }
-            check_kind(&hdr).map_err(|e| at(q, e))?;
+            validate_kind(&hdr).map_err(|e| at(q, e))?;
             if hdr.flags & flag::RESERVED != 0 || hdr.reserved != 0 {
                 return bad("reserved header bits are set (rule 4)".into());
             }
