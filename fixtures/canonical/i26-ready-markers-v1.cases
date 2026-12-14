@@ -1,0 +1,54 @@
+i26-ready-markers-v1
+ready initial M true false true
+ready blocked M false false false
+ready gated M true false true
+ttl finite 60000 none false
+lease granted T ann developer M alive
+lease-ready live ann true
+lease-ready live bob false
+claim lease-live refused E404 6 statement=1,written=false none @T@ is leased by ann
+clock-advance lease 61000
+lease expired T ann developer M deadline
+lease-ready expired ann true
+lease-ready expired bob true
+ready before-hold M true false true
+blocking before-hold M T
+exclusion before-hold M T -
+inventory before-hold T 0
+event origin settled T A C
+origin-seq C 1
+marker origin T A C settled false A M
+vector origin M M:1
+vector origin A M:1,A:1
+exclusion origin M T A
+ready origin M true true false
+claim origin refused E404 6 statement=1,written=false none @T@ is done on @A@
+marker forked T A C settled false A,B M
+marker retained T A C settled false B M
+clear-count surviving T A C 0
+vector retained M M:1
+vector retained A M:1,A:2
+vector retained B M:1,A:1
+exclusion retained M T B
+exclusion retained A T -
+ready retained M true true false
+ready retained A true false true
+blocking retained M -
+claim retained refused E404 6 statement=1,written=false none @T@ is done on @B@
+event cleared cleared T A C
+marker cleared T A C cleared false - -
+vector cleared B M:1,A:1,B:1
+exclusion cleared M T -
+ready cleared M true false true
+blocking cleared M T
+grant cleared T bob M
+origin-seq K 1
+marker age-before T D K settled false D M
+vector age-before M M:1
+vector age-before D M:1,D:1
+exclusion age-before M T D
+clock-advance marker 61000
+marker aged T D K settled false D M
+vector aged M M:1
+vector aged D M:1,D:1
+exclusion aged M T D
