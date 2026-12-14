@@ -388,3 +388,35 @@ Found while authoring; to be filed with the review. The cases follow the reading
 | G-4 | [F08 §10.3.1] interim rule | Until [F20] Appendix A is complete no writer records a scope and no `symbol` or `heading` anchor is captured. Commit cases use `quote` and `range` anchors without a scope; the one scope value (`values.cases` `selector-quote-full-options`) encodes a scope as an imported anchor keeps it | — |
 | G-5 | [F07 §8.2] anchor selectors, [F20 §6.1] | The anchors' content-derived selectors (the quote, prefix, suffix and end texts and their digests, `hint`, `occurrence`, `window` and `span_hash`) and the file node's `bytes` and `oid` are stated values (§3.4); this part of WP-21 does not derive them from file content ([F20 §2.7]–§2.8, §6.1), and no capture or resolve check applies to them ([F01 §2.5]). In `checkpoint.cases` the anchors' shared `captured` is stated too ([F08 §11.5]). Correction (wave 3b, spec arbiter ruling): this row, §3.4 and the case notes named only `window` and `span_hash` as stated, and `anchors.cases` described a registration with two captured anchors; the stated values contradict [F20 §6.1] for every fill of its holes. Only the descriptions changed: every case is byte-identical | `anchors.cases`, `checkpoint.cases` |
 | G-6 | [F14 §7.2.2], [LQ/lexical §10.2], [LQ/canonical-ast §8.1] | Correction (WP-21, second part). The named query `stale_blockers` was stored as a bare query (`MATCH … RETURN t, u`); the stored text of a named query is the whole `define_stmt` in portable form, which the image checks against `name:`, `params:`, `shape:` and `budget:`. The text is now `DEFINE QUERY stale_blockers() SHAPE table BUDGET light AS { … }`: the `changeset_digest` and `commit_id` of `checkpoint-first` and `checkpoint-first-sym` changed (`acc5b76f…`), `checkpoint-next` changed its id through its parent (`263c02ad…`; its item 10 did not change), and `values.cases` `schema-query` changed its bytes. Every other case is byte-identical | `checkpoint.cases`, `values.cases` `schema-query` |
+
+
+## 8. I31′ independent virtual-base witness
+
+`i31-virtual-base-v1.cases` uses the `i31-virtual-base-v1` schema below. It sits outside `cases/` and is a single explicit model test input. The cases and acceptance procedure in §5.1 are unchanged. The artifact has 3,284 bytes, 64 LF-terminated lines, a maximum line length of 115 bytes excluding LF, and SHA-256 `7ED78A168238E2EDA59C1D8BD1BC034541BB33AA9845DE607B71914C19D1CF49`.
+
+Read at most 4,097 bytes and reject a file larger than 4,096 bytes. Require ASCII printable bytes and LF only, exactly 64 lines, at most 128 bytes before each LF, and a final LF. Reject padding, blank lines, extra comments, trailing bytes, unknown versions and unrecognized records. A single space separates tokens. The fixed title line below is one literal.
+
+The first line is `# schema i31-virtual-base-v1`. Two cases follow, `%% case criss-cross` and `%% case nested`, in that order. Each has the four bare block directives below once and in order, then `%% end`.
+
+| Directive | Records |
+| --- | --- |
+| `%% task` | Exactly `1a000000000000000000000000000001 task "I31 synthetic task" int 7`. All states have the same live rootless task, initial open with default resolution, title and typed estimate 7. |
+| `%% dag` | `<label> <id64> <parents> : <priority-state>`, 8 rows then 11. Labels are distinct within each graph. IDs are distinct full lowercase 64-digit hex strings. Parents are `-` for R, one earlier label, or two distinct earlier labels in stored order. Infer one-based local sequence from row order and generation from the DAG. The state is `value enum Pn` or `conflict FieldEdit enum Pn enum Pn enum Pn`, where each n is 0–4, and the conflict sides are base, ours and theirs. |
+| `%% queries` | `<query-id> <dst-tip> <src-tip>`, six rows then one. Tips are distinct known labels. |
+| `%% expect` | 18 rows then 5. For each query in order, one `<query-id> lcas <labels>`, one or three `<query-id> fold <prefix labels> / <inner labels> / <priority-state>` rows, then one `<query-id> result <clean\|field-edit> <priority-state>`. Lists are nonempty ordered distinct known labels. A clean result has a plain value and no new priority conflict. A field-edit result has the specified priority key, class and ordered flat sides. |
+
+The exact insertion orders are `R B A X Y X2 U V` and `R B A D C E0 E P Q T W`. Reject unexpected graph, vertex or query IDs, missing or surplus rows, unknown or forward parent labels, duplicate IDs or fold prefixes, record reordering, and wrong typed forms.
+
+| Query ID | Result |
+| --- | --- |
+| `equal` | Clean P0 |
+| `dst-holds-forward` | Clean P4 |
+| `dst-holds-reverse` | Clean P0 |
+| `src-holds-forward` | Clean P4 |
+| `src-holds-reverse` | Clean P0 |
+| `different` | New priority FieldEdit, base P1, ours P0, theirs P4 |
+| `nested-order` | Clean P3 |
+
+The first six queries expect outer LCAs A,B and the fold A,B over R. The last expects C,D,E, with C and D earlier in generation than E despite E's smaller ID. Both tied pairs have full-ID order opposite their insertion order. Its logical folds are A,B over R, then C,D over A,B, then C,D,E over A,B. Each outer selection is observed even if the typed A,B subfold is memoized. This topology exercises the recursive left fold; its final two inner maximal sets do not discriminate alternative ancestor-closure implementations.
+
+The independent vector follows [F12 §§4.2–4.3, 5.1–5.4] and [F13 §3.5] I31′. The model's dedicated test-only reader constructs the typed DAG from input records and uses the separately authored expectation records only to check actual selection, intermediate states and final typed merge. The abstract IDs carry no F07 hash claim and no Store publication. This fixture does not replace the ordinary E5 Store tests or the M3 gates.
