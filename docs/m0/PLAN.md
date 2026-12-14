@@ -691,8 +691,9 @@ probe bodies and `moirai-projfs-sim`.
   at the tag (WP-81b; R-23). M0 is finished at the tag (R-54). Every criterion of §7 that R-23 did not move is met
   there, E5 and E11 among them, so WP-99 runs beside WP-40b (R-54; plan §3.3); each item that R-23 moved is an M0·B
   gate (below).
-- **`DOCLEN` and `FTSSTAT`** become `derived-optional`, all or nothing: every layer of a view carries both sections,
-  or a reader recomputes them for the whole view (R-23). [F09]'s row fold changes to match (WP-13; R-23, critique I-3).
+- **`DOCLEN` and `FTSSTAT`** are a `derived-optional` group under [F09 §3.3] (R-23, critique I-3). Each tier-2
+  layer must carry the sections its segment kind admits for the reader to use the group. Otherwise the reader
+  derives the statistics for the whole view.
 - **Resolver v1.** Before the tag, [F20]'s decoder bound is the design maximum 16 (R-23), and only the writer uses
   `WIN` (WP-14b; R-23, critique I-2). Resolver version 1 is [F20] as it stands at M2 entry, not at the tag (R-23),
   and a hole still open then, such as those that measurement 15 decides, takes its fill within version 1, before its

@@ -51,12 +51,14 @@ pub enum Deadline {
 /// `boot_id` of the simulated boot k: `BLAKE3-128(lp("klotho-boot-id-v1") ‖ lp("api-sim-boot") ‖ lp(u64le(k)))`
 /// ([API §6.2] CK-2).
 // spec: [API §6.2] CK-2
+// spec: [OS/proc §4]
 pub fn boot_id(k: u64) -> [u8; 16] {
     blake3_128(&[b"klotho-boot-id-v1", b"api-sim-boot", &k.to_le_bytes()])
 }
 
 /// `boot_hash(boot_id) = u64::from_le_bytes(boot_id[0..8]) | 1` ([OS/proc §4.3]).
 // spec: [OS/proc §4.3]
+// spec: [OS/proc §4]
 pub fn boot_hash(id: &[u8; 16]) -> u64 {
     let mut b = [0u8; 8];
     b.copy_from_slice(&id[..8]);
@@ -76,6 +78,7 @@ fn ttl_ms_ns(ttl_ms: u64) -> (u64, u64) {
 
 /// `after(now, ttl)` ([OS/clock §4.2]).
 // spec: [OS/clock §4.2]
+// spec: [OS/proc §5]
 pub fn after(now: Stamp, ttl_ms: u64) -> Stamp {
     let (ms, ns) = ttl_ms_ns(ttl_ms);
     Stamp {
@@ -91,6 +94,7 @@ pub fn after(now: Stamp, ttl_ms: u64) -> Stamp {
 
 /// `state(d, now)` ([OS/clock §4.3]), first matching row.
 // spec: [OS/clock §4.3]
+// spec: [OS/proc §5]
 pub fn deadline_state(d: Stamp, now: Stamp) -> Deadline {
     if d.boot_hash != 0 && now.boot_hash != 0 && d.boot_hash == now.boot_hash {
         if now.boot_ns >= d.boot_ns {
@@ -412,6 +416,28 @@ mod tests {
         assert_eq!(now.wall, 1_790_000_000_000);
         assert_eq!(now.boot_ns, 1_000_000_000);
         assert_ne!(now.boot_hash & 1, 0);
+        let exact_identity = {
+            assert_eq!(e.boot(), Boot::Known(1));
+            // CK-2: three literal u32-LE length prefixes and the Known(1) ordinal in u64 LE.
+            let frame: &[u8; 49] = b"\x11\0\0\0klotho-boot-id-v1\
+                                     \x0c\0\0\0api-sim-boot\
+                                     \x08\0\0\0\x01\0\0\0\0\0\0\0";
+            let raw = blake3::hash(frame);
+            let expected_id: [u8; 16] = raw.as_bytes()[..16].try_into().unwrap();
+            let expected_hash = u64::from_le_bytes(expected_id[..8].try_into().unwrap()) | 1;
+            let actual_id = boot_id(1);
+            assert_eq!(actual_id, expected_id, "CK2-KNOWN1-DIGEST");
+            assert_eq!(boot_hash(&actual_id), expected_hash);
+            assert_eq!(now.boot_hash, expected_hash);
+
+            let specimen = [
+                0x10, 0x32, 0x54, 0x76, 0x98, 0xba, 0xdc, 0xfe, 0x01, 0x23, 0x45, 0x67, 0x89, 0xab,
+                0xcd, 0xef,
+            ];
+            assert_eq!(boot_hash(&specimen), 0xfedc_ba98_7654_3211);
+            Some(())
+        };
+        assert_eq!(exact_identity, Some(()), "CK2-EXACT-IDENTITY-WITNESS");
     }
 
     #[test]
