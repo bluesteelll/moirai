@@ -496,3 +496,22 @@ U is the still-open ancestor of G and P, with L and S under P. Cancel S by its l
 From the completed state, refuse a direct SET to reopened. In a single ordinary MATCH/CASE REOPEN clause bind exactly the actual L and P, with a nonblank reason for L and only a blank reason for P. Compare the full native blank-reason diagnostic. Then ordinary explicit REOPEN of L reopens L/P/G with resolution none and one counter increment each. U and S keep their prior pairs and counts. Use a fresh repeat request and verify that each refusal leaves the actual tip, global sequence, relevant stored state and committed feed intact.
 
 Fork separate ordinary lane pairs from the actual reopen commit. Verify real base, input pairs and ordered destination/source parents. The comparable in_progress and done merge lands done/completed. The in_progress and cancelled merge lands a typed StatusFork at L.status with the observed directional values. Use the actual legal reopened logical state and four independent copies changing only L's plain stored status for the domain checks. The same invariant checker accepts the legal state and rejects each substituted status with a diagnostic identifying L and the offending token. These checks cover logical state and ordinary model behavior.
+
+## 13. I33′ plan write mask
+
+`i33-plan-mask-v1.cases` is a standalone canonical semantic case for F13 §3.4 I33′ and §5 V12. The named consumer reads it as a sibling of `cases/`. The case supplies expected observations for fixed ordinary Store operations.
+
+Start with `i33-plan-mask-v1`. Probe at most 1537 bytes before decoding and reject input over 1536 bytes. Require strict UTF-8, no BOM or CR, exactly 23 nonempty LF-terminated lines, a final LF and EOF. Limit each line to 128 bytes before LF. The only non-ASCII character allowed is the single U+2032 in the cycle detail's `I5′` suffix. Require single ASCII spaces between tokens, fixed record order and complete consumption. Compare native details without normalization. Substitute the actual displayed node tokens for the designated role slots in the cycle, self-parent and bad-gates details.
+
+| Records | Observations |
+| --- | --- |
+| `base`, `work-status`, `work`, `work-assignee`, `work-claim` | Actual ground state and ordinary Work controls. Check the stored status/resolution and assignee values, and the actual Claim grant. |
+| `status`, `claim`, `combined`, `resolution-plan`, `resolution-work`, `assignee` | Native refusal code, exit, metadata and exact detail. A minus denotes empty keys. Otherwise require the stated statement ordinal and written Boolean. |
+| `graph`, `cycle-root`, `cycle`, `self`, `bad-gates` | Accepted typed relations, the actual detached node and the native direct validation refusals. Check witness direction and role identities. |
+| `source`, `stage`, `destination`, `clean-merge` | Observed assignee values and separate staged and landed merge observations, including the typed violation key and the landed edge. |
+
+On the actual Plan ref check direct masks for status, claims, resolution and assignee. The combined status/resolution Set identifies the status mask. The same standalone resolution change on Work reaches GR-014, while the matched combined and status-only Work writes land. Check the matched Work assignee write and real Claim grant in their separate continuations. Around each refusal compare the real tip, global sequence, stored graph and fields, runtime and feed.
+
+On Plan, admit T parent P, T blocks P and V gates T with their actual endpoints. In an isolated checkpoint detach T and verify that both tasks are roots and the two precedence edges still exist. The reverse blocks attempt produces the direct I5′ cycle refusal. The self-parent attempt gives E405, and the task-to-task gates link gives E106 for the invalid endpoint kind. Verify the complete diagnostics and unchanged committed effects for each attempt.
+
+In one ordinary Work fork from the observed Plan graph tip, set T.assignee to bob and merge back into Plan. Require the actual stage, the single structural PlanMask/72 on T.assignee, ordered destination/source parents and unchanged real Plan assignee and tip. Use a separate equivalent continuation for the Work fork that adds V gates P. Require the ordinary clean merge to land that actual edge with its ordered parents and preserved masked values. These observations cover the logical write mask and merge outcomes.

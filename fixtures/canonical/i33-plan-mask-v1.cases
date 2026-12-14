@@ -1,0 +1,23 @@
+i33-plan-mask-v1
+base T open none ann
+status E305 6 - `plan/mask` is read-only: field `status` is masked on plan branches
+work-status T in_progress none
+claim E305 6 - `plan/mask` is read-only: field `claims` is masked on plan branches
+work-claim T ann developer
+combined E305 6 - `plan/mask` is read-only: field `status` is masked on plan branches
+resolution-plan E305 6 - `plan/mask` is read-only: field `resolution` is masked on plan branches
+resolution-work E404 6 1 false a resolution is written with its status transition (GR-014)
+work T cancelled wontdo
+assignee E305 6 - `plan/mask` is read-only: field `assignee` is masked on plan branches
+work-assignee T bob
+graph parent T P
+graph blocks T P
+graph gates V T
+cycle-root T -
+cycle E405 6 1 false blocks P T Cycle: @P@ blocks @T@ closes a cycle of the precedence graph (I5′)
+self E405 6 1 false T @T@ cannot be its own parent (I4)
+bad-gates E106 2 - P T `GATES` links verdict -> task; `@P@` and `@T@` are task and task
+source T bob
+stage staged 6 72 PlanMask T assignee
+destination T ann
+clean-merge landed 0 gates V P present
