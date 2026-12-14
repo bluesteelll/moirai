@@ -3540,9 +3540,8 @@ impl Store {
         st: Rc<State>,
     ) -> u64 {
         let seq = self.commit_seq + 1;
-        self.commit_seq = seq;
         let hlc = self.hlc.commit(self.env.wall_ms);
-        let r = self.dag.live_mut(on).expect("the written ref is live");
+        let r = self.dag.live(on).expect("the written ref is live");
         // [F12 §2.2]: a tag never moves after its creation and an orphans ref moves only by parking; no commit lands on
         // either.
         assert!(
@@ -3551,16 +3550,6 @@ impl Store {
             r.kind.token()
         );
         let ref_seq = r.ref_seq_next;
-        r.ref_seq_next += 1;
-        let old = r.tip;
-        r.tip = Some(seq);
-        r.moves.push(RefMove {
-            old,
-            new: Some(seq),
-            reason: MoveReason::Commit,
-            actor: caller.actor.clone(),
-            hlc,
-        });
         let ref_id = r.id;
         let lease_role = caller
             .lease
@@ -3583,11 +3572,33 @@ impl Store {
         let before = self.dag.state_at(parent, &self.alloc);
         self.dag
             .identify(&mut c, &before, &st, &|n: Nid| self.alloc.uid(n));
+        self.publish_commit(c, st, ref_seq + 1);
+        seq
+    }
+
+    /// Publishes an identified commit and its implied ref move. The caller sets both clocks and
+    /// prepares the landing ref's next sequence before this shared append.
+    pub(crate) fn publish_commit(&mut self, c: Commit, st: Rc<State>, next_ref_seq: u64) {
+        let seq = c.seq;
+        self.commit_seq = seq;
+        let r = self
+            .dag
+            .refs
+            .get_mut(&c.ref_id)
+            .expect("the landing ref exists");
+        let old = r.tip.replace(seq);
+        r.ref_seq_next = next_ref_seq;
+        r.moves.push(RefMove {
+            old,
+            new: Some(seq),
+            reason: MoveReason::Commit,
+            actor: c.actor.clone(),
+            hlc: c.append_hlc,
+        });
         self.dag.insert(c);
         self.markers.record_commit(&self.dag, &st, seq);
         self.feed.commit(&self.dag, &st, seq);
         self.dag.remember(seq, st);
-        seq
     }
 
     fn statement_results(&self, eq: &tx::Equivalent, cand: &Cand<'_>) -> Vec<StmtResult> {

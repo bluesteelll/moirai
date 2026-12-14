@@ -18,7 +18,7 @@
 use crate::err::{Refusal, Res};
 use crate::state::{Alloc, Aspect, Changeset, EdgeKey, KState, KVal, Key, State};
 use crate::status::History;
-use crate::value::Nid;
+use crate::value::{Nid, Oid};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::mem::size_of;
@@ -152,6 +152,15 @@ pub struct Ref {
     pub moves: Vec<RefMove>,
 }
 
+/// Whether a stored commit is authored locally or admitted from a decoded Git object.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Provenance {
+    /// An ordinary model write.
+    Local,
+    /// A commit derived from a foreign Git object.
+    Foreign,
+}
+
 /// One commit's header fields the model keeps ([F06 §4.3]; [API §15.8]) and its net changeset.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Commit {
@@ -206,6 +215,12 @@ pub struct Commit {
     /// The git provenance group (canonical item 5): the resolved tree's simulated git state ([API §4.4], §6.6), absent
     /// when the tree has no git.
     pub git: Option<crate::canon::Git>,
+    /// Local or foreign provenance ([F06 §3.5]).
+    pub provenance: Provenance,
+    /// A foreign commit's own Git object ID (canonical item 9).
+    pub foreign_oid: Option<Oid>,
+    /// Exact decoded admission input and publication binding, outside canonical bytes.
+    pub(crate) foreign_binding: Option<Box<crate::history::ForeignBinding>>,
     /// `schema_version` (canonical item 7): 1 in format v1.
     pub schema_version: u32,
     /// The `Violation` ops of a staged commit ([F06 §7.7]; [F12 §9.2]), in emission order; never hashed, never
@@ -284,6 +299,9 @@ impl Commit {
             origin: None,
             sync_base: None,
             git: None,
+            provenance: Provenance::Local,
+            foreign_oid: None,
+            foreign_binding: None,
             schema_version: 1,
             violations: Vec::new(),
             resolves: Vec::new(),
@@ -359,6 +377,15 @@ impl Dag {
     /// Every live ref, by id.
     pub fn live_refs(&self) -> impl Iterator<Item = &Ref> {
         self.refs.values().filter(|r| !r.deleted)
+    }
+
+    /// Whether a new one-parent commit can extend the parent's generation and first-parent depth.
+    pub(crate) fn fits_one_parent(&self, parent: u64) -> bool {
+        self.commits[&parent].generation < u32::MAX
+            && self
+                .fp_depth
+                .get(&parent)
+                .is_some_and(|depth| *depth < u32::MAX)
     }
 
     /// Adds a commit and indexes it: its first-parent depth and jump pointers, and the nodes whose existence or status

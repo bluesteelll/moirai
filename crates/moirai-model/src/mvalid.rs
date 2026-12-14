@@ -63,6 +63,27 @@ pub fn validate(
     skipped: &[Nid],
     uid: &dyn Fn(Nid) -> Uid,
 ) -> Found {
+    let repoint_sides = (!dst_plan && matches!(op, Op::Merge | Op::Sync)).then_some(sides);
+    validate_ordered(st, sides, dst_plan, skipped, repoint_sides, uid)
+}
+
+/// Runs the same ordered validators on an initial foreign removal against its real first parent.
+pub(crate) fn validate_foreign_removal(
+    st: &mut State,
+    parent: &State,
+    uid: &dyn Fn(Nid) -> Uid,
+) -> Found {
+    validate_ordered(st, [parent; 3], false, &[], None, uid)
+}
+
+fn validate_ordered(
+    st: &mut State,
+    sides: [&State; 3],
+    dst_plan: bool,
+    skipped: &[Nid],
+    repoint_sides: Option<[&State; 3]>,
+    uid: &dyn Fn(Nid) -> Uid,
+) -> Found {
     let mut v = V {
         uid,
         out: Found::default(),
@@ -86,7 +107,6 @@ pub fn validate(
         let index = Index::new(st);
         let edges = precedence_edges(&index);
         v03_cycles(&mut v, st, o, &index, &edges);
-        let repoint_sides = (!dst_plan && matches!(op, Op::Merge | Op::Sync)).then_some(sides);
         v04_dangling(&mut v, st, &index, &edges, repoint_sides);
     }
     v05_forest(&mut v, st);
