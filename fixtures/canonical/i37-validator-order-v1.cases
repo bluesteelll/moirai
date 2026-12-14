@@ -1,0 +1,22 @@
+i37-validator-order-v1
+%% case implied-added
+base - - 1 0
+src - P 1 0
+dst - - 1 1
+expect staged - P 1 1 X:D
+violation 65 edge:X:blocks:P implied X D
+%% end
+%% case implied-removed
+base - P 0 0
+src - - 0 1
+dst - P 1 0
+expect landed - - 1 1 -
+%% end
+%% case joint-repair
+base - - 0 0
+src - P 1 0
+dst D - 0 1
+expect staged - P 1 1 X:D
+violation 64 P.parent - - -
+violation 65 edge:X:blocks:P implied X D
+%% end
