@@ -1024,22 +1024,94 @@ fn assert_body_dropped(
 /// that was not dropped.
 #[test]
 fn a_write_that_supplies_a_dropped_text_is_body_dropped() {
+    use crate::state::Key;
+
     let d = "dropped\ntext";
-    let mut s = S::base();
-    s.ok(
-        tx(vec![
-            task_with_body("a", "task a", d),
-            task_with_body("b", "task b", "other"),
-        ]),
-        orch(),
+    let setup = || {
+        let mut s = S::base();
+        s.ok(
+            tx(vec![
+                task_with_body("a", "task a", d),
+                task_with_body("b", "task b", "other"),
+            ]),
+            orch(),
+        );
+        s
+    };
+    let main_tip = |s: &S| {
+        let tip = s.st.dag.live("main").unwrap().tip.unwrap();
+        (tip, s.st.dag.commits[&tip].id)
+    };
+    let mut no_drop = setup();
+    let mut s = setup();
+    let initial_tip = main_tip(&s);
+    let initial_state = tip_state(&s, "main");
+    let initial_count = s.st.dag.commits.len();
+    let before = (s.st.commit_seq, Some(initial_tip.0));
+    assert_eq!(main_tip(&no_drop), initial_tip);
+    assert_eq!(no_drop.st.commit_seq, before.0);
+    assert_eq!(no_drop.st.dag.commits.len(), initial_count);
+    assert_eq!(tip_state(&no_drop, "main"), initial_state);
+    assert!(no_drop.st.runtime().dropped.is_empty());
+    assert!(s.st.runtime().dropped.is_empty());
+
+    let body_key = Key::Node(Nid(2), Aspect::Body);
+    assert_eq!(
+        initial_state.nodes[&Nid(2)].body,
+        Some(Body::Text("other".into()))
     );
-    s.ok(
+    let set_succeeds = |s: &mut S, text: &str| {
+        let r = s.run(tx(vec![set_body(2, text)]), on(None));
+        assert_eq!(
+            (r.outcome, r.exit),
+            (Outcome::Ok, 0),
+            "SET node 2 to {text:?}: {:?}",
+            r.error
+        );
+        assert_eq!(s.st.commit_seq, before.0 + 1);
+        assert_eq!(s.st.dag.commits.len(), initial_count + 1);
+        let tip = main_tip(s);
+        assert!(tip.0 > initial_tip.0);
+        assert_ne!(tip.1, initial_tip.1);
+        assert_eq!(r.commit, Some(tip.0));
+        let state = tip_state(s, "main");
+        assert_eq!(
+            r.diff.get(&body_key),
+            Some(&(initial_state.kstate(&body_key), state.kstate(&body_key)))
+        );
+        let Some(body @ Body::Text(stored)) = state.nodes[&Nid(2)].body.as_ref() else {
+            panic!("expected stored text on node 2");
+        };
+        assert_eq!(stored.as_bytes(), text.as_bytes());
+        assert_eq!(body_hash(body), hb(text));
+        assert_eq!(
+            body_hash(state.nodes[&Nid(1)].body.as_ref().unwrap()),
+            hb(d)
+        );
+    };
+    set_succeeds(&mut no_drop, d);
+
+    let dropped = [(hb(d), DropReason::Private)];
+    let r = s.ok(
         drop_raw(vec![hx(d)], "private", "", Some("owner")),
         on(None),
     );
-    let before = (s.st.commit_seq, s.st.dag.live("main").unwrap().tip);
+    assert_eq!(r.exit, 0);
+    assert_eq!(data(&r).dropped, [hb(d)]);
+    assert_eq!(s.st.runtime().dropped, dropped);
+    assert_eq!(main_tip(&s), initial_tip);
+    assert_eq!(s.st.commit_seq, before.0);
+    assert_eq!(s.st.dag.commits.len(), initial_count);
+
     let r = s.run(tx(vec![set_body(2, d)]), on(None));
     assert_body_dropped(&s, &r, 2, d, "private", "supplied", before);
+    assert_eq!((r.outcome, r.commit), (Outcome::Refused, None));
+    assert!(r.diff.is_empty());
+    assert_eq!(main_tip(&s), initial_tip);
+    assert_eq!(s.st.dag.commits.len(), initial_count);
+    assert_eq!(tip_state(&s, "main"), initial_state);
+    assert!(no_drop.st.runtime().dropped.is_empty());
+
     let r = s.run(tx(vec![task_with_body("c", "task c", d)]), on(None));
     assert_body_dropped(&s, &r, 3, d, "private", "supplied", before);
     let r = s.run(
@@ -1078,6 +1150,12 @@ fn a_write_that_supplies_a_dropped_text_is_body_dropped() {
         on(None),
     );
     assert_body_dropped(&s, &r, 2, d, "private", "supplied", before);
+
+    let fresh = "fresh body after drop";
+    assert_ne!(hb(fresh), hb(d));
+    assert_ne!(hb(fresh), hb("other"));
+    set_succeeds(&mut s, fresh);
+    assert_eq!(s.st.runtime().dropped, dropped);
 }
 
 /// [LQ/std §7.2] `PATCH`: "A `PATCH` of a dropped body is `body_dropped` ([F06 §8.1] DB-7), checked first": before
