@@ -1229,6 +1229,23 @@ pub fn commit_id(h: &Header, digest: &[u8; 32]) -> [u8; 32] {
     b3_256(&commit_input(h, digest))
 }
 
+/// Checks that packed stored append HLCs supplied in ascending global sequence order never decrease.
+// spec: [F13 §3.6] I43′
+pub fn i43p_append_hlc_monotone(append_hlcs: impl IntoIterator<Item = u64>) -> bool {
+    let mut append_hlcs = append_hlcs.into_iter();
+    let Some(mut previous) = append_hlcs.next() else {
+        return true;
+    };
+    for current in append_hlcs {
+        if previous <= current {
+            previous = current;
+        } else {
+            return false;
+        }
+    }
+    true
+}
+
 #[cfg(test)]
 thread_local! {
     static I38P_ENDPOINT_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
