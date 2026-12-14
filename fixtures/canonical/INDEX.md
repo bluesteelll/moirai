@@ -442,3 +442,21 @@ Start with `%% case i41-staging-pair-v1`. The bare block directives occur once i
 Each `stages` record's sixth field names the source commit identity and agrees with the second parent. Compare actual ordered parents and observed source identity on every row. For Sync, also compare actual stored model `sync_base` to that source commit identity using the model's internal representation. For ordinary Merge, use the actual second parent to verify the source. Apply the same Sync-only stored-field check to `clean-sync`. F12 §§8.1 and 9.2 specify `id16(source)` in the format header. These fixture fields are semantic observations.
 
 Bind each staged alias to its observed ref identity and tip. Compare the complete live staging inventory and the four real heads at every step. Check the exact title conflict and structural violation count. S1, S2, S3 and S6 exercise the ordinary Merge source projection. S4, S5 and S7 exercise the stored Sync-field projection. Aborting S4 removes only that stage. S7 reuses its name with a distinct ref identity. Clean Csync advances only lane/c, with the exact title change from one to two, a reconstructed state equal to M2, empty derived residue and zero conflicts and violations.
+
+## 10. I43′ global append clock
+
+`i43-append-hlc-v1.cases` is a standalone canonical semantic case for F13 §3.6 I43′. Its named consumer reads this sibling of `cases/` directly. The gate-0 canonical collection in §6.3 is unchanged.
+
+The exact version line is `i43-append-hlc-v1`. Require EOF after four rows in A, B, A, B order, five LF terminators including the final LF, and printable ASCII apart from LF. Probe at most 171 bytes, reject more than 170 bytes, and reject any line longer than 37 bytes before LF. Each row has five tokens separated by exactly one ASCII space. There are no comments, optional fields, padding, signs or surplus input.
+
+| Column | Meaning |
+| --- | --- |
+| Lane | A is `main`; B is `lane/clock`. |
+| Wall milliseconds | Positive unpadded 13-digit ASCII decimal. The exact schedule is W, W, W−1, W+1, with W = 1790000010000. |
+| Expected global sequence delta | One ASCII digit, relative to the actual seed commit. |
+| Expected stored append physical milliseconds | Positive unpadded 13-digit ASCII decimal. |
+| Expected stored append counter | Canonical unsigned ASCII decimal, one to five digits in 0–65535. |
+
+Seed one ordinary node and fork B at that seed. Confirm both applicable clock maxima are below W before the first wall sample. For each row, check that setting the wall sample leaves global commit sequence and append clock unchanged. Apply one ordinary title edit with a distinct value to the selected ref. Observe the actual returned commit's ref, global sequence and stored `append_hlc`. Compare the seed-relative sequence and both parts of the stored clock to the typed expectations from the file. The deltas are 1, 2, 3, 4 and the stored pairs are (W, 0), (W, 1), (W, 2), (W+1, 0). Equal and backward wall samples advance the counter; the forward sample resets it in this case. F13 requires non-decrease; the exact progression here follows F16 P-36 under the controlled setup.
+
+The static Store F records separately show carried import origin decreasing from sequence 1 to 2 while stored append time increases. This supports the distinction between the two clock fields. The standalone case exercises local edits and observed store-wide ordering across refs.
