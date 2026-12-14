@@ -4172,13 +4172,14 @@ mod i8_question_fixture {
             case.invalid.0,
             "I8Q invalid copied Question domain: {result:?}"
         );
-        if let Err(detail) = &result {
-            assert_eq!(
-                detail,
-                &format!("{q}: {}", case.invalid.1),
-                "I8Q invalid Question domain detail"
-            );
-        }
+        let detail = result
+            .as_ref()
+            .expect_err("I8Q copied Question with Task-only status must be rejected");
+        assert_eq!(
+            detail,
+            &format!("{q}: {}", case.invalid.1),
+            "I8Q invalid Question domain detail"
+        );
         assert_eq!(
             i8_fixture_tip(s, MAIN),
             replay_tip,
