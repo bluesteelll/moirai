@@ -472,3 +472,27 @@ P, D and X are distinct live default-open tasks, with X always a root. Each of `
 The `violation` fields are code, typed key, provenance and two endpoints. `64 P.parent - - -` denotes the hierarchy repair. `65 edge:X:blocks:P implied X D` denotes the explicit carrier key with an implied cycle-closing X-to-D witness. Resolve the role names to the actual node tokens. Compare the exact ordered V01/V03 codes and typed keys and the actual native cycle description, whose implied form is `<X> implied <D> closes a cycle of the precedence graph (I5')`. Code 65 also admits `direct X P` on the same carrier as a grammar-valid wrong expectation. Its description uses `<X> blocks <P>` in the same position, so the negative reaches the description comparison even when the code and carrier agree.
 
 The additive case stages only the implied precedence cycle. The removal case lands with both explicit blocks and no extra inherited X:D. Require a normal merge with ordered destination/source parents, destination advance, unchanged source and no live stage, conflict or violation. The joint case stages hierarchy repair 64 followed by cycle 65. For both staged cases check the actual staged result and unchanged real heads, with no value conflicts or extra violations or hints. These ordinary merge observations exercise the validator precedence rule.
+
+## 12. I8 status machine
+
+`i8-status-machine-v1.cases` is a standalone canonical semantic case for F13 §3.3 I8 and §6.2. The named consumer reads it as a sibling of `cases/`. The case supplies expected observations for a fixed ordinary Store scenario.
+
+Start with `i8-status-machine-v1`. Probe at most 769 bytes before decoding and reject input over 768 bytes. Require EOF, only printable ASCII plus LF, exactly 22 nonempty LF-terminated lines, a final LF and at most 64 bytes before each LF. Use one ASCII space between tokens and require complete consumption and the prescribed row order. The case has no comments, padding or extra records.
+
+| Record | Expected observations |
+| --- | --- |
+| `child`, `gate` | LQ refusal code and exact blocking task or verdict role. Bind the actual target and blocker identities in the full native diagnostic. |
+| `rollup` | P's stored status and resolution, total and finished direct children, and the ready-to-close bit. |
+| `closed`, `reopen` | Node role, stored status and resolution, and total reopen count. Closed roles are L/P/G, and reopen roles are L/P/G/U/S. Counts are canonical ASCII decimals from 0 to 99. |
+| `direct`, `repeat` | Native LQ refusal code. |
+| `binding` | Native LQ refusal code, role P for the blank-reason binding, and the complete native detail as a single-space-separated ASCII suffix. |
+| `join`, `fork` | The landed status pair, or the conflict class, typed status-key role and base/destination/source pairs in that order. |
+| `domain` | Status selector and expected checker result. Selectors in order are reopened, blocked, ready, stale and claimed. |
+
+LQ refusal codes use E and three ASCII digits. Status pairs use the case vocabulary open, reopened, in_progress, done and cancelled with resolution none or completed. The ready bit is 0 or 1. The native conflict class is StatusFork. Each value participates in its actual observation comparison.
+
+U is the still-open ancestor of G and P, with L and S under P. Cancel S by its legal door. Use the same privileged ordinary `SET done=true` to refuse premature completion of P while L is open, to complete L, and to test the gated and ungated P completions. After completing L, observe P open/none with both children virtually finished. In an isolated continuation install an unflagged live gates edge from the new open fail_fixable verdict V to P. Verify P's stored pair and rollup again before the same SET fails naming V. In the ungated continuation explicitly complete P and G.
+
+From the completed state, refuse a direct SET to reopened. In a single ordinary MATCH/CASE REOPEN clause bind exactly the actual L and P, with a nonblank reason for L and only a blank reason for P. Compare the full native blank-reason diagnostic. Then ordinary explicit REOPEN of L reopens L/P/G with resolution none and one counter increment each. U and S keep their prior pairs and counts. Use a fresh repeat request and verify that each refusal leaves the actual tip, global sequence, relevant stored state and committed feed intact.
+
+Fork separate ordinary lane pairs from the actual reopen commit. Verify real base, input pairs and ordered destination/source parents. The comparable in_progress and done merge lands done/completed. The in_progress and cancelled merge lands a typed StatusFork at L.status with the observed directional values. Use the actual legal reopened logical state and four independent copies changing only L's plain stored status for the domain checks. The same invariant checker accepts the legal state and rejects each substituted status with a diagnostic identifying L and the offending token. These checks cover logical state and ordinary model behavior.
