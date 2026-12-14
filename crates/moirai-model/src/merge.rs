@@ -2157,6 +2157,7 @@ impl Pending<'_> {
             let v = crate::mvalid::validate(
                 &mut self.m.st,
                 [&self.s[0], &self.s[1], &self.s[2]],
+                cx.op,
                 cx.dst_plan,
                 &skipped,
                 &uid,
