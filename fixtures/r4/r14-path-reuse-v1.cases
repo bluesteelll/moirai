@@ -1,0 +1,7 @@
+r14-path-reuse-v1
+same-id-changed 1 1 p - 1 1 p -
+oid-only 4 29 p q 4 29 p q
+stat-only 4 29 p q 4 29 p q
+size-only 1 1 p - 1 1 p -
+mtime-only 1 1 p - 1 1 p -
+wrong-id-decoy 1 1 p - 1 1 p -

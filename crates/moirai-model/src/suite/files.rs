@@ -784,6 +784,677 @@ fn links_sync_records_reused_path_for_live_reads() {
     }
 }
 
+const R14_REUSE_CAP: usize = 512;
+const R14_REUSE_HEADER: &str = "r14-path-reuse-v1";
+const R14_TRACKED: &str = "p";
+const R14_ORIGINAL: &str = "q";
+const R14_DECOY: &str = "decoy";
+const R14_BASE_TEXT: &str = "notes\n";
+const R14_EQUAL_SIZE_TEXT: &str = "other\n";
+const R14_CHANGED_TEXT: &str = "unrelated fresh text\n";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum R14Case {
+    SameId,
+    OidOnly,
+    StatOnly,
+    SizeOnly,
+    MtimeOnly,
+    WrongId,
+}
+
+impl R14Case {
+    const ALL: [Self; 6] = [
+        Self::SameId,
+        Self::OidOnly,
+        Self::StatOnly,
+        Self::SizeOnly,
+        Self::MtimeOnly,
+        Self::WrongId,
+    ];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::SameId => "same-id-changed",
+            Self::OidOnly => "oid-only",
+            Self::StatOnly => "stat-only",
+            Self::SizeOnly => "size-only",
+            Self::MtimeOnly => "mtime-only",
+            Self::WrongId => "wrong-id-decoy",
+        }
+    }
+
+    fn arrange(self, s: &mut S) {
+        let apply = |s: &mut S, ops| {
+            s.ok(env_tree(ops), Ctx::default());
+        };
+        match self {
+            Self::SameId => {
+                i14_clock(s, 2000);
+                apply(s, vec![w(R14_TRACKED, R14_CHANGED_TEXT)]);
+            }
+            Self::OidOnly => {
+                apply(
+                    s,
+                    vec![mv(R14_TRACKED, R14_ORIGINAL), w(R14_TRACKED, R14_BASE_TEXT)],
+                );
+                i14_clock(s, 2000);
+                apply(s, vec![w(R14_ORIGINAL, R14_BASE_TEXT)]);
+            }
+            Self::StatOnly | Self::SizeOnly | Self::MtimeOnly => {
+                apply(
+                    s,
+                    vec![
+                        mv(R14_TRACKED, R14_ORIGINAL),
+                        w(R14_TRACKED, R14_CHANGED_TEXT),
+                    ],
+                );
+                if self == Self::SizeOnly {
+                    i14_clock(s, 2000);
+                }
+                let text = if self == Self::MtimeOnly {
+                    R14_CHANGED_TEXT
+                } else {
+                    R14_EQUAL_SIZE_TEXT
+                };
+                apply(s, vec![w(R14_ORIGINAL, text)]);
+            }
+            Self::WrongId => apply(
+                s,
+                vec![
+                    TreeOp::Cp {
+                        from: R14_TRACKED.into(),
+                        to: R14_DECOY.into(),
+                        keep_btime: true,
+                    },
+                    TreeOp::Rm {
+                        path: R14_TRACKED.into(),
+                    },
+                    w(R14_TRACKED, R14_CHANGED_TEXT),
+                ],
+            ),
+        }
+    }
+}
+
+struct R14Expected<'a> {
+    state: crate::r4::strings::State,
+    code: u8,
+    detail: u8,
+    tracked: &'a str,
+    original: Option<&'a str>,
+}
+
+fn r14_expected_path(path: &str) -> bool {
+    let mut segments = path.split('/');
+    segments.clone().count() <= 3
+        && segments.all(|part| {
+            let bytes = part.as_bytes();
+            (1..=16).contains(&bytes.len())
+                && bytes[0].is_ascii_lowercase()
+                && bytes[1..]
+                    .iter()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
+        })
+}
+
+fn r14_expectations(bytes: &[u8]) -> Result<Vec<[R14Expected<'_>; 2]>, &'static str> {
+    use crate::r4::strings::State as LinkState;
+
+    if bytes.len() > R14_REUSE_CAP {
+        return Err("file byte cap");
+    }
+    if bytes.last() != Some(&b'\n')
+        || bytes
+            .iter()
+            .any(|b| *b != b'\n' && !(b' '..=b'~').contains(b))
+    {
+        return Err("printable ASCII with terminal LF");
+    }
+    let mut lines = std::str::from_utf8(bytes)
+        .expect("ASCII validated")
+        .split_terminator('\n');
+    if lines.next() != Some(R14_REUSE_HEADER) {
+        return Err("version header");
+    }
+
+    let observation = |state, detail, tracked, original| {
+        if !r14_expected_path(tracked) {
+            return Err("tracked path");
+        }
+        let (state, code, detail, original) = match (state, detail, original) {
+            ("1", "1", "-") => (LinkState::Ok, 1, 1, None),
+            ("4", "29", path) if r14_expected_path(path) => {
+                (LinkState::Ambiguous, 4, 29, Some(path))
+            }
+            _ => return Err("state, detail or original path"),
+        };
+        Ok(R14Expected {
+            state,
+            code,
+            detail,
+            tracked,
+            original,
+        })
+    };
+
+    let mut rows = Vec::new();
+    for case in R14Case::ALL {
+        let line = lines.next().ok_or("missing case row")?;
+        if line.len() > 128 {
+            return Err("line byte cap");
+        }
+        let fields: Vec<_> = line.split(' ').collect();
+        let [id, ws, wd, wp, wq, rs, rd, rp, rq] = fields.as_slice() else {
+            return Err("case row framing");
+        };
+        if *id != case.name() {
+            return Err("case ID or order");
+        }
+        rows.push([observation(ws, wd, wp, wq)?, observation(rs, rd, rp, rq)?]);
+    }
+    if lines.next().is_some() {
+        return Err("extra case row or trailing bytes");
+    }
+    Ok(rows)
+}
+
+fn r14_check_parser() {
+    // Synthetic tokens exercise framing and show that the writer and reader fields can differ.
+    let mut input = format!("{R14_REUSE_HEADER}\n");
+    for case in R14Case::ALL {
+        input.push_str(case.name());
+        input.push_str(" 4 29 sample/tree sample/tree 1 1 reader -\n");
+    }
+    let parsed = r14_expectations(input.as_bytes()).expect("synthetic grammar-valid input");
+    assert_eq!(parsed[0][0].original, Some("sample/tree"));
+    assert_eq!(parsed[0][1].tracked, "reader");
+    assert_eq!(parsed[0][1].original, None);
+    assert_eq!(
+        r14_expectations(&[b'x'; R14_REUSE_CAP + 1]).err(),
+        Some("file byte cap")
+    );
+    assert_eq!(
+        r14_expectations(input.replacen("reader", &"x".repeat(129), 1).as_bytes()).err(),
+        Some("line byte cap")
+    );
+    for malformed in [
+        input.trim_end().to_string(),
+        format!("{input}\n"),
+        input.replacen('\n', "\r\n", 1),
+        input.replacen(" 4 ", "  4 ", 1),
+        input.replacen("sample/tree", "../tree", 1),
+        input.replacen("oid-only", "same-id-changed", 1),
+    ] {
+        assert!(r14_expectations(malformed.as_bytes()).is_err());
+    }
+}
+
+fn r14_stat(tree: &crate::r4::tree::Tree, path: &str) -> Box<crate::r4::tree::Stat> {
+    let crate::r4::tree::StatOut::Present(stat) = tree.stat(path) else {
+        panic!("missing R14 case path {path}");
+    };
+    assert_eq!(stat.disk_path, path);
+    assert_ne!(stat.id.kind, 0);
+    stat
+}
+
+fn r14_check_tuple(
+    row: &crate::r4::cascade::FileObs,
+    stat: &crate::r4::tree::Stat,
+    oid: &crate::value::Oid,
+) {
+    assert!(row.file_id.as_ref().is_some_and(|id| id.same(&stat.id)));
+    assert_eq!(row.parent_dir, Some(stat.parent));
+    assert_eq!(
+        (row.size, row.mtime_ns, row.creation_ns),
+        (stat.size, stat.mtime_ns, Some(stat.btime_ns))
+    );
+    assert_eq!(row.last_oid.as_ref(), Some(oid));
+    assert_eq!(row.readback.as_ref().unwrap().disk_path, stat.disk_path);
+    assert_eq!(row.path_seen, None);
+}
+
+fn r14_record_difference<T: std::fmt::Debug + PartialEq>(
+    failures: &mut Vec<String>,
+    case: R14Case,
+    mode: &str,
+    field: &str,
+    expected: T,
+    observed: T,
+) {
+    if expected != observed {
+        failures.push(format!(
+            "case={} mode={mode} field={field}: expected {expected:?}, observed {observed:?}",
+            case.name()
+        ));
+    }
+}
+
+fn r14_compare(
+    failures: &mut Vec<String>,
+    case: R14Case,
+    mode: &str,
+    expected: &R14Expected<'_>,
+    actual: &crate::r4::cascade::FileResult,
+) {
+    use crate::r4::cascade::Detail;
+
+    let mut check =
+        |field, want, got| r14_record_difference(failures, case, mode, field, want, got);
+    check("tracked-path", Some(expected.tracked), actual.at.as_deref());
+    let [detail] = actual.details.as_slice() else {
+        r14_record_difference(
+            failures,
+            case,
+            mode,
+            "detail-count",
+            1,
+            actual.details.len(),
+        );
+        r14_record_difference(
+            failures,
+            case,
+            mode,
+            "state",
+            (expected.state, expected.code),
+            (actual.state, actual.state.code()),
+        );
+        return;
+    };
+    check(
+        "original-path",
+        expected.original,
+        detail.paths.first().map(String::as_str),
+    );
+    r14_record_difference(
+        failures,
+        case,
+        mode,
+        "state",
+        (expected.state, expected.code),
+        (actual.state, actual.state.code()),
+    );
+    r14_record_difference(failures, case, mode, "detail", expected.detail, detail.code);
+    r14_record_difference(
+        failures,
+        case,
+        mode,
+        "path-count",
+        usize::from(expected.original.is_some()),
+        detail.paths.len(),
+    );
+    r14_record_difference(
+        failures,
+        case,
+        mode,
+        "other-detail-slots",
+        &Detail {
+            paths: detail.paths.clone(),
+            ..Detail::code(detail.code)
+        },
+        detail,
+    );
+}
+
+/// Check effective writer and live reader observations for exact R14 path-reuse evidence ([F20 §5.4.2]).
+#[test]
+fn r14_reuse_independent_fixture() {
+    use std::fs::File;
+    use std::io::{ErrorKind, Read};
+
+    r14_check_parser();
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/r4/r14-path-reuse-v1.cases");
+    let file = File::open(&path).unwrap_or_else(|error| {
+        if error.kind() == ErrorKind::NotFound {
+            panic!(
+                "R14_REUSE_INPUT_ABSENT: File::open {}: {error}",
+                path.display()
+            );
+        }
+        panic!("open {}: {error}", path.display());
+    });
+    let mut bytes = Vec::new();
+    file.take((R14_REUSE_CAP + 1) as u64)
+        .read_to_end(&mut bytes)
+        .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+    let expectations =
+        r14_expectations(&bytes).unwrap_or_else(|reason| panic!("{}: {reason}", path.display()));
+
+    let mut failures = Vec::new();
+    for (case, expected) in R14Case::ALL.into_iter().zip(expectations) {
+        r14_check_case(case, &expected, &mut failures);
+    }
+    assert!(
+        failures.is_empty(),
+        "R14 observation mismatches:\n{}",
+        failures.join("\n")
+    );
+}
+
+fn r14_check_case(case: R14Case, expected: &[R14Expected<'_>; 2], failures: &mut Vec<String>) {
+    use crate::r4::cascade::Detail;
+    use crate::r4::strings::State as LinkState;
+    use crate::r4::text::oid;
+    use crate::r4::tree::{Location, StatOut};
+
+    let name = case.name();
+    let mut s = S::base();
+    i14_clock(&mut s, 0);
+    s.ok(
+        env_tree(vec![w(R14_TRACKED, R14_BASE_TEXT)]),
+        Ctx::default(),
+    );
+    bind(&mut s);
+    let mut ctx = in_tree();
+    ctx.key = Some("r14-add".into());
+    let added = s.ok(
+        Cmd::FileAdd {
+            paths: vec![R14_TRACKED.into()],
+            kind: None,
+            root: None,
+        },
+        ctx.clone(),
+    );
+    let Data::FileAdd(files) = &added.data else {
+        panic!("{name}: expected FileAdd");
+    };
+    let [(path, artifact, true)] = files.as_slice() else {
+        panic!("{name}: expected one new artifact, got {files:?}");
+    };
+    assert_eq!(
+        (path.root.as_str(), path.text.as_str()),
+        ("project", R14_TRACKED)
+    );
+    let artifact = *artifact;
+
+    ctx.key = Some("r14-baseline".into());
+    let baseline = s.ok(i14_sync(), ctx.clone());
+    assert_eq!((baseline.outcome, baseline.exit), (Outcome::Ok, 0));
+    assert_eq!(row(&baseline, "states"), r#"{"ok":1}"#);
+    ctx.key = Some("r14-experimental".into());
+    assert!(!ctx.dry);
+    let caller = s.st.resolve(&ctx, false).unwrap();
+    let tc = s.st.tree_ctx(&caller, &ctx).expect("bound R14 tree");
+    assert_eq!((caller.branch.as_str(), tc.root.as_str()), ("main", TREE));
+    assert!(tc.eligible && tc.writer);
+    assert!(s.st.files.git.of_tree(&tc.root).is_none());
+    let main = s.st.dag.live("main").unwrap().clone();
+    assert!(main.tip.is_some());
+    assert_eq!(main.tip, added.rev_new);
+    let commit_count = s.st.dag.commits.len();
+    let state = tip_state(&s);
+    let live_artifacts: Vec<_> = state
+        .nodes
+        .iter()
+        .filter(|(_, node)| node.live() && node.kind == "artifact")
+        .map(|(n, _)| *n)
+        .collect();
+    assert_eq!(live_artifacts, [artifact]);
+    assert!(
+        state
+            .nodes
+            .values()
+            .filter(|n| n.live())
+            .all(|n| n.out.keys().all(|edge| edge.kind != "at"))
+    );
+    let original_uid = state.live(artifact).unwrap().uid;
+    let versioned = file_node(&s, artifact.0);
+    assert_eq!(
+        (versioned.root.as_str(), versioned.path.as_str()),
+        ("project", R14_TRACKED)
+    );
+
+    let row_key = (artifact.0, tc.root.clone());
+    let prior = s.st.files.rt.fileobs[&row_key].clone();
+    let tree = &s.st.files.fs.trees[&tc.root];
+    assert!(tree.caps.id_locate);
+    assert_eq!(tree.files.len(), 1);
+    let original = r14_stat(tree, R14_TRACKED);
+    assert_eq!(tree.stat(R14_ORIGINAL), StatOut::Absent);
+    assert_eq!(tree.stat(R14_DECOY), StatOut::Absent);
+    let original_bytes = tree.read(R14_TRACKED).unwrap().to_vec();
+    assert_eq!(original_bytes, R14_BASE_TEXT.as_bytes());
+    let original_oid = oid(Algo::Sha1, &original_bytes);
+    assert_eq!(versioned.oid.as_ref(), Some(&original_oid));
+    r14_check_tuple(&prior, &original, &original_oid);
+    assert_eq!(prior.recorded, Some((LinkState::Ok, Vec::new())));
+    let location = |path: &str| Some(Location::Tree(tc.root.clone(), path.into()));
+    assert_eq!(s.st.files.fs.locate_id(&original.id), location(R14_TRACKED));
+
+    case.arrange(&mut s);
+    assert_eq!(s.st.files.rt.fileobs[&row_key], prior);
+    assert_eq!(s.st.dag.live("main"), Some(&main));
+    assert_eq!(s.st.dag.commits.len(), commit_count);
+    assert_eq!(tip_state(&s), state);
+    let fs = &s.st.files.fs;
+    let tree = &fs.trees[&tc.root];
+    let current = r14_stat(tree, R14_TRACKED);
+    let current_oid = oid(Algo::Sha1, tree.read(R14_TRACKED).unwrap());
+    let matches_recorded_oid =
+        |oid| versioned.oid.as_ref() == Some(oid) || prior.last_oid.as_ref() == Some(oid);
+    assert_eq!(
+        current.id.same(&original.id),
+        case == R14Case::SameId,
+        "{name}"
+    );
+    assert_eq!(
+        matches_recorded_oid(&current_oid),
+        case == R14Case::OidOnly,
+        "{name}"
+    );
+    let granularity = i64::try_from(tree.caps.granularity()).unwrap();
+    let bucket = |mtime: i64| mtime.div_euclid(granularity);
+    let original_location = fs.locate_id(&original.id);
+    // Derive the positive witness from the actual full-ID lookup and the independently sampled q.
+    let reuse_path = match case {
+        R14Case::SameId => {
+            assert_ne!(current.size, prior.size);
+            assert_eq!(original_location, location(R14_TRACKED));
+            assert_eq!(tree.stat(R14_ORIGINAL), StatOut::Absent);
+            assert_eq!(tree.stat(R14_DECOY), StatOut::Absent);
+            None
+        }
+        R14Case::WrongId => {
+            assert_eq!(original_location, None);
+            assert_eq!(tree.stat(R14_ORIGINAL), StatOut::Absent);
+            let decoy = r14_stat(tree, R14_DECOY);
+            assert!(!decoy.id.same(&original.id) && !decoy.id.same(&current.id));
+            assert_eq!(fs.locate_id(&decoy.id), location(R14_DECOY));
+            assert_eq!(tree.read(R14_DECOY).unwrap(), original_bytes);
+            assert_eq!(
+                (decoy.size, decoy.mtime_ns, decoy.btime_ns),
+                (original.size, original.mtime_ns, original.btime_ns)
+            );
+            None
+        }
+        _ => {
+            assert_eq!(tree.stat(R14_DECOY), StatOut::Absent);
+            assert_eq!(original_location, location(R14_ORIGINAL), "{name}");
+            let Some(Location::Tree(_, original_path)) = original_location else {
+                panic!("{name}: expected original full ID in the bound tree");
+            };
+            let moved = r14_stat(tree, R14_ORIGINAL);
+            assert!(moved.id.same(&original.id), "{name}");
+            assert_ne!(current.disk_path, moved.disk_path, "{name}");
+            let moved_oid = oid(Algo::Sha1, tree.read(R14_ORIGINAL).unwrap());
+            let actual = (
+                moved.size == prior.size,
+                bucket(moved.mtime_ns) == bucket(prior.mtime_ns),
+                matches_recorded_oid(&moved_oid),
+            );
+            assert_eq!(
+                actual,
+                (
+                    case != R14Case::MtimeOnly,
+                    matches!(case, R14Case::StatOnly | R14Case::MtimeOnly),
+                    case == R14Case::OidOnly
+                ),
+                "{name}: observed (same size, same mtime bucket, recorded OID)"
+            );
+            if case == R14Case::OidOnly {
+                assert_eq!(
+                    (
+                        current.parent,
+                        current.size,
+                        current.mtime_ns,
+                        current.btime_ns
+                    ),
+                    (
+                        original.parent,
+                        original.size,
+                        original.mtime_ns,
+                        original.btime_ns
+                    )
+                );
+                assert_eq!(tree.read(R14_TRACKED).unwrap(), original_bytes);
+            }
+            matches!(case, R14Case::OidOnly | R14Case::StatOnly).then_some(original_path)
+        }
+    };
+
+    // LinksSync's reply exposes the histogram. Sample its typed writer resolver on the same
+    // singleton scope and pre-command inputs, then let LinksSync install its own row.
+    let before_sample = s.st.clone();
+    let candidate = s.st.file_cand(&caller, main.tip);
+    let view = s.st.view_of(&candidate.st, main.tip);
+    let runtime = s.st.files.runtime();
+    let params = s.st.params(&tc, &caller.branch, true, &view);
+    assert!(params.settle && params.writer && params.eligible && params.main);
+    let sample = crate::r4::settle::settle(
+        &[artifact.0],
+        &view,
+        &s.st.files.fs,
+        &s.st.files.git,
+        &runtime,
+        &tc.root,
+        &params,
+        s.st.hlc.peek_commit(s.st.env.wall_ms),
+    );
+    assert_eq!(sample.results.len(), 1);
+    let writer = &sample.results[&artifact.0];
+    assert!(
+        sample.rebinds.is_empty()
+            && sample.binds.is_empty()
+            && sample.resolved.is_empty()
+            && sample.unified.is_empty()
+            && sample.anchors.is_empty()
+            && sample.moves.is_empty()
+            && sample.pending.is_empty()
+    );
+    let [(sampled_key, sampled_row)] = sample.fileobs.as_slice() else {
+        panic!("{name}: writer sample must propose one FILEOBS row");
+    };
+    assert_eq!(sampled_key, &row_key);
+    assert_eq!(s.st.dag.live("main"), Some(&main));
+    assert_eq!(s.st.dag.commits.len(), commit_count);
+    assert_eq!(tip_state(&s), state);
+    assert_eq!(s.st.files.runtime(), runtime);
+    assert_eq!(s.st.files.fs, before_sample.files.fs);
+    assert_eq!(s.st.files.git, before_sample.files.git);
+    assert_eq!(s.st.hlc, before_sample.hlc);
+    assert_eq!(
+        (s.st.env.wall_ms, s.st.env.boot_no, s.st.env.boot_ns),
+        (
+            before_sample.env.wall_ms,
+            before_sample.env.boot_no,
+            before_sample.env.boot_ns
+        )
+    );
+    assert_eq!(
+        (s.st.n, s.st.next_id, s.st.next_anchor, s.st.commit_seq),
+        (
+            before_sample.n,
+            before_sample.next_id,
+            before_sample.next_anchor,
+            before_sample.commit_seq
+        )
+    );
+    assert!(
+        s.st.idem
+            .entries
+            .keys()
+            .eq(before_sample.idem.entries.keys())
+    );
+
+    let landed = s.ok(i14_sync(), ctx.clone());
+    let saved = s.st.files.rt.fileobs[&row_key].clone();
+    let read_tree = s.st.tree_ctx(&caller, &ctx).expect("live R14 read tree");
+    assert_eq!(read_tree, tc);
+    let read_tip = s.st.dag.live("main").unwrap().tip;
+    assert_eq!(read_tip, main.tip);
+    let reader = s.st.resolve_node(
+        &tip_state(&s),
+        read_tip,
+        &read_tree,
+        &caller.branch,
+        artifact,
+    );
+    assert_eq!(s.st.files.rt.fileobs[&row_key], saved);
+    assert_eq!(s.st.dag.live("main"), Some(&main));
+    assert_eq!(s.st.dag.commits.len(), commit_count);
+    assert_eq!(tip_state(&s), state);
+    assert_eq!(tip_state(&s).live(artifact).unwrap().uid, original_uid);
+    assert_eq!(file_node(&s, artifact.0), versioned);
+    assert!(reader.candidates.is_empty() && reader.proposals.is_empty());
+    assert_eq!((landed.outcome, landed.exit), (Outcome::Ok, 0));
+    assert_eq!(
+        row(&landed, "states"),
+        format!(r#"{{"{}":1}}"#, writer.state.name())
+    );
+    assert_eq!(row(&landed, "rebound"), "[]");
+    assert_eq!(row(&landed, "pending"), "0");
+    assert_eq!(row(&landed, "commit"), "null");
+    assert_eq!(
+        (landed.rev, landed.rev_new, landed.commit),
+        (main.tip, None, main.tip)
+    );
+    assert!(landed.diff.is_empty());
+    assert_eq!(&saved, sampled_row);
+    r14_check_tuple(&saved, &current, &current_oid);
+    assert_eq!(writer.at.as_deref(), Some(current.disk_path.as_str()));
+    assert_eq!(reader.at.as_deref(), Some(current.disk_path.as_str()));
+
+    // Check both effective observations even when one expectation differs. The stored row has
+    // its own evidence check; the effective changed detail does not prescribe raw persistence.
+    r14_compare(failures, case, "writer", &expected[0], writer);
+    r14_compare(failures, case, "reader", &expected[1], &reader);
+    let (recorded, details) = saved.recorded.expect("settle recorded the installed state");
+    if let Some(q) = reuse_path {
+        let detail = Detail {
+            paths: vec![q],
+            ..Detail::code(29)
+        };
+        r14_record_difference(
+            failures,
+            case,
+            "saved",
+            "state",
+            LinkState::Ambiguous,
+            recorded,
+        );
+        r14_record_difference(
+            failures,
+            case,
+            "saved",
+            "reuse-detail",
+            [detail].as_slice(),
+            details.as_slice(),
+        );
+    } else {
+        r14_record_difference(failures, case, "saved", "state", LinkState::Ok, recorded);
+        r14_record_difference(
+            failures,
+            case,
+            "saved",
+            "has-reuse-detail",
+            false,
+            details.iter().any(|d| d.code == 29),
+        );
+    }
+}
+
 fn delete_replacement_fixture() -> (S, Nid, Nid, Nid) {
     let mut s = bound();
     bind(&mut s);

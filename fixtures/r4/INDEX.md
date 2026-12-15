@@ -186,3 +186,13 @@ Found while authoring; to be filed with the review. The cases follow the reading
 | G-4 | [F08 §11.2] step 2 | Two candidates rarely share a view with arbitrary uids; `reg-greatest-uid` states its candidates' uids (foreign nodes, whose uids need not equal their derivation, [F08 §11.2]) to make the bytewise order visible | `reg-greatest-uid` |
 | G-5 | [F08 §10.3.1] interim rule | No writer records a scope until [F20] Appendix A is complete; `captured-scope` exercises the function over a scope value as an imported anchor keeps it | `captured-scope` |
 | G-6 | [F20] Appendix A.9 | The appendix asks R-FIX for one fixture per scanner construct in `fixtures/r4/`; they are not part of this first part of WP-21 and follow separately | — |
+
+## 5. R14 present-path reuse
+
+`r14-path-reuse-v1.cases` contains six synthetic WP-21 expectations for the present-path reuse check
+([F20 §5.3–§5.4.3], [F18 §4.2, §4.6 and §4.10]). WP-92 runs each case through a bound writer settle
+and a subsequent typed read. The fields after each case ID give the state, detail, tracked path and
+sole detail path (or `-`) for settle, then the same fields for the read. The path fields are relative
+to the bound root. The OID-only and size-plus-mtime cases keep the original file at a different path.
+The controls cover an edit under the original ID, one matching stat attribute at a time, and matching
+bytes and time on a decoy with a different ID.
