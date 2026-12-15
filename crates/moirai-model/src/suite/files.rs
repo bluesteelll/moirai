@@ -5535,3 +5535,1176 @@ fn i14_requires_fresh_matching_artifact_readback() {
     i14_case_conflict_settle_readback();
     i14_case_planned_bind_suppressed();
 }
+
+const R14_E3D_CAP: usize = 2048;
+const R14_E3D_LINE_CAP: usize = 128;
+const R14_E3D_CASE_COUNT: usize = 6;
+const R14_E3D_HEADER: &str = "%% r14-e3d";
+const R14_E3D_ID_PREFIX: &str = "e3d-";
+const R14_E3D_SOURCE_DIR: &str = "source";
+const R14_E3D_TARGET_DIR: &str = "vault";
+const R14_E3D_P: &str = "source/item";
+const R14_E3D_Q: &str = "vault/item";
+const R14_E3D_CAPTURED: &str = "version\n";
+const R14_E3D_RECENT: &str = "recent!\n";
+const R14_E3D_EQUAL_SIZE: &str = "altered\n";
+const R14_E3D_OTHER_SIZE: &str = "different size\n";
+const R14_E3D_GRANULARITY_NS: u64 = 10_000_000;
+const R14_E3D_BASELINE_KEY: &str = "r14-e3d-baseline";
+const R14_E3D_EXPERIMENT_KEY: &str = "r14-e3d-experiment";
+
+/// The six native arms of the E3d exact-admission probe ([F20 §5.3]); a case's mode token alone selects one.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum R14E3dMode {
+    ChildId,
+    SizeAndTeq,
+    VersionedOid,
+    LastOid,
+    SizeOnly,
+    TeqOnly,
+}
+
+/// The adapter's own setup constants of one arm: whether the relocated child keeps its identity, the content it gets
+/// and the clock offset of that write. Nothing here is read from the expected artifact.
+struct R14E3dArm {
+    keep_child_id: bool,
+    text: &'static str,
+    offset: i64,
+}
+
+impl R14E3dMode {
+    const ALL: [Self; 6] = [
+        Self::ChildId,
+        Self::SizeAndTeq,
+        Self::VersionedOid,
+        Self::LastOid,
+        Self::SizeOnly,
+        Self::TeqOnly,
+    ];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::ChildId => "child-id",
+            Self::SizeAndTeq => "size-and-teq",
+            Self::VersionedOid => "versioned-oid",
+            Self::LastOid => "last-oid",
+            Self::SizeOnly => "size-only",
+            Self::TeqOnly => "teq-only",
+        }
+    }
+
+    fn parse(token: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|mode| mode.name() == token)
+    }
+
+    fn arrange(self) -> R14E3dArm {
+        match self {
+            Self::ChildId => R14E3dArm {
+                keep_child_id: true,
+                text: R14_E3D_OTHER_SIZE,
+                offset: 2_000,
+            },
+            Self::SizeAndTeq => R14E3dArm {
+                keep_child_id: false,
+                text: R14_E3D_EQUAL_SIZE,
+                offset: 1,
+            },
+            Self::VersionedOid => R14E3dArm {
+                keep_child_id: false,
+                text: R14_E3D_CAPTURED,
+                offset: 2_000,
+            },
+            Self::LastOid => R14E3dArm {
+                keep_child_id: false,
+                text: R14_E3D_RECENT,
+                offset: 2_000,
+            },
+            Self::SizeOnly => R14E3dArm {
+                keep_child_id: false,
+                text: R14_E3D_EQUAL_SIZE,
+                offset: 2_000,
+            },
+            Self::TeqOnly => R14E3dArm {
+                keep_child_id: false,
+                text: R14_E3D_OTHER_SIZE,
+                offset: 1,
+            },
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum R14E3dRelation {
+    Eq,
+    Ne,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum R14E3dSize {
+    Eq,
+    Ne,
+    Any,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum R14E3dTime {
+    SameBucket,
+    SameBucketDistinct,
+    DifferentBucket,
+}
+
+/// The expect-inputs group: relations of the actual relocated child to the prior keyed observation.
+struct R14E3dInputs {
+    child_id: R14E3dRelation,
+    size: R14E3dSize,
+    time: R14E3dTime,
+    versioned_oid: R14E3dRelation,
+    last_oid: R14E3dRelation,
+}
+
+/// The native-proposal fields of a writer or reader group; a present group means exactly one proposal.
+struct R14E3dProposal {
+    class: u8,
+    evidence: u8,
+    path: String,
+    auto: bool,
+}
+
+/// One of the two effective-mode expectation groups; its values are compared, never used as setup.
+struct R14E3dOutcome<'a> {
+    state: u8,
+    details: Vec<u8>,
+    exact_evidence: Option<u8>,
+    how: Option<&'a str>,
+    exact_target: Option<&'a str>,
+    proposal: Option<R14E3dProposal>,
+}
+
+/// The expect-row group: the installed observation's recorded state and observation source only.
+struct R14E3dRow<'a> {
+    state: u8,
+    observation_source: &'a str,
+}
+
+struct R14E3dCase<'a> {
+    id: &'a str,
+    mode: R14E3dMode,
+    inputs: R14E3dInputs,
+    writer: R14E3dOutcome<'a>,
+    reader: R14E3dOutcome<'a>,
+    row: R14E3dRow<'a>,
+}
+
+/// The input facts sampled from the actual relocated child before the writer settle.
+struct R14E3dSampled {
+    q: Box<crate::r4::tree::Stat>,
+    oid: crate::value::Oid,
+    same_child_id: bool,
+    same_size: bool,
+    same_bucket: bool,
+    distinct_raw: bool,
+    same_versioned_oid: bool,
+    same_last_oid: bool,
+}
+
+/// A canonical decimal code in 1-255, without sign or leading zero.
+fn r14_e3d_code(token: &str) -> Option<u8> {
+    let bytes = token.as_bytes();
+    if bytes.is_empty() || bytes.len() > 3 || (bytes.len() > 1 && bytes[0] == b'0') {
+        return None;
+    }
+    if !bytes.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    token
+        .parse::<u8>()
+        .ok()
+        .filter(|code| (1..=255).contains(code))
+}
+
+/// Two segments separated by one slash, each 1-16 characters starting with a lower-case letter.
+fn r14_e3d_path(token: &str) -> bool {
+    let mut segments = token.split('/');
+    let (Some(first), Some(second), None) = (segments.next(), segments.next(), segments.next())
+    else {
+        return false;
+    };
+    [first, second].into_iter().all(|segment| {
+        let bytes = segment.as_bytes();
+        (1..=16).contains(&bytes.len())
+            && bytes[0].is_ascii_lowercase()
+            && bytes[1..]
+                .iter()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
+    })
+}
+
+/// One code, or two codes separated by a literal comma in their native order.
+fn r14_e3d_details(token: &str) -> Option<Vec<u8>> {
+    let codes: Option<Vec<u8>> = token.split(',').map(r14_e3d_code).collect();
+    let codes = codes?;
+    (1..=2).contains(&codes.len()).then_some(codes)
+}
+
+fn r14_e3d_relation(token: &str) -> Option<R14E3dRelation> {
+    match token {
+        "eq" => Some(R14E3dRelation::Eq),
+        "ne" => Some(R14E3dRelation::Ne),
+        _ => None,
+    }
+}
+
+fn r14_e3d_size(token: &str) -> Option<R14E3dSize> {
+    match token {
+        "eq" => Some(R14E3dSize::Eq),
+        "ne" => Some(R14E3dSize::Ne),
+        "*" => Some(R14E3dSize::Any),
+        _ => None,
+    }
+}
+
+fn r14_e3d_time(token: &str) -> Option<R14E3dTime> {
+    match token {
+        "same-bucket" => Some(R14E3dTime::SameBucket),
+        "same-bucket-distinct" => Some(R14E3dTime::SameBucketDistinct),
+        "different-bucket" => Some(R14E3dTime::DifferentBucket),
+        _ => None,
+    }
+}
+
+fn r14_e3d_class_code(class: crate::r4::cascade::PClass) -> u8 {
+    use crate::r4::cascade::PClass;
+
+    match class {
+        PClass::Exact => 1,
+        PClass::Strong => 2,
+        PClass::Copy => 3,
+        PClass::Weak => 4,
+    }
+}
+
+/// One nonempty directive line: the literal prefix, the directive name, then its single-spaced nonempty fields.
+fn r14_e3d_line<'a>(
+    lines: &mut std::str::SplitTerminator<'a, char>,
+    directive: &str,
+) -> Result<Vec<&'a str>, &'static str> {
+    let line = lines.next().ok_or("missing directive line")?;
+    if line.len() > R14_E3D_LINE_CAP {
+        return Err("line byte cap");
+    }
+    let fields: Vec<&str> = line.split(' ').collect();
+    if fields.len() < 2 || fields[0] != "%%" || fields[1] != directive {
+        return Err("directive name or order");
+    }
+    if fields[2..].iter().any(|field| field.is_empty()) {
+        return Err("empty field");
+    }
+    Ok(fields)
+}
+
+/// The shape and type of one effective-mode expectation group; values are compared independently later.
+fn r14_e3d_outcome<'a>(fields: &[&'a str]) -> Result<R14E3dOutcome<'a>, &'static str> {
+    let fields = &fields[2..];
+    let (head, proposal_fields) = match fields.len() {
+        6 if fields[5] == "-" => (&fields[..5], None),
+        9 => (&fields[..5], Some(&fields[5..])),
+        _ => return Err("outcome arity or proposal framing"),
+    };
+    let [state, details, evidence, how, target] = head else {
+        return Err("outcome arity");
+    };
+    let exact_evidence = if *evidence == "-" {
+        None
+    } else {
+        Some(r14_e3d_code(evidence).ok_or("outcome exact evidence code")?)
+    };
+    let how = match *how {
+        "-" => None,
+        "lazy" => Some("lazy"),
+        _ => return Err("outcome how token"),
+    };
+    let exact_target = if *target == "-" {
+        None
+    } else if r14_e3d_path(target) {
+        Some(*target)
+    } else {
+        return Err("outcome exact target path");
+    };
+    let proposal = match proposal_fields {
+        None => None,
+        Some([class, evidence, path, auto]) => Some(R14E3dProposal {
+            class: r14_e3d_code(class).ok_or("proposal class code")?,
+            evidence: r14_e3d_code(evidence).ok_or("proposal evidence code")?,
+            path: if r14_e3d_path(path) {
+                (*path).to_string()
+            } else {
+                return Err("proposal path");
+            },
+            auto: match *auto {
+                "true" => true,
+                "false" => false,
+                _ => return Err("proposal auto token"),
+            },
+        }),
+        Some(_) => return Err("proposal arity"),
+    };
+    Ok(R14E3dOutcome {
+        state: r14_e3d_code(state).ok_or("outcome state code")?,
+        details: r14_e3d_details(details).ok_or("outcome detail codes")?,
+        exact_evidence,
+        how,
+        exact_target,
+        proposal,
+    })
+}
+
+/// Parse the expected-only artifact: shape and type only, with the full token rules of the admitted grammar.
+fn r14_e3d_expectations(bytes: &[u8]) -> Result<Vec<R14E3dCase<'_>>, &'static str> {
+    use std::collections::BTreeSet;
+
+    if bytes.is_empty() || bytes.len() > R14_E3D_CAP {
+        return Err("file byte cap");
+    }
+    if bytes.last() != Some(&b'\n')
+        || bytes
+            .iter()
+            .any(|b| *b != b'\n' && !(b' '..=b'~').contains(b))
+    {
+        return Err("printable ASCII with terminal LF");
+    }
+    let text = std::str::from_utf8(bytes).expect("ASCII validated");
+    let mut lines = text.split_terminator('\n');
+    if lines.next() != Some(R14_E3D_HEADER) {
+        return Err("version header");
+    }
+    let mut cases = Vec::new();
+    let mut ids = BTreeSet::new();
+    let mut modes = BTreeSet::new();
+    for index in 0..R14_E3D_CASE_COUNT {
+        if index > 0 && lines.next() != Some("") {
+            return Err("case separator");
+        }
+        let fields = r14_e3d_line(&mut lines, "case")?;
+        if fields.len() != 3 {
+            return Err("case arity");
+        }
+        let id = fields[2];
+        let suffix = id.strip_prefix(R14_E3D_ID_PREFIX).ok_or("case ID prefix")?;
+        if R14E3dMode::parse(suffix).is_none() {
+            return Err("case ID vocabulary");
+        }
+        if !ids.insert(id) {
+            return Err("duplicate case ID");
+        }
+
+        let fields = r14_e3d_line(&mut lines, "mode")?;
+        if fields.len() != 3 {
+            return Err("mode arity");
+        }
+        let mode = R14E3dMode::parse(fields[2]).ok_or("mode vocabulary")?;
+        if !modes.insert(mode.name()) {
+            return Err("duplicate mode");
+        }
+
+        let fields = r14_e3d_line(&mut lines, "expect-inputs")?;
+        if fields.len() != 7 {
+            return Err("expect-inputs arity");
+        }
+        let inputs = R14E3dInputs {
+            child_id: r14_e3d_relation(fields[2]).ok_or("child-id token")?,
+            size: r14_e3d_size(fields[3]).ok_or("size token")?,
+            time: r14_e3d_time(fields[4]).ok_or("time token")?,
+            versioned_oid: r14_e3d_relation(fields[5]).ok_or("versioned-oid token")?,
+            last_oid: r14_e3d_relation(fields[6]).ok_or("last-oid token")?,
+        };
+
+        let writer = r14_e3d_outcome(&r14_e3d_line(&mut lines, "expect-writer")?)?;
+        let reader = r14_e3d_outcome(&r14_e3d_line(&mut lines, "expect-reader")?)?;
+
+        let fields = r14_e3d_line(&mut lines, "expect-row")?;
+        if fields.len() != 4 {
+            return Err("expect-row arity");
+        }
+        let row = R14E3dRow {
+            state: r14_e3d_code(fields[2]).ok_or("row state code")?,
+            observation_source: if r14_e3d_path(fields[3]) {
+                fields[3]
+            } else {
+                return Err("row observation source path");
+            },
+        };
+
+        let fields = r14_e3d_line(&mut lines, "end")?;
+        if fields.len() != 2 {
+            return Err("end arity");
+        }
+        cases.push(R14E3dCase {
+            id,
+            mode,
+            inputs,
+            writer,
+            reader,
+            row,
+        });
+    }
+    if lines.next().is_some() {
+        return Err("extra data after the final case");
+    }
+    Ok(cases)
+}
+
+fn r14_e3d_record<T: std::fmt::Debug + PartialEq>(
+    failures: &mut Vec<String>,
+    case: &str,
+    group: &str,
+    field: &str,
+    expected: T,
+    observed: T,
+) {
+    if expected != observed {
+        failures.push(format!(
+            "case={case} group={group} field={field}: expected {expected:?}, observed {observed:?}"
+        ));
+    }
+}
+
+/// The expect-inputs group against the facts sampled from the actual relocated child, before the writer settle.
+fn r14_e3d_compare_inputs(
+    failures: &mut Vec<String>,
+    case: &str,
+    expected: &R14E3dInputs,
+    sampled: &R14E3dSampled,
+) {
+    let want = |relation: R14E3dRelation| match relation {
+        R14E3dRelation::Eq => "eq",
+        R14E3dRelation::Ne => "ne",
+    };
+    let got = |actual: bool| if actual { "eq" } else { "ne" };
+    r14_e3d_record(
+        failures,
+        case,
+        "inputs",
+        "child-id",
+        want(expected.child_id),
+        got(sampled.same_child_id),
+    );
+    // A lone star measures and reports the size relation without requiring one side of it.
+    if let R14E3dSize::Eq | R14E3dSize::Ne = expected.size {
+        let relation = match expected.size {
+            R14E3dSize::Eq => R14E3dRelation::Eq,
+            _ => R14E3dRelation::Ne,
+        };
+        r14_e3d_record(
+            failures,
+            case,
+            "inputs",
+            "size",
+            want(relation),
+            got(sampled.same_size),
+        );
+    }
+    let (want_bucket, want_distinct) = match expected.time {
+        R14E3dTime::SameBucket => (true, None),
+        R14E3dTime::SameBucketDistinct => (true, Some(true)),
+        R14E3dTime::DifferentBucket => (false, None),
+    };
+    r14_e3d_record(
+        failures,
+        case,
+        "inputs",
+        "time-bucket",
+        want_bucket,
+        sampled.same_bucket,
+    );
+    if let Some(want) = want_distinct {
+        r14_e3d_record(
+            failures,
+            case,
+            "inputs",
+            "time-raw-distinct",
+            want,
+            sampled.distinct_raw,
+        );
+    }
+    r14_e3d_record(
+        failures,
+        case,
+        "inputs",
+        "versioned-oid",
+        want(expected.versioned_oid),
+        got(sampled.same_versioned_oid),
+    );
+    r14_e3d_record(
+        failures,
+        case,
+        "inputs",
+        "last-oid",
+        want(expected.last_oid),
+        got(sampled.same_last_oid),
+    );
+}
+
+/// The retained native shape of one actual result; every check here reads the observation, never the artifact.
+fn r14_e3d_check_native(
+    failures: &mut Vec<String>,
+    case: &str,
+    group: &str,
+    actual: &crate::r4::cascade::FileResult,
+) {
+    use crate::r4::cascade::PClass;
+    use crate::r4::settle::relink_of;
+    use crate::r4::strings::State as LinkState;
+
+    r14_e3d_record(
+        failures,
+        case,
+        group,
+        "fresh-uncommitted",
+        true,
+        actual.fresh && !actual.committed,
+    );
+    r14_e3d_record(
+        failures,
+        case,
+        group,
+        "no-guess-or-candidates",
+        true,
+        actual.guess.is_none() && actual.candidates.is_empty() && actual.committed_moves.is_empty(),
+    );
+    let exact = actual.state == LinkState::MovedAuto;
+    let manual = actual.state == LinkState::MovedNeedsConfirm;
+    r14_e3d_record(failures, case, group, "state-class", true, exact || manual);
+    if exact {
+        r14_e3d_record(
+            failures,
+            case,
+            group,
+            "relink",
+            Some("lazy/dir-id"),
+            relink_of(actual).as_deref(),
+        );
+        let want_sibling: Vec<String> = actual.at.iter().cloned().collect();
+        r14_e3d_record(
+            failures,
+            case,
+            group,
+            "sibling-exact",
+            want_sibling,
+            actual.sibling_exact.clone(),
+        );
+        r14_e3d_record(
+            failures,
+            case,
+            group,
+            "no-proposal",
+            true,
+            actual.proposals.is_empty(),
+        );
+    }
+    if manual {
+        r14_e3d_record(
+            failures,
+            case,
+            group,
+            "no-exact-target-or-evidence",
+            true,
+            actual.at.is_none()
+                && actual.evidence.is_none()
+                && relink_of(actual).is_none()
+                && actual.sibling_exact.is_empty(),
+        );
+        r14_e3d_record(
+            failures,
+            case,
+            group,
+            "proposal-count",
+            1usize,
+            actual.proposals.len(),
+        );
+        if let [proposal] = actual.proposals.as_slice() {
+            r14_e3d_record(
+                failures,
+                case,
+                group,
+                "proposal-class",
+                PClass::Strong,
+                proposal.class,
+            );
+            r14_e3d_record(failures, case, group, "proposal-auto", false, proposal.auto);
+            r14_e3d_record(
+                failures,
+                case,
+                group,
+                "proposal-unscored",
+                true,
+                proposal.score.is_none() && proposal.pieces.is_empty(),
+            );
+        }
+    }
+}
+
+/// One effective-mode expectation group against its own actual result; the other mode is never consulted.
+fn r14_e3d_compare_outcome(
+    failures: &mut Vec<String>,
+    case: &str,
+    group: &str,
+    expected: &R14E3dOutcome<'_>,
+    actual: &crate::r4::cascade::FileResult,
+) {
+    r14_e3d_record(
+        failures,
+        case,
+        group,
+        "state",
+        expected.state,
+        actual.state.code(),
+    );
+    let details: Vec<u8> = actual.details.iter().map(|detail| detail.code).collect();
+    r14_e3d_record(
+        failures,
+        case,
+        group,
+        "details",
+        &expected.details,
+        &details,
+    );
+    r14_e3d_record(
+        failures,
+        case,
+        group,
+        "exact-evidence",
+        expected.exact_evidence,
+        actual.evidence.map(|(token, _)| token),
+    );
+    r14_e3d_record(
+        failures,
+        case,
+        group,
+        "how",
+        expected.how,
+        actual.evidence.map(|(_, how)| how),
+    );
+    r14_e3d_record(
+        failures,
+        case,
+        group,
+        "exact-target",
+        expected.exact_target,
+        actual.at.as_deref(),
+    );
+    match (&expected.proposal, actual.proposals.as_slice()) {
+        (None, []) => {}
+        (Some(want), [got]) => {
+            r14_e3d_record(
+                failures,
+                case,
+                group,
+                "proposal-class",
+                want.class,
+                r14_e3d_class_code(got.class),
+            );
+            r14_e3d_record(
+                failures,
+                case,
+                group,
+                "proposal-evidence",
+                want.evidence,
+                got.evidence,
+            );
+            r14_e3d_record(
+                failures,
+                case,
+                group,
+                "proposal-path",
+                want.path.as_str(),
+                got.path.as_str(),
+            );
+            r14_e3d_record(failures, case, group, "proposal-auto", want.auto, got.auto);
+        }
+        (want, got) => r14_e3d_record(
+            failures,
+            case,
+            group,
+            "proposal-count",
+            usize::from(want.is_some()),
+            got.len(),
+        ),
+    }
+}
+
+/// The installed observation's own invariants, corroborated against the separately sampled child and the saved
+/// baseline row. No writer or reader result supplies any of these values.
+fn r14_e3d_check_row(
+    failures: &mut Vec<String>,
+    case: &str,
+    prior: &crate::r4::cascade::FileObs,
+    saved: &crate::r4::cascade::FileObs,
+    q: &crate::r4::tree::Stat,
+    actual_oid: &crate::value::Oid,
+) {
+    use crate::r4::cascade::FileObs;
+
+    if saved
+        .readback
+        .as_ref()
+        .is_some_and(|readback| readback.disk_path == q.disk_path)
+    {
+        r14_e3d_record(
+            failures,
+            case,
+            "row-native",
+            "child-id",
+            true,
+            saved.file_id.as_ref().is_some_and(|id| id.same(&q.id)),
+        );
+        r14_e3d_record(
+            failures,
+            case,
+            "row-native",
+            "parent",
+            Some(q.parent),
+            saved.parent_dir,
+        );
+        r14_e3d_record(failures, case, "row-native", "size", q.size, saved.size);
+        r14_e3d_record(
+            failures,
+            case,
+            "row-native",
+            "mtime",
+            q.mtime_ns,
+            saved.mtime_ns,
+        );
+        if let Some(created) = saved.creation_ns {
+            r14_e3d_record(
+                failures,
+                case,
+                "row-native",
+                "creation",
+                Some(q.btime_ns),
+                Some(created),
+            );
+        }
+        r14_e3d_record(
+            failures,
+            case,
+            "row-native",
+            "last-oid",
+            Some(actual_oid.clone()),
+            saved.last_oid.clone(),
+        );
+        r14_e3d_record(
+            failures,
+            case,
+            "row-native",
+            "path-seen",
+            Some(q.disk_path.as_str()),
+            saved.path_seen.as_deref(),
+        );
+    } else {
+        let retained = FileObs {
+            recorded: saved.recorded.clone(),
+            ..prior.clone()
+        };
+        r14_e3d_record(
+            failures,
+            case,
+            "row-native",
+            "baseline-retained",
+            retained,
+            saved.clone(),
+        );
+        r14_e3d_record(
+            failures,
+            case,
+            "row-native",
+            "retained-path-seen",
+            None,
+            saved.path_seen.as_deref(),
+        );
+    }
+}
+
+/// The expect-row group against the installed observation's recorded state and observation source only.
+fn r14_e3d_compare_row(
+    failures: &mut Vec<String>,
+    case: &str,
+    expected: &R14E3dRow<'_>,
+    saved: &crate::r4::cascade::FileObs,
+) {
+    r14_e3d_record(
+        failures,
+        case,
+        "row",
+        "state",
+        Some(expected.state),
+        saved.recorded.as_ref().map(|(state, _)| state.code()),
+    );
+    r14_e3d_record(
+        failures,
+        case,
+        "row",
+        "observation-source",
+        Some(expected.observation_source),
+        saved
+            .readback
+            .as_ref()
+            .map(|readback| readback.disk_path.as_str()),
+    );
+}
+
+fn r14_e3d_check_case(case: &R14E3dCase<'_>, failures: &mut Vec<String>) {
+    use crate::r4::settle::settle;
+    use crate::r4::strings::State as LinkState;
+    use crate::r4::text::oid;
+    use crate::r4::tree::{Location, StatOut, VolumeCaps};
+
+    let name = case.id;
+    let arm = case.mode.arrange();
+
+    // One fresh state per arm, selected by the mode alone.
+    let mut s = S::base();
+    let ctx = in_tree();
+    i14_clock(&mut s, -2_000);
+    let caps = VolumeCaps {
+        mtime_granularity_ns: R14_E3D_GRANULARITY_NS,
+        ..VolumeCaps::NTFS
+    };
+    i14_tree(
+        &mut s,
+        &ctx,
+        Some(caps),
+        vec![w(R14_E3D_P, R14_E3D_CAPTURED)],
+    );
+    bind(&mut s);
+    let (artifact, tip) = i14_add(&mut s, &ctx, R14_E3D_P, None);
+    assert!(tip.is_some(), "{name}: FileAdd commits the tracked path");
+    let graph_before = tip_state(&s);
+    let versioned = file_node(&s, artifact.0);
+    let uid = graph_before.live(artifact).unwrap().uid;
+    assert_eq!(
+        (versioned.root.as_str(), versioned.path.as_str()),
+        ("project", R14_E3D_P)
+    );
+    assert!(versioned.aliases.is_empty() && versioned.relink.is_none());
+    let algo = s.st.root_algo("project", TREE);
+    let captured = oid(algo, R14_E3D_CAPTURED.as_bytes());
+    let last = oid(algo, R14_E3D_RECENT.as_bytes());
+    assert_ne!(
+        captured, last,
+        "{name}: the two recorded operands must differ"
+    );
+    assert_eq!(versioned.oid.as_ref(), Some(&captured));
+    assert_eq!(
+        s.st.files.fs.trees[TREE].read(R14_E3D_P).unwrap(),
+        R14_E3D_CAPTURED.as_bytes()
+    );
+
+    // The ordinary in-place rewrite at the original path and the keyed baseline observation.
+    i14_clock(&mut s, 0);
+    s.ok(env_tree(vec![w(R14_E3D_P, R14_E3D_RECENT)]), Ctx::default());
+    let baseline = s.ok(
+        i14_sync(),
+        Ctx {
+            key: Some(R14_E3D_BASELINE_KEY.into()),
+            ..ctx.clone()
+        },
+    );
+    assert_eq!(
+        (
+            row(&baseline, "states"),
+            row(&baseline, "rebound"),
+            row(&baseline, "commit")
+        ),
+        (r#"{"ok":1}"#, "[]", "null")
+    );
+    assert_eq!(file_node(&s, artifact.0), versioned);
+    assert_eq!(s.st.dag.live("main").unwrap().tip, tip);
+
+    let key = (artifact.0, TREE.to_string());
+    let prior = s.st.files.rt.fileobs[&key].clone();
+    let original_id = prior.file_id.as_ref().unwrap();
+    let parent = prior.parent_dir.unwrap();
+    {
+        let tree = &s.st.files.fs.trees[TREE];
+        let StatOut::Present(p) = tree.stat(R14_E3D_P) else {
+            panic!("{name}: original path missing");
+        };
+        assert_eq!(tree.dir_id(R14_E3D_SOURCE_DIR), Some(parent));
+        assert_eq!(tree.dir_id(R14_E3D_TARGET_DIR), None);
+        assert_eq!(tree.stat(R14_E3D_Q), StatOut::Absent);
+        assert!(original_id.same(&p.id));
+        assert_eq!((p.size, p.mtime_ns), (prior.size, prior.mtime_ns));
+        assert_eq!(prior.mtime_ns, I14_T0 * 1_000_000);
+        assert_eq!(prior.last_oid.as_ref(), Some(&last));
+        assert_eq!(
+            prior.recorded.as_ref().map(|(state, _)| *state),
+            Some(LinkState::Ok)
+        );
+        assert_eq!(prior.readback.as_ref().unwrap().disk_path, R14_E3D_P);
+        assert_eq!(prior.path_seen, None);
+        assert_eq!(tree.read(R14_E3D_P).unwrap(), R14_E3D_RECENT.as_bytes());
+    }
+
+    // The actual parent rename and the arm's child operation; the baseline row must survive both.
+    i14_clock(&mut s, arm.offset);
+    let mut ops = vec![mv(R14_E3D_SOURCE_DIR, R14_E3D_TARGET_DIR)];
+    if !arm.keep_child_id {
+        ops.push(TreeOp::Rm {
+            path: R14_E3D_Q.into(),
+        });
+    }
+    ops.push(w(R14_E3D_Q, arm.text));
+    s.ok(env_tree(ops), Ctx::default());
+    i14_clock(&mut s, 4_000);
+
+    // Every input fact is sampled here, before writer-mode sampling or installation.
+    let sampled = {
+        let fs = &s.st.files.fs;
+        let tree = &fs.trees[TREE];
+        assert_eq!(
+            s.st.files.rt.fileobs[&key], prior,
+            "{name}: EnvTree must leave the baseline intact"
+        );
+        assert_eq!(tree.stat(R14_E3D_P), StatOut::Absent);
+        assert_eq!(tree.dir_id(R14_E3D_SOURCE_DIR), None);
+        assert_eq!(tree.dir_id(R14_E3D_TARGET_DIR), Some(parent));
+        assert!(tree.caps.id_locate && tree.caps.id_kind != 0);
+        assert_eq!(
+            fs.locate_dir(&tree.volume, tree.caps.id_kind, parent),
+            Some(Location::Tree(TREE.into(), R14_E3D_TARGET_DIR.into()))
+        );
+        let StatOut::Present(q) = tree.stat(R14_E3D_Q) else {
+            panic!("{name}: moved child missing");
+        };
+        assert_eq!(
+            (q.disk_path.as_str(), q.nlink, q.parent),
+            (R14_E3D_Q, 1, parent)
+        );
+        assert_ne!(q.id.kind, 0);
+        assert_eq!(
+            fs.locate_id(original_id),
+            arm.keep_child_id
+                .then(|| Location::Tree(TREE.into(), R14_E3D_Q.into()))
+        );
+        assert_eq!(
+            fs.locate_id(&q.id),
+            Some(Location::Tree(TREE.into(), R14_E3D_Q.into()))
+        );
+        assert_eq!(q.mtime_ns - prior.mtime_ns, arm.offset * 1_000_000);
+        assert_eq!(tree.caps.granularity(), R14_E3D_GRANULARITY_NS);
+        let granularity = i64::try_from(tree.caps.granularity()).unwrap();
+        let body = tree.read(R14_E3D_Q).unwrap();
+        assert_eq!(body, arm.text.as_bytes());
+        let actual_oid = oid(algo, body);
+        R14E3dSampled {
+            same_child_id: original_id.same(&q.id),
+            same_size: q.size == prior.size,
+            same_bucket: q.mtime_ns.div_euclid(granularity)
+                == prior.mtime_ns.div_euclid(granularity),
+            distinct_raw: q.mtime_ns != prior.mtime_ns,
+            same_versioned_oid: versioned.oid.as_ref() == Some(&actual_oid),
+            same_last_oid: prior.last_oid.as_ref() == Some(&actual_oid),
+            q,
+            oid: actual_oid,
+        }
+    };
+    r14_e3d_compare_inputs(failures, name, &case.inputs, &sampled);
+
+    // The live keyed caller and the pre-command writer sample over the one selected artifact.
+    let writer_ctx = Ctx {
+        key: Some(R14_E3D_EXPERIMENT_KEY.into()),
+        ..ctx.clone()
+    };
+    let writer = s.st.resolve_keyed(&writer_ctx, false, None).unwrap();
+    let tc = s.st.tree_ctx(&writer, &writer_ctx).unwrap();
+    assert_eq!((writer.branch.as_str(), tc.root.as_str()), ("main", TREE));
+    assert!(tc.eligible && tc.writer && !writer_ctx.dry);
+    assert_eq!(tc.writer_tree.as_deref(), Some(TREE));
+    assert!(s.st.files.git.of_tree(TREE).is_none());
+    let selected: Vec<u32> = graph_before
+        .nodes
+        .iter()
+        .filter(|(_, node)| node.live() && node.kind == "artifact")
+        .map(|(id, _)| id.0)
+        .collect();
+    assert_eq!(selected, [artifact.0]);
+    let candidate = s.st.file_cand(&writer, tip);
+    assert_eq!(candidate.st, *graph_before);
+    let view = s.st.view_of(&candidate.st, tip);
+    assert_eq!(view.files.len(), 1);
+    assert!(view.moves.values().all(Vec::is_empty));
+    let rt = s.st.files.runtime();
+    assert!(rt.pending.is_empty());
+    let params = s.st.params(&tc, &writer.branch, true, &view);
+    assert!(params.writer && params.eligible && params.settle && params.main);
+    let hlc = s.st.hlc.peek_commit(s.st.env.wall_ms);
+    let pre_fs = s.st.files.fs.clone();
+    let pre_git = s.st.files.git.clone();
+    let counters = (
+        s.st.env.wall_ms,
+        s.st.hlc,
+        s.st.n,
+        s.st.commit_seq,
+        s.st.next_id,
+    );
+    let keys: Vec<[u8; 16]> = s.st.idem.entries.keys().copied().collect();
+    assert!(!keys.contains(&crate::idem::explicit_key(R14_E3D_EXPERIMENT_KEY)));
+
+    let sample = settle(
+        &selected,
+        &view,
+        &s.st.files.fs,
+        &s.st.files.git,
+        &rt,
+        &tc.root,
+        &params,
+        hlc,
+    );
+    assert_eq!(sample.results.len(), 1);
+    assert!(
+        sample.rebinds.is_empty()
+            && sample.binds.is_empty()
+            && sample.resolved.is_empty()
+            && sample.unified.is_empty()
+            && sample.moves.is_empty()
+            && sample.anchors.is_empty()
+            && sample.pending.is_empty()
+            && sample.conditional_fileobs.is_empty()
+    );
+    let [(candidate_key, candidate_row)] = sample.fileobs.as_slice() else {
+        panic!("{name}: one candidate FILEOBS expected");
+    };
+    assert_eq!(candidate_key, &key);
+    let writer_result = &sample.results[&artifact.0];
+
+    // Command effects before the command, and the sample's own read-only discipline.
+    assert_eq!(s.st.files.rt.fileobs[&key], prior);
+    assert_eq!((artifact.0, tc.root.clone()), key);
+    assert_eq!(tip_state(&s), graph_before);
+    assert_eq!(graph_before.live(artifact).unwrap().uid, uid);
+    assert_eq!(file_node(&s, artifact.0), versioned);
+    assert_eq!(s.st.dag.live("main").unwrap().tip, tip);
+    assert_eq!(s.st.files.runtime(), rt);
+    assert_eq!(s.st.files.fs, pre_fs);
+    assert_eq!(s.st.files.git, pre_git);
+    assert_eq!(
+        (
+            s.st.env.wall_ms,
+            s.st.hlc,
+            s.st.n,
+            s.st.commit_seq,
+            s.st.next_id
+        ),
+        counters
+    );
+    assert_eq!(s.st.idem.entries.keys().copied().collect::<Vec<_>>(), keys);
+
+    r14_e3d_check_native(failures, name, "writer", writer_result);
+    r14_e3d_compare_outcome(failures, name, "writer", &case.writer, writer_result);
+
+    // The real keyed, non-dry install over the same singleton live artifact.
+    let landed = s.ok(i14_sync(), writer_ctx);
+    assert_eq!((landed.outcome, landed.exit), (Outcome::Ok, 0));
+    assert_eq!(landed.key.as_deref(), Some(R14_E3D_EXPERIMENT_KEY));
+    assert_eq!(
+        row(&landed, "states"),
+        format!(r#"{{"{}":1}}"#, writer_result.state.name())
+    );
+    assert_eq!(row(&landed, "rebound"), "[]");
+    assert_eq!(row(&landed, "pending"), "0");
+    assert_eq!(row(&landed, "commit"), "null");
+    assert_eq!(
+        (landed.rev, landed.rev_new, landed.commit),
+        (tip, None, tip)
+    );
+    assert!(landed.diff.is_empty());
+
+    let saved = s.st.files.rt.fileobs[&key].clone();
+    assert_eq!(
+        &saved, candidate_row,
+        "{name}: real installed keyed FILEOBS"
+    );
+    let graph_after = tip_state(&s);
+    assert_eq!(graph_after, graph_before);
+    assert_eq!(graph_after.live(artifact).unwrap().uid, uid);
+    assert_eq!(file_node(&s, artifact.0), versioned);
+    assert_eq!(s.st.dag.live("main").unwrap().tip, tip);
+
+    r14_e3d_check_row(failures, name, &prior, &saved, &sampled.q, &sampled.oid);
+    r14_e3d_compare_row(failures, name, &case.row, &saved);
+
+    // The independent settle-disabled read over the actual post-command state.
+    let reader = s.st.resolve(&ctx, false).unwrap();
+    let read_tree = s.st.tree_ctx(&reader, &ctx).unwrap();
+    assert_eq!(read_tree, tc);
+    let runtime_after_settle = s.st.files.runtime();
+    let read =
+        s.st.resolve_node(&graph_after, tip, &read_tree, &reader.branch, artifact);
+    r14_e3d_check_native(failures, name, "reader", &read);
+    r14_e3d_compare_outcome(failures, name, "reader", &case.reader, &read);
+
+    assert_eq!(s.st.files.runtime(), runtime_after_settle);
+    assert_eq!(s.st.files.rt.fileobs[&key], saved);
+    assert_eq!(s.st.files.fs, pre_fs);
+    assert_eq!(s.st.files.git, pre_git);
+    assert_eq!(s.st.dag.live("main").unwrap().tip, tip);
+    assert_eq!(tip_state(&s), graph_before);
+
+    eprintln!(
+        "U613 ARM {name} mode={} child-id={} size={} time-bucket={} raw-distinct={} versioned-oid={} last-oid={} writer={} reader={} row-state={} observed-source={}",
+        case.mode.name(),
+        sampled.same_child_id,
+        sampled.same_size,
+        sampled.same_bucket,
+        sampled.distinct_raw,
+        sampled.same_versioned_oid,
+        sampled.same_last_oid,
+        writer_result.state.code(),
+        read.state.code(),
+        saved
+            .recorded
+            .as_ref()
+            .map(|(state, _)| state.code())
+            .unwrap_or(0),
+        saved
+            .readback
+            .as_ref()
+            .map(|readback| readback.disk_path.as_str())
+            .unwrap_or("-"),
+    );
+}
+
+/// Check the E3d exact-admission reader leaf against the admitted expected-only artifact ([F20 §5.3]).
+#[test]
+fn r14_e3d_independent_fixture() {
+    use std::fs::File;
+    use std::io::{ErrorKind, Read};
+
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/r4/cases/r14-e3d.cases");
+    let file = File::open(&path).unwrap_or_else(|error| {
+        if error.kind() == ErrorKind::NotFound {
+            panic!(
+                "R14_E3D_INPUT_ABSENT: File::open {}: {error}",
+                path.display()
+            );
+        }
+        panic!("open {}: {error}", path.display());
+    });
+    let mut bytes = Vec::new();
+    file.take((R14_E3D_CAP + 1) as u64)
+        .read_to_end(&mut bytes)
+        .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+    let cases = r14_e3d_expectations(&bytes)
+        .unwrap_or_else(|reason| panic!("{}: {reason}", path.display()));
+
+    let mut failures = Vec::new();
+    for case in &cases {
+        r14_e3d_check_case(case, &mut failures);
+    }
+    assert!(
+        failures.is_empty(),
+        "E3d observation mismatches:\n{}",
+        failures.join("\n")
+    );
+}
