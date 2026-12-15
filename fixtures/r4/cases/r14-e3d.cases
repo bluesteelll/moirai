@@ -1,0 +1,48 @@
+%% r14-e3d
+%% case e3d-child-id
+%% mode child-id
+%% expect-inputs eq ne different-bucket ne ne
+%% expect-writer 2 5,9 4 lazy vault/item -
+%% expect-reader 2 5,9 4 lazy vault/item -
+%% expect-row 2 vault/item
+%% end
+
+%% case e3d-size-and-teq
+%% mode size-and-teq
+%% expect-inputs ne eq same-bucket-distinct ne ne
+%% expect-writer 2 5,9 4 lazy vault/item -
+%% expect-reader 2 5,9 4 lazy vault/item -
+%% expect-row 2 vault/item
+%% end
+
+%% case e3d-versioned-oid
+%% mode versioned-oid
+%% expect-inputs ne * different-bucket eq ne
+%% expect-writer 2 5,9 4 lazy vault/item -
+%% expect-reader 2 5,9 4 lazy vault/item -
+%% expect-row 2 vault/item
+%% end
+
+%% case e3d-last-oid
+%% mode last-oid
+%% expect-inputs ne * different-bucket ne eq
+%% expect-writer 2 5,9 4 lazy vault/item -
+%% expect-reader 2 5,9 4 lazy vault/item -
+%% expect-row 2 vault/item
+%% end
+
+%% case e3d-size-only
+%% mode size-only
+%% expect-inputs ne eq different-bucket ne ne
+%% expect-writer 3 21 - - - 2 15 vault/item false
+%% expect-reader 3 21 - - - 2 15 vault/item false
+%% expect-row 3 source/item
+%% end
+
+%% case e3d-teq-only
+%% mode teq-only
+%% expect-inputs ne ne same-bucket ne ne
+%% expect-writer 3 21 - - - 2 15 vault/item false
+%% expect-reader 3 21 - - - 2 15 vault/item false
+%% expect-row 3 source/item
+%% end
