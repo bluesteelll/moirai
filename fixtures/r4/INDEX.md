@@ -196,3 +196,18 @@ sole detail path (or `-`) for settle, then the same fields for the read. The pat
 to the bound root. The OID-only and size-plus-mtime cases keep the original file at a different path.
 The controls cover an edit under the original ID, one matching stat attribute at a time, and matching
 bytes and time on a decoy with a different ID.
+
+## E3d exact admission
+
+`cases/r14-e3d.cases` contains six standalone, specification-authored
+WP-21 cases for F20 §5.7. Each case follows a moved parent by its recorded
+full identity. Four cases independently admit exact evidence through
+child identity, size and equivalent mtime, the versioned OID, or the
+last-observed OID. Size alone and equivalent mtime alone each yield a
+manual proposal. The expected writer-mode and later reader-mode outcomes,
+and the installed observation's recorded state and observation source, are
+checked by the paired WP-92 witness in an ordinary bound no-Git tree.
+
+| Row | Fixture |
+|---|---|
+| 60-AU-R14-E3d | `fixtures/r4/cases/r14-e3d.cases` |
