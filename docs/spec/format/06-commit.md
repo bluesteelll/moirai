@@ -401,7 +401,7 @@ commits whose landing ref differs from the exporter's ([AR §5b.7], [F14]).
 | order | name | encoding | present when | meaning |
 |---|---|---|---|---|
 | 1 | `affected_len` | `uvar32` | always | number of ids ([50] F16: u32) |
-| 2 | `affected_complete` | `bool8` | always | 1: the list is [F13 §6.3]'s `D(c)`; 0: the list is incomplete ([F13 §6.3], [F17 §8.2]) |
+| 2 | `affected_complete` | `bool8` | always | 1: the list is [F13 §6.3]'s `D(c) ∪ N(c)`; 0: the list is incomplete ([F13 §6.3], [F17 §8.2]) |
 | 3 | `first` | `uvar32` | `affected_len` ≥ 1 | the least id |
 | 4 | `gaps` | (`affected_len` − 1) × `uvar32` | `affected_len` ≥ 2 | each id minus the previous one, at least 1 |
 
