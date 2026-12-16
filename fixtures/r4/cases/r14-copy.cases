@@ -301,7 +301,7 @@ r14-copy-v1
 %% expect identical-copy "a/q.md"
 %% end
 
-%% case line4-changetime-at-V
+%% case line4-changetime-at-v
 %% os linux
 %% btime unforgeable
 %% granularity-ns 1000
@@ -327,7 +327,7 @@ r14-copy-v1
 %% expect missing
 %% end
 
-%% case line3-V-full-tree-epoch
+%% case line3-v-full-tree-epoch
 %% os linux
 %% btime unforgeable
 %% granularity-ns 1000
@@ -341,7 +341,7 @@ r14-copy-v1
 %% expect missing
 %% end
 
-%% case line3-V-lane-owned-epoch
+%% case line3-v-lane-owned-epoch
 %% os linux
 %% btime unforgeable
 %% granularity-ns 1000
@@ -357,7 +357,7 @@ r14-copy-v1
 %% expect missing
 %% end
 
-%% case line3-V-verified-at-newer
+%% case line3-v-verified-at-newer
 %% os linux
 %% btime unforgeable
 %% granularity-ns 1000
