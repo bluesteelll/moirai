@@ -207,9 +207,11 @@ r14-copy-v1
 %% git present
 %% git-commit c0 - 1000
 %% git-commit c1 c0 1100
+%% git-commit c2 c1 1200
 %% git-entry c0 "a/old.md" blob b1
 %% git-entry c1 "a/new.md" blob b1
-%% git-head c1
+%% git-entry c2 "a/final.md" blob b1
+%% git-head c2
 %% observed-git c0
 %% node f "a/old.md" present o1 - 4096
 %% obs f creation 5000000 verified-at 65536000
