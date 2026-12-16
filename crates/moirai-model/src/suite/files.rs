@@ -6708,3 +6708,1859 @@ fn r14_e3d_independent_fixture() {
         failures.join("\n")
     );
 }
+
+const R14_TWINS_CAP: usize = 1 << 20;
+const R14_TWINS_HEADER: &str = "r14-twins-v1";
+const R14_TWINS_FIXTURE: &str = "../../fixtures/r4/cases/r14-twins.cases";
+const R14_TWINS_ROOT: &str = "/r14-twins-root";
+const R14_TWINS_SIZE_LIMIT: u64 = 32;
+const R14_TWINS_SETTLE_HLC: u64 = 0;
+const R14_TWINS_UNAVAILABLE_BYTES: &[u8] = b"r14-twins-unavailable";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum R14TwinsGit {
+    Absent,
+    Present,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum R14TwinsGitKind {
+    Blob,
+    Link,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct R14TwinsGitEntry {
+    path: String,
+    kind: R14TwinsGitKind,
+    oid: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum R14TwinsNodeStatus {
+    Present,
+    Planned,
+    Removed,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct R14TwinsNode {
+    uid: String,
+    path: String,
+    status: R14TwinsNodeStatus,
+    last_oid: R14TwinsLastOid,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum R14TwinsLastOid {
+    Oid(String),
+    NoneValue,
+    NoRow,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct R14TwinsDisk {
+    path: String,
+    state: R14TwinsDiskState,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum R14TwinsDiskState {
+    Ok {
+        id: R14TwinsId,
+        content: R14TwinsContent,
+    },
+    Fail,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum R14TwinsId {
+    Zero,
+    Token(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum R14TwinsContent {
+    Available(String),
+    Unavailable(R14TwinsReason),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum R14TwinsReason {
+    Size,
+    CloudOnly,
+    Unreadable,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum R14TwinsOutcome {
+    Continues,
+    MissingNotRepresentable,
+    AmbiguousNormalization,
+    AmbiguousCase,
+    Unverified(R14TwinsReason),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct R14TwinsExpect {
+    uid: String,
+    outcome: R14TwinsOutcome,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct R14TwinsCase {
+    id: String,
+    content_algo: Algo,
+    git_algo: Algo,
+    git: R14TwinsGit,
+    git_entries: Vec<R14TwinsGitEntry>,
+    nodes: Vec<R14TwinsNode>,
+    disk: Vec<R14TwinsDisk>,
+    expects: Vec<R14TwinsExpect>,
+}
+
+struct R14TwinsBound {
+    view: crate::r4::cascade::View,
+    fs: crate::r4::tree::Fs,
+    git: crate::r4::git::Git,
+    runtime: crate::r4::cascade::Runtime,
+    reader: crate::r4::cascade::Params,
+    writer: crate::r4::cascade::Params,
+}
+
+fn r14_twins_fields(line: &str) -> Result<Vec<&str>, &'static str> {
+    let fields: Vec<&str> = line.split(' ').collect();
+    if fields.iter().any(|field| field.is_empty()) {
+        return Err("empty field");
+    }
+    Ok(fields)
+}
+
+fn r14_twins_head(line: &str) -> Result<(&str, Vec<&str>), &'static str> {
+    let fields = r14_twins_fields(line)?;
+    if fields.len() < 2 || fields[0] != "%%" {
+        return Err("directive name or order");
+    }
+    Ok((fields[1], fields))
+}
+
+fn r14_twins_directive<'a>(
+    line: &'a str,
+    name: &str,
+    arity: usize,
+) -> Result<Vec<&'a str>, &'static str> {
+    let fields = r14_twins_fields(line)?;
+    if fields.len() < 2 || fields[0] != "%%" || fields[1] != name {
+        return Err("directive name or order");
+    }
+    if fields.len() != arity {
+        return Err("directive arity");
+    }
+    Ok(fields)
+}
+
+fn r14_twins_case_id(token: &str) -> bool {
+    !token.is_empty()
+        && token.split('-').all(|segment| {
+            !segment.is_empty()
+                && segment
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+        })
+}
+
+fn r14_twins_algo(token: &str) -> Option<Algo> {
+    match token {
+        "sha1" => Some(Algo::Sha1),
+        "sha256" => Some(Algo::Sha256),
+        _ => None,
+    }
+}
+
+fn r14_twins_stored_path(s: &str) -> bool {
+    crate::r4::path::stored_rel_path(s).is_ok()
+}
+
+fn r14_twins_hex4(chars: &[char], start: usize, end: usize) -> Result<u32, &'static str> {
+    if start + 4 > end {
+        return Err("path literal");
+    }
+    let mut value = 0u32;
+    for &c in &chars[start..start + 4] {
+        if !c.is_ascii_hexdigit() {
+            return Err("path literal");
+        }
+        value = (value << 4) | c.to_digit(16).ok_or("path literal")?;
+    }
+    Ok(value)
+}
+
+fn r14_twins_decode_path(token: &str) -> Result<String, &'static str> {
+    if token.bytes().any(|byte| byte.is_ascii_whitespace()) {
+        return Err("path literal");
+    }
+    let chars: Vec<char> = token.chars().collect();
+    if chars.len() < 2 || chars[0] != '"' || chars[chars.len() - 1] != '"' {
+        return Err("path literal");
+    }
+    let end = chars.len() - 1;
+    let mut out = String::new();
+    let mut i = 1usize;
+    while i < end {
+        let c = chars[i];
+        if c == '"' || (c as u32) < 0x20 {
+            return Err("path literal");
+        }
+        if c == '\\' {
+            i += 1;
+            if i >= end {
+                return Err("path literal");
+            }
+            match chars[i] {
+                '"' => {
+                    out.push('"');
+                    i += 1;
+                }
+                '\\' => {
+                    out.push('\\');
+                    i += 1;
+                }
+                '/' => {
+                    out.push('/');
+                    i += 1;
+                }
+                'b' => {
+                    out.push('\u{0008}');
+                    i += 1;
+                }
+                'f' => {
+                    out.push('\u{000C}');
+                    i += 1;
+                }
+                'n' => {
+                    out.push('\n');
+                    i += 1;
+                }
+                'r' => {
+                    out.push('\r');
+                    i += 1;
+                }
+                't' => {
+                    out.push('\t');
+                    i += 1;
+                }
+                'u' => {
+                    let high = r14_twins_hex4(&chars, i + 1, end)?;
+                    i += 5;
+                    if (0xD800..=0xDBFF).contains(&high) {
+                        if i + 6 > end || chars[i] != '\\' || chars[i + 1] != 'u' {
+                            return Err("path literal");
+                        }
+                        let low = r14_twins_hex4(&chars, i + 2, end)?;
+                        i += 6;
+                        if !(0xDC00..=0xDFFF).contains(&low) {
+                            return Err("path literal");
+                        }
+                        let code = 0x10000 + ((high - 0xD800) << 10) + (low - 0xDC00);
+                        out.push(char::from_u32(code).ok_or("path literal")?);
+                    } else if (0xDC00..=0xDFFF).contains(&high) {
+                        return Err("path literal");
+                    } else {
+                        out.push(char::from_u32(high).ok_or("path literal")?);
+                    }
+                }
+                _ => return Err("path literal"),
+            }
+        } else {
+            out.push(c);
+            i += 1;
+        }
+    }
+    if i != end {
+        return Err("path literal");
+    }
+    if !r14_twins_stored_path(&out) {
+        return Err("path token");
+    }
+    for segment in out.split('/') {
+        if !crate::r4::path::representable(crate::r4::path::Os::Linux, segment) {
+            return Err("path token");
+        }
+    }
+    Ok(out)
+}
+
+fn r14_twins_token_syntax(token: &str) -> bool {
+    let mut bytes = token.bytes();
+    match bytes.next() {
+        Some(first) if first.is_ascii_alphabetic() => {}
+        _ => return false,
+    }
+    bytes.all(|byte| byte.is_ascii_alphanumeric())
+}
+
+fn r14_twins_uid_token(token: &str) -> bool {
+    !token.is_empty() && token.bytes().all(|byte| byte.is_ascii_alphanumeric())
+}
+
+fn r14_twins_oid_token(token: &str) -> bool {
+    r14_twins_token_syntax(token) && token != "none"
+}
+
+fn r14_twins_last_oid(token: &str) -> Result<R14TwinsLastOid, &'static str> {
+    if token == "none" {
+        return Ok(R14TwinsLastOid::NoneValue);
+    }
+    if token == "-" {
+        return Ok(R14TwinsLastOid::NoRow);
+    }
+    if r14_twins_oid_token(token) {
+        return Ok(R14TwinsLastOid::Oid(token.to_string()));
+    }
+    Err("last_oid token")
+}
+
+fn r14_twins_id_token(token: &str) -> Result<R14TwinsId, &'static str> {
+    if token == "0" {
+        return Ok(R14TwinsId::Zero);
+    }
+    if r14_twins_token_syntax(token) && token != "none" {
+        return Ok(R14TwinsId::Token(token.to_string()));
+    }
+    Err("id token")
+}
+
+fn r14_twins_reason(token: &str) -> Option<R14TwinsReason> {
+    match token {
+        "size" => Some(R14TwinsReason::Size),
+        "cloud-only" => Some(R14TwinsReason::CloudOnly),
+        "unreadable" => Some(R14TwinsReason::Unreadable),
+        _ => None,
+    }
+}
+
+fn r14_twins_content(token: &str) -> Result<R14TwinsContent, &'static str> {
+    if let Some(rest) = token.strip_prefix("unavailable:") {
+        let reason = r14_twins_reason(rest).ok_or("reason token")?;
+        return Ok(R14TwinsContent::Unavailable(reason));
+    }
+    if r14_twins_oid_token(token) {
+        return Ok(R14TwinsContent::Available(token.to_string()));
+    }
+    Err("content token")
+}
+
+fn r14_twins_outcome(token: &str) -> Result<R14TwinsOutcome, &'static str> {
+    match token {
+        "continues" => Ok(R14TwinsOutcome::Continues),
+        "missing-not-representable" => Ok(R14TwinsOutcome::MissingNotRepresentable),
+        "ambiguous-normalization" => Ok(R14TwinsOutcome::AmbiguousNormalization),
+        "ambiguous-case" => Ok(R14TwinsOutcome::AmbiguousCase),
+        _ => {
+            if let Some(rest) = token.strip_prefix("unverified:") {
+                let reason = r14_twins_reason(rest).ok_or("reason token")?;
+                Ok(R14TwinsOutcome::Unverified(reason))
+            } else {
+                Err("outcome token")
+            }
+        }
+    }
+}
+
+fn r14_twins_cases(bytes: &[u8]) -> Result<Vec<R14TwinsCase>, &'static str> {
+    if bytes.len() > R14_TWINS_CAP {
+        return Err("file byte cap");
+    }
+    if bytes.is_empty()
+        || *bytes.last().ok_or("printable ASCII with terminal LF")? != b'\n'
+        || bytes
+            .iter()
+            .any(|&byte| byte != b'\n' && !(0x20..=0x7E).contains(&byte))
+    {
+        return Err("printable ASCII with terminal LF");
+    }
+    let text = std::str::from_utf8(&bytes[..bytes.len() - 1]).expect("ASCII");
+    let lines: Vec<&str> = text.split('\n').collect();
+    if lines.first().copied() != Some(R14_TWINS_HEADER) {
+        return Err("version header");
+    }
+    let rest = &lines[1..];
+    if rest.is_empty() {
+        return Err("missing case block");
+    }
+    let mut blocks: Vec<Vec<&str>> = Vec::new();
+    let mut current: Vec<&str> = Vec::new();
+    for line in rest {
+        if line.is_empty() {
+            if current.is_empty() || current.last().copied() != Some("%% end") {
+                return Err("case separator");
+            }
+            blocks.push(std::mem::take(&mut current));
+        } else {
+            current.push(line);
+        }
+    }
+    if current.is_empty() {
+        return Err("extra data after the final case");
+    }
+    blocks.push(current);
+    let mut cases = Vec::new();
+    let mut ids = std::collections::BTreeSet::new();
+    for block in blocks {
+        let case = r14_twins_case_block(&block)?;
+        if !ids.insert(case.id.clone()) {
+            return Err("duplicate case ID");
+        }
+        cases.push(case);
+    }
+    Ok(cases)
+}
+
+fn r14_twins_case_block(lines: &[&str]) -> Result<R14TwinsCase, &'static str> {
+    if lines.is_empty() {
+        return Err("missing case block");
+    }
+    let mut idx = 0usize;
+    let next_line = |at: usize| lines.get(at).copied().ok_or("directive name or order");
+
+    let fields = r14_twins_directive(next_line(idx)?, "case", 3)?;
+    if !r14_twins_case_id(fields[2]) {
+        return Err("case ID");
+    }
+    let id = fields[2].to_string();
+    idx += 1;
+
+    let fields = r14_twins_directive(next_line(idx)?, "content-algorithm", 3)?;
+    let content_algo = r14_twins_algo(fields[2]).ok_or("algorithm token")?;
+    idx += 1;
+
+    let fields = r14_twins_directive(next_line(idx)?, "git-algorithm", 3)?;
+    let git_algo = r14_twins_algo(fields[2]).ok_or("algorithm token")?;
+    idx += 1;
+
+    let fields = r14_twins_directive(next_line(idx)?, "git", 3)?;
+    let git = match fields[2] {
+        "absent" => R14TwinsGit::Absent,
+        "present" => R14TwinsGit::Present,
+        _ => return Err("directive name or order"),
+    };
+    idx += 1;
+
+    let mut git_entries = Vec::new();
+    let mut git_entry_paths = std::collections::BTreeSet::new();
+    while idx < lines.len() {
+        let (name, _) = r14_twins_head(lines[idx])?;
+        if name != "git-entry" {
+            break;
+        }
+        let fields = r14_twins_directive(lines[idx], "git-entry", 5)?;
+        if git == R14TwinsGit::Absent {
+            return Err("git-entry without git");
+        }
+        let path = r14_twins_decode_path(fields[2])?;
+        let kind = match fields[3] {
+            "blob" => R14TwinsGitKind::Blob,
+            "link" => R14TwinsGitKind::Link,
+            _ => return Err("git kind"),
+        };
+        if !r14_twins_oid_token(fields[4]) {
+            return Err("oid token");
+        }
+        if !git_entry_paths.insert(path.clone()) {
+            return Err("duplicate path");
+        }
+        git_entries.push(R14TwinsGitEntry {
+            path,
+            kind,
+            oid: fields[4].to_string(),
+        });
+        idx += 1;
+    }
+
+    let mut nodes = Vec::new();
+    let mut uids = std::collections::BTreeSet::new();
+    let mut live_paths = std::collections::BTreeSet::new();
+    while idx < lines.len() {
+        let (name, _) = r14_twins_head(lines[idx])?;
+        if name != "node" {
+            break;
+        }
+        let fields = r14_twins_directive(lines[idx], "node", 6)?;
+        let uid = fields[2];
+        if !r14_twins_uid_token(uid) {
+            return Err("uid token");
+        }
+        if !uids.insert(uid.to_string()) {
+            return Err("duplicate uid");
+        }
+        let path = r14_twins_decode_path(fields[3])?;
+        let status = match fields[4] {
+            "present" => R14TwinsNodeStatus::Present,
+            "planned" => R14TwinsNodeStatus::Planned,
+            "removed" => R14TwinsNodeStatus::Removed,
+            _ => return Err("node status"),
+        };
+        let last_oid = r14_twins_last_oid(fields[5])?;
+        if matches!(
+            status,
+            R14TwinsNodeStatus::Present | R14TwinsNodeStatus::Planned
+        ) && !live_paths.insert(path.clone())
+        {
+            return Err("duplicate live node path");
+        }
+        nodes.push(R14TwinsNode {
+            uid: uid.to_string(),
+            path,
+            status,
+            last_oid,
+        });
+        idx += 1;
+    }
+    if nodes.is_empty() {
+        return Err("directive name or order");
+    }
+
+    let mut disk = Vec::new();
+    let mut disk_paths = std::collections::BTreeSet::new();
+    while idx < lines.len() {
+        let (name, _) = r14_twins_head(lines[idx])?;
+        if name != "disk" {
+            break;
+        }
+        let fields = r14_twins_directive(lines[idx], "disk", 6)?;
+        let path = r14_twins_decode_path(fields[2])?;
+        if !disk_paths.insert(path.clone()) {
+            return Err("duplicate path");
+        }
+        let state = match fields[3] {
+            "ok" => R14TwinsDiskState::Ok {
+                id: r14_twins_id_token(fields[4])?,
+                content: r14_twins_content(fields[5])?,
+            },
+            "fail" => {
+                if fields[4] != "-" {
+                    return Err("fail id");
+                }
+                if fields[5] != "-" {
+                    return Err("fail content");
+                }
+                R14TwinsDiskState::Fail
+            }
+            _ => return Err("disk state"),
+        };
+        disk.push(R14TwinsDisk { path, state });
+        idx += 1;
+    }
+
+    let mut has_zero = false;
+    let mut has_nonzero = false;
+    let mut class_content: std::collections::BTreeMap<String, R14TwinsContent> =
+        std::collections::BTreeMap::new();
+    for d in &disk {
+        if let R14TwinsDiskState::Ok { id, content } = &d.state {
+            match id {
+                R14TwinsId::Zero => has_zero = true,
+                R14TwinsId::Token(token) => {
+                    has_nonzero = true;
+                    match class_content.entry(token.clone()) {
+                        std::collections::btree_map::Entry::Occupied(entry) => {
+                            if entry.get() != content {
+                                return Err("class content mismatch");
+                            }
+                        }
+                        std::collections::btree_map::Entry::Vacant(entry) => {
+                            entry.insert(content.clone());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if has_zero && has_nonzero {
+        return Err("mixed id kind");
+    }
+    for d in &disk {
+        if !matches!(d.state, R14TwinsDiskState::Ok { .. }) {
+            continue;
+        }
+        let prefix = format!("{}/", d.path);
+        if disk
+            .iter()
+            .any(|other| other.path != d.path && other.path.starts_with(&prefix))
+        {
+            return Err("tree path conflict");
+        }
+    }
+
+    let mut expects = Vec::new();
+    let mut expect_uids = std::collections::BTreeSet::new();
+    while idx < lines.len() {
+        let (name, _) = r14_twins_head(lines[idx])?;
+        if name != "expect" {
+            break;
+        }
+        let fields = r14_twins_directive(lines[idx], "expect", 4)?;
+        let uid = fields[2];
+        if !nodes
+            .iter()
+            .any(|node| node.uid == uid && node.status != R14TwinsNodeStatus::Removed)
+        {
+            return Err("expect uid");
+        }
+        if !expect_uids.insert(uid.to_string()) {
+            return Err("duplicate expectation");
+        }
+        expects.push(R14TwinsExpect {
+            uid: uid.to_string(),
+            outcome: r14_twins_outcome(fields[3])?,
+        });
+        idx += 1;
+    }
+    for node in &nodes {
+        if node.status != R14TwinsNodeStatus::Removed && !expect_uids.contains(&node.uid) {
+            return Err("missing expectation");
+        }
+    }
+    for expect in &expects {
+        let node = nodes
+            .iter()
+            .find(|node| node.uid == expect.uid)
+            .ok_or("expect uid")?;
+        if node.status == R14TwinsNodeStatus::Planned
+            && expect.outcome != R14TwinsOutcome::Continues
+        {
+            return Err("planned outcome");
+        }
+        if has_zero && expect.outcome != R14TwinsOutcome::Continues {
+            return Err("zero-id outcome");
+        }
+    }
+    r14_twins_directive(next_line(idx)?, "end", 2)?;
+    idx += 1;
+    if idx != lines.len() {
+        return Err("extra data after the final case");
+    }
+    if git_entries.is_empty() && git_algo != Algo::Sha1 {
+        return Err("git algorithm");
+    }
+    Ok(R14TwinsCase {
+        id,
+        content_algo,
+        git_algo,
+        git,
+        git_entries,
+        nodes,
+        disk,
+        expects,
+    })
+}
+
+fn r14_twins_token_bytes(index: usize) -> Vec<u8> {
+    format!("r14-twins-cell-{index:08x}").into_bytes()
+}
+
+fn r14_twins_unavailable_bytes(reason: R14TwinsReason) -> Vec<u8> {
+    match reason {
+        R14TwinsReason::Size => {
+            let mut bytes = R14_TWINS_UNAVAILABLE_BYTES.to_vec();
+            while bytes.len() < 64 {
+                bytes.extend_from_slice(R14_TWINS_UNAVAILABLE_BYTES);
+            }
+            bytes.truncate(64);
+            bytes
+        }
+        R14TwinsReason::CloudOnly | R14TwinsReason::Unreadable => {
+            R14_TWINS_UNAVAILABLE_BYTES.to_vec()
+        }
+    }
+}
+
+fn r14_twins_token_table(case: &R14TwinsCase) -> std::collections::BTreeMap<String, usize> {
+    let mut tokens = std::collections::BTreeSet::new();
+    for disk in &case.disk {
+        if let R14TwinsDiskState::Ok {
+            content: R14TwinsContent::Available(token),
+            ..
+        } = &disk.state
+        {
+            tokens.insert(token.clone());
+        }
+    }
+    for node in &case.nodes {
+        if let R14TwinsLastOid::Oid(token) = &node.last_oid {
+            tokens.insert(token.clone());
+        }
+    }
+    for entry in &case.git_entries {
+        tokens.insert(entry.oid.clone());
+    }
+    tokens
+        .into_iter()
+        .enumerate()
+        .map(|(index, token)| (token, index))
+        .collect()
+}
+
+fn r14_twins_caps(id_kind: u8) -> crate::r4::tree::VolumeCaps {
+    use crate::r4::tree::{Btime, CaseRule, VolumeCaps};
+    VolumeCaps {
+        id_kind,
+        id_locate: id_kind != 0,
+        btime: Btime::Unforgeable,
+        ctime_on_rename: Some(true),
+        case_rule: CaseRule::Sensitive,
+        case_insensitive_default: false,
+        norm_insensitive_always: false,
+        norm_follows_case: false,
+        cloud: true,
+        clone_indicators: false,
+        nominal_ns: 1,
+        mtime_granularity_ns: 0,
+        dir_flush_doubtful: false,
+    }
+}
+
+fn r14_twins_tree(
+    case: &R14TwinsCase,
+    tokens: &std::collections::BTreeMap<String, usize>,
+) -> Result<crate::r4::tree::Fs, &'static str> {
+    use crate::r4::path::Os;
+    use crate::r4::tree::TreeOp;
+    let uses_zero = case.disk.iter().any(|disk| {
+        matches!(
+            &disk.state,
+            R14TwinsDiskState::Ok {
+                id: R14TwinsId::Zero,
+                ..
+            }
+        )
+    });
+    let id_kind = if uses_zero { 0 } else { 3 };
+    let mut fs = crate::r4::tree::Fs::default();
+    fs.ensure_tree(
+        R14_TWINS_ROOT,
+        "r14-vol",
+        r14_twins_caps(id_kind),
+        Os::Linux,
+    );
+    let mut first_paths: std::collections::BTreeMap<String, String> =
+        std::collections::BTreeMap::new();
+    for disk in &case.disk {
+        let R14TwinsDiskState::Ok { id, content } = &disk.state else {
+            continue;
+        };
+        if let R14TwinsId::Token(token) = id
+            && let Some(first) = first_paths.get(token)
+        {
+            fs.hard_link(R14_TWINS_ROOT, first, &disk.path);
+            continue;
+        }
+        let bytes = match content {
+            R14TwinsContent::Available(token) => {
+                let index = *tokens.get(token).ok_or("unknown token")?;
+                r14_twins_token_bytes(index)
+            }
+            R14TwinsContent::Unavailable(reason) => r14_twins_unavailable_bytes(*reason),
+        };
+        fs.apply(
+            R14_TWINS_ROOT,
+            &TreeOp::Write {
+                path: disk.path.clone(),
+                bytes,
+                btime_ns: None,
+            },
+            1_000_000,
+        )
+        .map_err(|_| "tree build")?;
+        if matches!(
+            content,
+            R14TwinsContent::Unavailable(R14TwinsReason::CloudOnly)
+        ) {
+            fs.apply(
+                R14_TWINS_ROOT,
+                &TreeOp::Attrs {
+                    path: disk.path.clone(),
+                    set: vec!["cloud-only".to_string()],
+                    clear: Vec::new(),
+                },
+                1_000_000,
+            )
+            .map_err(|_| "tree build")?;
+        }
+        if matches!(
+            content,
+            R14TwinsContent::Unavailable(R14TwinsReason::Unreadable)
+        ) {
+            fs.trees
+                .get_mut(R14_TWINS_ROOT)
+                .ok_or("tree build")?
+                .set_content_unreadable(&disk.path, true)
+                .map_err(|_| "tree build")?;
+        }
+        if let R14TwinsId::Token(token) = id {
+            first_paths.insert(token.clone(), disk.path.clone());
+        }
+    }
+    Ok(fs)
+}
+
+fn r14_twins_view(case: &R14TwinsCase) -> (crate::r4::cascade::View, Vec<u32>) {
+    use crate::r4::cascade::{FileNode, View};
+    use crate::r4::uid::FileStatus;
+    let mut files = Vec::new();
+    let mut live_ns = Vec::new();
+    for (index, node) in case.nodes.iter().enumerate() {
+        let n = (index + 1) as u32;
+        let status = match node.status {
+            R14TwinsNodeStatus::Present => FileStatus::Present,
+            R14TwinsNodeStatus::Planned => FileStatus::Planned,
+            R14TwinsNodeStatus::Removed => FileStatus::Removed,
+        };
+        if node.status != R14TwinsNodeStatus::Removed {
+            live_ns.push(n);
+        }
+        files.push(FileNode {
+            n,
+            root: "project".to_string(),
+            path: node.path.clone(),
+            oid: None,
+            bytes: None,
+            observed_git: None,
+            observed_blob: None,
+            relink: None,
+            aliases: Vec::new(),
+            status,
+            artifact_kind: None,
+            tombstone: false,
+            obs_hlc: 0,
+            conflict: None,
+            path_claim: false,
+        });
+    }
+    (
+        View {
+            files,
+            moves: std::collections::BTreeMap::new(),
+            anchor_conflicts: Vec::new(),
+        },
+        live_ns,
+    )
+}
+
+fn r14_twins_git(
+    case: &R14TwinsCase,
+    tokens: &std::collections::BTreeMap<String, usize>,
+) -> crate::r4::git::Git {
+    use crate::r4::git::{Commit, Git, Head, Repo};
+    use crate::r4::text::oid;
+    use crate::value::hex;
+    match case.git {
+        R14TwinsGit::Absent => Git::default(),
+        R14TwinsGit::Present => {
+            let mut tree = std::collections::BTreeMap::new();
+            for entry in &case.git_entries {
+                let bytes = r14_twins_token_bytes(tokens[&entry.oid]);
+                let blob = hex(&oid(case.git_algo, &bytes).digest);
+                tree.insert(entry.path.clone(), blob);
+            }
+            let mut commits = std::collections::BTreeMap::new();
+            commits.insert(
+                "c1".to_string(),
+                Commit {
+                    id: "c1".to_string(),
+                    parents: Vec::new(),
+                    committer_time: 0,
+                    author_time: 0,
+                    tree,
+                },
+            );
+            let mut refs = std::collections::BTreeMap::new();
+            refs.insert("refs/heads/main".to_string(), "c1".to_string());
+            let repo = Repo {
+                algo: case.git_algo,
+                commits,
+                refs,
+                blobs: std::collections::BTreeMap::new(),
+            };
+            let mut repos = std::collections::BTreeMap::new();
+            repos.insert("r14-twins".to_string(), repo);
+            let mut heads = std::collections::BTreeMap::new();
+            heads.insert(
+                R14_TWINS_ROOT.to_string(),
+                (
+                    "r14-twins".to_string(),
+                    Head::Ref("refs/heads/main".to_string()),
+                ),
+            );
+            Git { repos, heads }
+        }
+    }
+}
+
+fn r14_twins_runtime(
+    case: &R14TwinsCase,
+    tokens: &std::collections::BTreeMap<String, usize>,
+) -> crate::r4::cascade::Runtime {
+    use crate::r4::cascade::{FileObs, Runtime};
+    use crate::r4::text::oid;
+    let mut runtime = Runtime::default();
+    for (index, node) in case.nodes.iter().enumerate() {
+        let n = (index + 1) as u32;
+        let last_oid = match &node.last_oid {
+            R14TwinsLastOid::Oid(token) => {
+                let token_index = tokens[token];
+                Some(oid(case.content_algo, &r14_twins_token_bytes(token_index)))
+            }
+            R14TwinsLastOid::NoneValue => None,
+            R14TwinsLastOid::NoRow => continue,
+        };
+        runtime.fileobs.insert(
+            (n, R14_TWINS_ROOT.to_string()),
+            FileObs {
+                last_oid,
+                size: u64::MAX,
+                mtime_ns: i64::MIN,
+                ..FileObs::default()
+            },
+        );
+    }
+    runtime
+}
+
+fn r14_twins_params(
+    case: &R14TwinsCase,
+) -> (crate::r4::cascade::Params, crate::r4::cascade::Params) {
+    use crate::r4::cascade::{MAX_READ_BYTES, Params};
+    let size_limited = case.disk.iter().any(|disk| {
+        matches!(
+            &disk.state,
+            R14TwinsDiskState::Ok {
+                content: R14TwinsContent::Unavailable(R14TwinsReason::Size),
+                ..
+            }
+        )
+    });
+    let reader = Params {
+        algo: case.content_algo,
+        max_read_bytes: Some(if size_limited {
+            R14_TWINS_SIZE_LIMIT
+        } else {
+            MAX_READ_BYTES
+        }),
+        ..Params::default()
+    };
+    let mut writer = reader.clone();
+    writer.settle = true;
+    writer.writer = true;
+    (reader, writer)
+}
+
+fn r14_twins_build(case: &R14TwinsCase) -> Result<R14TwinsBound, &'static str> {
+    let tokens = r14_twins_token_table(case);
+    let fs = r14_twins_tree(case, &tokens)?;
+    let (view, _) = r14_twins_view(case);
+    let git = r14_twins_git(case, &tokens);
+    let runtime = r14_twins_runtime(case, &tokens);
+    let (reader, writer) = r14_twins_params(case);
+    Ok(R14TwinsBound {
+        view,
+        fs,
+        git,
+        runtime,
+        reader,
+        writer,
+    })
+}
+
+fn r14_twins_classify(result: &crate::r4::cascade::FileResult) -> R14TwinsOutcome {
+    use crate::r4::strings::State;
+    let has = |code: u8| result.details.iter().any(|detail| detail.code == code);
+    match result.state {
+        State::Missing if has(44) => R14TwinsOutcome::MissingNotRepresentable,
+        State::Ambiguous if has(27) => R14TwinsOutcome::AmbiguousNormalization,
+        State::Ambiguous if has(26) => R14TwinsOutcome::AmbiguousCase,
+        State::Unverified if has(58) => R14TwinsOutcome::Unverified(R14TwinsReason::Size),
+        State::Unverified if has(54) => R14TwinsOutcome::Unverified(R14TwinsReason::CloudOnly),
+        State::Unverified if has(59) => R14TwinsOutcome::Unverified(R14TwinsReason::Unreadable),
+        _ => R14TwinsOutcome::Continues,
+    }
+}
+
+fn r14_twins_compare(
+    failures: &mut Vec<String>,
+    case: &str,
+    uid: &str,
+    mode: &str,
+    expected: &R14TwinsOutcome,
+    observed: &R14TwinsOutcome,
+) {
+    if expected != observed {
+        failures.push(format!(
+            "{case} {uid} {mode}: expected {expected:?}, observed {observed:?}"
+        ));
+    }
+}
+
+fn r14_twins_check_case(case: &R14TwinsCase, failures: &mut Vec<String>) {
+    use crate::r4::cascade::resolve_file;
+    use crate::r4::settle::settle;
+    use crate::r4::uid::FileStatus;
+    let bound = match r14_twins_build(case) {
+        Ok(bound) => bound,
+        Err(reason) => {
+            failures.push(format!("{} build: {reason}", case.id));
+            return;
+        }
+    };
+    let live_ns: Vec<u32> = bound
+        .view
+        .files
+        .iter()
+        .filter(|node| node.status != FileStatus::Removed)
+        .map(|node| node.n)
+        .collect();
+    let settled = settle(
+        &live_ns,
+        &bound.view,
+        &bound.fs,
+        &bound.git,
+        &bound.runtime,
+        R14_TWINS_ROOT,
+        &bound.writer,
+        R14_TWINS_SETTLE_HLC,
+    );
+    for (index, node) in case.nodes.iter().enumerate() {
+        if node.status == R14TwinsNodeStatus::Removed {
+            continue;
+        }
+        let n = (index + 1) as u32;
+        let Some(expect) = case.expects.iter().find(|expect| expect.uid == node.uid) else {
+            failures.push(format!("{} {} missing expect", case.id, node.uid));
+            continue;
+        };
+        let file_node = bound
+            .view
+            .files
+            .iter()
+            .find(|file| file.n == n)
+            .expect("live node is in the view");
+        let reader_result = resolve_file(
+            file_node,
+            &bound.view,
+            &bound.fs,
+            &bound.git,
+            &bound.runtime,
+            R14_TWINS_ROOT,
+            &bound.reader,
+        );
+        r14_twins_compare(
+            failures,
+            &case.id,
+            &node.uid,
+            "reader",
+            &expect.outcome,
+            &r14_twins_classify(&reader_result),
+        );
+        match settled.results.get(&n) {
+            Some(writer_result) => r14_twins_compare(
+                failures,
+                &case.id,
+                &node.uid,
+                "writer",
+                &expect.outcome,
+                &r14_twins_classify(writer_result),
+            ),
+            None => failures.push(format!("{} {} writer: no result", case.id, node.uid)),
+        }
+    }
+}
+
+fn r14_twins_controls() {
+    r14_twins_control_positive();
+    r14_twins_control_negative();
+}
+
+fn r14_twins_control_positive() {
+    use crate::r4::cascade::resolve_file;
+    use crate::value::Algo;
+    let input = concat!(
+        "r14-twins-v1\n",
+        "%% case ctrl-one\n",
+        "%% content-algorithm sha1\n",
+        "%% git-algorithm sha1\n",
+        "%% git absent\n",
+        "%% node n1 \"Docs/Plan.md\" present O1\n",
+        "%% disk \"Docs/Plan.md\" ok id1 O1\n",
+        "%% expect n1 continues\n",
+        "%% end\n",
+        "\n",
+        "%% case ctrl-two\n",
+        "%% content-algorithm sha256\n",
+        "%% git-algorithm sha1\n",
+        "%% git present\n",
+        "%% git-entry \"other.md\" blob G1\n",
+        "%% node n2 \"docs/plan.md\" planned O2\n",
+        "%% node n3 \"other.md\" present -\n",
+        "%% disk \"docs/plan.md\" ok id2 O2\n",
+        "%% expect n2 continues\n",
+        "%% expect n3 continues\n",
+        "%% end\n",
+    );
+    let cases = r14_twins_cases(input.as_bytes()).expect("positive parser control");
+    assert_eq!(cases.len(), 2);
+    let first = &cases[0];
+    assert_eq!(first.id, "ctrl-one");
+    assert_eq!(first.content_algo, Algo::Sha1);
+    assert_eq!(first.git_algo, Algo::Sha1);
+    assert_eq!(first.git, R14TwinsGit::Absent);
+    assert!(first.git_entries.is_empty());
+    assert_eq!(first.nodes.len(), 1);
+    assert_eq!(first.nodes[0].uid, "n1");
+    assert_eq!(first.nodes[0].path, "Docs/Plan.md");
+    assert_eq!(first.nodes[0].status, R14TwinsNodeStatus::Present);
+    assert_eq!(first.nodes[0].last_oid, R14TwinsLastOid::Oid("O1".into()));
+    assert_eq!(first.disk.len(), 1);
+    assert_eq!(first.disk[0].path, "Docs/Plan.md");
+    assert_eq!(
+        first.disk[0].state,
+        R14TwinsDiskState::Ok {
+            id: R14TwinsId::Token("id1".into()),
+            content: R14TwinsContent::Available("O1".into()),
+        }
+    );
+    assert_eq!(
+        first.expects,
+        vec![R14TwinsExpect {
+            uid: "n1".into(),
+            outcome: R14TwinsOutcome::Continues,
+        }]
+    );
+
+    let second = &cases[1];
+    assert_eq!(second.id, "ctrl-two");
+    assert_eq!(second.content_algo, Algo::Sha256);
+    assert_eq!(second.git_algo, Algo::Sha1);
+    assert_eq!(second.git, R14TwinsGit::Present);
+    assert_eq!(second.git_entries.len(), 1);
+    assert_eq!(second.git_entries[0].path, "other.md");
+    assert_eq!(second.git_entries[0].kind, R14TwinsGitKind::Blob);
+    assert_eq!(second.git_entries[0].oid, "G1");
+    assert_eq!(second.nodes.len(), 2);
+    assert_eq!(second.nodes[0].uid, "n2");
+    assert_eq!(second.nodes[0].path, "docs/plan.md");
+    assert_eq!(second.nodes[0].status, R14TwinsNodeStatus::Planned);
+    assert_eq!(second.nodes[0].last_oid, R14TwinsLastOid::Oid("O2".into()));
+    assert_eq!(second.nodes[1].uid, "n3");
+    assert_eq!(second.nodes[1].path, "other.md");
+    assert_eq!(second.nodes[1].status, R14TwinsNodeStatus::Present);
+    assert_eq!(second.nodes[1].last_oid, R14TwinsLastOid::NoRow);
+    assert_eq!(second.disk.len(), 1);
+    assert_eq!(
+        second.disk[0].state,
+        R14TwinsDiskState::Ok {
+            id: R14TwinsId::Token("id2".into()),
+            content: R14TwinsContent::Available("O2".into()),
+        }
+    );
+    assert_eq!(
+        second.expects,
+        vec![
+            R14TwinsExpect {
+                uid: "n2".into(),
+                outcome: R14TwinsOutcome::Continues,
+            },
+            R14TwinsExpect {
+                uid: "n3".into(),
+                outcome: R14TwinsOutcome::Continues,
+            },
+        ]
+    );
+    assert_eq!(
+        r14_twins_decode_path("\"Docs\\/Plan.md\"").expect("escaped slash"),
+        "Docs/Plan.md"
+    );
+    assert_eq!(
+        r14_twins_decode_path("\"caf\\u00e9.md\"").expect("unicode escape"),
+        "caf\u{00e9}.md"
+    );
+    assert_eq!(
+        r14_twins_decode_path("\"\\ud83d\\ude00\"").expect("surrogate pair"),
+        "\u{1f600}"
+    );
+    assert!(
+        r14_twins_cases(base_zero().as_bytes()).is_ok(),
+        "zero-id case must parse"
+    );
+
+    let fold_case = R14TwinsCase {
+        id: "ctrl-fold-match".to_string(),
+        content_algo: Algo::Sha1,
+        git_algo: Algo::Sha1,
+        git: R14TwinsGit::Absent,
+        git_entries: Vec::new(),
+        nodes: vec![
+            R14TwinsNode {
+                uid: "a".to_string(),
+                path: "Docs/Plan.md".to_string(),
+                status: R14TwinsNodeStatus::Present,
+                last_oid: R14TwinsLastOid::Oid("T1".to_string()),
+            },
+            R14TwinsNode {
+                uid: "b".to_string(),
+                path: "docs/plan.md".to_string(),
+                status: R14TwinsNodeStatus::Present,
+                last_oid: R14TwinsLastOid::Oid("T2".to_string()),
+            },
+        ],
+        disk: vec![
+            R14TwinsDisk {
+                path: "Docs/Plan.md".to_string(),
+                state: R14TwinsDiskState::Ok {
+                    id: R14TwinsId::Token("id1".to_string()),
+                    content: R14TwinsContent::Available("T1".to_string()),
+                },
+            },
+            R14TwinsDisk {
+                path: "docs/plan.md".to_string(),
+                state: R14TwinsDiskState::Ok {
+                    id: R14TwinsId::Token("id1".to_string()),
+                    content: R14TwinsContent::Available("T1".to_string()),
+                },
+            },
+        ],
+        expects: vec![
+            R14TwinsExpect {
+                uid: "a".to_string(),
+                outcome: R14TwinsOutcome::Continues,
+            },
+            R14TwinsExpect {
+                uid: "b".to_string(),
+                outcome: R14TwinsOutcome::MissingNotRepresentable,
+            },
+        ],
+    };
+    let mut failures = Vec::new();
+    r14_twins_check_case(&fold_case, &mut failures);
+    assert!(
+        failures.is_empty(),
+        "positive fold match: {}",
+        failures.join("; ")
+    );
+    let bound = r14_twins_build(&fold_case).expect("positive fold case builds");
+    let node_a = bound
+        .view
+        .files
+        .iter()
+        .find(|file| file.n == 1)
+        .expect("node a");
+    let read_a = resolve_file(
+        node_a,
+        &bound.view,
+        &bound.fs,
+        &bound.git,
+        &bound.runtime,
+        R14_TWINS_ROOT,
+        &bound.reader,
+    );
+    assert_eq!(read_a.state, crate::r4::strings::State::Ok);
+    assert_eq!(r14_twins_classify(&read_a), R14TwinsOutcome::Continues);
+
+    let git_case = R14TwinsCase {
+        id: "ctrl-git-match".to_string(),
+        content_algo: Algo::Sha1,
+        git_algo: Algo::Sha1,
+        git: R14TwinsGit::Present,
+        git_entries: vec![R14TwinsGitEntry {
+            path: "Docs/Plan.md".to_string(),
+            kind: R14TwinsGitKind::Blob,
+            oid: "T1".to_string(),
+        }],
+        nodes: vec![
+            R14TwinsNode {
+                uid: "a".to_string(),
+                path: "Docs/Plan.md".to_string(),
+                status: R14TwinsNodeStatus::Present,
+                last_oid: R14TwinsLastOid::NoRow,
+            },
+            R14TwinsNode {
+                uid: "b".to_string(),
+                path: "docs/plan.md".to_string(),
+                status: R14TwinsNodeStatus::Present,
+                last_oid: R14TwinsLastOid::NoRow,
+            },
+        ],
+        disk: fold_case.disk.clone(),
+        expects: fold_case.expects.clone(),
+    };
+    let mut failures = Vec::new();
+    r14_twins_check_case(&git_case, &mut failures);
+    assert!(
+        failures.is_empty(),
+        "positive git match: {}",
+        failures.join("; ")
+    );
+
+    let ambiguous_case = R14TwinsCase {
+        id: "ctrl-ambiguous-case".to_string(),
+        content_algo: Algo::Sha1,
+        git_algo: Algo::Sha1,
+        git: R14TwinsGit::Absent,
+        git_entries: Vec::new(),
+        nodes: vec![
+            R14TwinsNode {
+                uid: "a".to_string(),
+                path: "Docs/Plan.md".to_string(),
+                status: R14TwinsNodeStatus::Present,
+                last_oid: R14TwinsLastOid::Oid("T2".to_string()),
+            },
+            R14TwinsNode {
+                uid: "b".to_string(),
+                path: "docs/plan.md".to_string(),
+                status: R14TwinsNodeStatus::Present,
+                last_oid: R14TwinsLastOid::Oid("T3".to_string()),
+            },
+        ],
+        disk: fold_case.disk.clone(),
+        expects: vec![
+            R14TwinsExpect {
+                uid: "a".to_string(),
+                outcome: R14TwinsOutcome::AmbiguousCase,
+            },
+            R14TwinsExpect {
+                uid: "b".to_string(),
+                outcome: R14TwinsOutcome::AmbiguousCase,
+            },
+        ],
+    };
+    let mut failures = Vec::new();
+    r14_twins_check_case(&ambiguous_case, &mut failures);
+    assert!(
+        failures.is_empty(),
+        "positive ambiguous case: {}",
+        failures.join("; ")
+    );
+
+    let normalization_case = R14TwinsCase {
+        id: "ctrl-ambiguous-normalization".to_string(),
+        content_algo: Algo::Sha1,
+        git_algo: Algo::Sha1,
+        git: R14TwinsGit::Absent,
+        git_entries: Vec::new(),
+        nodes: vec![
+            R14TwinsNode {
+                uid: "a".to_string(),
+                path: "caf\u{00e9}.md".to_string(),
+                status: R14TwinsNodeStatus::Present,
+                last_oid: R14TwinsLastOid::Oid("T2".to_string()),
+            },
+            R14TwinsNode {
+                uid: "b".to_string(),
+                path: "cafe\u{0301}.md".to_string(),
+                status: R14TwinsNodeStatus::Present,
+                last_oid: R14TwinsLastOid::Oid("T2".to_string()),
+            },
+        ],
+        disk: vec![
+            R14TwinsDisk {
+                path: "caf\u{00e9}.md".to_string(),
+                state: R14TwinsDiskState::Ok {
+                    id: R14TwinsId::Token("id1".to_string()),
+                    content: R14TwinsContent::Available("T1".to_string()),
+                },
+            },
+            R14TwinsDisk {
+                path: "cafe\u{0301}.md".to_string(),
+                state: R14TwinsDiskState::Ok {
+                    id: R14TwinsId::Token("id1".to_string()),
+                    content: R14TwinsContent::Available("T1".to_string()),
+                },
+            },
+        ],
+        expects: vec![
+            R14TwinsExpect {
+                uid: "a".to_string(),
+                outcome: R14TwinsOutcome::AmbiguousNormalization,
+            },
+            R14TwinsExpect {
+                uid: "b".to_string(),
+                outcome: R14TwinsOutcome::AmbiguousNormalization,
+            },
+        ],
+    };
+    let mut failures = Vec::new();
+    r14_twins_check_case(&normalization_case, &mut failures);
+    assert!(
+        failures.is_empty(),
+        "positive ambiguous normalization: {}",
+        failures.join("; ")
+    );
+}
+
+fn base_zero() -> String {
+    concat!(
+        "r14-twins-v1\n",
+        "%% case neg-zero\n",
+        "%% content-algorithm sha1\n",
+        "%% git-algorithm sha1\n",
+        "%% git absent\n",
+        "%% node n1 \"Docs/Plan.md\" present O1\n",
+        "%% disk \"Docs/Plan.md\" ok 0 O1\n",
+        "%% expect n1 continues\n",
+        "%% end\n",
+    )
+    .to_string()
+}
+
+fn r14_twins_control_negative() {
+    let base = concat!(
+        "r14-twins-v1\n",
+        "%% case neg-base\n",
+        "%% content-algorithm sha1\n",
+        "%% git-algorithm sha1\n",
+        "%% git absent\n",
+        "%% node n1 \"Docs/Plan.md\" present O1\n",
+        "%% disk \"Docs/Plan.md\" ok id1 O1\n",
+        "%% expect n1 continues\n",
+        "%% end\n",
+    );
+    assert!(
+        r14_twins_cases(base.as_bytes()).is_ok(),
+        "negative base must parse"
+    );
+    let reject = |input: &str, label: &str| {
+        assert!(
+            r14_twins_cases(input.as_bytes()).is_err(),
+            "negative control accepted: {label}"
+        );
+    };
+    reject(&base[..base.len() - 1], "absent terminal LF");
+    reject(&base.replace('\n', "\r\n"), "CRLF");
+    reject(
+        &base.replace("%% case neg-base", " %% case neg-base"),
+        "leading space",
+    );
+    reject(
+        &base.replace("%% case neg-base", "%%  case neg-base"),
+        "double space",
+    );
+    reject(
+        &base.replace("r14-twins-v1", "r14-twins-v2"),
+        "wrong header",
+    );
+    let block = concat!(
+        "%% case neg-base\n",
+        "%% content-algorithm sha1\n",
+        "%% git-algorithm sha1\n",
+        "%% git absent\n",
+        "%% node n1 \"Docs/Plan.md\" present O1\n",
+        "%% disk \"Docs/Plan.md\" ok id1 O1\n",
+        "%% expect n1 continues\n",
+        "%% end\n",
+    );
+    let second = concat!(
+        "%% case neg-two\n",
+        "%% content-algorithm sha1\n",
+        "%% git-algorithm sha1\n",
+        "%% git absent\n",
+        "%% node n1 \"Docs/Plan.md\" present O1\n",
+        "%% disk \"Docs/Plan.md\" ok id1 O1\n",
+        "%% expect n1 continues\n",
+        "%% end\n",
+    );
+    reject(&format!("{base}{second}"), "missing case separator");
+    reject(&format!("{base}\n"), "extra blank after final end");
+    reject(
+        &format!("r14-twins-v1\n{block}\n{block}"),
+        "duplicate case id",
+    );
+    reject(
+        &base.replace("expect n1 continues", "expect n1 ok"),
+        "unknown outcome ok",
+    );
+    reject(
+        &base.replace("expect n1 continues", "expect n1 unverified:budget"),
+        "unverified budget",
+    );
+    reject(
+        &base.replace("expect n1 continues", "expect n1 unverified:unstable"),
+        "unverified unstable",
+    );
+    reject(
+        &base.replace("ok id1 O1", "ok id1 sha1:abc"),
+        "prefixed oid",
+    );
+    reject(
+        &base.replace("ok id1 O1", "ok id1 none"),
+        "none as content oid",
+    );
+    reject(
+        &base.replace("ok id1 O1", "ok id1 unavailable:budget"),
+        "unknown reason token",
+    );
+    reject(
+        &base.replace("\"Docs/Plan.md\"", "Docs/Plan.md"),
+        "unquoted path",
+    );
+    reject(
+        &base.replace("\"Docs/Plan.md\"", "\"Docs\\qPlan.md\""),
+        "malformed escape",
+    );
+    reject(&base.replace("\"Docs/Plan.md\"", "\"../x\""), "dotdot path");
+    let long_path = format!("\"{}\"", "a".repeat(256));
+    reject(
+        &base.replace("\"Docs/Plan.md\"", &long_path),
+        "segment over 255 bytes",
+    );
+    reject(
+        &base
+            .replace("present O1", "planned O1")
+            .replace("expect n1 continues", "expect n1 missing-not-representable"),
+        "planned non-continues",
+    );
+    let mixed = base
+        .replace(
+            "%% node n1 \"Docs/Plan.md\" present O1\n",
+            "%% node n1 \"Docs/Plan.md\" present O1\n%% node n2 \"other.md\" present O1\n",
+        )
+        .replace(
+            "%% disk \"Docs/Plan.md\" ok id1 O1\n",
+            "%% disk \"Docs/Plan.md\" ok 0 O1\n%% disk \"other.md\" ok id1 O1\n",
+        )
+        .replace(
+            "%% expect n1 continues\n",
+            "%% expect n1 continues\n%% expect n2 continues\n",
+        );
+    reject(&mixed, "mixed id kind");
+    let mismatch = base
+        .replace(
+            "%% node n1 \"Docs/Plan.md\" present O1\n",
+            "%% node n1 \"Docs/Plan.md\" present O1\n%% node n2 \"other.md\" present O2\n",
+        )
+        .replace(
+            "%% disk \"Docs/Plan.md\" ok id1 O1\n",
+            "%% disk \"Docs/Plan.md\" ok id1 O1\n%% disk \"other.md\" ok id1 O2\n",
+        )
+        .replace(
+            "%% expect n1 continues\n",
+            "%% expect n1 continues\n%% expect n2 continues\n",
+        );
+    reject(&mismatch, "class content mismatch");
+    reject(
+        &base.replace(
+            "present O1\n",
+            "present O1\n%% node n2 \"Docs/Plan.md\" present O1\n",
+        ),
+        "duplicate live node path",
+    );
+    reject(
+        &base.replace(
+            "%% node n1",
+            "%% git-entry \"other.md\" blob G1\n%% node n1",
+        ),
+        "git-entry without git",
+    );
+    reject(
+        &base.replace("git-algorithm sha1", "git-algorithm sha256"),
+        "git algorithm without git-entry",
+    );
+    reject(
+        &base.replace("%% content-algorithm sha1\n", ""),
+        "missing content algorithm",
+    );
+    reject(
+        &base.replace(
+            "%% content-algorithm sha1\n",
+            "%% content-algorithm sha1\n%% content-algorithm sha1\n",
+        ),
+        "duplicated content algorithm",
+    );
+    reject(
+        &base.replace("%% git-algorithm sha1\n", ""),
+        "missing git algorithm",
+    );
+    reject(
+        &base.replace(
+            "%% git-algorithm sha1\n",
+            "%% git-algorithm sha1\n%% git-algorithm sha1\n",
+        ),
+        "duplicated git algorithm",
+    );
+    reject(
+        &base
+            .replace("ok id1 O1", "ok 0 O1")
+            .replace("expect n1 continues", "expect n1 ambiguous-case"),
+        "zero-id outcome",
+    );
+    reject(
+        &base.replace("%% expect n1 continues\n", ""),
+        "missing expectation",
+    );
+    reject(
+        &base.replace(
+            "%% expect n1 continues\n",
+            "%% expect n1 continues\n%% expect n1 continues\n",
+        ),
+        "duplicate expectation",
+    );
+    reject(
+        &base.replace("%% end\n", "%% expect n9 continues\n%% end\n"),
+        "expect unknown uid",
+    );
+    reject(
+        &base.replace("present O1", "removed O1"),
+        "expect removed node",
+    );
+    reject(
+        &base.replace(
+            "%% expect n1 continues\n",
+            "%% disk \"Docs/Plan.md\" ok id1 O1\n%% expect n1 continues\n",
+        ),
+        "duplicate disk path",
+    );
+    reject(
+        &base.replace(
+            "%% git absent\n",
+            "%% git present\n%% git-entry \"other.md\" tree O1\n",
+        ),
+        "invalid git kind",
+    );
+    reject(
+        &base.replace(
+            "%% git absent\n",
+            "%% git present\n%% git-entry \"other.md\" blob O1\n%% git-entry \"other.md\" link O2\n",
+        ),
+        "duplicate git-entry path",
+    );
+
+    let no_match = R14TwinsCase {
+        id: "neg-no-match".to_string(),
+        content_algo: Algo::Sha1,
+        git_algo: Algo::Sha1,
+        git: R14TwinsGit::Absent,
+        git_entries: Vec::new(),
+        nodes: vec![
+            R14TwinsNode {
+                uid: "a".to_string(),
+                path: "Docs/Plan.md".to_string(),
+                status: R14TwinsNodeStatus::Present,
+                last_oid: R14TwinsLastOid::NoRow,
+            },
+            R14TwinsNode {
+                uid: "b".to_string(),
+                path: "docs/plan.md".to_string(),
+                status: R14TwinsNodeStatus::Present,
+                last_oid: R14TwinsLastOid::NoRow,
+            },
+        ],
+        disk: vec![
+            R14TwinsDisk {
+                path: "Docs/Plan.md".to_string(),
+                state: R14TwinsDiskState::Ok {
+                    id: R14TwinsId::Token("id1".to_string()),
+                    content: R14TwinsContent::Available("T1".to_string()),
+                },
+            },
+            R14TwinsDisk {
+                path: "docs/plan.md".to_string(),
+                state: R14TwinsDiskState::Ok {
+                    id: R14TwinsId::Token("id1".to_string()),
+                    content: R14TwinsContent::Available("T1".to_string()),
+                },
+            },
+        ],
+        expects: vec![
+            R14TwinsExpect {
+                uid: "a".to_string(),
+                outcome: R14TwinsOutcome::AmbiguousCase,
+            },
+            R14TwinsExpect {
+                uid: "b".to_string(),
+                outcome: R14TwinsOutcome::AmbiguousCase,
+            },
+        ],
+    };
+    let mut failures = Vec::new();
+    r14_twins_check_case(&no_match, &mut failures);
+    assert!(
+        failures.is_empty(),
+        "negative no-match: {}",
+        failures.join("; ")
+    );
+
+    let unreadable = R14TwinsCase {
+        id: "neg-unreadable".to_string(),
+        content_algo: Algo::Sha1,
+        git_algo: Algo::Sha1,
+        git: R14TwinsGit::Absent,
+        git_entries: Vec::new(),
+        nodes: vec![
+            R14TwinsNode {
+                uid: "a".to_string(),
+                path: "Docs/Plan.md".to_string(),
+                status: R14TwinsNodeStatus::Present,
+                last_oid: R14TwinsLastOid::NoRow,
+            },
+            R14TwinsNode {
+                uid: "b".to_string(),
+                path: "docs/plan.md".to_string(),
+                status: R14TwinsNodeStatus::Present,
+                last_oid: R14TwinsLastOid::NoRow,
+            },
+        ],
+        disk: vec![
+            R14TwinsDisk {
+                path: "Docs/Plan.md".to_string(),
+                state: R14TwinsDiskState::Ok {
+                    id: R14TwinsId::Token("id1".to_string()),
+                    content: R14TwinsContent::Unavailable(R14TwinsReason::Unreadable),
+                },
+            },
+            R14TwinsDisk {
+                path: "docs/plan.md".to_string(),
+                state: R14TwinsDiskState::Ok {
+                    id: R14TwinsId::Token("id1".to_string()),
+                    content: R14TwinsContent::Unavailable(R14TwinsReason::Unreadable),
+                },
+            },
+        ],
+        expects: vec![
+            R14TwinsExpect {
+                uid: "a".to_string(),
+                outcome: R14TwinsOutcome::Unverified(R14TwinsReason::Unreadable),
+            },
+            R14TwinsExpect {
+                uid: "b".to_string(),
+                outcome: R14TwinsOutcome::Unverified(R14TwinsReason::Unreadable),
+            },
+        ],
+    };
+    let mut failures = Vec::new();
+    r14_twins_check_case(&unreadable, &mut failures);
+    assert!(
+        failures.is_empty(),
+        "negative unreadable: {}",
+        failures.join("; ")
+    );
+
+    let single = R14TwinsCase {
+        id: "neg-single".to_string(),
+        content_algo: Algo::Sha1,
+        git_algo: Algo::Sha1,
+        git: R14TwinsGit::Absent,
+        git_entries: Vec::new(),
+        nodes: vec![R14TwinsNode {
+            uid: "a".to_string(),
+            path: "Docs/Plan.md".to_string(),
+            status: R14TwinsNodeStatus::Present,
+            last_oid: R14TwinsLastOid::NoRow,
+        }],
+        disk: vec![R14TwinsDisk {
+            path: "Docs/Plan.md".to_string(),
+            state: R14TwinsDiskState::Ok {
+                id: R14TwinsId::Token("id1".to_string()),
+                content: R14TwinsContent::Available("T1".to_string()),
+            },
+        }],
+        expects: vec![R14TwinsExpect {
+            uid: "a".to_string(),
+            outcome: R14TwinsOutcome::Continues,
+        }],
+    };
+    let mut failures = Vec::new();
+    r14_twins_check_case(&single, &mut failures);
+    assert!(
+        failures.is_empty(),
+        "negative single member: {}",
+        failures.join("; ")
+    );
+
+    let zero = R14TwinsCase {
+        id: "neg-zero".to_string(),
+        content_algo: Algo::Sha1,
+        git_algo: Algo::Sha1,
+        git: R14TwinsGit::Absent,
+        git_entries: Vec::new(),
+        nodes: vec![
+            R14TwinsNode {
+                uid: "a".to_string(),
+                path: "Docs/Plan.md".to_string(),
+                status: R14TwinsNodeStatus::Present,
+                last_oid: R14TwinsLastOid::Oid("T1".to_string()),
+            },
+            R14TwinsNode {
+                uid: "b".to_string(),
+                path: "docs/plan.md".to_string(),
+                status: R14TwinsNodeStatus::Present,
+                last_oid: R14TwinsLastOid::Oid("T1".to_string()),
+            },
+        ],
+        disk: vec![
+            R14TwinsDisk {
+                path: "Docs/Plan.md".to_string(),
+                state: R14TwinsDiskState::Ok {
+                    id: R14TwinsId::Zero,
+                    content: R14TwinsContent::Available("T1".to_string()),
+                },
+            },
+            R14TwinsDisk {
+                path: "docs/plan.md".to_string(),
+                state: R14TwinsDiskState::Ok {
+                    id: R14TwinsId::Zero,
+                    content: R14TwinsContent::Available("T1".to_string()),
+                },
+            },
+        ],
+        expects: vec![
+            R14TwinsExpect {
+                uid: "a".to_string(),
+                outcome: R14TwinsOutcome::Continues,
+            },
+            R14TwinsExpect {
+                uid: "b".to_string(),
+                outcome: R14TwinsOutcome::Continues,
+            },
+        ],
+    };
+    let mut failures = Vec::new();
+    r14_twins_check_case(&zero, &mut failures);
+    assert!(
+        failures.is_empty(),
+        "negative zero id: {}",
+        failures.join("; ")
+    );
+}
+
+/// Reads the R14 twin-rule fixture through the public grammar and drives the real resolver over every case.
+#[test]
+fn r14_twins_independent_fixture() {
+    use std::fs::File;
+    use std::io::{ErrorKind, Read};
+
+    r14_twins_controls();
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(R14_TWINS_FIXTURE);
+    let file = File::open(&path).unwrap_or_else(|error| {
+        if error.kind() == ErrorKind::NotFound {
+            panic!(
+                "R14_TWINS_INPUT_ABSENT: File::open {}: {error}",
+                path.display()
+            );
+        }
+        panic!("open {}: {error}", path.display());
+    });
+    let mut bytes = Vec::new();
+    file.take((R14_TWINS_CAP + 1) as u64)
+        .read_to_end(&mut bytes)
+        .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+    let cases =
+        r14_twins_cases(&bytes).unwrap_or_else(|reason| panic!("{}: {reason}", path.display()));
+
+    let mut failures = Vec::new();
+    for case in &cases {
+        r14_twins_check_case(case, &mut failures);
+    }
+    assert!(
+        failures.is_empty(),
+        "R14 twin observation mismatches:\n{}",
+        failures.join("\n")
+    );
+}
