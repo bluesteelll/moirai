@@ -552,3 +552,41 @@ Start with `i34-directional-v1`. Probe at most 356 bytes and require EOF within 
 The key tokens are `task.field.priority`, `task.field.title` and `task.existence`. Numbers are canonical unsigned ASCII decimal. Exit is 0–255, violation is 1–255 and each sequence is 1–99. Priority tokens are `absent` or `P0`–`P4`. Bind the task role to the actual node identity. `data` names a scenario shape. Its saved conflict class is `FieldEdit`.
 
 For structural rows check the sole saved `NotFound` and its typed key, the retained tombstone priority and the unchanged `main` tip and state. Require `merge/main/from/<commit>`, using the actual selected commit’s canonical ID for `<commit>`. Check the fork and sole parent at the old `main` tip, ref sequence 1, saved operation and selected origin. For DATA rows check the saved conflict’s old value and ordered base, ours and theirs, its agreement with the materialized conflict, the saved operation and origin, and the sole advancement of `main`. Require zero structural violations and no stage in the DATA rows. A separate reply conflict on task existence cannot supply the saved `NotFound` observation.
+
+## 17. I1 id uniqueness
+
+`i1-ids-unique-v1.cases` is a standalone canonical semantic case for row `F13-I1` of
+`docs/spec/COVERAGE.md`, [F13 §3.1] I1, with [F08 §2.1]–§2.2, §11.2–§11.3, [F11 §9] and
+[F06 §7.4]. It is a sibling of `cases/` and sits outside the `cases/` inventory; its named consumer
+reads it as a sibling of `cases/` and reads its bytes at test time. The fixture supplies expected
+observations for a dedicated test-only drive of the model's allocation operation and its invariant
+predicate over synthetic stores with one or more refs; the fixture performs no allocation, hashing or
+derivation itself. The artifact has 7,935 bytes, 217 LF-terminated lines (217 LF bytes, 0 CR bytes),
+a maximum line length of 172 bytes excluding LF, a final LF and printable ASCII only, and SHA-256
+`8779086EFA7F85359B365F43175F8F8EC0B991352DE5620B899B1DED2B149E6C`.
+
+The first line is `# schema i1-ids-unique-v1`. Nine cases follow in order: `alloc-sequence`,
+`branch-distinct-n`, `delete-no-reuse`, `known-derived-reuse`, `unmerged-lanes-derived`,
+`uid-distinct-mapping`, `domain-duplicate-uid`, `domain-reused-n` and
+`domain-derived-realloc`. Each case is framed `%% case <id>` ... `%% end`, with one `%% source`
+line and the block directives `%% commits`, `%% expect`, `%% store`, `%% heads`, `%% mutants` and
+`%% verdict` once each in that order.
+
+`%% commits` holds `<label> <ref> <parent> <ops...>` records with
+`create <uid> <kind> <random|root|file>` and `delete <#N>` ops, starting from an empty store with
+`next-id` 1, the empty commit `base` and ref `main` at `base`; allocation is store-wide across
+refs and commit states are branch-local. `%% expect` gives each commit's allocated `#N` per create
+and resulting `next-id`; `%% store` gives the final `next-id`, `ALLOC` `#N`→uid (`alloc <#N> <uid>`)
+and `UIDX` uid→`#N` (`uidx <uid> <#N>`) projections; `%% heads` gives each ref's tip and state
+nodes with live or `:deleted` liveness. `%% mutants` is `none` or one or more
+`<mutant-id> bind next-id <n> alloc <#N>=<uid>... uidx <uid>=<#N>...` records: each states the
+complete resulting `next-id`, `ALLOC` and `UIDX` bindings of a mutant copy and leaves every commit
+state, ref tip and head as in the legal store (`alloc` pairs in ascending `#N` order, `uidx` pairs
+in ascending bytewise uid order). `%% verdict` states `legal accept` plus one `reject` per mutant,
+computed from the store's allocation bindings over the store's final `next-id` for I1's own
+statement alone (not composed with I35′), with no diagnostic text. The three domain cases assert
+the allocation-binding violations negatively: two `#N` sharing one uid, a uid that does not map
+back to its `#N`, a `#N` outside `1..next-id`, and a known derived uid given a fresh `#N` instead
+of its `UIDX` one. The fixture asserts no diagnostic text, no derivation value, no writer-byte
+concurrency, no import or GC behavior and no checkpoint fold; those remain outside the fixture and
+with the gates of [F13 §3.1] I1.
