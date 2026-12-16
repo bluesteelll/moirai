@@ -2002,8 +2002,130 @@ fn i1p_assert_verdict(store: &Store, case: &I1pCase) {
     );
 }
 
+fn i1p_controls() {
+    // (a) legal allocation tables in memory: the empty table and a small table built and landed by the model itself.
+    let empty = AllocTable::default();
+    assert!(
+        crate::inv::i1_ids_unique(&empty, 1).is_ok(),
+        "I1 controls: i1_ids_unique accepts an empty table at next-id 1"
+    );
+
+    // (c) the seed-store conditions are asserted by i1p_seed_store().
+    let mut store = i1p_seed_store();
+    let ctx = orch_on("main");
+    let caller = store.resolve(&ctx, false).unwrap_or_else(|error| {
+        panic!("I1 controls: resolve main: {error}");
+    });
+    let tip = store
+        .dag
+        .live("main")
+        .expect("I1 controls: main is live at base")
+        .tip;
+    let mut cand = store.file_cand(&caller, tip);
+    let u1 = Uid([0x11; 16]);
+    let u2 = Uid([0x22; 16]);
+    let n1 = cand
+        .create(&store.alloc.uidx, u1, "task")
+        .unwrap_or_else(|error| panic!("I1 controls: create 1: {error}"));
+    let n2 = cand
+        .create(&store.alloc.uidx, u2, "area")
+        .unwrap_or_else(|error| panic!("I1 controls: create 2: {error}"));
+    assert_ne!(n1, n2, "I1 controls: two fresh uids get distinct #N");
+    let landing = Landing {
+        caller: &caller,
+        ctx: &ctx,
+        key: None,
+        payload: [0u8; 16],
+        cmd: "FileAdd",
+        origin: "file-verb",
+        sym: "add".into(),
+        yields: Vec::new(),
+    };
+    let (_reply, seq) = store
+        .land_file(landing, cand, tip, "", 0)
+        .unwrap_or_else(|error| panic!("I1 controls: land_file: {error}"));
+    assert!(seq.is_some(), "I1 controls: the legal table lands a commit");
+    assert_eq!(store.alloc.rows.len(), 2, "I1 controls: two ALLOC rows");
+    assert_eq!(store.alloc.uidx.len(), 2, "I1 controls: two UIDX rows");
+    assert!(
+        crate::inv::i1_ids_unique(&store.alloc, store.next_id).is_ok(),
+        "I1 controls: i1_ids_unique accepts the landed legal table"
+    );
+
+    // (b) violated bindings rejected in memory; only is_err() is asserted.
+    let shared_uid = Uid([0x33; 16]);
+    let mut rows = BTreeMap::new();
+    rows.insert(Nid(1), (shared_uid, Creator::default(), String::new(), 0));
+    rows.insert(Nid(2), (shared_uid, Creator::default(), String::new(), 0));
+    let mut uidx = BTreeMap::new();
+    uidx.insert(shared_uid, Nid(1));
+    let mut uids = BTreeMap::new();
+    uids.insert(Nid(1), shared_uid);
+    uids.insert(Nid(2), shared_uid);
+    let shared = AllocTable { rows, uidx, uids };
+    assert!(
+        crate::inv::i1_ids_unique(&shared, 3).is_err(),
+        "I1 controls: two #N sharing one uid are rejected"
+    );
+
+    let mispointed_uid = Uid([0x44; 16]);
+    let mut rows = BTreeMap::new();
+    rows.insert(
+        Nid(1),
+        (mispointed_uid, Creator::default(), String::new(), 0),
+    );
+    let mut uidx = BTreeMap::new();
+    uidx.insert(mispointed_uid, Nid(2));
+    let mut uids = BTreeMap::new();
+    uids.insert(Nid(1), mispointed_uid);
+    let mispointed = AllocTable { rows, uidx, uids };
+    assert!(
+        crate::inv::i1_ids_unique(&mispointed, 3).is_err(),
+        "I1 controls: a UIDX row pointing at another #N is rejected"
+    );
+
+    let at_uid = Uid([0x55; 16]);
+    let mut rows = BTreeMap::new();
+    rows.insert(Nid(1), (at_uid, Creator::default(), String::new(), 0));
+    let mut uidx = BTreeMap::new();
+    uidx.insert(at_uid, Nid(1));
+    let mut uids = BTreeMap::new();
+    uids.insert(Nid(1), at_uid);
+    let at_next_id = AllocTable { rows, uidx, uids };
+    assert!(
+        crate::inv::i1_ids_unique(&at_next_id, 1).is_err(),
+        "I1 controls: a #N at next-id is rejected"
+    );
+
+    let beyond_uid = Uid([0x66; 16]);
+    let mut rows = BTreeMap::new();
+    rows.insert(Nid(3), (beyond_uid, Creator::default(), String::new(), 0));
+    let mut uidx = BTreeMap::new();
+    uidx.insert(beyond_uid, Nid(3));
+    let mut uids = BTreeMap::new();
+    uids.insert(Nid(3), beyond_uid);
+    let beyond_next_id = AllocTable { rows, uidx, uids };
+    assert!(
+        crate::inv::i1_ids_unique(&beyond_next_id, 2).is_err(),
+        "I1 controls: a #N beyond next-id is rejected"
+    );
+
+    // (d) literal in-memory parser controls: one record that parses and one the parser rejects.
+    let good = "ctl1 main base create 00112233445566778899aabbccddeeff task random";
+    assert!(
+        i1p_parse_commit(good).is_ok(),
+        "I1 controls: parser accepts a legal commit record"
+    );
+    let bad = "ctl1 main base create 00112233445566778899aabbccddeeff task bogus";
+    assert!(
+        i1p_parse_commit(bad).is_err(),
+        "I1 controls: parser rejects an illegal commit record"
+    );
+}
+
 #[test]
 fn i1_ids_unique_independent_fixture() {
+    i1p_controls();
     let bytes = i1p_read_fixture();
     let text = i1p_check_framing(&bytes);
     let fixture = i1p_parse(&text);
