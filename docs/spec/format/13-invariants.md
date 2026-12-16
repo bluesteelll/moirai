@@ -494,8 +494,13 @@ For a commit `c` that lands on ref R, with first parent `p` (the empty state for
 - `D(c)` = { n : ∃ π ∈ `P_F15` with π(`state_at(p)`, n) ≠ π(`state_at(c)`, n) }, evaluated on R's view. The same definition
   applies to every commit kind. For `sync`, `p` is the lane parent and `state_at(c)` is the full merged state ([AR §4.6]
   "Net changeset = state diff"). For merge, `p` is the destination tip.
-- `affected(c) = D(c)` and `affected_complete = 1`, except when `|S(c)|` exceeds `store.suspect-budget`. In that case
-  `affected(c) = D(c) \ (S(c) \ A(c))` and `affected_complete = 0`, with `S` and `A` as defined in [F17 §8.2].
+- `N(c)` = the notified nodes of `c`: the other endpoint of each edge removed by a delete in `c` whose `edge-policy`
+  row in [RULES/delete-policy-matrix] (DS-004) has action `drop-notify` (EA-003: EG-010, EG-016, EG-017) or effect
+  `src-affected` (EF-017: EG-031). Those rows name the endpoint in `affected` (EA-003, EF-009, EF-010, EF-013, EF-017,
+  DS-009) whether or not a predicate of it in `P_F15` also changes; `N(c)` is empty when no such edge is removed.
+- `affected(c)` is `D(c) ∪ N(c)` and `affected_complete = 1`, except when `|S(c)|` exceeds `store.suspect-budget`. In
+  that case `affected(c)` is `(D(c) \ (S(c) \ A(c))) ∪ N(c)` and `affected_complete = 0`, with `S` and `A` as defined
+  in [F17 §8.2].
 - `affected` is a set. [F06] fixes its stored order and its encoding (`affected_len u32`, [50] F16).
 - `newly_ready` in a write's result is separate from `affected`. It is a tip-only runtime set and is never stored
   (OP-13-08).
@@ -583,8 +588,11 @@ are specified in [F17], where the production values that measurements decide are
   edge-key order. Without a canonical witness, Pearce–Kelly and Kahn would name different cycles, `store.kahn-fallback-edges`
   would become visible, and GT2's exact comparison of violation lists would fail.
 - **OP-13-08 (what `affected` holds).** [AR §6.3] describes `affected` as "dependents unblocked, referrers of a tombstone,
-  sources marked suspect, newly ready". [50] F15 defines it by derived predicates. Following [50]'s precedence for its own
-  reservation, §6.3 defines `affected` exactly as `D(c)`:
+  sources marked suspect, newly ready". [50] F15 defines it by derived predicates. §6.3 defines `affected` as `D(c)`
+  together with the notified nodes `N(c)`: the other endpoint of each edge removed under an `edge-policy` row of
+  [RULES/delete-policy-matrix] with action `drop-notify` (EA-003: EG-010, EG-016, EG-017) or effect `src-affected`
+  (EF-017: EG-031), named in `affected` by EA-003, EF-009, EF-010, EF-013, EF-017 and DS-009 whether or not a
+  predicate of that endpoint in `P_F15` also changes (where one does, the endpoint is in `D(c)` as well):
   - dependents and derivation referrers enter through `P_F15`;
   - referrers through other historical kinds, such as `relates` and `mentions`, do not;
   - `newly_ready` is a separate, unstored result field.
