@@ -308,7 +308,7 @@ Decisions (a)-(c) as restated there govern ([F16 §4]); (g), (h) and (i) are add
 
 | item | frozen content | chapter § | fixture | model function |
 |---|---|---|---|---|
-| F13-I1 | A `#N` is unique across branches and never reused, a `uid` is unique, and a known derived uid reuses its `#N` | [F13 §3.1] I1: the statement, its enforcement points, model function and gates | `canonical/i1-ids-unique-v1.cases` | `inv::i1_ids_unique` |
+| F13-I1 | A `#N` is unique across branches and never reused, a `uid` is unique, and a known derived uid reuses its `#N` | [F13 §3.1] I1: the statement, its enforcement points, model function and gates | `canonical/i1-ids-unique-v1.cases` | `inv::i1_ids_unique`, `alloc::allocate` |
 | F13-I35′ | A `#N` is bound to at most one `uid` over the store's life, across imports and GC | [F13 §3.1] I35′: the statement, its enforcement points, model function and gates | | `inv::i35p_id_binds_one_uid` |
 | F13-I2 | Structural edges have live endpoints in the same visible version, flagged `blocks` and `gates` edges excepted | [F13 §3.2] I2: the statement, its enforcement points, model function and gates | `gt10/node40.cases` (c3), `gt10/node40-branches.cases` (c8b), `gt10/policies.cases` (eg-014, eg-014-claim, eg-014-complete) | `inv::i2_structural_edges_live` |
 | F13-I3 | Historical edges may reference dead ids and resolve through the tombstone view | [F13 §3.2] I3: the statement, its enforcement points, model function and gates | `gt10/node40.cases` (c2, c2-i3-live, c2-i3-tombstone) | `inv::i3_historical_edges_resolve` |
