@@ -597,6 +597,41 @@ pub fn i12_heads_valid(st: &State) -> Result<(), String> {
     i11_schema_conformance(st)
 }
 
+/// I42′: a commit's stored `affected` list names every node whose value of some `P_F15` predicate changed
+/// between its first parent's state and its own state (`D(c)`, §6.3), and `affected_complete` is `0` only
+/// when the `suspect` membership changes `|S(c)|` exceed `store.suspect-budget`; otherwise it is `1`.
+/// The stored `affected` is compared as a set (stored order is [F06]'s concern); every node required by the
+/// from-scratch recomputation must be named, and extra names a legal `notified` node adds are allowed.
+// spec: [F13 §3.6] I42′
+pub fn i42p_affected(
+    affected: &[Nid],
+    affected_complete: bool,
+    parent: &State,
+    child: &State,
+    budget: u32,
+) -> Result<(), String> {
+    let (expected, complete) = crate::derived::affected_with_budget(parent, child, budget);
+    if affected_complete != complete {
+        return Err(format!(
+            "affected_complete is {affected_complete}, but the recomputation under budget {budget} is complete={complete}"
+        ));
+    }
+    let named: BTreeSet<Nid> = affected.iter().copied().collect();
+    let missing: Vec<Nid> = expected
+        .into_iter()
+        .filter(|n| !named.contains(n))
+        .collect();
+    if !missing.is_empty() {
+        let names: Vec<String> = missing.iter().map(|n| n.to_string()).collect();
+        return Err(format!(
+            "affected misses {} changed node(s): {}",
+            missing.len(),
+            names.join(", ")
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -721,3 +721,123 @@ fn suspect_budget_counts_only_membership_changes() {
         "P23 equality and excess outcomes after passing setup, deletion, and true-member controls"
     );
 }
+
+/// I42′ ([F13 §3.6]): a commit's stored `affected` names every node the from-scratch recomputation requires
+/// and `affected_complete` matches the recomputation under `store.suspect-budget`; missing one changed node, or
+/// claiming completeness beyond the budget, is rejected.
+#[test]
+fn i42p_affected_accepts_the_recomputation_and_rejects_a_missing_node_or_complete_beyond_budget() {
+    use crate::confcmd::FileScope;
+
+    let (mut s, n, m) = citer_and_target();
+    s.ok(
+        tx(vec![pin_link(n, "cites", m, Some("main"))]),
+        fresh("main"),
+    )
+    .commit
+    .expect("the citer link commits");
+    let c1 = s
+        .ok(tx(supersede("note", "the successor", m)), fresh("main"))
+        .commit
+        .expect("the supersede commits");
+    let x1 = &s.st.dag.commits[&c1];
+    let parent1 = s.st.dag.state_at(Some(x1.parents[0]), &s.st.alloc);
+    let child1 = s.st.dag.state_at(Some(c1), &s.st.alloc);
+    let budget = s.st.cfg.suspect_budget;
+    assert!(x1.affected_complete);
+    assert!(
+        x1.affected.contains(&n),
+        "the superseded target makes the citer suspect"
+    );
+    let (expected1, complete1) = crate::derived::affected_with_budget(&parent1, &child1, budget);
+    assert_eq!(
+        (
+            expected1
+                .into_iter()
+                .collect::<std::collections::BTreeSet<Nid>>(),
+            complete1
+        ),
+        (
+            x1.affected
+                .iter()
+                .copied()
+                .collect::<std::collections::BTreeSet<Nid>>(),
+            x1.affected_complete
+        )
+    );
+    assert!(
+        crate::inv::i42p_affected(
+            &x1.affected,
+            x1.affected_complete,
+            &parent1,
+            &child1,
+            budget
+        )
+        .is_ok()
+    );
+    let mut missing = x1.affected.clone();
+    missing.retain(|&id| id != n);
+    assert_eq!(missing.len() + 1, x1.affected.len());
+    assert!(
+        crate::inv::i42p_affected(&missing, x1.affected_complete, &parent1, &child1, budget)
+            .is_err()
+    );
+
+    let (mut s2, n2, m2) = citer_and_target();
+    s2.ok(
+        Cmd::ConfigSet {
+            key: "store.suspect-budget".into(),
+            value: "1".into(),
+            scope: FileScope::Store,
+        },
+        Ctx::default(),
+    );
+    assert_eq!(s2.st.cfg.suspect_budget, 1);
+    s2.ok(
+        tx(vec![
+            node("q", "note", &[("title", t("the second citer"))]),
+            pin_link(n2, "cites", m2, Some("main")),
+            Stmt::Link {
+                src: Target::Var("q".into()),
+                kind: "cites".into(),
+                dst: Target::Id(m2),
+                pinned: None,
+            },
+        ]),
+        fresh("main"),
+    )
+    .commit
+    .expect("the second citer and both links commit");
+    let q = titled(&s2, "the second citer");
+    let c2 = s2
+        .ok(tx(supersede("note", "the successor", m2)), fresh("main"))
+        .commit
+        .expect("the supersede commits");
+    let x2 = &s2.st.dag.commits[&c2];
+    let parent2 = s2.st.dag.state_at(Some(x2.parents[0]), &s2.st.alloc);
+    let child2 = s2.st.dag.state_at(Some(c2), &s2.st.alloc);
+    let (d2, complete_at_2) = crate::derived::affected_with_budget(&parent2, &child2, 2);
+    assert!(complete_at_2);
+    assert!(d2.contains(&n2) && d2.contains(&q));
+    assert!(!x2.affected_complete);
+    let (expected2, complete2) = crate::derived::affected_with_budget(&parent2, &child2, 1);
+    assert_eq!(
+        (
+            expected2
+                .into_iter()
+                .collect::<std::collections::BTreeSet<Nid>>(),
+            complete2
+        ),
+        (
+            x2.affected
+                .iter()
+                .copied()
+                .collect::<std::collections::BTreeSet<Nid>>(),
+            x2.affected_complete
+        )
+    );
+    assert!(
+        crate::inv::i42p_affected(&x2.affected, x2.affected_complete, &parent2, &child2, 1).is_ok()
+    );
+    assert!(crate::inv::i42p_affected(&x2.affected, true, &parent2, &child2, 1).is_err());
+}
