@@ -10,6 +10,7 @@ mod files;
 mod gt10;
 mod gt18;
 mod hooks_heads;
+mod i36p;
 mod k2probe;
 mod lanes;
 mod n40;

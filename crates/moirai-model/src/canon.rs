@@ -1246,6 +1246,18 @@ pub fn i43p_append_hlc_monotone(append_hlcs: impl IntoIterator<Item = u64>) -> b
     true
 }
 
+/// I36′: the canonical state and its diff carry no key class for runtime state - `claimed`, the `settled`,
+/// `deleted` and `cleared` markers, or lease state. Every key's class code lies in the vocabulary the encoder
+/// produces: node classes 1–8 (`class_of`) and schema item classes 1–6 (`schema_ckey`). A key whose class code
+/// is outside that vocabulary is rejected.
+// spec: [F13 §3.4] I36′
+pub fn i36p_runtime_not_canonical(cs: &Cs) -> bool {
+    cs.keys().all(|k| match k {
+        CKey::Node { class, .. } => (1..=8).contains(class),
+        CKey::Schema { class, .. } => (1..=6).contains(class),
+    })
+}
+
 #[cfg(test)]
 thread_local! {
     static I38P_ENDPOINT_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
