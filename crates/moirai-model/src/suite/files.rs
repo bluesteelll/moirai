@@ -8564,3 +8564,1719 @@ fn r14_twins_independent_fixture() {
         failures.join("\n")
     );
 }
+
+const R14_COPY_CAP: usize = 1 << 20;
+const R14_COPY_HEADER: &str = "r14-copy-v1";
+const R14_COPY_FIXTURE: &str = "../../fixtures/r4/cases/r14-copy.cases";
+const R14_COPY_ROOT: &str = "/r14-copy-root";
+const R14_COPY_VOLUME: &str = "r14-copy-volume";
+const R14_COPY_REPO: &str = "r14-copy-repo";
+const R14_COPY_SKEW_NS: i128 = 0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum R14CopyOs {
+    Windows,
+    Linux,
+    Macos,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum R14CopyBtime {
+    Absent,
+    TunneledNotCopied,
+    Unforgeable,
+    CopiedByClones,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum R14CopyGit {
+    Absent,
+    Present,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct R14CopyGitCommit {
+    id: String,
+    parent: Option<String>,
+    committer_secs: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct R14CopyGitEntry {
+    commit: String,
+    path: String,
+    blob: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum R14CopyNodeStatus {
+    Present,
+    Planned,
+    Removed,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct R14CopyNode {
+    name: String,
+    path: String,
+    status: R14CopyNodeStatus,
+    oid: String,
+    last_oid: Option<String>,
+    bytes: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct R14CopyObs {
+    name: String,
+    creation_ns: i64,
+    verified_at: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct R14CopyDisk {
+    path: String,
+    oid: String,
+    creation_ns: i64,
+    changetime_ns: i64,
+    clone: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum R14CopyMoveClass {
+    Explicit,
+    Confirmed,
+    Committed,
+    Observed,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct R14CopyPathMove {
+    class: R14CopyMoveClass,
+    from: String,
+    to: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct R14CopyLane {
+    reference: String,
+    globs: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum R14CopyEpochKind {
+    Full,
+    Partial,
+    LaneOwned { reference: String, same: bool },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct R14CopyEpoch {
+    kind: R14CopyEpochKind,
+    hlc: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum R14CopyCommand {
+    Read,
+    Settle,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum R14CopyExpect {
+    MovedAuto(String),
+    IdenticalCopy(String),
+    Missing,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct R14CopyCase {
+    id: String,
+    os: R14CopyOs,
+    btime: R14CopyBtime,
+    granularity_ns: u64,
+    git: R14CopyGit,
+    git_commits: Vec<R14CopyGitCommit>,
+    git_entries: Vec<R14CopyGitEntry>,
+    git_head: Option<String>,
+    observed_git: Option<String>,
+    nodes: Vec<R14CopyNode>,
+    aliases: Vec<String>,
+    obs: Vec<R14CopyObs>,
+    dirs: Vec<String>,
+    disk: Vec<R14CopyDisk>,
+    path_moves: Vec<R14CopyPathMove>,
+    fsintent: Option<String>,
+    lanes: Vec<R14CopyLane>,
+    epochs: Vec<R14CopyEpoch>,
+    command: R14CopyCommand,
+    settle_last: Option<u64>,
+    expect: R14CopyExpect,
+}
+
+fn r14_copy_fields(line: &str) -> Result<Vec<&str>, &'static str> {
+    if line.is_empty() || line.starts_with(' ') || line.ends_with(' ') {
+        return Err("empty field");
+    }
+    let bytes = line.as_bytes();
+    let mut fields = Vec::new();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b' ' {
+            return Err("empty field");
+        }
+        let start = i;
+        if bytes[i] == b'"' {
+            i += 1;
+            let mut closed = false;
+            while i < bytes.len() {
+                if bytes[i] == b'\\' {
+                    i += 2;
+                } else if bytes[i] == b'"' {
+                    i += 1;
+                    closed = true;
+                    break;
+                } else {
+                    i += 1;
+                }
+            }
+            if !closed || (i < bytes.len() && bytes[i] != b' ') {
+                return Err("string literal");
+            }
+        } else {
+            while i < bytes.len() && bytes[i] != b' ' {
+                if bytes[i] == b'"' {
+                    return Err("string literal");
+                }
+                i += 1;
+            }
+        }
+        fields.push(&line[start..i]);
+        if i < bytes.len() {
+            i += 1;
+            if i == bytes.len() {
+                return Err("empty field");
+            }
+        }
+    }
+    Ok(fields)
+}
+
+fn r14_copy_head(line: &str) -> Result<(&str, Vec<&str>), &'static str> {
+    let fields = r14_copy_fields(line)?;
+    if fields.len() < 2 || fields[0] != "%%" {
+        return Err("directive name or order");
+    }
+    Ok((fields[1], fields))
+}
+
+fn r14_copy_case_id(token: &str) -> bool {
+    let mut bytes = token.bytes();
+    let Some(first) = bytes.next() else {
+        return false;
+    };
+    if !(first.is_ascii_lowercase() || first.is_ascii_digit()) {
+        return false;
+    }
+    bytes.all(|byte| {
+        byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'.'
+    })
+}
+
+fn r14_copy_token(field: &str) -> Result<&str, &'static str> {
+    if field.is_empty()
+        || field.starts_with('"')
+        || field.contains('"')
+        || field.bytes().any(|byte| !(0x21..=0x7E).contains(&byte))
+    {
+        return Err("token");
+    }
+    Ok(field)
+}
+
+fn r14_copy_u64(field: &str, err: &'static str) -> Result<u64, &'static str> {
+    if field.is_empty() || !field.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(err);
+    }
+    field.parse::<u64>().map_err(|_| err)
+}
+
+fn r14_copy_i64(field: &str, err: &'static str) -> Result<i64, &'static str> {
+    let digits = field.strip_prefix('-').unwrap_or(field);
+    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(err);
+    }
+    field.parse::<i64>().map_err(|_| err)
+}
+
+fn r14_copy_hex4(chars: &[char], start: usize, end: usize) -> Result<u32, &'static str> {
+    if start + 4 > end {
+        return Err("string literal");
+    }
+    let mut value = 0u32;
+    for &c in &chars[start..start + 4] {
+        if !c.is_ascii_hexdigit() {
+            return Err("string literal");
+        }
+        value = (value << 4) | c.to_digit(16).ok_or("string literal")?;
+    }
+    Ok(value)
+}
+
+fn r14_copy_json_string(token: &str) -> Result<String, &'static str> {
+    let chars: Vec<char> = token.chars().collect();
+    if chars.len() < 2 || chars[0] != '"' || chars[chars.len() - 1] != '"' {
+        return Err("string literal");
+    }
+    let end = chars.len() - 1;
+    let mut out = String::new();
+    let mut i = 1usize;
+    while i < end {
+        let c = chars[i];
+        if c == '"' || (c as u32) < 0x20 {
+            return Err("string literal");
+        }
+        if c == '\\' {
+            i += 1;
+            if i >= end {
+                return Err("string literal");
+            }
+            match chars[i] {
+                '"' => {
+                    out.push('"');
+                    i += 1;
+                }
+                '\\' => {
+                    out.push('\\');
+                    i += 1;
+                }
+                '/' => {
+                    out.push('/');
+                    i += 1;
+                }
+                'b' => {
+                    out.push('\u{0008}');
+                    i += 1;
+                }
+                'f' => {
+                    out.push('\u{000C}');
+                    i += 1;
+                }
+                'n' => {
+                    out.push('\n');
+                    i += 1;
+                }
+                'r' => {
+                    out.push('\r');
+                    i += 1;
+                }
+                't' => {
+                    out.push('\t');
+                    i += 1;
+                }
+                'u' => {
+                    let high = r14_copy_hex4(&chars, i + 1, end)?;
+                    i += 5;
+                    if (0xD800..=0xDBFF).contains(&high) {
+                        if i + 6 > end || chars[i] != '\\' || chars[i + 1] != 'u' {
+                            return Err("string literal");
+                        }
+                        let low = r14_copy_hex4(&chars, i + 2, end)?;
+                        i += 6;
+                        if !(0xDC00..=0xDFFF).contains(&low) {
+                            return Err("string literal");
+                        }
+                        let code = 0x10000 + ((high - 0xD800) << 10) + (low - 0xDC00);
+                        out.push(char::from_u32(code).ok_or("string literal")?);
+                    } else if (0xDC00..=0xDFFF).contains(&high) {
+                        return Err("string literal");
+                    } else {
+                        out.push(char::from_u32(high).ok_or("string literal")?);
+                    }
+                }
+                _ => return Err("string literal"),
+            }
+        } else {
+            out.push(c);
+            i += 1;
+        }
+    }
+    if i != end {
+        return Err("string literal");
+    }
+    Ok(out)
+}
+
+fn r14_copy_path(token: &str, err: &'static str) -> Result<String, &'static str> {
+    let path = r14_copy_json_string(token).map_err(|_| err)?;
+    if path.is_empty() || path.starts_with('/') || path.ends_with('/') {
+        return Err(err);
+    }
+    Ok(path)
+}
+
+fn r14_copy_dir_path(token: &str) -> Result<String, &'static str> {
+    let path = r14_copy_json_string(token).map_err(|_| "dir path")?;
+    if path.is_empty() || path.starts_with('/') || path.ends_with('/') {
+        return Err("dir path");
+    }
+    Ok(path)
+}
+
+fn r14_copy_move_prefix(token: &str) -> Result<String, &'static str> {
+    let path = r14_copy_json_string(token).map_err(|_| "path-move prefix")?;
+    if path.is_empty() || path.starts_with('/') || !path.ends_with('/') {
+        return Err("path-move prefix");
+    }
+    Ok(path)
+}
+
+fn r14_copy_glob(token: &str) -> Result<String, &'static str> {
+    let glob = r14_copy_json_string(token).map_err(|_| "glob literal")?;
+    if glob.is_empty() || glob.starts_with('/') {
+        return Err("glob literal");
+    }
+    Ok(glob)
+}
+
+fn r14_copy_os_token(field: &str) -> Result<R14CopyOs, &'static str> {
+    match field {
+        "windows" => Ok(R14CopyOs::Windows),
+        "linux" => Ok(R14CopyOs::Linux),
+        "macos" => Ok(R14CopyOs::Macos),
+        _ => Err("os tag"),
+    }
+}
+
+fn r14_copy_btime_token(field: &str) -> Result<R14CopyBtime, &'static str> {
+    match field {
+        "absent" => Ok(R14CopyBtime::Absent),
+        "tunneled-not-copied" => Ok(R14CopyBtime::TunneledNotCopied),
+        "unforgeable" => Ok(R14CopyBtime::Unforgeable),
+        "copied-by-clones" => Ok(R14CopyBtime::CopiedByClones),
+        _ => Err("btime class"),
+    }
+}
+
+fn r14_copy_node_status_token(field: &str) -> Result<R14CopyNodeStatus, &'static str> {
+    match field {
+        "present" => Ok(R14CopyNodeStatus::Present),
+        "planned" => Ok(R14CopyNodeStatus::Planned),
+        "removed" => Ok(R14CopyNodeStatus::Removed),
+        _ => Err("node status"),
+    }
+}
+
+fn r14_copy_move_class_token(field: &str) -> Result<R14CopyMoveClass, &'static str> {
+    match field {
+        "explicit" => Ok(R14CopyMoveClass::Explicit),
+        "confirmed" => Ok(R14CopyMoveClass::Confirmed),
+        "committed" => Ok(R14CopyMoveClass::Committed),
+        "observed" => Ok(R14CopyMoveClass::Observed),
+        _ => Err("path-move class"),
+    }
+}
+
+fn r14_copy_cases(bytes: &[u8]) -> Result<Vec<R14CopyCase>, &'static str> {
+    if bytes.len() > R14_COPY_CAP {
+        return Err("file byte cap");
+    }
+    if bytes.is_empty()
+        || *bytes.last().ok_or("printable ASCII with terminal LF")? != b'\n'
+        || bytes
+            .iter()
+            .any(|&byte| byte != b'\n' && !(0x20..=0x7E).contains(&byte))
+    {
+        return Err("printable ASCII with terminal LF");
+    }
+    let text = std::str::from_utf8(&bytes[..bytes.len() - 1]).expect("ASCII");
+    let lines: Vec<&str> = text.split('\n').collect();
+    if lines.first().copied() != Some(R14_COPY_HEADER) {
+        return Err("version header");
+    }
+    let mut cases = Vec::new();
+    let mut ids = std::collections::BTreeSet::new();
+    let mut current_id: Option<String> = None;
+    let mut block: Vec<&str> = Vec::new();
+    for &line in &lines[1..] {
+        if current_id.is_some() {
+            if line == "%% end" {
+                let id = current_id.take().expect("case in progress");
+                cases.push(r14_copy_case_block(&id, &block)?);
+                block.clear();
+            } else if line.starts_with("%% ") {
+                block.push(line);
+            } else {
+                return Err("directive name or order");
+            }
+        } else if let Some(rest) = line.strip_prefix("%% case ") {
+            if rest.is_empty() || rest.contains(' ') || !r14_copy_case_id(rest) {
+                return Err("case ID");
+            }
+            if !ids.insert(rest.to_string()) {
+                return Err("duplicate case ID");
+            }
+            current_id = Some(rest.to_string());
+        } else if line == "%% case" {
+            return Err("case ID");
+        }
+    }
+    if current_id.is_some() {
+        return Err("missing %% end");
+    }
+    if cases.is_empty() {
+        return Err("missing case block");
+    }
+    Ok(cases)
+}
+
+fn r14_copy_case_block(id: &str, lines: &[&str]) -> Result<R14CopyCase, &'static str> {
+    let mut os: Option<R14CopyOs> = None;
+    let mut btime: Option<R14CopyBtime> = None;
+    let mut granularity_ns: Option<u64> = None;
+    let mut git: Option<R14CopyGit> = None;
+    let mut git_commits: Vec<R14CopyGitCommit> = Vec::new();
+    let mut commit_ids = std::collections::BTreeSet::new();
+    let mut git_entries: Vec<R14CopyGitEntry> = Vec::new();
+    let mut git_entry_keys = std::collections::BTreeSet::new();
+    let mut git_head: Option<String> = None;
+    let mut observed_git: Option<Option<String>> = None;
+    let mut nodes: Vec<R14CopyNode> = Vec::new();
+    let mut node_names = std::collections::BTreeSet::new();
+    let mut aliases: Vec<String> = Vec::new();
+    let mut alias_set = std::collections::BTreeSet::new();
+    let mut obs: Vec<R14CopyObs> = Vec::new();
+    let mut obs_names = std::collections::BTreeSet::new();
+    let mut dirs: Vec<String> = Vec::new();
+    let mut dir_set = std::collections::BTreeSet::new();
+    let mut disk: Vec<R14CopyDisk> = Vec::new();
+    let mut disk_paths = std::collections::BTreeSet::new();
+    let mut path_moves: Vec<R14CopyPathMove> = Vec::new();
+    let mut fsintent: Option<String> = None;
+    let mut lanes: Vec<R14CopyLane> = Vec::new();
+    let mut lane_refs = std::collections::BTreeSet::new();
+    let mut epochs: Vec<R14CopyEpoch> = Vec::new();
+    let mut seen_full = false;
+    let mut seen_partial = false;
+    let mut seen_lane_epochs = std::collections::BTreeSet::new();
+    let mut command: Option<R14CopyCommand> = None;
+    let mut settle_last: Option<u64> = None;
+    let mut expect: Option<R14CopyExpect> = None;
+
+    for &line in lines {
+        if line == "%% source"
+            || line.starts_with("%% source ")
+            || line == "%% note"
+            || line.starts_with("%% note ")
+        {
+            continue;
+        }
+        let (name, fields) = r14_copy_head(line)?;
+        match name {
+            "os" => {
+                if fields.len() != 3 {
+                    return Err("directive arity");
+                }
+                if os.is_some() {
+                    return Err("duplicate os");
+                }
+                os = Some(r14_copy_os_token(fields[2])?);
+            }
+            "btime" => {
+                if fields.len() != 3 {
+                    return Err("directive arity");
+                }
+                if btime.is_some() {
+                    return Err("duplicate btime");
+                }
+                btime = Some(r14_copy_btime_token(fields[2])?);
+            }
+            "granularity-ns" => {
+                if fields.len() != 3 {
+                    return Err("directive arity");
+                }
+                if granularity_ns.is_some() {
+                    return Err("duplicate granularity-ns");
+                }
+                let value = r14_copy_u64(fields[2], "granularity-ns")?;
+                if value == 0 {
+                    return Err("granularity-ns");
+                }
+                granularity_ns = Some(value);
+            }
+            "git" => {
+                if fields.len() != 3 {
+                    return Err("directive arity");
+                }
+                if git.is_some() {
+                    return Err("duplicate git");
+                }
+                git = Some(match fields[2] {
+                    "absent" => R14CopyGit::Absent,
+                    "present" => R14CopyGit::Present,
+                    _ => return Err("git state"),
+                });
+            }
+            "git-commit" => {
+                if fields.len() != 5 {
+                    return Err("directive arity");
+                }
+                let commit_id = r14_copy_token(fields[2])?.to_string();
+                if !commit_ids.insert(commit_id.clone()) {
+                    return Err("duplicate git commit");
+                }
+                let parent = if fields[3] == "-" {
+                    None
+                } else {
+                    Some(r14_copy_token(fields[3])?.to_string())
+                };
+                let committer_secs = r14_copy_i64(fields[4], "committer time")?;
+                git_commits.push(R14CopyGitCommit {
+                    id: commit_id,
+                    parent,
+                    committer_secs,
+                });
+            }
+            "git-entry" => {
+                if fields.len() != 6 {
+                    return Err("directive arity");
+                }
+                let commit = r14_copy_token(fields[2])?.to_string();
+                let path = r14_copy_path(fields[3], "git entry path")?;
+                if fields[4] != "blob" {
+                    return Err("git entry class");
+                }
+                let blob = r14_copy_token(fields[5])?.to_string();
+                if !git_entry_keys.insert((commit.clone(), path.clone())) {
+                    return Err("duplicate git entry");
+                }
+                git_entries.push(R14CopyGitEntry { commit, path, blob });
+            }
+            "git-head" => {
+                if fields.len() != 3 {
+                    return Err("directive arity");
+                }
+                if git_head.is_some() {
+                    return Err("duplicate git-head");
+                }
+                git_head = Some(r14_copy_token(fields[2])?.to_string());
+            }
+            "observed-git" => {
+                if fields.len() != 3 {
+                    return Err("directive arity");
+                }
+                if observed_git.is_some() {
+                    return Err("duplicate observed-git");
+                }
+                observed_git = Some(if fields[2] == "-" {
+                    None
+                } else {
+                    Some(r14_copy_token(fields[2])?.to_string())
+                });
+            }
+            "node" => {
+                if fields.len() != 8 {
+                    return Err("directive arity");
+                }
+                let name = r14_copy_token(fields[2])?.to_string();
+                if !node_names.insert(name.clone()) {
+                    return Err("duplicate node name");
+                }
+                let path = r14_copy_path(fields[3], "node path")?;
+                let status = r14_copy_node_status_token(fields[4])?;
+                let oid = r14_copy_token(fields[5])?.to_string();
+                let last_oid = if fields[6] == "-" {
+                    None
+                } else {
+                    Some(r14_copy_token(fields[6])?.to_string())
+                };
+                let bytes = r14_copy_u64(fields[7], "node bytes")?;
+                if bytes == 0 {
+                    return Err("node bytes");
+                }
+                nodes.push(R14CopyNode {
+                    name,
+                    path,
+                    status,
+                    oid,
+                    last_oid,
+                    bytes,
+                });
+            }
+            "alias" => {
+                if fields.len() != 3 {
+                    return Err("directive arity");
+                }
+                let path = r14_copy_path(fields[2], "alias path")?;
+                if !alias_set.insert(path.clone()) {
+                    return Err("duplicate alias");
+                }
+                aliases.push(path);
+            }
+            "obs" => {
+                if fields.len() != 7 {
+                    return Err("directive arity");
+                }
+                if fields[3] != "creation" || fields[5] != "verified-at" {
+                    return Err("obs directive shape");
+                }
+                let name = r14_copy_token(fields[2])?.to_string();
+                if !obs_names.insert(name.clone()) {
+                    return Err("duplicate obs");
+                }
+                let creation_ns = r14_copy_i64(fields[4], "obs creation")?;
+                let verified_at = r14_copy_u64(fields[6], "obs verified-at")?;
+                obs.push(R14CopyObs {
+                    name,
+                    creation_ns,
+                    verified_at,
+                });
+            }
+            "dir" => {
+                if fields.len() != 3 {
+                    return Err("directive arity");
+                }
+                let path = r14_copy_dir_path(fields[2])?;
+                if !dir_set.insert(path.clone()) {
+                    return Err("duplicate dir");
+                }
+                dirs.push(path);
+            }
+            "disk" => {
+                if !matches!(fields.len(), 6 | 7) {
+                    return Err("directive arity");
+                }
+                let path = r14_copy_path(fields[2], "disk path")?;
+                if !disk_paths.insert(path.clone()) {
+                    return Err("duplicate disk path");
+                }
+                let oid = r14_copy_token(fields[3])?.to_string();
+                let creation_ns = r14_copy_i64(fields[4], "disk creation")?;
+                let changetime_ns = r14_copy_i64(fields[5], "disk changetime")?;
+                let clone = if fields.len() == 7 {
+                    if fields[6] != "clone" {
+                        return Err("disk attribute");
+                    }
+                    true
+                } else {
+                    false
+                };
+                disk.push(R14CopyDisk {
+                    path,
+                    oid,
+                    creation_ns,
+                    changetime_ns,
+                    clone,
+                });
+            }
+            "path-move" => {
+                if fields.len() != 5 {
+                    return Err("directive arity");
+                }
+                let class = r14_copy_move_class_token(fields[2])?;
+                let from = r14_copy_move_prefix(fields[3])?;
+                let to = r14_copy_move_prefix(fields[4])?;
+                path_moves.push(R14CopyPathMove { class, from, to });
+            }
+            "fsintent" => {
+                if fields.len() != 3 {
+                    return Err("directive arity");
+                }
+                if fsintent.is_some() {
+                    return Err("duplicate fsintent");
+                }
+                fsintent = Some(r14_copy_path(fields[2], "fsintent path")?);
+            }
+            "lane" => {
+                if fields.len() < 4 {
+                    return Err("directive arity");
+                }
+                let reference = r14_copy_token(fields[2])?.to_string();
+                if !lane_refs.insert(reference.clone()) {
+                    return Err("duplicate lane ref");
+                }
+                let mut globs = Vec::new();
+                for field in &fields[3..] {
+                    globs.push(r14_copy_glob(field)?);
+                }
+                if globs.windows(2).any(|window| window[0] >= window[1]) {
+                    return Err("lane globs");
+                }
+                lanes.push(R14CopyLane { reference, globs });
+            }
+            "epoch" => {
+                if fields.len() < 4 {
+                    return Err("directive arity");
+                }
+                match fields[2] {
+                    "full-tree" => {
+                        if fields.len() != 4 {
+                            return Err("directive arity");
+                        }
+                        if seen_full {
+                            return Err("duplicate full-tree epoch");
+                        }
+                        seen_full = true;
+                        epochs.push(R14CopyEpoch {
+                            kind: R14CopyEpochKind::Full,
+                            hlc: r14_copy_u64(fields[3], "epoch hlc")?,
+                        });
+                    }
+                    "partial" => {
+                        if fields.len() != 4 {
+                            return Err("directive arity");
+                        }
+                        if seen_partial {
+                            return Err("duplicate partial epoch");
+                        }
+                        seen_partial = true;
+                        epochs.push(R14CopyEpoch {
+                            kind: R14CopyEpochKind::Partial,
+                            hlc: r14_copy_u64(fields[3], "epoch hlc")?,
+                        });
+                    }
+                    "lane-owned" => {
+                        if fields.len() != 6 {
+                            return Err("directive arity");
+                        }
+                        let reference = r14_copy_token(fields[3])?.to_string();
+                        let hlc = r14_copy_u64(fields[4], "epoch hlc")?;
+                        let same = match fields[5] {
+                            "same" => true,
+                            "different" => false,
+                            _ => return Err("lane-owned epoch digest"),
+                        };
+                        if !seen_lane_epochs.insert(reference.clone()) {
+                            return Err("duplicate lane-owned epoch");
+                        }
+                        epochs.push(R14CopyEpoch {
+                            kind: R14CopyEpochKind::LaneOwned { reference, same },
+                            hlc,
+                        });
+                    }
+                    _ => return Err("epoch kind"),
+                }
+            }
+            "command" => {
+                if fields.len() != 3 {
+                    return Err("directive arity");
+                }
+                if command.is_some() {
+                    return Err("duplicate command");
+                }
+                command = Some(match fields[2] {
+                    "read" => R14CopyCommand::Read,
+                    "settle" => R14CopyCommand::Settle,
+                    _ => return Err("command"),
+                });
+            }
+            "settle-last" => {
+                if fields.len() != 3 {
+                    return Err("directive arity");
+                }
+                if settle_last.is_some() {
+                    return Err("duplicate settle-last");
+                }
+                settle_last = Some(r14_copy_u64(fields[2], "settle-last")?);
+            }
+            "expect" => {
+                if fields.len() < 3 {
+                    return Err("directive arity");
+                }
+                if expect.is_some() {
+                    return Err("duplicate expect");
+                }
+                expect = Some(match fields[2] {
+                    "moved-auto" => {
+                        if fields.len() != 4 {
+                            return Err("directive arity");
+                        }
+                        R14CopyExpect::MovedAuto(r14_copy_path(fields[3], "expect path")?)
+                    }
+                    "identical-copy" => {
+                        if fields.len() != 4 {
+                            return Err("directive arity");
+                        }
+                        R14CopyExpect::IdenticalCopy(r14_copy_path(fields[3], "expect path")?)
+                    }
+                    "missing" => {
+                        if fields.len() != 3 {
+                            return Err("directive arity");
+                        }
+                        R14CopyExpect::Missing
+                    }
+                    _ => return Err("expect kind"),
+                });
+            }
+            _ => return Err("unknown directive"),
+        }
+    }
+
+    let os = os.ok_or("missing os")?;
+    let btime = btime.ok_or("missing btime")?;
+    let granularity_ns = granularity_ns.ok_or("missing granularity-ns")?;
+    let git = git.ok_or("missing git")?;
+    let command = command.ok_or("missing command")?;
+    let expect = expect.ok_or("missing expect")?;
+    if nodes.is_empty() {
+        return Err("missing node");
+    }
+    if nodes.iter().filter(|node| node.name == "f").count() != 1 {
+        return Err("exactly one node f");
+    }
+    let f_node = nodes
+        .iter()
+        .find(|node| node.name == "f")
+        .expect("validated node f");
+    if f_node.status != R14CopyNodeStatus::Present {
+        return Err("f status");
+    }
+    for observation in &obs {
+        if !node_names.contains(&observation.name) {
+            return Err("obs node");
+        }
+    }
+    for alias in &aliases {
+        if *alias == f_node.path {
+            return Err("alias equals p");
+        }
+    }
+    let observed_git = match git {
+        R14CopyGit::Absent => {
+            if !git_commits.is_empty()
+                || !git_entries.is_empty()
+                || git_head.is_some()
+                || observed_git.is_some()
+            {
+                return Err("git directive without git present");
+            }
+            None
+        }
+        R14CopyGit::Present => {
+            if git_commits.is_empty() {
+                return Err("git present without commits");
+            }
+            let head = git_head.as_ref().ok_or("missing git-head")?;
+            if !commit_ids.contains(head) {
+                return Err("git-head commit");
+            }
+            let observed = observed_git.ok_or("missing observed-git")?;
+            if let Some(observed_id) = &observed
+                && !commit_ids.contains(observed_id)
+            {
+                return Err("observed-git commit");
+            }
+            for commit in &git_commits {
+                if let Some(parent) = &commit.parent
+                    && !commit_ids.contains(parent)
+                {
+                    return Err("git commit parent");
+                }
+            }
+            for entry in &git_entries {
+                if !commit_ids.contains(&entry.commit) {
+                    return Err("git-entry commit");
+                }
+            }
+            observed
+        }
+    };
+    if os != R14CopyOs::Macos {
+        for file in &disk {
+            if file.clone {
+                return Err("clone without macos");
+            }
+        }
+    }
+    for dir in &dirs {
+        if disk_paths.contains(dir) {
+            return Err("path is both dir and file");
+        }
+        let parent = r14_copy_dirname(dir);
+        if !parent.is_empty() && !dir_set.contains(parent) {
+            return Err("dir parent missing");
+        }
+    }
+    for file in &disk {
+        let parent = r14_copy_dirname(&file.path);
+        if !parent.is_empty() && !dir_set.contains(parent) {
+            return Err("disk parent missing");
+        }
+    }
+    if let Some(path) = &fsintent
+        && !disk_paths.contains(path)
+    {
+        return Err("schema topic 4: fsintent path not on disk");
+    }
+    for epoch in &epochs {
+        if let R14CopyEpochKind::LaneOwned { reference, .. } = &epoch.kind
+            && !lane_refs.contains(reference)
+        {
+            return Err("lane-owned epoch without lane");
+        }
+    }
+    match command {
+        R14CopyCommand::Settle => {
+            if settle_last.is_none() {
+                return Err("settle-last required");
+            }
+        }
+        R14CopyCommand::Read => {
+            if settle_last.is_some() {
+                return Err("settle-last without settle");
+            }
+        }
+    }
+    Ok(R14CopyCase {
+        id: id.to_string(),
+        os,
+        btime,
+        granularity_ns,
+        git,
+        git_commits,
+        git_entries,
+        git_head,
+        observed_git,
+        nodes,
+        aliases,
+        obs,
+        dirs,
+        disk,
+        path_moves,
+        fsintent,
+        lanes,
+        epochs,
+        command,
+        settle_last,
+        expect,
+    })
+}
+
+fn r14_copy_dirname(path: &str) -> &str {
+    path.rfind('/').map_or("", |index| &path[..index])
+}
+
+fn r14_copy_digest(label: &str) -> [u8; 16] {
+    let oid = crate::r4::text::oid(Algo::Sha1, label.as_bytes());
+    let mut digest = [0u8; 16];
+    digest.copy_from_slice(&oid.digest[..16]);
+    digest
+}
+
+struct R14CopyOidValue {
+    bytes: Vec<u8>,
+    oid: crate::value::Oid,
+}
+
+fn r14_copy_oid_table(
+    case: &R14CopyCase,
+) -> Result<std::collections::BTreeMap<String, R14CopyOidValue>, &'static str> {
+    let mut tokens = std::collections::BTreeSet::new();
+    for file in &case.disk {
+        tokens.insert(file.oid.clone());
+    }
+    for node in &case.nodes {
+        tokens.insert(node.oid.clone());
+        if let Some(last_oid) = &node.last_oid {
+            tokens.insert(last_oid.clone());
+        }
+    }
+    let mut table = std::collections::BTreeMap::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for (index, token) in tokens.into_iter().enumerate() {
+        let bytes = format!("r14-copy-oid-{index:08x}").into_bytes();
+        let oid = crate::r4::text::oid(Algo::Sha1, &bytes);
+        if !seen.insert(oid.clone()) {
+            return Err("oid token collision");
+        }
+        table.insert(token, R14CopyOidValue { bytes, oid });
+    }
+    Ok(table)
+}
+
+fn r14_copy_blob_table(
+    case: &R14CopyCase,
+) -> Result<std::collections::BTreeMap<String, String>, &'static str> {
+    let mut tokens = std::collections::BTreeSet::new();
+    for entry in &case.git_entries {
+        tokens.insert(entry.blob.clone());
+    }
+    let mut table = std::collections::BTreeMap::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for (index, token) in tokens.into_iter().enumerate() {
+        let bytes = format!("r14-copy-blob-{index:08x}").into_bytes();
+        let blob = crate::value::hex(&crate::r4::text::oid(Algo::Sha1, &bytes).digest);
+        if !seen.insert(blob.clone()) {
+            return Err("blob token collision");
+        }
+        table.insert(token, blob);
+    }
+    Ok(table)
+}
+
+fn r14_copy_os_value(os: R14CopyOs) -> crate::r4::path::Os {
+    match os {
+        R14CopyOs::Windows => crate::r4::path::Os::Windows,
+        R14CopyOs::Linux => crate::r4::path::Os::Linux,
+        R14CopyOs::Macos => crate::r4::path::Os::Macos,
+    }
+}
+
+fn r14_copy_btime_value(btime: R14CopyBtime) -> crate::r4::tree::Btime {
+    match btime {
+        R14CopyBtime::Absent => crate::r4::tree::Btime::Absent,
+        R14CopyBtime::TunneledNotCopied => crate::r4::tree::Btime::TunneledNotCopied,
+        R14CopyBtime::Unforgeable => crate::r4::tree::Btime::Unforgeable,
+        R14CopyBtime::CopiedByClones => crate::r4::tree::Btime::CopiedByClones,
+    }
+}
+
+fn r14_copy_caps(case: &R14CopyCase) -> crate::r4::tree::VolumeCaps {
+    use crate::r4::tree::CaseRule;
+    crate::r4::tree::VolumeCaps {
+        id_kind: 0,
+        id_locate: false,
+        btime: r14_copy_btime_value(case.btime),
+        ctime_on_rename: match case.os {
+            R14CopyOs::Windows | R14CopyOs::Linux => Some(true),
+            R14CopyOs::Macos => None,
+        },
+        case_rule: CaseRule::Sensitive,
+        case_insensitive_default: false,
+        norm_insensitive_always: false,
+        norm_follows_case: false,
+        cloud: false,
+        clone_indicators: case.os == R14CopyOs::Macos,
+        nominal_ns: case.granularity_ns,
+        mtime_granularity_ns: 0,
+        dir_flush_doubtful: false,
+    }
+}
+
+fn r14_copy_tree(
+    case: &R14CopyCase,
+    oids: &std::collections::BTreeMap<String, R14CopyOidValue>,
+) -> Result<crate::r4::tree::Fs, &'static str> {
+    use crate::r4::tree::Fs;
+    let mut fs = Fs::default();
+    fs.ensure_tree(
+        R14_COPY_ROOT,
+        R14_COPY_VOLUME,
+        r14_copy_caps(case),
+        r14_copy_os_value(case.os),
+    );
+    for dir in &case.dirs {
+        fs.apply(
+            R14_COPY_ROOT,
+            &TreeOp::Mkdir {
+                path: dir.clone(),
+                case_sensitive: None,
+            },
+            0,
+        )
+        .map_err(|_| "tree build")?;
+    }
+    for file in &case.disk {
+        let bytes = oids
+            .get(&file.oid)
+            .ok_or("unknown oid token")?
+            .bytes
+            .clone();
+        fs.apply(
+            R14_COPY_ROOT,
+            &TreeOp::Write {
+                path: file.path.clone(),
+                bytes,
+                btime_ns: None,
+            },
+            0,
+        )
+        .map_err(|_| "tree build")?;
+        let tree = fs.trees.get_mut(R14_COPY_ROOT).ok_or("tree build")?;
+        let entry = tree.files.get_mut(&file.path).ok_or("tree build")?;
+        entry.btime_ns = file.creation_ns;
+        entry.ctime_ns = file.changetime_ns;
+        entry.mtime_ns = 0;
+        entry.added_ns = 0;
+        if file.clone {
+            entry.attrs.insert("clone".to_string());
+        }
+    }
+    Ok(fs)
+}
+
+fn r14_copy_view(
+    case: &R14CopyCase,
+    oids: &std::collections::BTreeMap<String, R14CopyOidValue>,
+) -> Result<crate::r4::cascade::View, &'static str> {
+    use crate::r4::cascade::{FileNode, View};
+    use crate::r4::uid::FileStatus;
+    use crate::value::PathMove;
+    let mut files = Vec::new();
+    for (index, node) in case.nodes.iter().enumerate() {
+        let status = match node.status {
+            R14CopyNodeStatus::Present => FileStatus::Present,
+            R14CopyNodeStatus::Planned => FileStatus::Planned,
+            R14CopyNodeStatus::Removed => FileStatus::Removed,
+        };
+        let is_f = node.name == "f";
+        files.push(FileNode {
+            n: (index + 1) as u32,
+            root: "project".to_string(),
+            path: node.path.clone(),
+            oid: Some(oids.get(&node.oid).ok_or("unknown oid token")?.oid.clone()),
+            bytes: Some(node.bytes),
+            observed_git: if is_f && case.git == R14CopyGit::Present {
+                case.observed_git.clone()
+            } else {
+                None
+            },
+            observed_blob: None,
+            relink: Some("explicit/intent".to_string()),
+            aliases: if is_f {
+                case.aliases.clone()
+            } else {
+                Vec::new()
+            },
+            status,
+            artifact_kind: Some("source".to_string()),
+            tombstone: false,
+            obs_hlc: 0,
+            conflict: None,
+            path_claim: false,
+        });
+    }
+    let mut moves = BTreeMap::new();
+    if !case.path_moves.is_empty() {
+        let list: Vec<PathMove> = case
+            .path_moves
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| PathMove {
+                hlc: (index + 1) as u64,
+                class: match entry.class {
+                    R14CopyMoveClass::Explicit => MoveClass::Explicit,
+                    R14CopyMoveClass::Confirmed => MoveClass::Confirmed,
+                    R14CopyMoveClass::Committed => MoveClass::Committed,
+                    R14CopyMoveClass::Observed => MoveClass::Observed,
+                },
+                from: PathVal {
+                    root: "project".to_string(),
+                    text: entry.from.clone(),
+                },
+                to: PathVal {
+                    root: "project".to_string(),
+                    text: entry.to.clone(),
+                },
+                git: None,
+            })
+            .collect();
+        moves.insert("project".to_string(), list);
+    }
+    Ok(View {
+        files,
+        moves,
+        anchor_conflicts: Vec::new(),
+    })
+}
+
+fn r14_copy_git(
+    case: &R14CopyCase,
+    blobs: &std::collections::BTreeMap<String, String>,
+) -> crate::r4::git::Git {
+    use crate::r4::git::{Commit, Git, Head, Repo};
+    if case.git == R14CopyGit::Absent {
+        return Git::default();
+    }
+    let mut commits = BTreeMap::new();
+    for commit in &case.git_commits {
+        let mut tree = BTreeMap::new();
+        for entry in &case.git_entries {
+            if entry.commit == commit.id {
+                let blob = blobs
+                    .get(&entry.blob)
+                    .expect("the blob table has every blob token");
+                tree.insert(entry.path.clone(), blob.clone());
+            }
+        }
+        commits.insert(
+            commit.id.clone(),
+            Commit {
+                id: commit.id.clone(),
+                parents: commit.parent.iter().cloned().collect(),
+                committer_time: commit.committer_secs,
+                author_time: commit.committer_secs,
+                tree,
+            },
+        );
+    }
+    let head_id = case.git_head.clone().expect("git present has a head");
+    let mut refs = BTreeMap::new();
+    refs.insert("refs/heads/main".to_string(), head_id);
+    let repo = Repo {
+        algo: Algo::Sha1,
+        commits,
+        refs,
+        blobs: BTreeMap::new(),
+    };
+    let mut repos = BTreeMap::new();
+    repos.insert(R14_COPY_REPO.to_string(), repo);
+    let mut heads = BTreeMap::new();
+    heads.insert(
+        R14_COPY_ROOT.to_string(),
+        (
+            R14_COPY_REPO.to_string(),
+            Head::Ref("refs/heads/main".to_string()),
+        ),
+    );
+    Git { repos, heads }
+}
+
+type R14CopyLaneScope = ([u8; 16], Vec<String>);
+
+fn r14_copy_lane_scope(case: &R14CopyCase) -> Result<Option<R14CopyLaneScope>, &'static str> {
+    let mut epoch_refs = std::collections::BTreeSet::new();
+    for epoch in &case.epochs {
+        if let R14CopyEpochKind::LaneOwned { reference, .. } = &epoch.kind {
+            epoch_refs.insert(reference.clone());
+        }
+    }
+    if epoch_refs.len() > 1 {
+        return Err("schema topic 1/2: two distinct lane refs carry lane-owned epochs");
+    }
+    let selected = if case.lanes.len() == 1 {
+        Some(case.lanes[0].reference.clone())
+    } else if let Some(reference) = epoch_refs.iter().next() {
+        Some(reference.clone())
+    } else if case.lanes.is_empty() {
+        None
+    } else {
+        return Err("schema topic 1/2: multiple lane refs without one lane scope");
+    };
+    match selected {
+        None => Ok(None),
+        Some(reference) => {
+            let lane = case
+                .lanes
+                .iter()
+                .find(|lane| lane.reference == reference)
+                .ok_or("lane scope without lane")?;
+            let lane_ref = &lane.reference;
+            let label = format!("r14-copy-lane-{lane_ref}");
+            let digest = r14_copy_digest(&label);
+            Ok(Some((digest, lane.globs.clone())))
+        }
+    }
+}
+
+fn r14_copy_runtime(
+    case: &R14CopyCase,
+    oids: &std::collections::BTreeMap<String, R14CopyOidValue>,
+) -> Result<crate::r4::cascade::Runtime, &'static str> {
+    use crate::r4::cascade::{EpochKind, FileObs, Intent, Runtime, TreeRow};
+    let mut runtime = Runtime::default();
+    for (index, node) in case.nodes.iter().enumerate() {
+        let n = (index + 1) as u32;
+        let last_oid = match &node.last_oid {
+            Some(token) => Some(oids.get(token).ok_or("unknown oid token")?.oid.clone()),
+            None => None,
+        };
+        if let Some(observation) = case
+            .obs
+            .iter()
+            .find(|observation| observation.name == node.name)
+        {
+            runtime.fileobs.insert(
+                (n, R14_COPY_ROOT.to_string()),
+                FileObs {
+                    last_oid,
+                    creation_ns: Some(observation.creation_ns),
+                    verified_at: observation.verified_at,
+                    ..FileObs::default()
+                },
+            );
+        } else if last_oid.is_some() {
+            runtime.fileobs.insert(
+                (n, R14_COPY_ROOT.to_string()),
+                FileObs {
+                    last_oid,
+                    creation_ns: None,
+                    verified_at: 0,
+                    ..FileObs::default()
+                },
+            );
+        }
+    }
+    if let Some(path) = &case.fsintent {
+        let f = case
+            .nodes
+            .iter()
+            .find(|node| node.name == "f")
+            .ok_or("missing node f")?;
+        runtime.intents.push(Intent {
+            tree: R14_COPY_ROOT.to_string(),
+            items: vec![(f.path.clone(), Some(path.clone()))],
+            open: true,
+            recovered: false,
+        });
+    }
+    let mut lane_digests = BTreeMap::new();
+    for lane in &case.lanes {
+        let lane_ref = &lane.reference;
+        let label = format!("r14-copy-lane-{lane_ref}");
+        lane_digests.insert(lane.reference.clone(), r14_copy_digest(&label));
+    }
+    let mut epochs: Vec<(EpochKind, u64)> = Vec::new();
+    for epoch in &case.epochs {
+        let kind = match &epoch.kind {
+            R14CopyEpochKind::Full => EpochKind::Full,
+            R14CopyEpochKind::Partial => EpochKind::Partial,
+            R14CopyEpochKind::LaneOwned { reference, same } => {
+                let lane = case
+                    .lanes
+                    .iter()
+                    .find(|lane| lane.reference == *reference)
+                    .ok_or("lane-owned epoch without lane")?;
+                let digest = if *same {
+                    *lane_digests.get(reference).ok_or("lane digest")?
+                } else {
+                    let mut label = format!("r14-copy-lane-different-{reference}");
+                    let mut digest = r14_copy_digest(&label);
+                    let mut attempt = 1u64;
+                    while lane_digests.values().any(|known| *known == digest) {
+                        label = format!("r14-copy-lane-different-{reference}-{attempt}");
+                        digest = r14_copy_digest(&label);
+                        attempt += 1;
+                    }
+                    digest
+                };
+                EpochKind::LaneOwned {
+                    digest,
+                    globs: lane.globs.clone(),
+                }
+            }
+        };
+        epochs.push((kind, epoch.hlc));
+    }
+    let epochs_present = !epochs.is_empty();
+    let max_settle = epochs
+        .iter()
+        .map(|(_, hlc)| *hlc)
+        .chain(case.obs.iter().map(|observation| observation.verified_at))
+        .max()
+        .unwrap_or(0);
+    let (first_settle_done, last_settle_hlc) = match case.command {
+        R14CopyCommand::Settle => (true, case.settle_last.ok_or("settle without settle-last")?),
+        R14CopyCommand::Read => (epochs_present || max_settle != 0, max_settle),
+    };
+    runtime.trees.insert(
+        R14_COPY_ROOT.to_string(),
+        TreeRow {
+            first_settle_done,
+            last_settle_hlc,
+            epochs,
+        },
+    );
+    Ok(runtime)
+}
+
+fn r14_copy_params(case: &R14CopyCase) -> Result<crate::r4::cascade::Params, &'static str> {
+    let lane_scope = r14_copy_lane_scope(case)?;
+    Ok(crate::r4::cascade::Params {
+        settle: case.command == R14CopyCommand::Settle,
+        skew_ns: R14_COPY_SKEW_NS,
+        algo: Algo::Sha1,
+        lane_scope,
+        ..crate::r4::cascade::Params::default()
+    })
+}
+
+struct R14CopyBound {
+    view: crate::r4::cascade::View,
+    fs: crate::r4::tree::Fs,
+    git: crate::r4::git::Git,
+    runtime: crate::r4::cascade::Runtime,
+    params: crate::r4::cascade::Params,
+}
+
+fn r14_copy_build(case: &R14CopyCase) -> Result<R14CopyBound, &'static str> {
+    let oids = r14_copy_oid_table(case)?;
+    let blobs = r14_copy_blob_table(case)?;
+    let fs = r14_copy_tree(case, &oids)?;
+    let view = r14_copy_view(case, &oids)?;
+    let git = r14_copy_git(case, &blobs);
+    let runtime = r14_copy_runtime(case, &oids)?;
+    let params = r14_copy_params(case)?;
+    Ok(R14CopyBound {
+        view,
+        fs,
+        git,
+        runtime,
+        params,
+    })
+}
+
+fn r14_copy_expect_text(expect: &R14CopyExpect) -> String {
+    match expect {
+        R14CopyExpect::MovedAuto(path) => format!("moved-auto {path:?}"),
+        R14CopyExpect::IdenticalCopy(path) => format!("identical-copy {path:?}"),
+        R14CopyExpect::Missing => "missing".to_string(),
+    }
+}
+
+fn r14_copy_check_case(case: &R14CopyCase, failures: &mut Vec<String>) {
+    use crate::r4::cascade::resolve_file;
+    use crate::r4::strings::State;
+    let bound = match r14_copy_build(case) {
+        Ok(bound) => bound,
+        Err(reason) => {
+            failures.push(format!("{} build: {reason}", case.id));
+            return;
+        }
+    };
+    let Some(index) = case.nodes.iter().position(|node| node.name == "f") else {
+        failures.push(format!("{} missing node f", case.id));
+        return;
+    };
+    let node = &bound.view.files[index];
+    let result = resolve_file(
+        node,
+        &bound.view,
+        &bound.fs,
+        &bound.git,
+        &bound.runtime,
+        R14_COPY_ROOT,
+        &bound.params,
+    );
+    let proposals: Vec<(u8, &str)> = result
+        .proposals
+        .iter()
+        .map(|proposal| (proposal.detail, proposal.path.as_str()))
+        .collect();
+    let ok = match &case.expect {
+        R14CopyExpect::MovedAuto(path) => {
+            result.state == State::MovedAuto && result.at.as_deref() == Some(path.as_str())
+        }
+        R14CopyExpect::IdenticalCopy(path) => {
+            result.state == State::MovedNeedsConfirm
+                && result.proposals.len() == 1
+                && result.proposals[0].detail == 10
+                && result.proposals[0].path.as_str() == path.as_str()
+        }
+        R14CopyExpect::Missing => {
+            result.state == State::Missing
+                && result.candidates.is_empty()
+                && result.proposals.is_empty()
+        }
+    };
+    if !ok {
+        failures.push(format!(
+            "{}: expected {}, observed state {:?} at {:?} proposals {:?} candidates {:?}",
+            case.id,
+            r14_copy_expect_text(&case.expect),
+            result.state,
+            result.at,
+            proposals,
+            result.candidates
+        ));
+    }
+}
+
+const R14_COPY_CONTROL_FIXTURE: &str = r#"r14-copy-v1
+# control comment
+%% case control-parse
+%% source control section
+%% note control sample
+%% os macos
+%% btime copied-by-clones
+%% granularity-ns 1000
+%% git present
+%% git-commit c1 - 100
+%% git-entry c1 "old.md" blob b1
+%% git-head c1
+%% observed-git c1
+%% node f "old.md" present o1 o2 4096
+%% alias "alias-old.md"
+%% obs f creation 5000000 verified-at 65536000
+%% dir "dir"
+%% disk "new.md" o1 5000000 5000000 clone
+%% path-move explicit "a/" "b/"
+%% fsintent "new.md"
+%% lane lane-a "**"
+%% epoch full-tree 65536000
+%% epoch lane-owned lane-a 65536000 same
+%% command settle
+%% settle-last 65536000
+%% expect identical-copy "new.md"
+%% end
+"#;
+
+fn r14_copy_control_parse() {
+    let parsed =
+        r14_copy_cases(R14_COPY_CONTROL_FIXTURE.as_bytes()).expect("control fixture parses");
+    assert_eq!(parsed.len(), 1);
+    let case = &parsed[0];
+    assert_eq!(case.id, "control-parse");
+    assert_eq!(case.os, R14CopyOs::Macos);
+    assert_eq!(case.btime, R14CopyBtime::CopiedByClones);
+    assert_eq!(case.granularity_ns, 1000);
+    assert_eq!(case.git, R14CopyGit::Present);
+    assert_eq!(case.git_commits.len(), 1);
+    assert_eq!(case.git_entries.len(), 1);
+    assert_eq!(case.git_head.as_deref(), Some("c1"));
+    assert_eq!(case.observed_git.as_deref(), Some("c1"));
+    assert_eq!(case.nodes.len(), 1);
+    assert_eq!(case.nodes[0].last_oid.as_deref(), Some("o2"));
+    assert_eq!(case.aliases.len(), 1);
+    assert_eq!(case.aliases[0], "alias-old.md");
+    assert_eq!(case.obs.len(), 1);
+    assert_eq!(case.dirs.len(), 1);
+    assert_eq!(case.dirs[0], "dir");
+    assert_eq!(case.disk.len(), 1);
+    assert!(case.disk[0].clone);
+    assert_eq!(case.path_moves.len(), 1);
+    assert_eq!(case.fsintent.as_deref(), Some("new.md"));
+    assert_eq!(case.lanes.len(), 1);
+    assert_eq!(case.epochs.len(), 2);
+    assert_eq!(case.command, R14CopyCommand::Settle);
+    assert_eq!(case.settle_last, Some(65_536_000));
+    assert_eq!(
+        case.expect,
+        R14CopyExpect::IdenticalCopy("new.md".to_string())
+    );
+    assert!(r14_copy_build(case).is_ok());
+    assert!(r14_copy_cases(b"wrong-header\n").is_err());
+}
+
+fn r14_copy_control_base(expect: R14CopyExpect) -> R14CopyCase {
+    R14CopyCase {
+        id: "control".to_string(),
+        os: R14CopyOs::Linux,
+        btime: R14CopyBtime::Unforgeable,
+        granularity_ns: 1000,
+        git: R14CopyGit::Absent,
+        git_commits: Vec::new(),
+        git_entries: Vec::new(),
+        git_head: None,
+        observed_git: None,
+        nodes: vec![R14CopyNode {
+            name: "f".to_string(),
+            path: "old.md".to_string(),
+            status: R14CopyNodeStatus::Present,
+            oid: "o1".to_string(),
+            last_oid: None,
+            bytes: 4096,
+        }],
+        aliases: Vec::new(),
+        obs: Vec::new(),
+        dirs: Vec::new(),
+        disk: vec![R14CopyDisk {
+            path: "new.md".to_string(),
+            oid: "o1".to_string(),
+            creation_ns: 5_000_000,
+            changetime_ns: 5_000_000,
+            clone: false,
+        }],
+        path_moves: Vec::new(),
+        fsintent: None,
+        lanes: Vec::new(),
+        epochs: Vec::new(),
+        command: R14CopyCommand::Read,
+        settle_last: None,
+        expect,
+    }
+}
+
+fn r14_copy_controls() {
+    r14_copy_control_parse();
+
+    let mut proposal_case =
+        r14_copy_control_base(R14CopyExpect::IdenticalCopy("new.md".to_string()));
+    proposal_case.obs.push(R14CopyObs {
+        name: "f".to_string(),
+        creation_ns: 5_000_000,
+        verified_at: 0,
+    });
+    let mut failures = Vec::new();
+    r14_copy_check_case(&proposal_case, &mut failures);
+    assert!(
+        failures.is_empty(),
+        "positive identical-copy control: {}",
+        failures.join("; ")
+    );
+
+    let mut line3_case = r14_copy_control_base(R14CopyExpect::Missing);
+    line3_case.obs.push(R14CopyObs {
+        name: "f".to_string(),
+        creation_ns: 1_000_000,
+        verified_at: 65_536_000,
+    });
+    line3_case.disk[0].creation_ns = 2_000_000;
+    line3_case.disk[0].changetime_ns = 2_000_000;
+    let mut failures = Vec::new();
+    r14_copy_check_case(&line3_case, &mut failures);
+    assert!(
+        failures.is_empty(),
+        "positive line-3 missing control: {}",
+        failures.join("; ")
+    );
+
+    let mut intent_case = r14_copy_control_base(R14CopyExpect::MovedAuto("new.md".to_string()));
+    intent_case.fsintent = Some("new.md".to_string());
+    let mut failures = Vec::new();
+    r14_copy_check_case(&intent_case, &mut failures);
+    assert!(
+        failures.is_empty(),
+        "positive moved-auto control: {}",
+        failures.join("; ")
+    );
+
+    let mut negative_case = r14_copy_control_base(R14CopyExpect::Missing);
+    negative_case.obs.push(R14CopyObs {
+        name: "f".to_string(),
+        creation_ns: 5_000_000,
+        verified_at: 0,
+    });
+    let mut failures = Vec::new();
+    r14_copy_check_case(&negative_case, &mut failures);
+    assert!(
+        !failures.is_empty(),
+        "negative control must report a mismatch"
+    );
+}
+
+/// Reads the R14 copy-rule fixture through the public grammar and drives the real resolver over every case.
+#[test]
+fn r14_copy_independent_fixture() {
+    use std::fs::File;
+    use std::io::{ErrorKind, Read};
+
+    r14_copy_controls();
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(R14_COPY_FIXTURE);
+    let file = File::open(&path).unwrap_or_else(|error| {
+        if error.kind() == ErrorKind::NotFound {
+            panic!(
+                "R14_COPY_INPUT_ABSENT: File::open {}: {error}",
+                path.display()
+            );
+        }
+        panic!("open {}: {error}", path.display());
+    });
+    let mut bytes = Vec::new();
+    file.take((R14_COPY_CAP + 1) as u64)
+        .read_to_end(&mut bytes)
+        .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+    let cases =
+        r14_copy_cases(&bytes).unwrap_or_else(|reason| panic!("{}: {reason}", path.display()));
+    let expectations = cases.len();
+    let mut failures = Vec::new();
+    for case in &cases {
+        r14_copy_check_case(case, &mut failures);
+    }
+    assert!(
+        failures.is_empty(),
+        "R14 copy fixture mismatches ({} cases, {} expectations):\n{}",
+        cases.len(),
+        expectations,
+        failures.join("\n")
+    );
+}
