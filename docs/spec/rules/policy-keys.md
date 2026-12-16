@@ -85,7 +85,7 @@ Column notes:
 |---|---|---|---|---|---|
 | KF-001 | `invariance` | WP-90 | design | [API §2.5] DT-2; [API §16.7]; [F17 §1.5] SP-1; [CFG §9.4] | The model reads no such key: the reference stream of every allowed value gives the same results, commit ids, state and runtime snapshots as the default ([RULES/policy-keys] §2). The key's own checker (column `checker`) tests its effect. |
 | KF-002 | `context::resolve_branch` | WP-90 | design | [API §4.2] CX-2; [CFG §10.1] | CX-2 in its order of record, `default-branch` last. |
-| KF-003 | `derived::affected_with_budget` | WP-90 | design | [F17 §8.2]; [CFG §10.2] P23 | The commit's `affected` set, complete iff the suspects fit the budget. |
+| KF-003 | `derived::affected_with_budget` | WP-90 | design | [F17 §8.2]; [CFG §10.2] P23 | Computes `A(c) ∪ S(c)` within the budget and `A(c)` beyond it, with the `affected_complete` flag; the write path adds the notified nodes `N(c)` of [F13 §6.3] to `affected`. |
 | KF-004 | `idem::Table::lookup` | WP-90 | design | [API §7.4]; [F17 §11.1]; [CFG §10.2] P28, P29 | The idempotency lookup with its two windows (CK-6). |
 | KF-005 | `gc::reachable_after_gc` | WP-90 | design | [API §8.5]; [F17 §11.2]; [CFG §10.2] P30, P31 | Reachability at a `Gc` run; the dropped commits stop resolving (E301). |
 | KF-006 | `crash::survives` | WP-90 | design | [CFG §10.3]; [F05 §6.1]; [API §10.2] | Whether an acknowledged record of a kind survives an OS crash; the deadlines a lease may have after one. |
