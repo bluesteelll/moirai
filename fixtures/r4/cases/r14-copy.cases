@@ -1,0 +1,401 @@
+r14-copy-v1
+%% case scope-dirname
+%% os linux
+%% btime unforgeable
+%% granularity-ns 1000
+%% git absent
+%% node f "a/old.md" present o1 - 4096
+%% obs f creation 5000000 verified-at 65536000
+%% dir "a"
+%% disk "a/q.md" o1 5000000 6000000
+%% command read
+%% expect identical-copy "a/q.md"
+%% end
+
+%% case scope-parent
+%% os linux
+%% btime unforgeable
+%% granularity-ns 1000
+%% git absent
+%% node f "a/b/old.md" present o1 - 4096
+%% obs f creation 5000000 verified-at 65536000
+%% dir "a"
+%% dir "a/b"
+%% disk "a/q.md" o1 5000000 6000000
+%% command read
+%% expect identical-copy "a/q.md"
+%% end
+
+%% case scope-root
+%% os linux
+%% btime unforgeable
+%% granularity-ns 1000
+%% git absent
+%% node f "old.md" present o1 - 4096
+%% obs f creation 5000000 verified-at 65536000
+%% disk "q.md" o1 5000000 6000000
+%% command read
+%% expect identical-copy "q.md"
+%% end
+
+%% case scope-alias
+%% os linux
+%% btime unforgeable
+%% granularity-ns 1000
+%% git absent
+%% node f "a/old.md" present o1 - 4096
+%% alias "b/moved.md"
+%% alias "c/old2.md"
+%% obs f creation 5000000 verified-at 65536000
+%% dir "a"
+%% dir "b"
+%% dir "c"
+%% disk "c/q.md" o1 5000000 6000000
+%% command read
+%% expect identical-copy "c/q.md"
+%% end
+
+%% case scope-path-move
+%% os linux
+%% btime unforgeable
+%% granularity-ns 1000
+%% git absent
+%% node f "old/a/f.md" present o1 - 4096
+%% obs f creation 5000000 verified-at 65536000
+%% dir "old"
+%% dir "old/a"
+%% dir "new"
+%% dir "new/a"
+%% disk "new/a/other.md" o1 5000000 6000000
+%% path-move observed "old/" "new/"
+%% command read
+%% expect identical-copy "new/a/other.md"
+%% end
+
+%% case scope-path-move-explicit
+%% os linux
+%% btime unforgeable
+%% granularity-ns 1000
+%% git absent
+%% node f "old/a/f.md" present o1 - 4096
+%% obs f creation 5000000 verified-at 65536000
+%% dir "old"
+%% dir "old/a"
+%% dir "new"
+%% dir "new/a"
+%% disk "new/a/other.md" o1 5000000 6000000
+%% path-move explicit "old/" "new/"
+%% command read
+%% expect identical-copy "new/a/other.md"
+%% end
+
+%% case scope-not-recursive
+%% os linux
+%% btime unforgeable
+%% granularity-ns 1000
+%% git absent
+%% node f "a/old.md" present o1 - 4096
+%% obs f creation 5000000 verified-at 65536000
+%% dir "a"
+%% dir "a/sub"
+%% disk "a/sub/q.md" o1 5000000 6000000
+%% command read
+%% expect missing
+%% end
+
+%% case scope-dir-absent
+%% os linux
+%% btime unforgeable
+%% granularity-ns 1000
+%% git absent
+%% node f "gone/old.md" present o1 - 4096
+%% alias "a/old.md"
+%% obs f creation 5000000 verified-at 65536000
+%% dir "a"
+%% disk "a/q.md" o1 5000000 6000000
+%% command read
+%% expect identical-copy "a/q.md"
+%% end
+
+%% case scope-path-move-nonprefix
+%% os linux
+%% btime unforgeable
+%% granularity-ns 1000
+%% git absent
+%% node f "a/old.md" present o1 - 4096
+%% obs f creation 5000000 verified-at 65536000
+%% dir "a"
+%% dir "x"
+%% disk "x/q.md" o1 5000000 6000000
+%% path-move explicit "other/" "x/"
+%% command read
+%% expect missing
+%% end
+
+%% case cand-last-oid
+%% os linux
+%% btime unforgeable
+%% granularity-ns 1000
+%% git absent
+%% node f "a/old.md" present o1 o2 4096
+%% obs f creation 5000000 verified-at 65536000
+%% dir "a"
+%% disk "a/q.md" o2 5000000 6000000
+%% command read
+%% expect identical-copy "a/q.md"
+%% end
+
+%% case cand-other-oid
+%% os windows
+%% btime absent
+%% granularity-ns 1000
+%% git absent
+%% node f "a/old.md" present o1 - 4096
+%% obs f creation 5000000 verified-at 65536000
+%% dir "a"
+%% disk "a/q.md" o3 5000000 6000000
+%% command read
+%% expect missing
+%% end
+
+%% case cand-bound
+%% os linux
+%% btime unforgeable
+%% granularity-ns 1000
+%% git absent
+%% node f "a/old.md" present o1 - 4096
+%% node g "a/q.md" present o4 - 4096
+%% obs f creation 5000000 verified-at 65536000
+%% dir "a"
+%% disk "a/q.md" o1 5000000 6000000
+%% command read
+%% expect missing
+%% end
+
+%% case cand-never-name
+%% os linux
+%% btime unforgeable
+%% granularity-ns 1000
+%% git absent
+%% node f "a/old.md" present o1 - 4096
+%% obs f creation 5000000 verified-at 65536000
+%% dir "a"
+%% disk "a/q.tmp" o1 5000000 6000000
+%% command read
+%% expect missing
+%% end
+
+%% case cand-ignored-output
+%% os linux
+%% btime unforgeable
+%% granularity-ns 1000
+%% git absent
+%% node f "a/old.md" present o1 - 4096
+%% alias "target/moved.md"
+%% obs f creation 5000000 verified-at 65536000
+%% dir "a"
+%% dir "target"
+%% disk "target/q.md" o1 5000000 6000000
+%% command read
+%% expect missing
+%% end
+
+%% case line1-e6-one-commit
+%% os linux
+%% btime unforgeable
+%% granularity-ns 1000
+%% git present
+%% git-commit c0 - 1000
+%% git-commit c1 c0 1100
+%% git-commit c2 c1 1200
+%% git-entry c0 "a/old.md" blob b1
+%% git-entry c1 "a/new.md" blob b1
+%% git-entry c2 "a/final.md" blob b1
+%% git-head c2
+%% observed-git c0
+%% node f "a/old.md" present o1 - 4096
+%% obs f creation 5000000 verified-at 65536000
+%% dir "a"
+%% disk "a/new.md" o1 5000000 6000000
+%% command read
+%% expect moved-auto "a/new.md"
+%% end
+
+%% case line1-e1-intent
+%% os linux
+%% btime unforgeable
+%% granularity-ns 1000
+%% git absent
+%% node f "a/old.md" present o1 - 4096
+%% obs f creation 5000000 verified-at 65536000
+%% dir "a"
+%% disk "a/new.md" o1 5000000 6000000
+%% fsintent "a/new.md"
+%% command read
+%% expect moved-auto "a/new.md"
+%% end
+
+%% case line2-btime-unforgeable
+%% os linux
+%% btime unforgeable
+%% granularity-ns 1000
+%% git absent
+%% node f "b/old.md" present o1 - 4096
+%% obs f creation 5000000 verified-at 65536000
+%% dir "b"
+%% disk "b/q.md" o1 5000000 6000000
+%% command read
+%% expect identical-copy "b/q.md"
+%% end
+
+%% case line2-btime-absent
+%% os linux
+%% btime absent
+%% granularity-ns 1000
+%% git absent
+%% node f "a/old.md" present o1 - 4096
+%% obs f creation 5000000 verified-at 65536000
+%% dir "a"
+%% disk "a/q.md" o1 5000000 6000000
+%% command read
+%% expect identical-copy "a/q.md"
+%% end
+
+%% case line2-btime-copied-by-clones
+%% os macos
+%% btime copied-by-clones
+%% granularity-ns 1000
+%% git absent
+%% node f "a/old.md" present o1 - 4096
+%% obs f creation 5000000 verified-at 65536000
+%% dir "a"
+%% disk "a/q.md" o1 5000000 6000000 clone
+%% command read
+%% expect identical-copy "a/q.md"
+%% end
+
+%% case line4-extra-enumerated-file
+%% os linux
+%% btime unforgeable
+%% granularity-ns 1000
+%% git absent
+%% node f "a/old.md" present o1 - 4096
+%% obs f creation 5000000 verified-at 65536000
+%% dir "a"
+%% disk "a/q.md" o1 5000000 6000000
+%% disk "a/r.tmp" o9 5000000 6000000
+%% command read
+%% expect identical-copy "a/q.md"
+%% end
+
+%% case line4-other-node-observation
+%% os linux
+%% btime unforgeable
+%% granularity-ns 1000
+%% git absent
+%% node f "a/old.md" present o1 - 4096
+%% node g "a/g.md" present o4 - 4096
+%% obs f creation 5000000 verified-at 65536000
+%% obs g creation 5000000 verified-at 65536000
+%% dir "a"
+%% disk "a/q.md" o1 5000000 6000000
+%% command read
+%% expect identical-copy "a/q.md"
+%% end
+
+%% case line4-changetime-at-v
+%% os linux
+%% btime unforgeable
+%% granularity-ns 1000
+%% git absent
+%% node f "a/old.md" present o1 - 4096
+%% obs f creation 5000000 verified-at 65536000
+%% dir "a"
+%% disk "a/q.md" o1 5000000 1000000000
+%% command read
+%% expect identical-copy "a/q.md"
+%% end
+
+%% case line3-before-verified-at
+%% os linux
+%% btime unforgeable
+%% granularity-ns 1000
+%% git absent
+%% node f "a/old.md" present o1 - 4096
+%% obs f creation 9000000 verified-at 65536000
+%% dir "a"
+%% disk "a/q.md" o1 5000000 6000000
+%% command read
+%% expect missing
+%% end
+
+%% case line3-v-full-tree-epoch
+%% os linux
+%% btime unforgeable
+%% granularity-ns 1000
+%% git absent
+%% node f "a/old.md" present o1 - 4096
+%% obs f creation 9000000 verified-at 65536000
+%% dir "a"
+%% disk "a/q.md" o1 9999000000 10000000000
+%% epoch full-tree 655360000
+%% command read
+%% expect missing
+%% end
+
+%% case line3-v-lane-owned-epoch
+%% os linux
+%% btime unforgeable
+%% granularity-ns 1000
+%% git absent
+%% node f "a/old.md" present o1 - 4096
+%% obs f creation 9000000 verified-at 65536000
+%% dir "a"
+%% disk "a/q.md" o1 19999000000 20000000000
+%% lane L1 "a/**"
+%% epoch full-tree 655360000
+%% epoch lane-owned L1 1310720000 same
+%% command read
+%% expect missing
+%% end
+
+%% case line3-v-verified-at-newer
+%% os linux
+%% btime unforgeable
+%% granularity-ns 1000
+%% git absent
+%% node f "a/old.md" present o1 - 4096
+%% obs f creation 9000000 verified-at 655360000
+%% dir "a"
+%% disk "a/q.md" o1 9999000000 10000000000
+%% epoch full-tree 65536000
+%% command read
+%% expect missing
+%% end
+
+%% case line4-no-obs
+%% os linux
+%% btime unforgeable
+%% granularity-ns 1000
+%% git absent
+%% node f "a/old.md" present o1 - 4096
+%% dir "a"
+%% disk "a/q.md" o1 5000000 6000000
+%% command read
+%% expect identical-copy "a/q.md"
+%% end
+
+%% case line4-e7-candidate
+%% os linux
+%% btime unforgeable
+%% granularity-ns 1000
+%% git absent
+%% node f "a/old.md" present o1 - 4096
+%% obs f creation 5000000 verified-at 65536000
+%% dir "a"
+%% dir "b"
+%% disk "b/new.md" o1 5000000 2000000000
+%% command settle
+%% settle-last 65536000
+%% expect identical-copy "b/new.md"
+%% end

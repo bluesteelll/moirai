@@ -228,3 +228,31 @@ and drives the real resolver.
 | Row | Fixture |
 |---|---|
 | 60-AU-R14-twin | `fixtures/r4/cases/r14-twins.cases` |
+
+## R14 copy rule
+
+`cases/r14-copy.cases` contains 28 synthetic, specification-authored WP-21 cases
+for E4 and the copy rule of [F20 §5.9] ([80 §2.11.4] rule 1). The file has the header
+line `r14-copy-v1` and the case directives `%% case`, `%% os`, `%% btime`,
+`%% granularity-ns`, `%% node`, `%% alias`, `%% obs`, `%% dir`, `%% disk`,
+`%% path-move`, `%% fsintent`, `%% git`, `%% git-commit`, `%% git-entry`,
+`%% git-head`, `%% observed-git`, `%% lane`, `%% epoch`, `%% command`,
+`%% settle-last`, `%% expect` and `%% end` (`%% source` and `%% note` are defined
+comments the file does not use); its schema is the model-facing grammar the
+paired WP-92 witness uses. Each case states the tree's volume class and timestamp
+granularity, the file nodes and aliases, the `FILEOBS` rows, the existing
+directories and regular files with their creation and change times, the
+`path_moves` entries, the git history where present, the `TREES` settle epochs and
+lane globs, and the expected file-level outcome for F (`moved-auto`,
+`moved-needs-confirm (identical copy)`, or `missing`). No case asserts an outcome
+that depends on an unfilled hole or a draft value; the clauses whose outcome the
+chapter leaves open are [F20 §5.9] line 2's positive `exact` outcome and its
+uniqueness, clone and ChangeTime conditions, which wait for the fills of
+HOLE(F20-btime-ntfs), HOLE(F20-ctime-rename) and HOLE(F20-clock-skew) (the Holes
+rows of `docs/spec/format/20-r4-resolver-constants.md` and open point 15 there),
+and the line-3 branch "not possibly before V". The paired WP-92 witness reads the
+file's bytes and drives the real resolver.
+
+| Row | Fixture |
+|---|---|
+| 60-AU-R14-copy | `fixtures/r4/cases/r14-copy.cases` |
