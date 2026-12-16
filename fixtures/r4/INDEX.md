@@ -211,3 +211,20 @@ checked by the paired WP-92 witness in an ordinary bound no-Git tree.
 | Row | Fixture |
 |---|---|
 | 60-AU-R14-E3d | `fixtures/r4/cases/r14-e3d.cases` |
+
+## R14 twin rule
+
+`cases/r14-twins.cases` contains 32 synthetic, specification-authored WP-21 cases
+for the twin rule of [F20 §3.5] ([80 §2.11.4] rule 2). The file has the header
+line `r14-twins-v1` and the case directives `%% case`, `%% content-algorithm`,
+`%% git-algorithm`, `%% git`, `%% git-entry`, `%% node`, `%% disk`, `%% expect`
+and `%% end`; its schema is the model-facing grammar the paired WP-92 witness
+uses. Each case states the view's file nodes, the disk spellings and whole
+`OsFileId` tokens, the git tree's blob and link paths, the symbolic oid equality
+classes with the case's content and git algorithms, and the expected twin-rule
+outcome for every live node path. The paired WP-92 witness reads the file's bytes
+and drives the real resolver.
+
+| Row | Fixture |
+|---|---|
+| 60-AU-R14-twin | `fixtures/r4/cases/r14-twins.cases` |

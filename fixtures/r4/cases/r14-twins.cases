@@ -1,0 +1,394 @@
+r14-twins-v1
+%% case singleton-no-twin
+%% content-algorithm sha1
+%% git-algorithm sha1
+%% git absent
+%% node n1 "docs/plan.md" present o1
+%% disk "docs/plan.md" ok f1 o1
+%% expect n1 continues
+%% end
+
+%% case fold-different-members
+%% content-algorithm sha1
+%% git-algorithm sha1
+%% git present
+%% git-entry "docs/notes.md" blob o3
+%% node n1 "docs/a.md" present o1
+%% node n2 "docs/b.md" present o2
+%% disk "docs/a.md" ok f1 o1
+%% disk "docs/b.md" ok f1 o1
+%% disk "docs/notes.md" ok f1 o1
+%% expect n1 continues
+%% expect n2 continues
+%% end
+
+%% case status-present-planned
+%% content-algorithm sha1
+%% git-algorithm sha1
+%% git absent
+%% node n1 "docs/Plan.md" present -
+%% node n2 "docs/plan.md" planned -
+%% disk "docs/Plan.md" ok f1 o1
+%% disk "docs/plan.md" ok f1 o1
+%% expect n1 ambiguous-case
+%% expect n2 continues
+%% end
+
+%% case status-removed-excluded
+%% content-algorithm sha1
+%% git-algorithm sha1
+%% git absent
+%% node n1 "docs/plan.md" present -
+%% node n2 "docs/Plan.md" removed -
+%% disk "docs/plan.md" ok f1 o1
+%% disk "docs/Plan.md" ok f1 o1
+%% expect n1 continues
+%% end
+
+%% case git-absent-ignores-disk-spelling
+%% content-algorithm sha1
+%% git-algorithm sha1
+%% git absent
+%% node n1 "docs/plan.md" present o2
+%% disk "docs/plan.md" ok f1 o1
+%% disk "docs/Plan.md" ok f1 o1
+%% expect n1 continues
+%% end
+
+%% case git-blob-match-unique
+%% content-algorithm sha1
+%% git-algorithm sha1
+%% git present
+%% git-entry "docs/Plan.md" blob o1
+%% node n1 "docs/plan.md" present o2
+%% disk "docs/plan.md" ok f1 o1
+%% disk "docs/Plan.md" ok f1 o1
+%% expect n1 missing-not-representable
+%% end
+
+%% case git-blob-node-match
+%% content-algorithm sha1
+%% git-algorithm sha1
+%% git present
+%% git-entry "docs/plan.md" blob o1
+%% node n1 "docs/plan.md" present -
+%% node n2 "docs/Plan.md" present -
+%% disk "docs/plan.md" ok f1 o1
+%% disk "docs/Plan.md" ok f1 o1
+%% expect n1 continues
+%% expect n2 missing-not-representable
+%% end
+
+%% case last-oid-union
+%% content-algorithm sha1
+%% git-algorithm sha1
+%% git present
+%% git-entry "docs/plan.md" blob o2
+%% node n1 "docs/plan.md" present o1
+%% node n2 "docs/Plan.md" present -
+%% disk "docs/plan.md" ok f1 o1
+%% disk "docs/Plan.md" ok f1 o1
+%% expect n1 continues
+%% expect n2 missing-not-representable
+%% end
+
+%% case git-link-match-unique
+%% content-algorithm sha1
+%% git-algorithm sha1
+%% git present
+%% git-entry "bin/Tool" link o1
+%% node n1 "bin/tool" present -
+%% disk "bin/tool" ok f1 o1
+%% disk "bin/Tool" ok f1 o1
+%% expect n1 missing-not-representable
+%% end
+
+%% case git-only-class-not-twin
+%% content-algorithm sha1
+%% git-algorithm sha1
+%% git present
+%% git-entry "docs/Plan.md" blob o1
+%% git-entry "docs/PLAN.md" blob o1
+%% node n1 "docs/plan.md" present -
+%% disk "docs/plan.md" ok f2 o2
+%% disk "docs/Plan.md" ok f1 o1
+%% disk "docs/PLAN.md" ok f1 o1
+%% expect n1 continues
+%% end
+
+%% case case-sensitive-two-files
+%% content-algorithm sha1
+%% git-algorithm sha1
+%% git absent
+%% node n1 "docs/Plan.md" present o1
+%% node n2 "docs/plan.md" present o2
+%% disk "docs/Plan.md" ok f1 o1
+%% disk "docs/plan.md" ok f2 o2
+%% expect n1 continues
+%% expect n2 continues
+%% end
+
+%% case ntfs-nfc-nfd-two-files
+%% content-algorithm sha1
+%% git-algorithm sha1
+%% git absent
+%% node n1 "caf\u00e9.md" present o1
+%% node n2 "cafe\u0301.md" present o2
+%% disk "caf\u00e9.md" ok f1 o1
+%% disk "cafe\u0301.md" ok f2 o2
+%% expect n1 continues
+%% expect n2 continues
+%% end
+
+%% case kind-none-no-class
+%% content-algorithm sha1
+%% git-algorithm sha1
+%% git absent
+%% node n1 "docs/Plan.md" present -
+%% node n2 "docs/plan.md" present -
+%% disk "docs/Plan.md" ok 0 o1
+%% disk "docs/plan.md" ok 0 o1
+%% expect n1 continues
+%% expect n2 continues
+%% end
+
+%% case nonstat-member
+%% content-algorithm sha1
+%% git-algorithm sha1
+%% git absent
+%% node n1 "docs/plan.md" present -
+%% node n2 "docs/Plan.md" present -
+%% disk "docs/plan.md" ok f1 o1
+%% disk "docs/Plan.md" fail - -
+%% expect n1 continues
+%% expect n2 continues
+%% end
+
+%% case normalization-collision-none-match
+%% content-algorithm sha1
+%% git-algorithm sha1
+%% git absent
+%% node n1 "caf\u00e9.md" present -
+%% node n2 "cafe\u0301.md" present -
+%% disk "caf\u00e9.md" ok f1 o1
+%% disk "cafe\u0301.md" ok f1 o1
+%% expect n1 ambiguous-normalization
+%% expect n2 ambiguous-normalization
+%% end
+
+%% case case-collision-none-match
+%% content-algorithm sha1
+%% git-algorithm sha1
+%% git absent
+%% node n1 "docs/Plan.md" present -
+%% node n2 "docs/plan.md" present -
+%% disk "docs/Plan.md" ok f1 o1
+%% disk "docs/plan.md" ok f1 o1
+%% expect n1 ambiguous-case
+%% expect n2 ambiguous-case
+%% end
+
+%% case normalization-collision-several-match
+%% content-algorithm sha1
+%% git-algorithm sha1
+%% git absent
+%% node n1 "caf\u00e9.md" present o1
+%% node n2 "cafe\u0301.md" present o1
+%% disk "caf\u00e9.md" ok f1 o1
+%% disk "cafe\u0301.md" ok f1 o1
+%% expect n1 ambiguous-normalization
+%% expect n2 ambiguous-normalization
+%% end
+
+%% case case-collision-several-match
+%% content-algorithm sha1
+%% git-algorithm sha1
+%% git absent
+%% node n1 "docs/Plan.md" present o1
+%% node n2 "docs/plan.md" present o1
+%% disk "docs/Plan.md" ok f1 o1
+%% disk "docs/plan.md" ok f1 o1
+%% expect n1 ambiguous-case
+%% expect n2 ambiguous-case
+%% end
+
+%% case mixed-not-pairwise-case-collision
+%% content-algorithm sha1
+%% git-algorithm sha1
+%% git absent
+%% node n1 "caf\u00e9.md" present -
+%% node n2 "cafe\u0301.md" present -
+%% node n3 "CAF\u00c9.md" present -
+%% disk "caf\u00e9.md" ok f1 o1
+%% disk "cafe\u0301.md" ok f1 o1
+%% disk "CAF\u00c9.md" ok f1 o1
+%% expect n1 ambiguous-case
+%% expect n2 ambiguous-case
+%% expect n3 ambiguous-case
+%% end
+
+%% case unique-match-case
+%% content-algorithm sha1
+%% git-algorithm sha1
+%% git absent
+%% node n1 "docs/Plan.md" present o1
+%% node n2 "docs/plan.md" present o2
+%% disk "docs/Plan.md" ok f1 o1
+%% disk "docs/plan.md" ok f1 o1
+%% expect n1 continues
+%% expect n2 missing-not-representable
+%% end
+
+%% case unique-match-normalization
+%% content-algorithm sha1
+%% git-algorithm sha1
+%% git absent
+%% node n1 "caf\u00e9.md" present o1
+%% node n2 "cafe\u0301.md" present -
+%% disk "caf\u00e9.md" ok f1 o1
+%% disk "cafe\u0301.md" ok f1 o1
+%% expect n1 continues
+%% expect n2 missing-not-representable
+%% end
+
+%% case unique-match-with-git-only-other
+%% content-algorithm sha1
+%% git-algorithm sha1
+%% git present
+%% git-entry "docs/PLAN.md" blob o3
+%% node n1 "docs/Plan.md" present o1
+%% node n2 "docs/plan.md" present o2
+%% disk "docs/Plan.md" ok f1 o1
+%% disk "docs/plan.md" ok f1 o1
+%% disk "docs/PLAN.md" ok f1 o1
+%% expect n1 continues
+%% expect n2 missing-not-representable
+%% end
+
+%% case content-unavailable
+%% content-algorithm sha1
+%% git-algorithm sha1
+%% git absent
+%% node n1 "caf\u00e9.md" present o1
+%% node n2 "cafe\u0301.md" planned o1
+%% disk "caf\u00e9.md" ok f1 unavailable:unreadable
+%% disk "cafe\u0301.md" ok f1 unavailable:unreadable
+%% expect n1 unverified:unreadable
+%% expect n2 continues
+%% end
+
+%% case content-unavailable-size
+%% content-algorithm sha1
+%% git-algorithm sha1
+%% git absent
+%% node n1 "docs/Plan.md" present -
+%% node n2 "docs/plan.md" present -
+%% disk "docs/Plan.md" ok f1 unavailable:size
+%% disk "docs/plan.md" ok f1 unavailable:size
+%% expect n1 unverified:size
+%% expect n2 unverified:size
+%% end
+
+%% case last-oid-none
+%% content-algorithm sha1
+%% git-algorithm sha1
+%% git absent
+%% node n1 "docs/Plan.md" present none
+%% node n2 "docs/plan.md" present o1
+%% disk "docs/Plan.md" ok f1 o1
+%% disk "docs/plan.md" ok f1 o1
+%% expect n1 missing-not-representable
+%% expect n2 continues
+%% end
+
+%% case algorithm-unknown-contributes-nothing
+%% content-algorithm sha256
+%% git-algorithm sha1
+%% git present
+%% git-entry "docs/plan.md" blob o1
+%% node n1 "docs/plan.md" present -
+%% node n2 "docs/Plan.md" present o3
+%% disk "docs/plan.md" ok f1 o3
+%% disk "docs/Plan.md" ok f1 o3
+%% expect n1 missing-not-representable
+%% expect n2 continues
+%% end
+
+%% case nonstat-member-alongside-twin-set
+%% content-algorithm sha1
+%% git-algorithm sha1
+%% git absent
+%% node n1 "docs/Plan.md" present -
+%% node n2 "docs/plan.md" present -
+%% node n3 "docs/PLAN.md" present -
+%% disk "docs/Plan.md" ok f1 o1
+%% disk "docs/plan.md" ok f1 o1
+%% disk "docs/PLAN.md" fail - -
+%% expect n1 ambiguous-case
+%% expect n2 ambiguous-case
+%% expect n3 continues
+%% end
+
+%% case git-only-non-ceq-member
+%% content-algorithm sha1
+%% git-algorithm sha1
+%% git present
+%% git-entry "CAF\u00c9.md" blob o2
+%% node n1 "caf\u00e9.md" present -
+%% node n2 "cafe\u0301.md" present -
+%% disk "caf\u00e9.md" ok f1 o1
+%% disk "cafe\u0301.md" ok f1 o1
+%% disk "CAF\u00c9.md" ok f1 o1
+%% expect n1 ambiguous-case
+%% expect n2 ambiguous-case
+%% end
+
+%% case member-two-matching-values-one-match
+%% content-algorithm sha1
+%% git-algorithm sha1
+%% git present
+%% git-entry "docs/Plan.md" blob o1
+%% node n1 "docs/Plan.md" present o1
+%% node n2 "docs/plan.md" present -
+%% disk "docs/Plan.md" ok f1 o1
+%% disk "docs/plan.md" ok f1 o1
+%% expect n1 continues
+%% expect n2 missing-not-representable
+%% end
+
+%% case algorithm-mismatch-same-token
+%% content-algorithm sha256
+%% git-algorithm sha1
+%% git present
+%% git-entry "docs/plan.md" blob o1
+%% node n1 "docs/plan.md" present -
+%% node n2 "docs/Plan.md" present -
+%% disk "docs/plan.md" ok f1 o1
+%% disk "docs/Plan.md" ok f1 o1
+%% expect n1 ambiguous-case
+%% expect n2 ambiguous-case
+%% end
+
+%% case planned-holder-match-decides
+%% content-algorithm sha1
+%% git-algorithm sha1
+%% git absent
+%% node n1 "docs/Plan.md" present -
+%% node n2 "docs/plan.md" planned o1
+%% disk "docs/Plan.md" ok f1 o1
+%% disk "docs/plan.md" ok f1 o1
+%% expect n1 missing-not-representable
+%% expect n2 continues
+%% end
+
+%% case content-unavailable-cloud-only
+%% content-algorithm sha1
+%% git-algorithm sha1
+%% git absent
+%% node n1 "docs/Plan.md" present -
+%% node n2 "docs/plan.md" present -
+%% disk "docs/Plan.md" ok f1 unavailable:cloud-only
+%% disk "docs/plan.md" ok f1 unavailable:cloud-only
+%% expect n1 unverified:cloud-only
+%% expect n2 unverified:cloud-only
+%% end
