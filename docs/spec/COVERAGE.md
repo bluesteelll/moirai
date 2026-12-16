@@ -207,7 +207,7 @@ The totals are unchanged.
 | 60-AU-R14-reuse | Resolver constants (R-14): a present path with a changed file id → `ambiguous (path reused)` | [F20 §5.4.2] the path-reuse check; [F18 §4.6] the string | `r4/r14-path-reuse-v1.cases` | `r4::cascade::path_reuse` |
 | 60-AU-R14-E6 | Resolver constants (R-14): the E6 window bound is a constant, not a key | [F20 §5.11.2] windows; [CFG §10.15] never a key |  | `r4::git::window` |
 | 60-AU-R14-fold | Resolver constants (R-14): `fold_v1` at Unicode 17.0.0 | [F20 §3.1] definition | `hex/`, `r4/` (`hex/INDEX.md` §5) | `r4::fold::decompose_into`, `r4::fold::canonical_order`, `r4::fold::nfd_cps`, `r4::fold::cf_cps` |
-| 60-AU-R14-twin | Resolver constants (R-14): the twin rule | [F20 §3.5] twin sets |  | `r4::cascade::twins` |
+| 60-AU-R14-twin | Resolver constants (R-14): the twin rule | [F20 §3.5] twin sets | `r4/cases/r14-twins.cases` | `r4::cascade::twins` |
 | 60-AU-R14-copy | Resolver constants (R-14): the unique-creation-time copy rule | [F20 §5.9] E4 and the copy rule |  | `r4::cascade::copy_rule`, `r4::cascade::e4`, `r4::git::renamed_in_one_commit` |
 | 60-AU-R14-identity | Resolver constants (R-14): whole-`OsFileId` identity (on Linux with the file-handle digest) | [F20 §5.3] identity; [OS/project §3.2] per-kind id encoding; [F11 §12.1] `OsFileId` layout | `hex/fragments/runtime/os-ids.hex` (`hex/INDEX.md` §5) | `r4::tree::same` |
 | 60-AU-R14-denials | Resolver constants (R-14): denials as `Unknown` | [F20 §4.8] denials and unavailable sources; [OS/project §8] the per-OS resolver rules at the OS level | | |
