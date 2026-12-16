@@ -563,12 +563,16 @@ model scale.
 - `S(c)`: the nodes whose `suspect` value on R's view differs between `state_at(first parent of c)` and `state_at(c)`. The
   predicate is [F13 §6.2]'s single-hop predicate.
 - `A(c)`: the nodes whose value of any other predicate of the set `P_F15` of [F13 §6] differs between the same two states.
+- `N(c)`: the notified nodes of [F13 §6.3]: the other endpoint of each edge removed by a delete in `c` whose
+  [RULES/delete-policy-matrix] `edge-policy` row has action `drop-notify` (EA-003: EG-010, EG-016, EG-017) or effect
+  `src-affected` (EF-017: EG-031), named in `affected` by EA-003, EF-009, EF-010, EF-013, EF-017 and DS-009 whether or
+  not a predicate of it in `P_F15` also changes; `N(c)` is empty when no such edge is removed.
 
 **Rule** (for both branches, the `suspect` bitset itself is always maintained completely, so I9 holds):
 
-- If `|S(c)| ≤ P23`: `affected(c) = A(c) ∪ S(c)` and `affected_complete = 1`.
+- If `|S(c)| ≤ P23`: `affected(c) = A(c) ∪ S(c) ∪ N(c)` and `affected_complete = 1`.
 - If `|S(c)| > P23`:
-  - `affected(c) = A(c)` and `affected_complete = 0` (I42′, [50] F15, F16);
+  - `affected(c) = A(c) ∪ N(c)` and `affected_complete = 0` (I42′, [50] F15, F16);
   - the command's result carries a hint-class record ([AR §5a.8] "hint"), not a `Violation` op, because `Violation` ops
     exist only on staging refs ([AR §4.6]). The hint is `SuspectBudget` (code 131, [F19 §12.3]), which never changes the exit code.
 - **Consequence.** A past-view query whose window contains `c` recomputes derived state in full for the queried subgraph
@@ -581,7 +585,9 @@ This reading resolves the "violation record beyond it" of [AR §2.5] and [20 §7
 **Visibility.** V.
 
 **Model function.** `moirai_model::derived::affected_with_budget(parent: &State, child: &State, budget: u32)
--> (Vec<Nid>, bool)`, tagged `spec: [F17 §8.2]`. `suspect` is a function of each state alone ([F13 §6.2]).
+-> (Vec<Nid>, bool)`, tagged `spec: [F17 §8.2]`. It computes `A(c) ∪ S(c)` within the budget and `A(c)` beyond it,
+with the `affected_complete` flag; the write path adds the notified nodes `N(c)` of [F13 §6.3] to `affected`. `suspect`
+is a function of each state alone ([F13 §6.2]).
 
 **Test value 4.** A delete, retraction or supersession of a node that five nodes cite, none of them `suspect` before,
 makes all five `suspect` ([F13 §6.2]'s single-hop predicate: each names the node directly), so `|S(c)|` > 4 and the
