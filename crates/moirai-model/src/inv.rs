@@ -3,7 +3,9 @@
 //! model's suites run them on every head.
 
 use crate::api::AllocTable;
+use crate::clock::Hlc;
 use crate::derived::Index;
+use crate::idem::{self, Lookup};
 use crate::lq::cast::{BindingId, CEdgeP, CNode, CPath, CStep};
 use crate::lq::eval::{V, expr::Row, val::EdgeV, view::Ev};
 use crate::schema::{Card, EdgeClass, Elem, Props, Ty};
@@ -630,6 +632,59 @@ pub fn i42p_affected(
         ));
     }
     Ok(())
+}
+
+/// I14′: an idempotency key is bound to the payload hash and the branch of the entry it hits. A hit with a
+/// different payload is E408 at exit 9; a hit on another branch is E408 at exit 9 unless the caller's branch has
+/// absorbed the entry's `(ref_id, ref_seq)`, in which case the recorded result is replayed. A hit outside the
+/// entry's window ([F17 §11.1]: the retention, or for a default key the default window within it) is not a hit.
+/// The decision is the one `idem::Table::lookup` computes; this predicate checks it against the stored entry and
+/// does not derive keys ([API §7.2] stays in `idem::default_key` and the write path).
+// spec: [F13 §3.4] I14′
+#[allow(clippy::too_many_arguments)]
+pub fn i14p_key_binding(
+    table: &idem::Table,
+    key: &[u8; 16],
+    payload: &[u8; 16],
+    ref_id: Option<u32>,
+    wall_ms: i64,
+    hlc: &Hlc,
+    windows: idem::Windows,
+    absorbed: &dyn Fn(u32, u64) -> bool,
+) -> Result<(), String> {
+    let live = table
+        .entries
+        .get(key)
+        .filter(|e| hlc.within(wall_ms, e.append_hlc, windows.of(e)));
+    let decision = table.lookup(key, payload, ref_id, wall_ms, hlc, windows, absorbed);
+    let Some(e) = live else {
+        return match &decision {
+            Lookup::Execute => Ok(()),
+            _ => Err(
+                "I14′: the lookup did not execute although no live entry exists at the key".into(),
+            ),
+        };
+    };
+    let same_branch = ref_id == Some(e.ref_id);
+    let absorbed_hit = e.commit.is_some_and(|(_, rs)| absorbed(e.ref_id, rs));
+    let bound_replay = &e.payload == payload && (same_branch || absorbed_hit);
+    match &decision {
+        Lookup::Replay(hit) if bound_replay && hit.as_ref() == e => Ok(()),
+        Lookup::Replay(_) => {
+            Err("I14′: a replay does not bind the key to the request's payload and branch".into())
+        }
+        Lookup::Mismatch(r) if !bound_replay && r.code == "E408" && r.exit == 9 => Ok(()),
+        Lookup::Mismatch(r) if !bound_replay => Err(format!(
+            "I14′: a binding mismatch refused with {} at exit {}, not E408 at exit 9",
+            r.code, r.exit
+        )),
+        Lookup::Mismatch(_) => {
+            Err("I14′: a hit bound to the request's payload and branch was refused".into())
+        }
+        Lookup::Execute => {
+            Err("I14′: the lookup executed although a live entry exists at the key".into())
+        }
+    }
 }
 
 #[cfg(test)]
