@@ -2,6 +2,7 @@
 //! [RULES/delete-policy-matrix] and the I26′ scenarios of [RULES/state-definition] as fixtures, and property tests
 //! that compare the model's incremental answers with its from-scratch definitions ([PLAN §6.2] R12).
 
+mod alloc;
 mod apply;
 mod bodydrop;
 mod checks;
