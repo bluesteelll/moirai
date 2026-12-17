@@ -223,7 +223,7 @@ The rows of `COVERAGE.md` that cite this file ([F01 §2.7]).
 
 | # | Point | Resolution in this file | For |
 |---|---|---|---|
-| 1 | [OS/README §1.3, §3] expects a `term.md` in part 2, which WP-17b's brief does not list | the `os::term` contract is §10 of this file; Rust's stdio implements it, so no seam and no `moirai-os` code exist unless GT12 finds a deviation; README §1.3 and §3 point `os::term` here | WP-17a |
+| 1 | Location of the `os::term` contract in part 2 (no separate `term.md`) | the `os::term` contract is §10 of this file; Rust's stdio implements it, so no seam and no `moirai-os` code exist unless GT12 finds a deviation; README §1.3 and §3 point `os::term` here | WP-17a |
 | 2 | T7's `<OSERR>` substitution needs a delimited OS-error form, and localised system texts would break [90 §10.1]'s ASCII rule | the unit `os <code> <SYMBOL>` from moirai's own symbol table (§6 item 6); [OS/fs §6.1] and [F19] adopt it | WP-17a, WP-18 |
 | 3 | T8 says "exec form with an absolute path, no shell on any hook path", while [90 §3.7] and [80 §2.12] render Codex command hooks under `cmd.exe /C` and the MCP entry as a bare `moirai` on `PATH` | precedence: [90] for its own rendering; T8 holds for Claude Code and every exec-capable harness; the Codex forms are constrained by §7.2 | R-REV-A |
 | 4 | [80 §4.2] T9 writes the zsh hint with `→`; [90 §10.1] makes every rendered string ASCII | `->` (§8) | WP-18 |
