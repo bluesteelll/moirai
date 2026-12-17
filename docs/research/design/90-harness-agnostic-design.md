@@ -4088,6 +4088,9 @@ Replace with:
 | **Harness-agnostic interface and pure Rust** (owner decisions #43, #44) | `LEASES` fields `kind`, `role`, `run`, `anchor` (session \| session-ttl \| none) and `bound`; the X-F2 amendment (the namespaced process-lifetime identity is hashed — the Claude Code session, the Codex thread; slots taken lazily; no anchor on another thread's slot); the unhashed commit-header byte `actor_src`; the output contract's byte units, both-ends, ASCII and `--ids` page rules; one error code and two exit-5 refusal texts; the card's display spelling; the codec chosen by M0 item 6 among pure-Rust options (codec byte values, frame formats, `dict.D` as raw content or absent) | [90 §10.1] |
 ```
 
+This is the historical proposal. R-43 subsequently fixed the format v1 codec-byte set; [F10 §§3.1, 3.3] gives the
+admitted values, and [60 §2.5] distinguishes those values from the remaining measurement-6 decisions.
+
 Find:
 
 ```text
