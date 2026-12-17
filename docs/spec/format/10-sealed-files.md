@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Title | Sealed files: the sealed-file kinds and which of them carry `SegHdr`; the codec byte and the compressed-payload encoding; `hist` files (frames of at most `store.hist-frame-commits` commits and `store.hist-frame-bytes` raw bytes, split frames, the frame header of [50] F8, the commit index); `blobs` files (body blobs and R-9's fingerprint blob class, keyed through `FPRINT`); `dict.<D>`; `gitmap` pages; the sealed-file side of `cs.<n>`; what retirement and the body purge leave out of these files for a dropped body (spec sync 3). Codec values, the dictionary form and where bodies are compressed are named holes decided by measurement 6 |
+| Title | Sealed files: the sealed-file kinds and which of them carry `SegHdr`; the codec byte and the compressed-payload encoding; `hist` files (frames of at most `store.hist-frame-commits` commits and `store.hist-frame-bytes` raw bytes, split frames, the frame header of [50] F8, the commit index); `blobs` files (body blobs and R-9's fingerprint blob class, keyed through `FPRINT`); `dict.<D>`; `gitmap` pages; the sealed-file side of `cs.<n>`; what retirement and the body purge leave out of these files for a dropped body (spec sync 3). Format v1's codec values are fixed here; the codec choices for bodies and the `hist` default, the dictionary form and where bodies are compressed remain named holes associated with measurement 6. |
 | Chapter | [F10], `docs/spec/format/10-sealed-files.md` |
 | Status | draft, pass 1 pending |
 | Work package | WP-13a (the `10-sealed-files.md` part of WP-13, [PLAN §3.2] item 1), author role R-SPEC-R |
@@ -21,9 +21,9 @@ This chapter specifies the sealed files other than the graph segments: `hist.<n>
 - dictionary files (§6) and `gitmap` pages (§7);
 - `cs.<n>` as a sealed file (§8), and validation (§9).
 
-The values that measurement 6 decides — which codec values exist, which codec each structure uses (for `hist` frames,
-the default of the store parameter `store.hist-codec`, §3.4), the dictionary form and whether the log tail holds
-compressed bodies — are named holes (§3, Holes). Every width, offset and field around them is fixed here.
+The codec byte values admitted by format v1 are fixed in §3.1. The body codec, the default of `store.hist-codec`
+(§3.4), the dictionary form and whether the log tail holds compressed bodies remain named holes associated with
+measurement 6 (§3, Holes). Every width, offset and field around them is fixed here.
 
 `SegHdr`, the section table, the layout classes and the canonical placement rules are [F09 §2]–[F09 §4]'s. The sealing
 protocol (create under the final number, `durable+meta`, `seal`, `durable-name`, then the record that names the file) is
@@ -88,13 +88,14 @@ encoding (§3.2) and in every `hist` frame header (§4.3).
 | value | name | payload |
 |---|---|---|
 | 0 | `none` | the raw bytes, uncompressed |
-| other | — | the values HOLE(F10-codec-values) admits, with the meanings its candidates give |
+| 1 | `lz4` | one LZ4 block ([LZ4-block]); format as §3.3 row 1 |
+| 3 | `zstd` | one zstd frame ([RFC 8878] §3.1.1); format as §3.3 row 3 |
 
 - Value 0 is fixed: every option of [90 §11.3] keeps uncompressed bodies in the log tail or as a fallback ([AR §4.3] "a
   body travels in the log tail raw, with a codec byte"), and the fingerprint class never compresses (§5.3).
-- A value not admitted by the filled hole is invalid ([F01 §5.4]).
-- *(Informative)* The candidate numbering, fixed in the Holes table so that fixtures after the fill need no renumbering:
-  1 `lz4`, 2 `lz4-dict`, 3 `zstd`, 4 `zstd-dict`.
+- Values 2 and 4 are reserved and not part of format v1; any value other than 0, 1 and 3 is invalid in format v1 ([F01 §5.4]).
+- *(Informative)* The numbering is fixed: 1 `lz4`, 2 `lz4-dict`, 3 `zstd`, 4 `zstd-dict`; 2 and 4 stay reserved and not
+  part of format v1.
 
 ### 3.2 `BlobEnc`: the compressed-payload encoding
 
@@ -117,7 +118,7 @@ the blob's `hash` (§5.2). A decoder writes at most the stated raw length and re
 
 ### 3.3 Frame formats of the candidate codecs
 
-These are the formats each candidate value would admit. Only the values HOLE(F10-codec-values) admits are part of format v1.
+Of the compressed frame and block formats below, format v1 admits only 1 `lz4` and 3 `zstd`. Values 2 `lz4-dict` and 4 `zstd-dict` are reserved and not part of format v1. Value 0 `none` is uncompressed (§3.1).
 
 | candidate | format of `data` | dictionary |
 |---|---|---|
@@ -135,7 +136,7 @@ decoder and the `zstd` CLI ([90 §11.3]).
 |---|---|---|
 | body blob sealed into `blobs` (§5.3) | HOLE(F10-blob-codec), or 0 when the codec's output is not shorter than the raw bytes | hole (measurement 6) |
 | fingerprint blob (§5.3) | 0 | fixed (OP-10-05) |
-| `hist` frame and its blocks (§4.3) | any admitted non-dictionary codec: the one `store.hist-codec` names when the frame is written (below), or 0 for a frame whose compressed blocks are not together shorter than its raw bytes; a reader decodes any of them | the admitted set is `HOLE(F10-codec-values)`'s; the key's default is HOLE(F10-hist-codec); never a dictionary codec ([90 §11.3]: "frames without a dictionary") |
+| `hist` frame and its blocks (§4.3) | any admitted non-dictionary codec: the one `store.hist-codec` names when the frame is written (below), or 0 for a frame whose compressed blocks are not together shorter than its raw bytes; a reader decodes any of them | the admitted set is {0, 1, 3} (§3.1); the key's default is HOLE(F10-hist-codec); never a dictionary codec ([90 §11.3]: "frames without a dictionary") |
 | a body carried by a log record ([F06 §8]) | 0, or also HOLE(F10-blob-codec) if HOLE(F10-body-placement) puts compressed bodies in the tail | hole (measurement 6) |
 | changeset segments, graph segments, `gitmap`, `dict` | not compressed | fixed: mapped in place ([AR §4.3] "readers map it as one more delta layer") |
 
@@ -155,7 +156,7 @@ changed value takes effect at the next decision point, and a frame written under
 
 ### 3.5 Dictionaries
 
-- A dictionary codec (candidates 2 and 4) uses the dictionary of the `dict.<D>` whose number the containing `blobs` file's
+- A dictionary codec (values 2 and 4, reserved in format v1) uses the dictionary of the `dict.<D>` whose number the containing `blobs` file's
   `SegHdr.dict_no` names ([F09 §2.1]). All dictionary-coded payloads of one `blobs` file use that one dictionary; a file with
   `dict_no` = 0 holds none.
 - A merge (a tiered fold or a rollup) that copies a payload from a `blobs` file with another `dict_no` re-encodes it; a
@@ -562,10 +563,10 @@ A decode of a `hist` frame also checks `raw_xxh3` at run time; a mismatch is exi
 
 | Item | Part covered here | Section |
 |---|---|---|
-| [60 §2.5] [AR] row "Segments": "`hist` frames with commit index; `blobs` frames and dictionary; `gitmap` pages" | complete, with the codec values, dictionary form and body placement as holes | §3–§7 |
+| [60 §2.5] [AR] row "Segments": "`hist` frames with commit index; `blobs` frames and dictionary; `gitmap` pages" | complete, with codec byte admissions fixed and the body codec, `hist` default, dictionary form and body placement tracked in Holes | §3–§7 |
 | [60 §2.5] audit row "Segments": "`hist` frames ≤ 256 commits and ≤ 1 MiB raw" | complete: the frame rule and split frames; the two values are [F17 §4.3]'s | §4.2 |
 | [60 §2.5] audit row "Commit body": `cs_ref`, the `cs.NNNN` changeset segment | the sealed-file lifecycle and the `cs_ref` link; the sections are [F09 §16.4]'s, the header fields [F06]'s | §8 |
-| [60 §2.5] harness row: "the codec chosen by M0 item 6 among pure-Rust options (codec byte values, frame formats, `dict.D` as raw content or absent, or a formatted zstd dictionary)" | complete as named holes with every alternative laid out | §3, §6, Holes |
+| [60 §2.5] harness row: "the codec chosen by M0 item 6 among pure-Rust options (codec byte values, frame formats, `dict.D` as raw content or absent, or a formatted zstd dictionary)" | codec byte admissions fixed by R-43; compressed formats described here; the remaining WP-54 decisions are tracked in Holes | §3, §6, Holes |
 | [90 §10.1] codec | complete as above | §3, §6 |
 | [50] F8 | complete: `first_seq`, `last_seq`, `first_append_hlc`, `last_append_hlc` in the frame header, and the lookups they serve; the overlay's `seq → lsn` is process state, not format | §4.3, §4.5 |
 | [40] R-9 | complete: the fingerprint blob class, its content and codec, and how `FPRINT`'s `hash` ([F11 §12.8]) finds it through `FILES` | §5.3, §5.5 |
@@ -577,11 +578,11 @@ A decode of a `hist` frame also checks `raw_xxh3` at run time; a mismatch is exi
 
 | id | what | decided by | candidates | constraint the value must meet |
 |---|---|---|---|---|
-| `F10-codec-values` | the codec values admitted in format v1 besides 0 `none`, and the payload format of each (§3.1, §3.3) | measurement 6 (WP-54) and the owner's ruling R-43 of 2026-10-13, OI-1b; filled by WP-81a ([60 §3.1] "the codec among pure-Rust options", [90 §11.3]) | numbering fixed for every candidate: 1 `lz4`, 2 `lz4-dict`, 3 `zstd`, 4 `zstd-dict`, formats as §3.3. The admitted set holds 0, the value of `F10-blob-codec` and the codecs `hist` frames may use; the owner's ruling R-43 of 2026-10-13 admits both non-dictionary candidates, 1 and 3, for `hist` frames, which gives {0, 1, 3}. The other options of [90 §11.3] were option (1) with a dictionary {0, 2, 3}, option (2) {0, 3} and option (3) {0, 3, 4}. Values outside the admitted set stay reserved | {0, 1, 3}, as the owner's ruling R-43 of 2026-10-13 decided (`F10-body-placement` adds none): the set holds no dictionary value, so `F10-blob-codec` takes a non-dictionary value of the set and `F10-dict-form` is "absent" when WP-81a fills them; every admitted value decodable by a pure-Rust product decoder and by the oracle ([90 §11.2–§11.3]) |
-| `F10-blob-codec` | the codec a seal writes for body blobs (§3.4) | measurement 6 (WP-54) | 2 `lz4-dict` (option (1), expected); 1 `lz4` (option (1) without a dictionary); 3 `zstd` (option (2)); 4 `zstd-dict` (option (3)) | [90 §11.3]'s decision rule: option (1) unless a disk, page-cache or body-read budget of [AR §8.1]/[AR §8.3] fails with it and option (3), measured by the `zstd` CLI proxy, meets it; option (2) only if a dictionary gains < 1.2× over none on the owner's bodies; body decode in µs within one reused 64 KiB buffer ([AR §4.7]) |
+| `F10-codec-values` | the codec values admitted in format v1 besides 0 `none`, and the payload format of each (§3.1, §3.3) | the owner's ruling R-43 of 2026-10-13, OI-1b, which decided the value; measurement 6 (WP-54) is not recorded; filled by WP-81a (u632; [60 §3.1] "the codec among pure-Rust options", [90 §11.3]) | **decided:** {0, 1, 3} — 0 `none`, 1 `lz4`, 3 `zstd`; numbering fixed: 1 `lz4`, 2 `lz4-dict`, 3 `zstd`, 4 `zstd-dict`. 2 `lz4-dict` and 4 `zstd-dict` are reserved and not part of format v1; the other options of [90 §11.3] were option (1) with a dictionary {0, 2, 3}, option (2) {0, 3} and option (3) {0, 3, 4} | {0, 1, 3}, as the owner's ruling R-43 of 2026-10-13 decided (`F10-body-placement` adds none): the set holds no dictionary value, so `F10-blob-codec` takes a non-dictionary value of the set and `F10-dict-form` is "absent" when WP-81a fills them; every admitted value decodable by a pure-Rust product decoder and by the oracle ([90 §11.2–§11.3]) |
+| `F10-blob-codec` | the codec a seal writes for body blobs (§3.4) | measurement 6 (WP-54) | 1 `lz4` (option (1) without a dictionary); 3 `zstd` (option (2)). The dictionary options used in the original comparison, 2 `lz4-dict` and 4 `zstd-dict`, are reserved, not v1 choices. | Select only among the admitted compressed codecs (§3.1), using the applicable disk, page-cache and body-read budgets of [90 §11.3] and [AR §8.1]/[AR §8.3]; body decode in µs within one reused 64 KiB buffer ([AR §4.7]). The dictionary branches of the original decision rule are not v1 selection rules. |
 | `F10-hist-codec` | the default of the store parameter `store.hist-codec`: the codec every `hist` writer uses for its frames unless the key names another (§3.4, §4.3) | measurement 6 (WP-54) | 3 `zstd` (expected, [90 §11.3]); 1 `lz4` ("the first lever" if `ruzstd`'s encoder misses a budget, [90 §11.4]) | an admitted value (`F10-codec-values`) other than 0 `none`, which a frame takes only by the fallback of §3.4 (the orchestrator's ruling R-74 of 2026-10-15); never a dictionary codec; a 1 MiB frame decodes within the as-of and history budgets (est. 2–7 ms for `ruzstd`, [90 §11.4]; a cold frame ≤ 0.1–0.5 ms per [AR §5a.6] for typical frames); retirement and rollup compression within their budgets (rollup ≤ 3 s at 1e6, [AR §4.9]) |
-| `F10-dict-form` | the dictionary form of `dict.<D>` files (§6.2) | measurement 6 (WP-54) | absent; raw content (≤ 64 KiB); formatted zstd dictionary (32–110 KiB, `Dictionary_ID` = D) | equals `HOLE(F02-dict-file)`; "absent" iff `F10-blob-codec` is not a dictionary codec; raw content iff it is 2; formatted iff it is 4 |
-| `F10-body-placement` | whether bodies in the log tail may be compressed (§3.4) | measurement 6 (WP-54: "where bodies are compressed (log tail raw or compressed)") | **raw**: a body in a log record always has codec 0 and is compressed only when a checkpoint seals it (the design's default, [AR §4.3]); **compressed**: a body in a log record may also carry `F10-blob-codec`, encoded with that codec's smallest-window parameters and a by-reference dictionary | "compressed" only if the measurement shows the tail must hold compressed bodies, and then no writing process builds a compression context above 0.5 MB ([AR §4.3], [71 RAM-M6]); [F17 §5.1]'s `body_bytes` counts what this decides |
+| `F10-dict-form` | the dictionary form of `dict.<D>` files (§6.2) | measurement 6 (WP-54) | absent once the body codec is filled from the admitted v1 set; raw content and formatted zstd dictionaries belong to the excluded dictionary options | equals `HOLE(F02-dict-file)`; fill the two entries together. The admitted body codecs use no dictionary (§3.1). |
+| `F10-body-placement` | whether bodies in the log tail may be compressed (§3.4) | measurement 6 (WP-54: "where bodies are compressed (log tail raw or compressed)") | **raw**: a body in a log record always has codec 0 and is compressed only when a checkpoint seals it (the design's default, [AR §4.3]); **compressed**: a body in a log record may also carry `F10-blob-codec`, encoded with that codec's smallest-window parameters | "compressed" only if the measurement shows the tail must hold compressed bodies, and then no writing process builds a compression context above 0.5 MB ([AR §4.3], [71 RAM-M6]); [F17 §5.1]'s `body_bytes` counts what this decides |
 
 `F02-dict-file` ([F02]) and `F10-dict-form` are one decision recorded in two chapters; WP-81a fills both together. [F17]'s
 `store.dict.*` parameters are inert when the form is "absent" ([F17 §6.3]).
@@ -664,6 +665,6 @@ A decode of a `hist` frame also checks `raw_xxh3` at run time; a mismatch is exi
   `hist`, so nothing else moves. The body purge writes replacement `blobs` files without the purged blobs (§5.4),
   replaces every live dictionary (§6.3, as [F16] P-101 step 3 decided), rewrites the `cs.<n>` files that name a purged
   hash or a replaced `blobs` file under new numbers (§8), and rewrites the `hist` files that hold such entries or such
-  a bulk commit, with the new `cs_ref` (§4.6). No codec value is reserved: a dropped body is marked in `BLOBTAB`
+  a bulk commit, with the new `cs_ref` (§4.6). No codec value is reserved to mark a dropped body: a dropped body is marked in `BLOBTAB`
   ([F09 §6.3]), not in a payload. "Dropped" in §4.6's first bullet (a commit `gc` drops) and in a dropped body are two
   different removals; the second never removes a record.
