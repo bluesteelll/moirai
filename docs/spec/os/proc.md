@@ -520,7 +520,7 @@ The rows of `COVERAGE.md` that cite this file ([F01 §2.7]). The random source t
 
 | Id | What | Decided by | Candidates | Constraint the value must meet |
 |---|---|---|---|---|
-| HOLE(OS-win-boot-source) | The Windows source of the counter `B` in §4.2 | measurement 22 (WP-52) | (a) `KUSER_SHARED_DATA.BootId`, falling back to the `PrefetchParameters\BootId` registry value when it reads 0 (the design's choice); (b) the registry value only; (c) none: the Windows build runs in Unknown-boot mode | the derived `boot_id` is identical across a ±1 h manual clock step, a sleep, a hibernation and a Fast Startup cycle, differs across a reboot, is identical in every process of one boot, and is readable by the sandbox principals measurement 22 can create (§4.5); if no candidate passes, (c) |
+| HOLE(OS-win-boot-source) | The Windows source of the counter `B` in §4.2 | measurement 22 (WP-52); due at M1's `Vfs` certification (PLAN §5, R-23) | (a) `KUSER_SHARED_DATA.BootId`, falling back to the `PrefetchParameters\BootId` registry value when it reads 0 (the design's choice); (b) the registry value only; (c) none: the Windows build runs in Unknown-boot mode | the derived `boot_id` is identical across a ±1 h manual clock step, a sleep, a hibernation and a Fast Startup cycle, differs across a reboot, is identical in every process of one boot, and is readable by the sandbox principals measurement 22 can create (§4.5); if no candidate passes, (c) |
 
 ## Open points for the review
 

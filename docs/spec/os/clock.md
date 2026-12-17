@@ -310,7 +310,7 @@ The rows of `COVERAGE.md` that cite this file ([F01 §2.7]).
 
 | Id | What | Decided by | Candidates | Constraint the value must meet |
 |---|---|---|---|---|
-| HOLE(OS-win-boot-clock) | The Windows source of `boot_ns` | measurement 22 (WP-52) | (a) `QueryInterruptTimePrecise` (the design's choice); (b) `QueryInterruptTime` (tick-granular); (c) `GetTickCount64` × 10^6 [I] | advances by the elapsed wall time across a sleep and a hibernation (within one clock tick); never decreases within a boot; equal in every process of the boot at the same instant; unaffected by a manual wall step. If no candidate passes, the review decides (open point 4) |
+| HOLE(OS-win-boot-clock) | The Windows source of `boot_ns` | measurement 22 (WP-52); due at M1's `Vfs` certification (PLAN §5, R-23) | (a) `QueryInterruptTimePrecise` (the design's choice); (b) `QueryInterruptTime` (tick-granular); (c) `GetTickCount64` × 10^6 [I] | advances by the elapsed wall time across a sleep and a hibernation (within one clock tick); never decreases within a boot; equal in every process of the boot at the same instant; unaffected by a manual wall step. If no candidate passes, the review decides (open point 4) |
 
 ## Open points for the review
 
