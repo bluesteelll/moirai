@@ -53,26 +53,26 @@
 | `F17-loose-pack` | [F17 §3] P24, [F17 §9.1]; [CFG §10.2] | production value of `store.image.loose-pack-threshold` | measurement 8 (WP-54), due before M4 | 8; 4; 16 |
 | `F17-lock-writer` | [F17 §3] P26, [F17 §10]; [CFG §10.2]; used by [F03] Holes and [F16] P-27, P-41, P-72; alias in [OS/lock §4] | production value of `lock.writer-wait-ms` | measurements 2 and 12 (WP-52) | 2,000 ms; 1,000 ms; 5,000 ms |
 | `F17-lock-flush` | [F17 §3] P27, [F17 §10]; [CFG §10.2]; used by [F03] Holes and [F16] P-27, P-41, P-72; alias in [OS/lock §4] | production value of `lock.flush-wait-ms` | measurement 2 (WP-52), with measurement 12 for the flush byte | 2,000 ms; 1,000 ms; 5,000 ms |
-| `F20-window-lines` | [F20 §2.7.2], [F20 §6.1], [F20 §7]; lengths in [F07], [F08], [F14] | `WIN`: non-trivial lines hashed on each side of an anchor's quote span | replay row 2 of [40 §8.3.4] (WP-76) | 16 (draft); 8 |
-| `F20-quote-lines` | [F20 §6.1], [F20 §7] | most non-trivial lines a `quote` span may have before it becomes a `range` | replay row 2 (WP-76) | 4 (draft); 2; 6 |
-| `F20-quote-max` | [F20 §6.1], [F20 §7] | most bytes of a `quote` span and of a header quote | replay row 2 (WP-76) | 128 (draft); 96 |
-| `F20-quote-default` | [F20 §6.1], [F20 §7] | length of the start and end quotes of a `range` | replay row 2 (WP-76) | 64 (draft); 32; 128 |
-| `F20-context` | [F20 §6.1], [F20 §7] | prefix and suffix length at capture | replay row 2 (WP-76) | 32 (draft); 16 |
-| `F20-context-max` | [F20 §6.1], [F20 §7] | widened prefix and suffix length | replay row 2 (WP-76) | 64 (draft); 48 |
-| `F20-context-margin` | [F20 §6.2], [F20 §7] | margin of the context score that breaks a duplicate-quote tie | replay row 2 (WP-76) | 1/10 (draft) |
-| `F20-window-margin` | [F20 §6.2], [F20 §7] | margin of the window score (duplicate quotes, `lines` anchors) | replay row 2 (WP-76) | 15/100 (draft); 1/10; 1/5 |
-| `F20-range-spread` | [F20 §6.2], [F20 §7] | how far after its start quote a range's end quote may lie, in multiples of the captured hint length | replay row 2 (WP-76) | 2 (draft); 3 |
-| `F20-fuzzy-budget` | [F20 §6.4], [F20 §7] | Myers error budget per quote byte | replay row 2 (WP-76) | 1/4 (draft); 1/5 |
-| `F20-fuzzy-accept` | [F20 §6.4], [F20 §7] | least quote similarity of a fuzzy match | replay row 2 (WP-76) | 3/4 (draft); 4/5 |
-| `F20-fuzzy-span` | [F20 §6.4], [F20 §7] | bytes searched on each side of the hint before the scope and the whole file | replay row 2 (WP-76) | 16,384 (draft); 16,000 |
-| `F20-fuzzy-weights` | [F20 §6.4], [F20 §7] | weights (quote, prefix, suffix, window) of the fuzzy score | replay row 2 (WP-76) | (50, 20, 20, 10) (draft); (50, 20, 20, 2) |
-| `F20-fuzzy-margin` | [F20 §6.4], [F20 §7] | top-2 margin of an accepted fuzzy match | replay row 2 (WP-76) | 2/100 (draft) |
-| `F20-header-margin` | [F20 §6.4], [F20 §7] | top-2 margin for a same-kind header match when the scope did not resolve | replay row 2 (WP-76) | 1/10 (draft) |
-| `F20-lines-min` | [F20 §6.5], [F20 §7] | least window score for aligning a `lines` anchor | replay row 2 (WP-76) and P11's generated cases (WP-77) | 1/2 (draft); 3/4 |
-| `F20-winnow-k` | [F20 §2.9], [F20 §7] | winnowing k-gram length in tokens | WP-66 (stage-2 measurements on synthetic rename, reflow and identifier-rename sets), with WP-76 | 5 (draft); 4; 6 |
-| `F20-winnow-w` | [F20 §2.9], [F20 §7] | winnowing window in k-grams | as `F20-winnow-k` | 4 (draft); 8 |
-| `F20-btime-ntfs` | [F20 §5.9], [F20 §7]; [OS/project §4.3]; [OS/mapping-appendix] Holes | `VolumeCaps.btime` class of NTFS volumes on Windows 11; constraint ([F20] Holes): `TunneledNotCopied` only if no measured tool gives a new file its source's creation time, else `Absent` | measurement 15 (WP-55), with the copy paths of review pass 1 (S1-31): `robocopy /COPY:DAT`, `Copy-Item`, Explorer copy and paste, archive extraction, `git checkout` of a moved file | `TunneledNotCopied` (draft); `Unforgeable`; `Absent` |
-| `F20-ctime-rename` | [F20 §5.9], [F20 §7]; [OS/project §4.3]; [OS/mapping-appendix] Holes | whether copy-rule line 2 requires the candidate's ChangeTime clearly after V | measurement 15 (WP-55) | required (draft); line 2 never `exact` on Windows |
+| `F20-window-lines` | [F20 §2.7.2], [F20 §6.1], [F20 §7]; lengths in [F07], [F08], [F14] | `WIN`: non-trivial lines hashed on each side of an anchor's quote span | replay row 2 of [40 §8.3.4] (WP-76); due before M2 | 16 (draft); 8 |
+| `F20-quote-lines` | [F20 §6.1], [F20 §7] | most non-trivial lines a `quote` span may have before it becomes a `range` | replay row 2 (WP-76); due before M2 | 4 (draft); 2; 6 |
+| `F20-quote-max` | [F20 §6.1], [F20 §7] | most bytes of a `quote` span and of a header quote | replay row 2 (WP-76); due before M2 | 128 (draft); 96 |
+| `F20-quote-default` | [F20 §6.1], [F20 §7] | length of the start and end quotes of a `range` | replay row 2 (WP-76); due before M2 | 64 (draft); 32; 128 |
+| `F20-context` | [F20 §6.1], [F20 §7] | prefix and suffix length at capture | replay row 2 (WP-76); due before M2 | 32 (draft); 16 |
+| `F20-context-max` | [F20 §6.1], [F20 §7] | widened prefix and suffix length | replay row 2 (WP-76); due before M2 | 64 (draft); 48 |
+| `F20-context-margin` | [F20 §6.2], [F20 §7] | margin of the context score that breaks a duplicate-quote tie | replay row 2 (WP-76); due before M2 | 1/10 (draft) |
+| `F20-window-margin` | [F20 §6.2], [F20 §7] | margin of the window score (duplicate quotes, `lines` anchors) | replay row 2 (WP-76); due before M2 | 15/100 (draft); 1/10; 1/5 |
+| `F20-range-spread` | [F20 §6.2], [F20 §7] | how far after its start quote a range's end quote may lie, in multiples of the captured hint length | replay row 2 (WP-76); due before M2 | 2 (draft); 3 |
+| `F20-fuzzy-budget` | [F20 §6.4], [F20 §7] | Myers error budget per quote byte | replay row 2 (WP-76); due before M2 | 1/4 (draft); 1/5 |
+| `F20-fuzzy-accept` | [F20 §6.4], [F20 §7] | least quote similarity of a fuzzy match | replay row 2 (WP-76); due before M2 | 3/4 (draft); 4/5 |
+| `F20-fuzzy-span` | [F20 §6.4], [F20 §7] | bytes searched on each side of the hint before the scope and the whole file | replay row 2 (WP-76); due before M2 | 16,384 (draft); 16,000 |
+| `F20-fuzzy-weights` | [F20 §6.4], [F20 §7] | weights (quote, prefix, suffix, window) of the fuzzy score | replay row 2 (WP-76); due before M2 | (50, 20, 20, 10) (draft); (50, 20, 20, 2) |
+| `F20-fuzzy-margin` | [F20 §6.4], [F20 §7] | top-2 margin of an accepted fuzzy match | replay row 2 (WP-76); due before M2 | 2/100 (draft) |
+| `F20-header-margin` | [F20 §6.4], [F20 §7] | top-2 margin for a same-kind header match when the scope did not resolve | replay row 2 (WP-76); due before M2 | 1/10 (draft) |
+| `F20-lines-min` | [F20 §6.5], [F20 §7] | least window score for aligning a `lines` anchor | replay row 2 (WP-76) and P11's generated cases (WP-77); due before M2 | 1/2 (draft); 3/4 |
+| `F20-winnow-k` | [F20 §2.9], [F20 §7] | winnowing k-gram length in tokens | WP-66 (stage-2 measurements on synthetic rename, reflow and identifier-rename sets), with WP-76; due before M2 | 5 (draft); 4; 6 |
+| `F20-winnow-w` | [F20 §2.9], [F20 §7] | winnowing window in k-grams | as `F20-winnow-k`; due before M2 | 4 (draft); 8 |
+| `F20-btime-ntfs` | [F20 §5.9], [F20 §7]; [OS/project §4.3]; [OS/mapping-appendix] Holes | `VolumeCaps.btime` class of NTFS volumes on Windows 11; constraint ([F20] Holes): `TunneledNotCopied` only if no measured tool gives a new file its source's creation time, else `Absent` | measurement 15 (WP-55), with the copy paths of review pass 1 (S1-31): `robocopy /COPY:DAT`, `Copy-Item`, Explorer copy and paste, archive extraction, `git checkout` of a moved file; due before M6 | `TunneledNotCopied` (draft); `Unforgeable`; `Absent` |
+| `F20-ctime-rename` | [F20 §5.9], [F20 §7]; [OS/project §4.3]; [OS/mapping-appendix] Holes | whether copy-rule line 2 requires the candidate's ChangeTime clearly after V | measurement 15 (WP-55); due before M6 | required (draft); line 2 never `exact` on Windows |
 | `F20-clock-skew` | [F20 §5.1], [F20 §7]; [OS/clock §6], [OS/clock §8] | `SKEW`: the largest difference between a file timestamp and the `hlc` wall time of the same moment on one machine | measurements 15 (WP-55) and 22 (WP-52) | the smallest whole number of milliseconds ≥ the measured maximum plus the volume's granularity; no draft (at M0 only WP-92 uses it, as a parameter) |
 
 ### 2.2 OS layer
