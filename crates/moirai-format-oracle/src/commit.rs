@@ -2,9 +2,9 @@
 //! images (§6), every op (§7), carried bodies (§8) and the bulk-commit rules (§9). Every V-rule of §10 is checked on
 //! decode; C-rules are not (they need the base state, §2.4), except BD-2's hash, which the oracle checks.
 
-use crate::holes;
 use crate::log::sym;
 use crate::prim::{Oid, Reader, Result, Writer, blake3_128, err};
+use crate::sealed::check_codec;
 use crate::value::{EdgeProps, Item, ItemBody, Value, text_rules};
 
 /// §3.2 import provenance values.
@@ -2175,12 +2175,7 @@ impl Commit {
             let e_at = r.offset();
             let hash = r.b16()?;
             let codec = r.u8()?;
-            if codec > holes::CODEC_MAX {
-                return err(
-                    e_at + 16,
-                    format!("codec byte {codec} outside the registry [F10 §3.1]"),
-                );
-            }
+            check_codec(codec, e_at + 16)?;
             let raw_len = r.uvar32()?;
             let data = r.vbytes()?.to_vec();
             if bodies.last().is_some_and(|p| p.hash >= hash) {
@@ -3095,6 +3090,75 @@ pub(crate) mod tests {
         d.encode(&mut w2);
         assert_eq!(w.as_slice(), w2.as_slice());
         d
+    }
+
+    // [F06 §8 BD-2..5]: an ordinary commit references its one carried body. This tests reader
+    // admission, not a decision to put compressed bodies in the log. Nonzero data is opaque.
+    fn carrying_body(codec: u8) -> Commit {
+        let raw = b"abcabcabcabcabcabcabcabc";
+        let hash = blake3_128(raw);
+        let mut c = base_commit();
+        c.presence = 1 << 12;
+        c.ops.push(unknown_frame(Op::SetBody {
+            id: 5,
+            prev: 20,
+            old: None,
+            new: Some(hash),
+        }));
+        c.bodies.push(BodyEntry {
+            hash,
+            codec,
+            raw_len: raw.len() as u32,
+            data: if codec == 0 {
+                raw.to_vec()
+            } else {
+                vec![0xA7, 0, 0xC5]
+            },
+        });
+        c
+    }
+
+    fn admit_body_entry(codec: u8) {
+        let c = carrying_body(codec);
+        assert_eq!(round_trip(&c).bodies, c.bodies);
+    }
+
+    fn reject_body_entry(codec: u8) {
+        let mut w = Writer::new();
+        carrying_body(codec).encode(&mut w);
+        let Err(e) = Commit::decode(&mut Reader::new(w.as_slice())) else {
+            panic!("ordinary BodyEntry admitted codec {codec}");
+        };
+        assert_eq!(
+            e.reason,
+            format!("codec byte {codec} not admitted in format v1 [F10 §3.1]")
+        );
+        assert_eq!(w.as_slice()[e.offset], codec);
+    }
+
+    #[test]
+    fn r43_body_entry_admits_0() {
+        admit_body_entry(0);
+    }
+
+    #[test]
+    fn r43_body_entry_admits_1() {
+        admit_body_entry(1);
+    }
+
+    #[test]
+    fn r43_body_entry_admits_3() {
+        admit_body_entry(3);
+    }
+
+    #[test]
+    fn r43_body_entry_rejects_2() {
+        reject_body_entry(2);
+    }
+
+    #[test]
+    fn r43_body_entry_rejects_4() {
+        reject_body_entry(4);
     }
 
     /// Every op kind in one record, in §7.9 order, with a carried body (BD-2 hash) and presence bit 12.
