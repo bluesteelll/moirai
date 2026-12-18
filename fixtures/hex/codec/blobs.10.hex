@@ -1,0 +1,72 @@
+# fixtures/hex/codec/blobs.10.hex: reject this whole blobs file for reserved body BlobEnc.codec 4
+# ([F01 §5.4], [F10 §§3.1–3.3, 5]). Its single class-1 row carries the first body from blobs.7.hex,
+# with the same raw hash and one zstd frame with Dictionary_ID 6. The matching dict.6 specimen
+# is present; a dictionary does not admit codec 4 in format v1. No fingerprint or second body.
+# Compressed data stays opaque at M0 ([PLAN §6.2] R3).
+
+# SegHdr (120 B, [F09 §2.1])
+seghdr:
+  "KSEG"                                    # magic
+  {u16 1}                                   # format
+  06                                        # seg_kind 6 `blobs`
+  00                                        # tok_ver
+  {u32 1}                                   # n_rows
+  {u16 2}                                   # n_sections
+  {u16 0}                                   # _reserved
+  {u32 10}                                  # file_no
+  {u32 0}                                   # ref_id
+  {u32 6}                                   # dict_no
+  {u32 0}                                   # _reserved
+  {u64 0}                                   # base_seq
+  {u64 0}                                   # from_lsn
+  {u64 0}                                   # upto_lsn
+  {u64 0}                                   # rt_upto_lsn
+  {len 0..end u64}                          # total_len
+  {blake3_256 data..end}                    # seg_digest: BLAKE3-256 over [data_off, total_len)
+  {xxh3_64 table..data}                     # table_xxh3 over the section table
+  {xxh3_64 0..112}                          # hdr_xxh3 over [0, 112)
+# section table (2 entries of 32 B, [F09 §2.2])
+table:
+  # SecEnt BLOBIDX (0x0310)
+  {u16 784}                                 # tag
+  {u16 0}                                   # flags
+  {u32 1}                                   # count
+  {len 0..s_0310 u64}                       # off (absolute)
+  {len s_0310..s_0310.e u64}                # len
+  {xxh3_64 s_0310..s_0310.e}                # xxh3
+  # SecEnt BLOBDATA (0x0311)
+  {u16 785}                                 # tag
+  {u16 0}                                   # flags
+  {u32 1}                                   # count
+  {len 0..s_0311 u64}                       # off (absolute)
+  {len s_0311..s_0311.e u64}                # len
+  {xxh3_64 s_0311..s_0311.e}                # xxh3
+data:
+
+# === section BLOBIDX (0x0310)
+s_0310:
+  {u32 1}                                   # n
+  {u32 36}                                  # row_w
+  # row 0
+    {blake3_128 2d205b205d20636865636b20746861742074686520776169746572206b656570732074686520636865636b706f696e74207768696c652074686520636f6d6d69 74207761697473202837206d73290a2d205b785d20746865206c65617365207761732072656e657765642074776963650a}  # hash: BLAKE3-128 of the raw bytes
+    01                                      # class 1 (body)
+    00 00 00                                # _reserved
+    {len 0..body u64}                       # off: absolute offset of the BlobEnc payload
+    {len body..body.e}                      # len: the payload, codec byte included
+    {u32 113}                               # raw_len
+s_0310.e:
+{align 8}                                   # sections start at multiples of 8 ([F09 §2.2] P-2)
+
+# === section BLOBDATA (0x0311)
+s_0311:
+  # BlobEnc ([F10 §3.2])
+body:
+  04                                        # codec 4: reserved, reject
+body.d:
+  # data: 40 bytes, one zstd frame with Dictionary_ID 6; opaque at M0
+  28 b5 2f fd 21 06 71 f5 00 00 98 2d 78 5d 73 20
+  72 65 6e 65 77 65 64 20 74 77 69 63 65 0a 02 f0
+  04 ea e1 00 03 34 7a 67
+body.e:
+s_0311.e:
+end:

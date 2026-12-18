@@ -2,9 +2,9 @@
 
 | | |
 |---|---|
-| Title | The hand-written byte fixtures of format version 1: every record kind, op, value type, segment section and sealed-file header; `LOCK` and `HEAD` with a torn slot, the nine two-slot states and the fatal slots; Unknown-boot; the log chain cases (first group, chained group, `Noop` pad and `ExtentHead`, a wrong-position record of the same epoch, a lost lazy tail, corruption below `durable_lsn`, an epoch re-roll); codec `none` payloads in full and candidate-codec payloads that the M0 oracle treats as opaque; store F (spec sync 3): presence bit 19 and its provenance group, the class-12 `model` symbol, `BodyDrop` and `Harvest` records, the `DROPPED` and `HARVEST` sections, dropped `BlobRef`s and a `hist` record without a dropped body's entry |
+| Title | The hand-written byte fixtures of format version 1: every record kind, op, value type, segment section and sealed-file header; `LOCK` and `HEAD` with a torn slot, the nine two-slot states and the fatal slots; Unknown-boot; the log chain cases (first group, chained group, `Noop` pad and `ExtentHead`, a wrong-position record of the same epoch, a lost lazy tail, corruption below `durable_lsn`, an epoch re-roll); codec `none` payloads in full, opaque compressed payloads and reserved-codec refusals; store F (spec sync 3): presence bit 19 and its provenance group, the class-12 `model` symbol, `BodyDrop` and `Harvest` records, the `DROPPED` and `HARVEST` sections, dropped `BlobRef`s and a `hist` record without a dropped body's entry |
 | Work package | WP-20 (R-FIX; [PLAN §3.2] item 1) |
-| Acceptance | E3: WP-95's format oracle decodes every `.bin` here and re-encodes it byte-identically, compressed payloads opaque ([PLAN §6.2] R3); WP-20b replaces the files that depend on a filled hole (§4) |
+| Acceptance | E3: WP-95's format oracle rejects the six reserved-codec files of §3.10 for their codec values and decodes and re-encodes every other `.bin` byte-identically, compressed payloads opaque ([PLAN §6.2] R3); `.hex`/`.bin` parity applies to both verdicts; WP-20b replaces the files that depend on a filled hole (§4) |
 | Separation | S1 ([PLAN §3.1]): written from the specification text only. The author read no line of `moirai-format-oracle`, `moirai-model`, `moirai-toylog` or any product crate. The only project code run was `cargo xtask hex`, the generic assembler (R-HARN's; it knows no structure). Throw-away scripts that implement only what the chapters say wrote the `.hex` text and a byte model of each file; their BLAKE3 was checked against the canonical fixtures' derivations and their XXH3 against the assembler's directives on random inputs, and every assembled `.bin` was compared with the model byte for byte, hash outputs included. Candidate-codec payloads were decoded back with `lz4_flex` 0.14.0 and `ruzstd` 0.9.0, the pure-Rust decoders of [90 §11.2] (§3.10) |
 | Sources | [F01]–[F11], [F17], [F18 §3], [F19 §12], [F20 §2.6–§2.8], [OS/clock §3], [OS/proc §4–§5] (normative for every byte here); [60 §2.5] and `docs/spec/COVERAGE.md` for §5; `docs/spec/HOLES.md` for §4 |
 | Status | Written against the specification after review pass 1 (owner answers of 2026-09-28) and spec sync 2a (`docs/spec/reviews/spec-sync-2a.md`); updated for spec sync 2b (`docs/spec/reviews/spec-sync-2b.md`): store A's promoted-field sections and `IDEM` results (S2B-R-1, S2B-R-6), g44 (S2B-P-24), §2's commit ids (S2B-F-14), the frames appended to `fragments/ops/variants.hex` (a `Resolve` with `choice` 5 `drop`, `Schema` ops of the item classes 1–4 and 6; S2B-F-10, S2B-F-13, S2B-F-21), the class-6 item appended to `fragments/schema/items.hex` (S2B-F-21), and §3.9, §5.1 and §6 with them (bit 18 `stage` stays uncovered, S2B-F-1); updated for spec sync 3 (`docs/spec/reviews/spec-sync-3.md`): §2's commit-order citations (S3-F-11) and store F, `hex/store-f/` (§3.11: S3-F-11, S3-F-13, S3-P-2, S3-P-4, S3-R-1, S3-R-2, S3-R-5, S3-R-7, S3-R-8), with §1, §2, §5 and §6. A specification change that moves a byte updates the files it touches (commit subject `WP-20:`, `WP-20b:` or `WP-73:`) |
@@ -46,7 +46,7 @@ R-ORA (S1). Every value is synthetic: no owner data, no real paths, users, hosts
 | `hex/unknown-boot/` | 3 | store U, used in Unknown-boot mode (§3.7) |
 | `hex/decode-only/` | 4 | store J: `JournalCursor` (§3.8); NC-9: paired HEAD and extent for the inverse Delete (§3.12) |
 | `hex/fragments/` | 10 | structures outside a file of their own: values, anchor records, schema items, op variants, OS ids, `BindingExt` (§3.9) |
-| `hex/codec/` | 7 | `dict` files and `blobs` and `hist` files under the candidate codecs (§3.10) |
+| `hex/codec/` | 12 | `dict` layouts and `blobs` and `hist` codec admission cases (§3.10) |
 | `hex/store-f/` | 7 | store F: two extents, a body drop and the purge's checkpoint and retirement, its `HEAD` (§3.11; spec sync 3) |
 
 ## 2. Synthetic values
@@ -261,21 +261,34 @@ Structures that no store file holds in every form. Each is decoded as a sequence
 | `runtime/os-ids.hex` | `OsFileId` of every kind (the Linux id with its handle digest, a macOS `docid`), `VolumeCaps` of other volume classes (`dir_flush_doubtful` included), `FsTime` granularities and the absent form |
 | `binding/binding-ext.hex`, `binding/heads-row.hex`, `binding/clienthead-payload.hex` | [F18 §3.2]'s example `BindingExt` alone, inside a `HEADS` row image, and inside a `ClientHead` payload |
 
-### 3.10 Candidate codecs (`hex/codec/`)
+### 3.10 Codec admission (`hex/codec/`)
 
-One synthetic store's sealed files that no `HEAD` or log names. Each compressed payload is a valid frame of its candidate
-codec that decodes to the stated raw bytes; it was decoded back with `lz4_flex` 0.14.0 (candidates 1, 2) and `ruzstd`
-0.9.0 (3, 4). The frames are not the output of the encoder the product will pin, so the files are hole-dependent (§4).
+No `HEAD` or log names these synthetic files. Format v1 admits 0 `none`, 1 `lz4` and 3 `zstd`; 2 and 4 are
+reserved ([F01 §5.4], [F10 §§3.1–3.4], R-43). A dictionary cannot admit a reserved codec. The two `dict` files
+test only the standalone layouts of [F10 §6]. They do not decide whether a store has a dictionary (§4).
 
-| File | Candidate | Holds |
+The first seven pairs keep their original bytes, including historical candidate comments. The decoder checks
+noted under Separation above refer to those original payloads. The table gives their v1 verdicts.
+`blobs.2` and `blobs.7` each contain multiple payloads and do not replace the four single-field refusal cases.
+
+| File | Expected result | Holds |
 |---|---|---|
-| `dict.1.hex` | `F10-dict-form` raw content | `DictHdr` and 319 bytes of raw dictionary content (351 bytes in all) |
-| `blobs.2.hex` | `F10-blob-codec` 2 `lz4-dict`, `dict_no` 1 | two bodies as LZ4 blocks whose matches reach into dict.1, a short body at codec 0 (the fallback of [F10 §3.4]), a fingerprint blob (always codec 0) |
-| `blobs.5.hex` | `F10-blob-codec` 3 `zstd` | store B's b6 and b7 bodies as zstd frames (libzstd 1.5.7), a short body at codec 0 |
-| `dict.6.hex` | `F10-dict-form` formatted zstd dictionary | a 34,182-byte [RFC 8878] §5 dictionary with `Dictionary_ID` 6 |
-| `blobs.7.hex` | `F10-blob-codec` 4 `zstd-dict`, `dict_no` 6 | two bodies as zstd frames with `Dictionary_ID` 6, a short body at codec 0 |
-| `hist.3.hex` | `F10-hist-codec` 3 `zstd` | store B's extent 1 in hist.2's frames, one zstd frame per block (the split frame's two blocks each compressed) |
-| `hist.4.hex` | `F10-hist-codec` 1 `lz4` | the same frames as LZ4 blocks |
+| `dict.1.hex` | accept layout | `DictHdr` and 319 bytes of raw dictionary content (351 bytes in all) |
+| `blobs.2.hex` | reject reserved body codec 2 (historical) | two LZ4 bodies using `dict.1`, a short raw body and a raw fingerprint |
+| `blobs.5.hex` | accept body codecs 3 and 0 | store B's b6 and b7 bodies as zstd frames (libzstd 1.5.7), a short body at codec 0 |
+| `dict.6.hex` | accept layout | a 34,182-byte [RFC 8878] §5 dictionary with `Dictionary_ID` 6 |
+| `blobs.7.hex` | reject reserved body codec 4 (historical) | two zstd frames with `Dictionary_ID` 6, a short body at codec 0 |
+| `hist.3.hex` | accept frame codec 3 | store B's extent 1 in hist.2's frames, one zstd frame per block (the split frame's two blocks each compressed) |
+| `hist.4.hex` | accept frame codec 1 | the same frames as LZ4 blocks |
+| `blobs.8.hex` | accept body codec 1 | one body in a single LZ4 block, no dictionary |
+| `blobs.9.hex` | reject reserved `BlobEnc.codec` 2 | one class-1 body, `dict_no` 1 |
+| `blobs.10.hex` | reject reserved `BlobEnc.codec` 4 | one class-1 body, `dict_no` 6 |
+| `hist.5.hex` | reject reserved `FrameHdr.codec` 2 | frame 0 of `hist.4` retagged, block tables and payloads unchanged |
+| `hist.6.hex` | reject reserved `FrameHdr.codec` 4 | frame 0 of `hist.3` retagged, block tables and payloads unchanged |
+
+The frame header alone carries the codec. For frame codec 0 see `hex/store-b/hist.2.hex`; for a valid
+fingerprint (class 2, codec 0 only) see `hex/store-a/blobs.9.hex`. The admitted examples do not select a
+writer codec, a `store.hist-codec` default or a log body placement.
 
 A compressed blob's hash and a compressed frame's `raw_xxh3` are directives over literal operands that spell the raw
 bytes, so the raw content is in the file and the assembler checks the hash (a raw content above 4,096 bytes has its hash
@@ -358,8 +371,9 @@ hole's value: they use codec 0, no dictionary and values valid under every candi
 | Hole | What the fixtures assume | Files | After the fill (WP-20b) |
 |---|---|---|---|
 | `F09-doclen` | **kept**: `DOCLEN` and `FTSSTAT` exist beside `TERMS` and `POST` | `hex/store-a/seg.d7.hex`, `seg.d8.hex`, `seg.base.10.hex` | dropped: the two sections leave these files, whose `total_len` and digests change, and with them the `SegRef`s and `Checkpoint` records of `hex/store-a/log.1.hex` and every store-A `HEAD` |
-| `F10-codec-values`, `F10-blob-codec`, `F10-hist-codec` | each candidate value once: 1 `lz4`, 2 `lz4-dict`, 3 `zstd`, 4 `zstd-dict` | `hex/codec/*` | the files of rejected candidates are deleted; the chosen ones are rebuilt with the pinned encoder's bytes, and store fixtures gain compressed `blobs` and `hist` files |
-| `F10-dict-form`, `F02-dict-file` | raw content (`dict.1`) and formatted (`dict.6`); the stores hold no `dict` file (the candidate `absent`) | `hex/codec/dict.*` | a store whose form is present gains its `dict.<D>` and the `SegRef` of kind 3 in `HEAD.segments` and in its `Checkpoint` records |
+| `F10-codec-values` | fixed by R-43: admit 0, 1 and 3; reject 2 and 4 | `hex/codec/*` (§3.10) | keep the positive and refusal cases |
+| `F10-blob-codec`, `F10-hist-codec` | synthetic examples of 1 `lz4`, 3 `zstd` and the raw fallback, not writer choices | `hex/codec/*` (§3.10) | add compressed `blobs` and `hist` store fixtures with the pinned encoder |
+| `F10-dict-form`, `F02-dict-file` | standalone raw content (`dict.1`) and formatted (`dict.6`) layouts only; the stores hold no `dict` file | `hex/codec/dict.*` | the paired decision remains open; keep layout checks separate from codec admission |
 | `F10-body-placement` | **raw**: every body in a log record has codec 0 | all logs | if compressed: a commit carrying a compressed body |
 | `F20-window-lines` (`WIN`) | 16: one anchor's window has 16 hashes on each side | `hex/fragments/anchors/records.hex` | with `WIN` 8 that window becomes invalid and is shortened |
 | `F20-btime-ntfs` | store A's NTFS `VolumeCaps.btime` is 1 `tunneled-not-copied` | `hex/store-a/log.1.hex` (`TreeReg`), `TREES` sections | if the class is `absent`, the value becomes 0 |
@@ -471,7 +485,7 @@ item instead; "outside `hex/`" names the fixture family that holds it.
 | R-6 | `next_anchor` in every store-A `HEAD` |
 | R-7 | `hex/store-a/log.1.hex` (15–20, 22–26), `hex/decode-only/journal-cursor/log.1.hex` (21) |
 | R-8 | every R-8 section in `hex/store-a/seg.d8.hex` and `seg.base.10.hex` |
-| R-9 | `hex/store-a/blobs.9.hex` and `FPRINT`; `hex/codec/blobs.2.hex` |
+| R-9 | `hex/store-a/blobs.9.hex` (class 2, codec 0) and `FPRINT` |
 | R-10 | outside `hex/`: `canonical/cases/anchors.cases`; the stored records it maps from are in store A and `hex/fragments/anchors/records.hex` |
 | R-11 | outside `hex/`: `moi/`, `carrier/` |
 | R-12 | not byte structures (invariants) |
@@ -538,7 +552,7 @@ item instead; "outside `hex/`" names the fixture family that holds it.
 | `DROPPED`, `HARVEST` ([F11 §13.4], §13.5) | `DROPPED` in a delta (two rows, both origins); `HARVEST` in layer form, one live row with one range (`hex/store-f/seg.d2.hex`) | the `HARVEST` snapshot form of a base, a dead row and a `Harvest` forget; `DROPPED` in a base: store F has no base |
 | `SegHdr.seg_kind` | 2, 3, 4, 5, 6, 9 | — |
 | Sealed headers | `SegHdr`, `GitmapHdr` (`sha1`, `sha256`), `DictHdr` (raw and formatted content) | — |
-| Codec byte ([F10 §3.1]) | 0 in every store; 1–4 in `hex/codec/` | — |
+| Codec byte ([F10 §3.1]) | 0 in every store; 0, 1 and 3 admitted, 2 and 4 refused in `hex/codec/` (§3.10) | — |
 | `hist` frames | one-block, split, codec 0, 1, 3, a header-only commit | a frame that falls back to codec 0 inside a compressed `hist` file (the fallback is shown in `blobs`) |
 | `LOCK` records | `LockHdr`, `WriterDiag`, `LeaderRec`, `SlotRec` kinds 1 and 2 (the only valid ones, [F03 §8.2]), an absent record | — |
 | `OsFileId`, `VolumeCaps`, `FsTime` ([F11 §12.1]–§12.3) | `OsFileId` kinds 0–4; five `VolumeCaps` classes besides store A's NTFS; `FsTime` exponents 0, 2, 9 and absent | — |
