@@ -1,4 +1,5 @@
-//! `fixtures/hex` (WP-20): every `.bin` decodes into typed values and re-encodes byte-identically ([PLAN §6.2] R3:
+//! `fixtures/hex` (WP-20): reserved-codec cases require the specific [F10 §3.1] refusal. Every positive
+//! `.bin` decodes into typed values and re-encodes byte-identically ([PLAN §6.2] R3:
 //! compressed payloads are opaque), and the conclusion each file's first comment states holds: the slot a `HEAD`
 //! selects or why none is ([F04 §8.1]); where and why a log's scan ends ([F05 §5.3]), what lies after that point, and
 //! that the `HEAD` is the fold of the log it covers ([F04 §6], [F05 §10.2]); that a sealed file's header matches its name
@@ -68,6 +69,8 @@ const NO_TAIL: Tail = Tail {
 enum Expect {
     /// A whole file with a magic: decode, re-encode byte-identically, and match its name (V-3).
     File(Kind),
+    /// Whole file of exactly this kind, refused for one of these reserved codec values ([F10 §3.1]).
+    ReservedCodec(Kind, &'static [u8]),
     /// A `HEAD`: decode, re-encode every slot that can be, and select.
     Head(Sel),
     /// Log extents scanned with the `HEAD` their store publishes (path of that `HEAD`, then the other extents), where
@@ -140,13 +143,19 @@ fn table() -> Vec<(&'static str, Expect)> {
                 },
             ),
         ),
-        ("codec/blobs.2.bin", File(Kind::Blobs)),
+        // The historical cases (.2 and .7) are not single-value controls.
+        ("codec/blobs.2.bin", ReservedCodec(Kind::Blobs, &[2, 4])),
         ("codec/blobs.5.bin", File(Kind::Blobs)),
-        ("codec/blobs.7.bin", File(Kind::Blobs)),
+        ("codec/blobs.7.bin", ReservedCodec(Kind::Blobs, &[2, 4])),
+        ("codec/blobs.8.bin", File(Kind::Blobs)),
+        ("codec/blobs.9.bin", ReservedCodec(Kind::Blobs, &[2])),
+        ("codec/blobs.10.bin", ReservedCodec(Kind::Blobs, &[4])),
         ("codec/dict.1.bin", File(Kind::Dict)),
         ("codec/dict.6.bin", File(Kind::Dict)),
         ("codec/hist.3.bin", File(Kind::Hist)),
         ("codec/hist.4.bin", File(Kind::Hist)),
+        ("codec/hist.5.bin", ReservedCodec(Kind::Hist, &[2])),
+        ("codec/hist.6.bin", ReservedCodec(Kind::Hist, &[4])),
         ("decode-only/journal-cursor/HEAD.bin", Head(Sel::Some)),
         (
             "decode-only/journal-cursor/log.1.bin",
@@ -399,6 +408,27 @@ fn check(path: &str, expect: &Expect) -> Result<(), String> {
             let got = fixture::check_file(&b, Some(stem(path))).map_err(|e| e.to_string())?;
             if got != *k {
                 return Err(format!("decoded as {got:?}, not {k:?}"));
+            }
+        }
+        ReservedCodec(k, values) => {
+            // check_file reaches V-3 only on success. Check kind and identity independently
+            // so a misnamed or malformed container cannot satisfy a negative expectation.
+            let got = fixture::kind_of(&b);
+            if got != Some(*k) {
+                return Err(format!("file kind {got:?}, expected {k:?}"));
+            }
+            fixture::sealed_identity(stem(path), &b).map_err(|e| e.to_string())?;
+            let Err(e) = fixture::check_file(&b, None) else {
+                return Err(format!(
+                    "{k:?} accepted; expected reserved codec {values:?}"
+                ));
+            };
+            if !values.iter().any(|&codec| {
+                matches!(codec, 2 | 4)
+                    && e.reason
+                        == format!("codec byte {codec} not admitted in format v1 [F10 §3.1]")
+            }) {
+                return Err(format!("expected reserved codec {values:?}, got {e}"));
             }
         }
         Head(sel) => {

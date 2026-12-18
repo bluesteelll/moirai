@@ -1,12 +1,24 @@
 //! \[F10\] sealed files other than graph segments: `hist` (§4) and `blobs` (§5) files, which share \[F09\]'s `SegHdr` and
 //! section table, and `dict.<D>` (§6) and `gitmap.<n>` (§7) files with their own headers. Compressed payloads (codec
-//! values other than 0) stay opaque at M0 ([PLAN §6.2] R3); a codec-0 payload is decoded and hashed.
+//! values 1 and 3) stay opaque at M0 ([PLAN §6.2] R3); a codec-0 payload is decoded and hashed.
 
 use crate::holes;
 use crate::lock::check_format;
 use crate::log::{Payload, Record};
 use crate::prim::{Algo, Reader, Result, Writer, blake3_128, err, xxh3_64};
 use crate::segment::{Container, SecEnt, SegHdr, decode_container, encode_container};
+
+/// The v1 reader set for BodyEntry, BlobEnc and FrameHdr ([F10 §3.1], [F01 §5.4]).
+/// Neither reserved dictionary codec (2 or 4) is admitted, even with a dictionary.
+pub(crate) fn check_codec(codec: u8, at: usize) -> Result<()> {
+    match codec {
+        0 | 1 | 3 => Ok(()),
+        _ => err(
+            at,
+            format!("codec byte {codec} not admitted in format v1 [F10 §3.1]"),
+        ),
+    }
+}
 
 /// A `hist` frame header ([F10 §4.3]), 88 bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -116,16 +128,10 @@ pub fn decode_hist(b: &[u8]) -> Result<Hist> {
                 r.u64()?
             },
         };
-        if h.n_records == 0
-            || h.n_blocks == 0
-            || h.codec > holes::CODEC_MAX
-            || matches!(h.codec, 2 | 4)
-        {
-            return err(
-                h_at,
-                "FrameHdr n_records or n_blocks 0, or a codec outside the registry or with a dictionary [F10 §4.3]",
-            );
+        if h.n_records == 0 || h.n_blocks == 0 {
+            return err(h_at, "FrameHdr n_records or n_blocks 0 [F10 §4.3]");
         }
+        check_codec(h.codec, h_at + 74)?;
         hdrs.push(h);
     }
     for w in hdrs.windows(2) {
@@ -573,27 +579,17 @@ pub fn decode_blobs(b: &[u8]) -> Result<Blobs> {
 }
 
 /// [F10 §3.2] `BlobEnc` decoding rules, with codec-0 hashing and the class rules of §5.3.
+/// No admitted v1 codec depends on the containing file's dictionary number.
 pub fn check_blob_enc(
     p: &[u8],
     hash: [u8; 16],
     class: u8,
     raw_len: u32,
-    dict_no: u32,
+    _dict_no: u32,
     at: usize,
 ) -> Result<()> {
     let codec = p[0];
-    if codec > holes::CODEC_MAX {
-        return err(
-            at,
-            format!("codec byte {codec} outside the registry [F10 §3.1]"),
-        );
-    }
-    if matches!(codec, 2 | 4) && dict_no == 0 {
-        return err(
-            at,
-            "a dictionary codec in a blobs file with dict_no 0 [F10 §3.5]",
-        );
-    }
+    check_codec(codec, at)?;
     match class {
         1 if raw_len > 65_536 => return err(at, "a body blob above 65536 bytes [F10 §5.3]"),
         2 if codec != 0 || !(20..=276).contains(&raw_len) || !(raw_len - 20).is_multiple_of(4) => {
@@ -901,6 +897,91 @@ pub(crate) mod tests {
         assert!(decode_blobs(&encode_blobs(&bad)).is_err());
     }
 
+    // [F10 §3.2, §5.3]: one BlobIdx of the chosen class. Keep the original raw length and
+    // hash; a nonzero codec has a shorter, opaque payload. Rebuild the entire container.
+    fn single_blob(class: u8, codec: u8, dict_no: u32) -> Blobs {
+        let mut f = small_blobs();
+        f.blobs.retain(|b| b.class == class);
+        f.hdr.n_rows = 1;
+        f.hdr.dict_no = dict_no;
+        if codec != 0 {
+            f.blobs[0].payload = vec![codec, 0xAB, 0, 0xF9];
+        }
+        f
+    }
+
+    fn admit_blob(class: u8, codec: u8) {
+        let f = single_blob(class, codec, 0);
+        let b = encode_blobs(&f);
+        let d = decode_blobs(&b).unwrap();
+        assert_eq!(d.blobs, f.blobs);
+        assert_eq!(encode_blobs(&d), b);
+    }
+
+    fn reject_body_blob(codec: u8) {
+        // A named dictionary must not admit a reserved codec, nor may a missing one
+        // supply an incidental refusal in place of the admission error.
+        for dict_no in [7, 0] {
+            let b = encode_blobs(&single_blob(1, codec, dict_no));
+            let Err(e) = decode_blobs(&b) else {
+                panic!("body BlobEnc admitted codec {codec} with dict_no {dict_no}");
+            };
+            assert_eq!(
+                e.reason,
+                format!("codec byte {codec} not admitted in format v1 [F10 §3.1]")
+            );
+        }
+    }
+
+    fn reject_fingerprint(codec: u8) {
+        let b = encode_blobs(&single_blob(2, codec, 0));
+        let e = decode_blobs(&b).unwrap_err();
+        assert_eq!(
+            e.reason,
+            "a fingerprint blob is not codec 0 with 20 + 4n <= 276 bytes [F10 §5.3]"
+        );
+    }
+
+    #[test]
+    fn r43_body_blob_admits_0() {
+        admit_blob(1, 0);
+    }
+
+    #[test]
+    fn r43_body_blob_admits_1() {
+        admit_blob(1, 1);
+    }
+
+    #[test]
+    fn r43_body_blob_admits_3() {
+        admit_blob(1, 3);
+    }
+
+    #[test]
+    fn r43_body_blob_rejects_2() {
+        reject_body_blob(2);
+    }
+
+    #[test]
+    fn r43_body_blob_rejects_4() {
+        reject_body_blob(4);
+    }
+
+    #[test]
+    fn r43_fingerprint_admits_0() {
+        admit_blob(2, 0);
+    }
+
+    #[test]
+    fn r43_fingerprint_rejects_1() {
+        reject_fingerprint(1);
+    }
+
+    #[test]
+    fn r43_fingerprint_rejects_3() {
+        reject_fingerprint(3);
+    }
+
     /// A `hist` file holding one codec-0 frame: an extent head and a lazy `Noop` record ([F10 §4]).
     pub(crate) fn small_hist() -> Hist {
         let g = Group {
@@ -947,6 +1028,77 @@ pub(crate) mod tests {
         let d = decode_hist(&b).unwrap();
         assert_eq!(d.frames[0].records.as_ref().unwrap().len(), 2);
         assert_eq!(encode_hist(&d), b);
+    }
+
+    // [F10 §4.3]: only FrameHdr carries the codec. The block keeps its raw length and
+    // the frame its raw hash even when the stored block is opaque.
+    fn hist_with_codec(codec: u8) -> Hist {
+        let mut h = small_hist();
+        if codec != 0 {
+            let f = &mut h.frames[0];
+            f.hdr.codec = codec;
+            f.blocks[0].1 = vec![0x83, 0, 0xDD];
+            f.hdr.stored_len = 8 + f.blocks[0].1.len() as u32;
+        }
+        h
+    }
+
+    fn admit_hist(codec: u8) {
+        let h = hist_with_codec(codec);
+        let b = encode_hist(&h);
+        let d = decode_hist(&b).unwrap();
+        assert_eq!(d.frames[0].hdr.codec, codec);
+        assert_eq!(d.frames[0].blocks, h.frames[0].blocks);
+        assert_eq!(d.frames[0].records.is_some(), codec == 0);
+        assert_eq!(encode_hist(&d), b);
+    }
+
+    fn reject_hist(codec: u8) {
+        let b = encode_hist(&hist_with_codec(codec));
+        let Err(e) = decode_hist(&b) else {
+            panic!("FrameHdr admitted codec {codec}");
+        };
+        assert_eq!(
+            e.reason,
+            format!("codec byte {codec} not admitted in format v1 [F10 §3.1]")
+        );
+        assert_eq!(b[e.offset], codec);
+    }
+
+    #[test]
+    fn r43_hist_zero_counts_are_not_codec_refusals() {
+        for (records, blocks) in [(0, 1), (2, 0)] {
+            let mut h = hist_with_codec(2);
+            h.frames[0].hdr.n_records = records;
+            h.frames[0].hdr.n_blocks = blocks;
+            let e = decode_hist(&encode_hist(&h)).unwrap_err();
+            assert_eq!(e.reason, "FrameHdr n_records or n_blocks 0 [F10 §4.3]");
+        }
+    }
+
+    #[test]
+    fn r43_hist_admits_0() {
+        admit_hist(0);
+    }
+
+    #[test]
+    fn r43_hist_admits_1() {
+        admit_hist(1);
+    }
+
+    #[test]
+    fn r43_hist_admits_3() {
+        admit_hist(3);
+    }
+
+    #[test]
+    fn r43_hist_rejects_2() {
+        reject_hist(2);
+    }
+
+    #[test]
+    fn r43_hist_rejects_4() {
+        reject_hist(4);
     }
 
     #[test]
