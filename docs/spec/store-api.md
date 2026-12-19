@@ -101,8 +101,8 @@ The logical `Store` API is the interface of [60 §3.1] item 2. It has four parts
 | O observation | `Query`, `State`, `Runtime`, `History` | §14 | M1 (`State`, `Runtime`, `History`), M7 (`Query`) |
 
 The model implements groups E to F and O at M0, except what is reserved for M9–M10 (§8.8, the `result.v1` members of
-§9.4, the bundles of §14.6), which no M0 stream carries. For group I it supplies `state(ref)`, the canonical changesets
-and the commit ids ([60 §4.2] row "Image"); it produces no `.moi` bytes ([60 §4.3]).
+§9.4, the bundles of §14.6), which no M0 stream carries. The model supplies `state(ref)`, canonical changesets and
+commit ids for group I ([60 §4.2] row "Image"). Its M0 typed admission of already decoded native history is in §13.1.
 
 ### 2.3 Outcomes
 
@@ -1767,13 +1767,49 @@ commit. **Result.** `data` = `{"node":"#N","commit":<git id or null>,"tip":<git 
 
 ## 13. Image commands (group I; M5)
 
-The engine implements them at M5 ([AR §5b.6]); the model supplies `state(ref)`, the canonical changesets and the commit ids
-([60 §4.2] row "Image"). Family W with `branch` and `rev` null (both act on a set of refs), bulk class for `ImageImport`.
+The engine implements the Git image commands at M5 ([AR §5b.6]). Family W with `branch` and `rev` null (both act on
+a set of refs), bulk class for `ImageImport`.
 
 | Command | Arguments | Effect | Result `data` |
 |---|---|---|---|
 | `ImageExport` | `dest`, `refs` (glob list), `granularity` (`checkpoint`, `commit`), `object_format` (`sha1`, `sha256`), `create`, `if_older` (duration), `force` | [AR §5b.6] export; `GitMap` records; no commit. Quiet mode refuses without `force` | `{"dest":…,"refs":[{"ref":…,"git_commits":<int>,"head":<git id>}…],"cursor_seq":<int>}` |
 | `ImageImport` | `from`, `refs`, `force` | [AR §5b.6] import: native commits verified, foreign commits recomputed by the typed rules, violations staged on `import/<ref>`; several refs → `partial` (exit 8) when some fail | `{"refs":[{"ref":…,"imported":<int>,"native":<int>,"foreign":<int>,"outcome":"applied"\|"staged","staging_ref":<name or null>}…]}` |
+
+### 13.1 Typed native history admission in the reference Store (M0)
+
+The reference Store has a permanent typed operation that admits one already decoded native commit at a time. The
+domain is clean, moirai-origin `ordinary`, `merge`, `sync`, `revert` and `cherry-pick` commits with matching stated and
+actual parent ids, including a clean re-import of such a history. The caller supplies the claimed id, the canonical
+header, the decoded state and the typed context needed for validation and replay. The caller resolves the destination
+landing refs, expected old tips, parent-before-child order and selected destination tip bindings before applying the
+history. Existing ref creation (§11.1) may be interleaved as its fork commits become held.
+
+For a new commit with parents, the chosen landing ref must have the candidate's actual first parent as its tip when it
+lands. A new parentless ordinary commit lands as the root on `main` while it has no tip (§8.1). The expected tip is the
+precondition for the implied commit ref move ([F06 §§4.3–4.4.2], [F16] P-69). The ordered parents come from the decoded
+history. An informational source landing is carried as provenance ([F06 §4.4.12]). Selected tips are established by
+successful commit landings, already-matching bindings or existing ref creation. Admission appends no independent move of
+an existing ref to an already-held tip.
+
+Resolve the actual parents to held records. Verify the claimed identity under [F07 §12.2] by reconstructing the
+canonical form from the decoded header and the full diff from the first parent's state (empty at the root). Validate
+the typed state under [AR §5b.6] step 4 before admission. A verified held id resolves to the existing commit and
+preserves its landing and observations. It appends no commit or effects of a new commit ([F14 §10.9]). A candidate that
+fails verification or validation, or a new candidate whose landing precondition fails, publishes nothing through this
+operation. Group I specifies Git image selection, demotion, staging and partial outcomes.
+
+A newly admitted commit preserves its canonical identity, ordered topology and state with destination-local
+allocation, absorption, marker and feed effects under [F06], [F11], [F13] and [AR §5d.1]. Reuse existing uid bindings
+and retain creator provenance ([F06 §7.4]). For a sync, the supplied context must identify its historical window
+through the actual second parent. The full first-parent diff is item 10 and the replay is the window followed by the
+residue ([F07 §10.5]). A revert or cherry-pick carries its full canonical origin id whether or not that origin is held
+([F07 §3.9]).
+
+Observe the result through ordinary `State`, `Runtime` and `History` (§§14–15). Keep the canonical `hlc`, draw
+`append_hlc` from the destination sequence and account for the admitted `hlc` in later local commits under CK-4
+(§6.2). The native record has `verified = 1`, `stmt_origin = import` without `stmt_sym` or `stmt_hash`, `actor_src = none`
+and `idem = false` ([F06 §§3.4–3.5, 4.4.7–12]). Canonical actor, role and session come from the input. A carried
+idempotency hint creates no local IDEM result. For merge and sync, `sync_base` identifies the actual second parent.
 
 ## 14. Observations (group O)
 
