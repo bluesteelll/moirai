@@ -450,6 +450,151 @@ fn flagged_gates_allows_claim_and_refuses_completion() {
 }
 
 #[test]
+fn deleting_verdict_with_drop_notify_names_the_task_in_complete_affected() {
+    let task_id = Nid(1);
+    let verdict_id = Nid(2);
+    let main_snapshot = |s: &S| s.st.snapshot("main", s.st.dag.live("main").unwrap().tip);
+    let derived_rows = |snapshot: &crate::api::Snapshot| {
+        snapshot
+            .nodes
+            .iter()
+            .filter_map(|n| n.derived.clone().map(|row| (n.id, row)))
+            .collect()
+    };
+
+    for (case, outcome, linked) in [
+        ("linked failing verdict", "fail_fixable", true),
+        ("unlinked passing verdict", "pass", false),
+        ("linked passing verdict", "pass", true),
+    ] {
+        let mut s = S::base();
+        s.ok(
+            Cmd::Schema {
+                items: vec![crate::schema::Item::Policy(crate::schema::PolicyItem {
+                    name: "edges.gates.on-src-deleted".into(),
+                    value: Some("drop-notify".into()),
+                })],
+                message: String::new(),
+            },
+            orch(),
+        );
+        let mut stmts = vec![
+            task("g_t", "Gates: task T"),
+            node(
+                "g_v",
+                "verdict",
+                &[
+                    ("title", t("Gates: verdict V")),
+                    ("role", t("architecture-critic")),
+                    ("outcome", t(outcome)),
+                ],
+            ),
+        ];
+        if linked {
+            stmts.push(Stmt::Link {
+                src: Target::Var("g_v".into()),
+                kind: "gates".into(),
+                dst: Target::Var("g_t".into()),
+                pinned: None,
+            });
+        }
+        s.ok(tx(stmts), orch());
+
+        let before = main_snapshot(&s);
+        let verdict = before.nodes.iter().find(|n| n.id == verdict_id).unwrap();
+        assert!(
+            verdict.node.live(),
+            "{case}: verdict must be live before deletion"
+        );
+        assert_eq!(
+            verdict.node.out.len(),
+            usize::from(linked),
+            "{case}: expected outgoing edge count before deletion"
+        );
+        if linked {
+            let (edge, props) = verdict.node.out.iter().next().unwrap();
+            assert_eq!(
+                (edge.kind.as_str(), edge.dst, props.flagged),
+                ("gates", task_id, false),
+                "{case}: live gates edge before deletion"
+            );
+        }
+        let before_task = before.nodes.iter().find(|n| n.id == task_id).unwrap();
+        let before_row = before_task.derived.as_ref().unwrap();
+        let initially_gated = outcome == "fail_fixable";
+        assert_eq!(
+            (before_row.gated, before_row.has_dangling),
+            (initially_gated, false),
+            "{case}"
+        );
+
+        let deleted = s.ok(
+            mutation(
+                "tx.rm",
+                &[("id", t(&verdict_id.to_string())), ("reason", t("gone"))],
+            ),
+            orch(),
+        );
+        assert_eq!((deleted.outcome, deleted.exit), (Outcome::Ok, 0), "{case}");
+        let commit = deleted.commit.expect("the delete commits");
+        assert_eq!(deleted.markers.len(), 1, "{case}");
+        let marker = &deleted.markers[0];
+        assert_eq!(
+            (marker.kind, marker.id, marker.ref_.as_str()),
+            (crate::markers::MKind::Deleted, verdict_id, "main"),
+            "{case}"
+        );
+
+        let after = main_snapshot(&s);
+        assert_eq!(
+            after.commit,
+            Some(commit),
+            "{case}: delete commit is the tip"
+        );
+        let verdict = after.nodes.iter().find(|n| n.id == verdict_id).unwrap();
+        assert!(!verdict.node.live(), "{case}: verdict is a tombstone");
+        assert!(verdict.node.out.is_empty(), "{case}: gates edge is gone");
+        let after_task = after.nodes.iter().find(|n| n.id == task_id).unwrap();
+        assert!(after_task.node.live(), "{case}: task survives");
+        assert_eq!(after_task.node.status, "open", "{case}");
+        let after_row = after_task.derived.as_ref().unwrap();
+        assert_eq!(
+            (after_row.gated, after_row.has_dangling),
+            (false, false),
+            "{case}"
+        );
+
+        // A passing verdict leaves every task predicate unchanged. Only the linked arm has a notification.
+        if !initially_gated {
+            assert_eq!(before_row, after_row, "{case}: task P_F15 row changed");
+        }
+        let expected_derived: &[Nid] = if initially_gated {
+            &[task_id, verdict_id]
+        } else {
+            &[verdict_id]
+        };
+        let derived = crate::derived::affected(&derived_rows(&before), &derived_rows(&after));
+        assert_eq!(
+            derived.into_iter().collect::<Vec<_>>(),
+            expected_derived,
+            "{case}: derived-only changes"
+        );
+
+        let expected_affected: &[Nid] = if linked {
+            &[task_id, verdict_id]
+        } else {
+            &[verdict_id]
+        };
+        let stored = &s.st.dag.commits[&commit];
+        assert!(stored.affected_complete, "{case}: affected is complete");
+        assert_eq!(
+            stored.affected, expected_affected,
+            "{case}: stored affected list"
+        );
+    }
+}
+
+#[test]
 fn invariants_refuse_cycles_and_depth() {
     let mut s = S::base();
     base_tx(&mut s);
