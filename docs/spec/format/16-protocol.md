@@ -84,7 +84,7 @@ sequences of this chapter are exactly these:
 | spare extent | try maintenance → prepare `tmp/extent.<nonce>` → rename onto `log.<n+1>` → `durable-name` → release maintenance; no writer or flush byte | P-96 |
 | boot-change recovery | wait flush → wait writer → re-write → release writer → flush → wait writer → durable publish's two writes → release writer → `HEAD` flush → release flush | P-66 |
 | maintenance | try maintenance → its records by phases 2a/2b (a long job: yield checkpoints between its steps) → barrier: wait writer → two publishes → release writer → `HEAD` flush → deletions → release maintenance | P-62, P-76, P-98 |
-| `restore` | try maintenance → wait writer → durable publish of `retired` → release both → swap | P-85 |
+| `restore` | try maintenance → wait writer → two publishes of `retired` (P-13) → release writer → `HEAD` flush → release maintenance → close handles the restorer holds into the old store → swap | P-85 |
 | `file mv`, `file rm` | try slot → `FsIntent` by phases 2a/2b → rename or unlink → commit by phases 2a/2b → release slot | P-16–P-18 |
 | session server | try slot (next slot on `Busy`) → held until exit | [F03 §8.7] |
 
@@ -910,14 +910,18 @@ as held (spec sync 3).
    backup's `committed_lsn`; the fold of every valid record into a new segment set with every extent retired; a new epoch
    by P-75; and `HEAD` last, both slots flushed, `readonly` clear, `boot_id` the restorer's.
 2. On the live store a it takes the maintenance byte (try; `Busy` → exit 7 `maintenance_busy`) and the writer byte,
-   reads the newest slot's `hlc_seq` and `hlc_commit` for the new epoch-start head (P-75), makes `retired` durable
-   by P-13 (so every later holder of the writer byte stops, P-28), releases both bytes and closes every handle it holds
-   into a (a Windows directory rename fails while a handle inside is open, [OS/fs §4.9.2]).
+   then reads the newest slot's `hlc_seq` and `hlc_commit` for the new epoch-start head (P-75). It sets `retired` with
+   the two P-13 slot publishes under the writer byte, so every later holder of the writer byte stops (P-28). It releases
+   the writer byte and flushes `HEAD` (`durable+meta`) while still holding the maintenance byte. After the flush succeeds,
+   it releases the maintenance byte and closes every handle it holds into a (a Windows directory rename fails while a
+   handle inside is open, [OS/fs §4.9.2]).
 3. It runs `swap_dirs(a, b)` with the bounded share retry. On success the old store, now at b, keeps `retired`.
-4. If the swap fails before its first rename, it runs `swap_recover` ([OS/fs §4.9.4]), clears `retired` on the store at a
-   by P-13 under the maintenance and writer bytes, and exits 7 (`fs_busy`). If it fails later, the intent stays for
-   `doctor`. A failure of kind `FlushFailed` (a flush embedded in the swap failed, [OS/fs §4.1]) exits 7 at once in
-   either case: `restore` issues no further call, and the intent and `retired` stay for `doctor`.
+4. If the swap fails before its first rename, it runs `swap_recover` ([OS/fs §4.9.4]) and clears `retired` on the store at a
+   by P-13. For the clear it holds the maintenance byte, makes the two slot publishes under the writer byte, then releases
+   the writer byte and flushes `HEAD` (`durable+meta`). After the flush succeeds, it releases the maintenance byte and
+   exits 7 (`fs_busy`). If the swap fails later, the intent stays for `doctor`. A failure of kind `FlushFailed` (a flush
+   embedded in the swap failed, [OS/fs §4.1]) exits 7 at once in either case: `restore` issues no further call, and the
+   intent and `retired` stay for `doctor`.
 
 `repair --rebuild-from-log` builds its rebuilt store beside the store and puts it in place by steps 2–4; it keeps
 `HARVEST` as it keeps every runtime table, as `backup` and `restore` do ([API §8.8]; review pass 2, P2-11; the
