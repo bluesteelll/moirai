@@ -526,6 +526,106 @@ fn affected_with_budget_equals_the_stored_affected_of_a_write() {
     }
 }
 
+/// [F17 §8.2], EG-010: deleting a finished blocker names its dependent even when the dependent's predicates stay fixed.
+#[test]
+fn deleting_finished_blocker_with_drop_notify_names_dependent_in_complete_affected() {
+    use crate::derived::{affected, recompute_all};
+    use crate::schema::{Item, PolicyItem};
+
+    let [blocker, dependent] = [Nid(1), Nid(2)];
+    let blocks = EdgeKey {
+        kind: "blocks".into(),
+        dst: dependent,
+        disc: None,
+    };
+    for (case, linked) in [("unlinked", false), ("linked", true)] {
+        let mut s = S::base();
+        s.ok(
+            Cmd::Schema {
+                items: vec![Item::Policy(PolicyItem {
+                    name: "edges.blocks.on-src-deleted".into(),
+                    value: Some("drop-notify".into()),
+                })],
+                message: String::new(),
+            },
+            fresh("main"),
+        );
+        let mut create = vec![task("blocker", "Blocker"), task("dependent", "Dependent")];
+        if linked {
+            create.push(Stmt::Link {
+                src: Target::Var("blocker".into()),
+                kind: "blocks".into(),
+                dst: Target::Var("dependent".into()),
+                pinned: None,
+            });
+        }
+        s.ok(tx(create), fresh("main"));
+        let parent = s
+            .ok(
+                tx(vec![set(blocker.0, &[("done", P::Bool(true))])]),
+                fresh("main"),
+            )
+            .commit
+            .expect("finishing the blocker commits");
+        let before = s.st.dag.state_at(Some(parent), &s.st.alloc);
+        let source = before.live(blocker).expect("the blocker starts live");
+        assert_eq!(
+            source.out.get(&blocks).map(|p| p.flagged),
+            linked.then_some(false),
+            "{case}: initial blocks edge"
+        );
+        let before_rows = recompute_all(&before);
+        assert_eq!(
+            before_rows[&blocker].done,
+            Some(true),
+            "{case}: blocker is finished"
+        );
+        assert_eq!(before_rows[&dependent].open_blockers, 0, "{case}");
+
+        let deleted = s.ok(tx(vec![delete(blocker)]), fresh("main"));
+        assert_eq!((deleted.outcome, deleted.exit), (Outcome::Ok, 0), "{case}");
+        let commit = deleted.commit.expect("the delete commits");
+        assert_eq!(
+            tip(&s, "main"),
+            Some(commit),
+            "{case}: delete commit is the tip"
+        );
+        let stored = &s.st.dag.commits[&commit];
+        assert_eq!(stored.parents, [parent], "{case}: delete parent");
+        let after = s.st.dag.state_at(Some(commit), &s.st.alloc);
+        let source = &after.nodes[&blocker];
+        assert!(!source.live(), "{case}: blocker is a tombstone");
+        assert!(
+            !source.out.contains_key(&blocks),
+            "{case}: no surviving blocks edge"
+        );
+        assert!(
+            after.live(dependent).is_some(),
+            "{case}: dependent survives"
+        );
+
+        let after_rows = recompute_all(&after);
+        assert_eq!(after_rows[&dependent].open_blockers, 0, "{case}");
+        assert_eq!(
+            before_rows[&dependent], after_rows[&dependent],
+            "{case}: dependent predicates"
+        );
+        assert_eq!(
+            affected(&before_rows, &after_rows),
+            [blocker].into(),
+            "{case}: predicate-only changes"
+        );
+
+        let expected: &[Nid] = if linked {
+            &[blocker, dependent]
+        } else {
+            &[blocker]
+        };
+        assert!(stored.affected_complete, "{case}: affected is complete");
+        assert_eq!(stored.affected, expected, "{case}: stored affected list");
+    }
+}
+
 /// [F17 §8.2]: deleting a non-suspect target spends the budget only on its two newly suspect sources.
 #[test]
 fn suspect_budget_counts_only_membership_changes() {
