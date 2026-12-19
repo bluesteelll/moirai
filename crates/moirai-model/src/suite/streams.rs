@@ -2044,6 +2044,93 @@ fn question_answer_requires_both_evidence_and_text() {
     assert!(st.nodes[&note].out.contains_key(&edge));
 }
 
+/// EG-021 (DP-006): deleting the Question at the destination of an `answers` edge is restricted.
+#[test]
+fn deleting_a_question_with_an_inbound_answer_is_refused_without_writes() {
+    use crate::err::Kv;
+    use crate::state::{EdgeKey, EdgeProps};
+
+    let question = Nid(1);
+    let note = Nid(2);
+    let answer_edge = EdgeKey {
+        kind: "answers".into(),
+        dst: question,
+        disc: None,
+    };
+    for linked in [false, true] {
+        let mut s = S::base();
+        s.ok(
+            tx(vec![
+                node("question", "question", &[("title", t("Where is the map?"))]),
+                node("answer", "note", &[("title", t("Map location"))]),
+            ]),
+            orch(),
+        );
+        if linked {
+            s.ok(tx(vec![link(note.0, "answers", question.0)]), orch());
+        }
+
+        let before = i8_snapshot(&s, "main");
+        assert_eq!(before.nodes.len(), 2);
+        let question_node = &i8_snap_node(&before, question.0).node;
+        assert!(question_node.live());
+        assert_eq!(question_node.kind, "question");
+        assert_eq!(question_node.status, "open");
+        assert_eq!(question_node.parent, None);
+        assert!(question_node.out.is_empty());
+        let note_node = &i8_snap_node(&before, note.0).node;
+        assert!(note_node.live());
+        assert_eq!(note_node.kind, "note");
+        assert_eq!(note_node.status, "active");
+        assert_eq!(note_node.parent, None);
+        let expected = linked
+            .then(|| (answer_edge.clone(), EdgeProps::default()))
+            .into_iter()
+            .collect();
+        assert_eq!(note_node.out, expected, "answers setup (linked={linked})");
+
+        let delete = tx(vec![Stmt::Delete {
+            target: Target::Id(question),
+            policy: None,
+            replaced_by: None,
+            release: false,
+            reason: None,
+        }]);
+        if !linked {
+            let reply = s.ok(delete, orch());
+            assert_eq!((reply.outcome, reply.exit), (Outcome::Ok, 0));
+            assert_eq!(reply.commit, before.commit.map(|seq| seq + 1));
+            let after = i8_snapshot(&s, "main");
+            assert_eq!(after.commit, reply.commit);
+            assert!(i8_snap_node(&after, question.0).node.tomb.is_some());
+            assert_eq!(&i8_snap_node(&after, note.0).node, note_node);
+            continue;
+        }
+
+        let runtime = s.ok(Cmd::Runtime, orch()).data;
+        let feed = s.st.feed.rows.clone();
+        let reply = s.run(delete, orch());
+        assert_eq!(
+            reply.outcome,
+            Outcome::Refused,
+            "EG-021 linked delete must be refused"
+        );
+        assert_eq!(reply.exit, 6);
+        let error = reply.error.unwrap();
+        assert_eq!(error.code, "E409");
+        assert_eq!(
+            error.detail,
+            format!("restricted references: {note} answers {question}")
+        );
+        assert_eq!(error.get("written"), Some(&Kv::Bool(false)));
+        assert_eq!((reply.commit, reply.rev_new), (None, None));
+        assert!(reply.diff.is_empty() && reply.markers.is_empty());
+        assert_eq!(i8_snapshot(&s, "main"), before);
+        assert_eq!(s.ok(Cmd::Runtime, orch()).data, runtime);
+        assert_eq!(s.st.feed.rows, feed);
+    }
+}
+
 #[test]
 fn deleting_active_answer_keeps_a_live_superseded_answer() {
     // EG-023 / CD-007: the superseded Note still answers the Question after the active answer is deleted.
