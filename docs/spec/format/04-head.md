@@ -169,7 +169,7 @@ This is exactly [F17 §2.1]'s layout (pass 1, A1-13, S1-12, P1-4). The one furth
 | 0 | `quiet` | quiet mode is on ([AR §6.6], [F17 §5.3]); the quiet-advisory byte of [F03 §3.1] adds a process-lifetime form | `moirai quiet on` and `off`, by a durable publish (§9.2) |
 | 1 | `fts_tier2` | full-text tier 2 is built for new segments; once set, never cleared ([F17 §6.4]) | the publish that covers a `Checkpoint` record carrying `fts_tier2` ([F05 §9.9]) |
 | 2 | `readonly` | the store refuses every write verb, maintenance and GC with exit 7 ("store is read-only", [F19]); reads are served | an explicit administrative verb, by a durable publish (§9.2; open point 8) |
-| 3 | `retired` | this store was replaced by `restore`'s swap; a process that sees the bit stops using this store directory and runs discovery again ([F02 §3.6], [AR §4.10]) | `restore`, on the old store, by a durable publish (§9.2) |
+| 3 | `retired` | `restore` has retired this store for a swap. A process that sees the bit stops using this store directory and runs discovery again ([F02 §3.6], [AR §4.10], [F16] P-85) | `restore`, on the old store, by a durable publish (§9.2) |
 
 Bits 4–15 are reserved-zero.
 
