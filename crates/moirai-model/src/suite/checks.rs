@@ -718,6 +718,121 @@ fn refusal_keys_follow_lq_errors_5_7() {
     );
 }
 
+/// EG-019 (DP-006): deleting the destination of a crossing `runs_in` edge is restricted.
+#[test]
+fn deleting_a_lane_with_an_inbound_runs_in_edge_is_refused_without_writes() {
+    fn snapshot(s: &mut S) -> Box<Snapshot> {
+        let Data::State(state) = s
+            .ok(
+                Cmd::State {
+                    ref_: Some("main".into()),
+                    at: None,
+                    parts: None,
+                },
+                orch(),
+            )
+            .data
+        else {
+            panic!("expected a main snapshot");
+        };
+        state
+    }
+
+    fn at(snap: &Snapshot, id: Nid) -> &SnapNode {
+        snap.nodes.iter().find(|row| row.id == id).unwrap()
+    }
+
+    for linked in [false, true] {
+        let mut s = S::base();
+        let create = s.ok(
+            tx(vec![node("lane", "lane", &[("title", t("lane"))])]),
+            orch(),
+        );
+        let [lane] = create.statements[0].targets.as_slice() else {
+            panic!("expected a single lane");
+        };
+        let lane = *lane;
+        let open = s.ok(
+            Cmd::RunOpen {
+                name: "run".into(),
+                fields: linked
+                    .then(|| ("lane".into(), t("lane")))
+                    .into_iter()
+                    .collect(),
+            },
+            orch(),
+        );
+        let Data::RunOpen(run, _) = open.data else {
+            panic!("expected a run");
+        };
+        let before = snapshot(&mut s);
+        assert_eq!(before.commit, open.commit);
+        assert_eq!(before.nodes.len(), 2);
+        let lane_node = &at(&before, lane).node;
+        assert!(lane_node.live());
+        assert_eq!(lane_node.kind, "lane");
+        assert_eq!(lane_node.parent, None);
+        assert!(lane_node.out.is_empty());
+        let run_node = &at(&before, run).node;
+        assert!(run_node.live());
+        assert_eq!(run_node.kind, "run");
+        assert_eq!(run_node.status, "running");
+        assert_eq!(run_node.parent, None);
+        let edge = EdgeKey {
+            kind: "runs_in".into(),
+            dst: lane,
+            disc: None,
+        };
+        let expected = linked
+            .then(|| (edge, EdgeProps::default()))
+            .into_iter()
+            .collect();
+        assert_eq!(run_node.out, expected, "runs_in setup (linked={linked})");
+
+        let delete = tx(vec![Stmt::Delete {
+            target: Target::Id(lane),
+            policy: None,
+            replaced_by: None,
+            release: false,
+            reason: None,
+        }]);
+        if !linked {
+            let reply = s.ok(delete, orch());
+            assert_eq!(reply.outcome, Outcome::Ok);
+            assert_eq!(reply.commit, before.commit.map(|seq| seq + 1));
+            let after = snapshot(&mut s);
+            assert_eq!(after.commit, reply.commit);
+            assert!(at(&after, lane).node.tomb.is_some());
+            assert_eq!(&at(&after, run).node, run_node);
+            continue;
+        }
+
+        let runtime = s.ok(Cmd::Runtime, orch()).data;
+        let feed = s.st.feed.rows.clone();
+        let reply = s.run(delete, orch());
+        assert_eq!(
+            code(&reply),
+            Some("E409"),
+            "EG-019 linked delete refusal, got {:?}",
+            reply.outcome
+        );
+        assert_eq!(reply.outcome, Outcome::Refused);
+        assert_eq!(reply.exit, 6);
+        let error = reply.error.unwrap();
+        let impact = format!("{run} runs_in {lane}");
+        assert_eq!(
+            error.detail.split_once(": ").map(|(_, edges)| edges),
+            Some(impact.as_str())
+        );
+        assert_eq!(error.get("written"), Some(&Kv::Bool(false)));
+        assert_eq!((reply.commit, reply.rev_new), (None, None));
+        assert!(reply.diff.is_empty() && reply.markers.is_empty());
+        assert_eq!(snapshot(&mut s), before);
+        assert_eq!(s.ok(Cmd::Runtime, orch()).data, runtime);
+        assert_eq!(s.st.feed.rows, feed);
+    }
+}
+
 #[test]
 fn a_delete_under_a_lease_names_the_leases() {
     let mut s = S::base();
