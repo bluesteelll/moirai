@@ -833,6 +833,153 @@ fn deleting_a_lane_with_an_inbound_runs_in_edge_is_refused_without_writes() {
     }
 }
 
+/// EG-020: deleting the source of a crossing `runs_in` edge drops it without notifying the lane.
+#[test]
+fn deleting_a_run_drops_runs_in_without_notifying_the_lane() {
+    fn at(snapshot: &Snapshot, id: Nid) -> &SnapNode {
+        snapshot.nodes.iter().find(|row| row.id == id).unwrap()
+    }
+
+    let main_snapshot = |s: &S| s.st.snapshot("main", s.st.dag.live("main").unwrap().tip);
+    let derived_rows = |snapshot: &Snapshot| {
+        snapshot
+            .nodes
+            .iter()
+            .filter_map(|row| row.derived.clone().map(|derived| (row.id, derived)))
+            .collect()
+    };
+
+    for (case, lane_arg) in [("unlinked", None), ("linked", Some(t("lane")))] {
+        let linked = lane_arg.is_some();
+        let mut s = S::base();
+        let create = s.ok(
+            tx(vec![node("lane", "lane", &[("title", t("lane"))])]),
+            orch(),
+        );
+        let [lane] = create.statements[0].targets.as_slice() else {
+            panic!("expected a single lane");
+        };
+        let lane = *lane;
+        let open = s.ok(
+            Cmd::RunOpen {
+                name: "run".into(),
+                fields: lane_arg
+                    .into_iter()
+                    .map(|name| ("lane".into(), name))
+                    .collect(),
+            },
+            orch(),
+        );
+        let Data::RunOpen(run, _) = open.data else {
+            panic!("expected a run");
+        };
+        let before = main_snapshot(&s);
+        assert_eq!(before.commit, open.commit, "{case}: run open is the tip");
+        assert_eq!(s.st.dag.live("main").unwrap().kind, RefKind::Work);
+        assert_eq!(s.st.dag.refs.len(), 1, "{case}: only main");
+        assert_eq!(before.nodes.len(), 2, "{case}: only the lane and run");
+        let lane_before = at(&before, lane);
+        assert!(lane_before.node.live() && lane_before.derived.is_some());
+        assert_eq!(lane_before.node.kind, "lane");
+        assert_eq!(lane_before.node.parent, None);
+        assert!(lane_before.node.out.is_empty());
+        let run_before = &at(&before, run).node;
+        assert!(run_before.live());
+        assert_eq!(
+            (run_before.kind.as_str(), run_before.status.as_str()),
+            ("run", "running")
+        );
+        assert_eq!(run_before.parent, None);
+        let edge = EdgeKey {
+            kind: "runs_in".into(),
+            dst: lane,
+            disc: None,
+        };
+        let expected = linked
+            .then(|| (edge, EdgeProps::default()))
+            .into_iter()
+            .collect();
+        assert_eq!(run_before.out, expected, "{case}: runs_in setup");
+
+        let leases = s.st.leases.clone();
+        assert_eq!(
+            leases.len(),
+            1,
+            "{case}: only the orchestrator session lease"
+        );
+        let session = leases.values().next().unwrap();
+        assert!(session.session_role);
+        assert_eq!((session.task, session.run), (None, None));
+        let deleted = s.ok(
+            tx(vec![Stmt::Delete {
+                target: Target::Id(run),
+                policy: None,
+                replaced_by: None,
+                release: false,
+                reason: None,
+            }]),
+            orch(),
+        );
+        assert_eq!((deleted.outcome, deleted.exit), (Outcome::Ok, 0), "{case}");
+        let commit = before.commit.unwrap() + 1;
+        assert_eq!(deleted.commit, Some(commit), "{case}: fresh delete commit");
+        let [marker] = deleted.markers.as_slice() else {
+            panic!("{case}: expected one deleted marker");
+        };
+        assert_eq!(
+            (marker.kind, marker.id, marker.ref_.as_str(), marker.commit),
+            (MKind::Deleted, run, "main", commit),
+            "{case}: delete marker"
+        );
+
+        let after = main_snapshot(&s);
+        assert_eq!(
+            after.commit,
+            Some(commit),
+            "{case}: delete commit is the tip"
+        );
+        assert_eq!(after.nodes.len(), 2, "{case}: target and survivor");
+        let run_after = &at(&after, run).node;
+        assert!(run_after.tomb.is_some(), "{case}: run tombstone");
+        assert!(run_after.out.is_empty(), "{case}: crossing edge is gone");
+        assert_eq!(
+            at(&after, lane),
+            lane_before,
+            "{case}: surviving lane and P_F15"
+        );
+        assert_eq!(s.st.leases, leases, "{case}: leases");
+
+        // Structural cleanup could remove the edge even if delete policy explicitly notified the lane.
+        let derived = crate::derived::affected(&derived_rows(&before), &derived_rows(&after));
+        assert_eq!(
+            derived.into_iter().collect::<Vec<_>>(),
+            [run],
+            "{case}: derived-only changes"
+        );
+        let stored = &s.st.dag.commits[&commit];
+        assert!(stored.affected_complete, "{case}: affected is complete");
+        assert_eq!(stored.affected, [run], "{case}: stored affected list");
+
+        let mut has_run_existence = false;
+        for row in
+            s.st.feed.rows.iter().filter(|row| {
+                row.commit == Some(commit) && matches!(row.op.as_str(), "+" | "-" | "~")
+            })
+        {
+            has_run_existence |= row.node == Some(run) && row.aspect == "existence";
+            assert_eq!(
+                row.affected,
+                [run],
+                "{case}: feed affected list for {:?} {} {}",
+                row.node,
+                row.aspect,
+                row.name
+            );
+        }
+        assert!(has_run_existence, "{case}: run existence key in feed");
+    }
+}
+
 #[test]
 fn a_delete_under_a_lease_names_the_leases() {
     let mut s = S::base();
