@@ -413,7 +413,7 @@ pub struct DurabilityFailure { pub class: DurabilityClass, pub call: &'static st
 | `HEAD` barrier before a deletion, retirement or recycling | (no-op publish under the writer byte) → `sync(DataAndMeta)` on `HEAD` outside the writer byte → `unlink` → `sync_dir` |
 | Boot-change recovery | re-write with `write_at` → `sync(Data)` on the log → publish → `sync(DataAndMeta)` on `HEAD` |
 | Store `config` rewrite | `create_new(tmp/…)` → `write_at` → `sync(DataAndMeta)` → `rename_replace` onto `config` → `sync_dir(store root)` (and of `tmp/`) |
-| `restore` swap | `swap_dirs` (§4.9), after `retired` is durable, both bytes are released and every handle into the store is closed ([F16] P-85 step 2) |
+| `restore` swap | `swap_dirs` (§4.9) once `retired` is durable in the old store and the restorer has released both bytes and closed every handle it holds into that store ([F16] P-85 steps 2 and 3). Open files held by other processes can still prevent a Windows rename, so the bounded share retry applies (§4.9.2). |
 | `backup` | per copied file `create_new` → `write_at`… → `sync(DataAndMeta)`; then `sync_dir` of the backup directory; then the durable `Backup` record. Copies are by read and write only: never reflink, `clonefile` or `CopyFileW` block cloning ([80 §2.3.2]) |
 | Image export | pack and idx `sync(DataAndMeta)` → `rename_noreplace` into `objects/pack/` → `sync_dir`; a loose object `sync(DataAndMeta)` → `rename_noreplace` into `objects/<xx>/` (an existing name is success) → `sync_dir` of `objects/<xx>/` and, when created, of `objects/` ([F16] P-100); `packed-refs.lock` `sync(DataAndMeta)` → `rename_replace` onto `packed-refs` → `sync_dir` (loose `<ref>.lock` → `<ref>` likewise); only then the `gitmap` commit |
 
@@ -510,9 +510,9 @@ parents** ([80 §2.3.2], X-F5), or one `sync_group` on macOS.
 ### 4.9 `swap_dirs`, `swap_recover` and the swap intent
 
 `swap_dirs(a_parent, a, b_parent, b, retry)` exchanges two directories on one volume: afterwards the name `a` holds what
-`b` held, and `b` what `a` held. `restore` uses it to put a restored store in place after it has made `retired` durable
-under the writer and maintenance bytes, released both and closed every handle into the store ([F16] P-85; [AR §4.10]);
-`a` and `b` are single components (`RelPath` of one component).
+`b` held, and `b` what `a` held. `restore` uses it to put a restored store in place once `retired` is durable in the old
+store and the restorer has released both bytes and closed every handle it holds into that store
+([F16] P-85 steps 2 and 3, [AR §4.10]). `a` and `b` are single components (`RelPath` of one component).
 
 ```rust
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
