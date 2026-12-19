@@ -530,6 +530,13 @@ The model's suite (E5, [PLAN §7]) and GT6's I31′ properties ([60 §3.13]) cov
 | VBC-11 | a `DeleteVsModify` in the virtual base, then both sides resolved differently | RVB-4 with class `DeleteVsModify` and RS-008's provisional state |
 | VBC-12 | two stores importing the same criss-cross history | byte-identical merge commits |
 
+For VBC-12 in E5, admit the same decoded commit-granularity history independently into two freshly initialized
+reference Stores ([API §13.1]). In each Store, run the ordinary merge of the two admitted criss-cross tips on work refs
+with matching canonical inputs and automatic recursive virtual-base selection. Each destination ref must end at the new
+merge, whose parents are the pre-merge destination and source tips in that order. Reconstruct [F07]'s canonical form for
+each new merge, including item 10 from its first parent's state and its landed state. Verify each new commit's id against
+its reconstructed form and compare the two full forms byte for byte.
+
 ### 5.8 Example (informative)
 
 R (gen 1) sets k = z. L₁ (lane/a, gen 2) sets k = x; L₂ (lane/b, gen 2) sets k = y; id(L₁) < id(L₂). A merges L₂ into
