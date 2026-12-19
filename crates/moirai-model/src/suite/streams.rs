@@ -595,6 +595,131 @@ fn deleting_verdict_with_drop_notify_names_the_task_in_complete_affected() {
 }
 
 #[test]
+fn merge_after_delete_notifies_only_the_surviving_source() {
+    let source = Nid(1);
+    let destination = Nid(2);
+    let main_snapshot = |s: &S| s.st.snapshot("main", s.st.dag.live("main").unwrap().tip);
+    let derived_rows = |snapshot: &crate::api::Snapshot| {
+        snapshot
+            .nodes
+            .iter()
+            .filter_map(|n| n.derived.clone().map(|row| (n.id, row)))
+            .collect()
+    };
+    fn at(snap: &crate::api::Snapshot, id: Nid) -> &crate::api::SnapNode {
+        snap.nodes.iter().find(|row| row.id == id).unwrap()
+    }
+
+    for (case, target, survivor, expected_affected) in [
+        (
+            "EG-017 destination deleted",
+            destination,
+            source,
+            &[source, destination][..],
+        ),
+        ("EG-018 source deleted", source, destination, &[source][..]),
+    ] {
+        let mut s = S::base();
+        s.ok(
+            tx(vec![
+                node("a", "lane", &[("title", t("Lane A"))]),
+                node("b", "lane", &[("title", t("Lane B"))]),
+                Stmt::Link {
+                    src: Target::Var("a".into()),
+                    kind: "merge_after".into(),
+                    dst: Target::Var("b".into()),
+                    pinned: None,
+                },
+            ]),
+            orch(),
+        );
+        let before = main_snapshot(&s);
+        assert_eq!(before.nodes.len(), 2, "{case}");
+        assert_eq!(s.st.dag.refs.len(), 1, "{case}: only the main ref");
+        for id in [source, destination] {
+            let lane = &at(&before, id).node;
+            assert!(lane.live(), "{case}: lane {id} is live before deletion");
+            assert_eq!(lane.kind, "lane", "{case}: kind of {id}");
+            assert_eq!(lane.parent, None, "{case}: parent of {id}");
+        }
+        let outgoing = &at(&before, source).node.out;
+        assert_eq!(outgoing.len(), 1, "{case}: only one outgoing edge from A");
+        let (edge, props) = outgoing.iter().next().unwrap();
+        assert_eq!(
+            (edge.kind.as_str(), edge.dst, edge.disc, props.flagged),
+            ("merge_after", destination, None, false),
+            "{case}: unflagged crossing edge"
+        );
+        assert!(at(&before, destination).node.out.is_empty(), "{case}");
+        let survivor_before = at(&before, survivor).derived.as_ref().unwrap();
+
+        let deleted = s.ok(
+            tx(vec![Stmt::Delete {
+                target: Target::Id(target),
+                policy: None,
+                replaced_by: None,
+                release: false,
+                reason: None,
+            }]),
+            orch(),
+        );
+        assert_eq!((deleted.outcome, deleted.exit), (Outcome::Ok, 0), "{case}");
+        let commit = deleted.commit.expect("the delete commits");
+        let after = main_snapshot(&s);
+        assert_eq!(
+            after.commit,
+            Some(commit),
+            "{case}: delete commit is the tip"
+        );
+        assert!(
+            !at(&after, target).node.live(),
+            "{case}: target is a tombstone"
+        );
+        assert!(
+            at(&after, survivor).node.live(),
+            "{case}: other lane survives"
+        );
+        assert!(
+            at(&after, source).node.out.is_empty(),
+            "{case}: crossing edge is gone"
+        );
+        assert_eq!(
+            at(&after, survivor).derived.as_ref().unwrap(),
+            survivor_before,
+            "{case}: survivor P_F15 row"
+        );
+        let derived = crate::derived::affected(&derived_rows(&before), &derived_rows(&after));
+        assert_eq!(
+            derived.into_iter().collect::<Vec<_>>(),
+            [target],
+            "{case}: derived-only changes"
+        );
+
+        let stored = &s.st.dag.commits[&commit];
+        assert!(stored.affected_complete, "{case}: affected is complete");
+        assert_eq!(
+            stored.affected, expected_affected,
+            "{case}: stored affected list"
+        );
+
+        let key_rows =
+            s.st.feed.rows.iter().filter(|row| {
+                row.commit == Some(commit) && matches!(row.op.as_str(), "+" | "-" | "~")
+            });
+        let mut has_target_existence = false;
+        for row in key_rows {
+            has_target_existence |= row.node == Some(target) && row.aspect == "existence";
+            assert_eq!(
+                row.affected, expected_affected,
+                "{case}: feed affected list for {:?} {} {}",
+                row.node, row.aspect, row.name
+            );
+        }
+        assert!(has_target_existence, "{case}: target existence key in feed");
+    }
+}
+
+#[test]
 fn invariants_refuse_cycles_and_depth() {
     let mut s = S::base();
     base_tx(&mut s);
