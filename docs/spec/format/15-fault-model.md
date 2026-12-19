@@ -805,9 +805,9 @@ The design sources are [80 §2.3.1], [AR §2.8] and [AR §4.10].
 ### 5.6 `swap_dirs(a, b)`
 
 - **Postcondition, identical on every OS.** `a` and `b` are existing directories on one volume. Afterwards, `a` names
-  the directory `b` named, and `b` names the directory `a` named. Its one use, `restore`, runs it after it has made
-  `retired` durable under the writer and maintenance bytes of the store being swapped, released both and closed every
-  handle it holds into that store ([F16] P-85 step 2; [80 §2.3.2], [AR §4.10]; review pass 2, P2-7).
+  the directory `b` named, and `b` names the directory `a` named. `restore` runs it once `retired` is durable in the old
+  store and the restorer has released both bytes and closed every handle it holds into that store
+  ([F16] P-85 steps 2 and 3, [80 §2.3.2], [AR §4.10], review pass 2 P2-7).
 - **Native form** (Linux `renameat2(RENAME_EXCHANGE)`; macOS `renamex_np(RENAME_SWAP)`).
   - One operation, atomic for observers and at a crash.
   - Durable after `sync_dir` of each parent.
