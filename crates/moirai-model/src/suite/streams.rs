@@ -594,6 +594,114 @@ fn deleting_verdict_with_drop_notify_names_the_task_in_complete_affected() {
     }
 }
 
+/// [F08 §8.4.6], EG-009 and EG-015: the default policy silently drops an edge from a nonblocking source.
+#[test]
+fn deleting_nonblocking_sources_with_default_policy_drops_edges_without_notice() {
+    use crate::derived::recompute_all;
+    use crate::value::Value;
+
+    let [source, survivor] = [Nid(1), Nid(2)];
+    let passing_verdict = node(
+        "verdict",
+        "verdict",
+        &[
+            ("title", t("Passing verdict")),
+            ("role", t("architecture-critic")),
+            ("outcome", t("pass")),
+        ],
+    );
+    for (case, edge_kind, create_source) in [
+        ("EG-009", "blocks", task("blocker", "Blocker")),
+        ("EG-015", "gates", passing_verdict),
+    ] {
+        let mut s = S::base();
+        s.ok(
+            tx(vec![create_source, task("survivor", "Survivor")]),
+            orch(),
+        );
+        s.ok(tx(vec![link(source.0, edge_kind, survivor.0)]), orch());
+        if edge_kind == "blocks" {
+            s.ok(tx(vec![set(source.0, &[("done", P::Bool(true))])]), orch());
+        }
+
+        let parent = s.st.dag.live("main").unwrap().tip.unwrap();
+        let before = s.st.dag.state_at(Some(parent), &s.st.alloc);
+        let live_source = before.live(source).expect("the source starts live");
+        assert_eq!(live_source.out.len(), 1, "{case}: one outgoing edge");
+        let (edge, props) = live_source.out.iter().next().unwrap();
+        assert_eq!(
+            (edge.kind.as_str(), edge.dst, edge.disc, props.flagged),
+            (edge_kind, survivor, None, false),
+            "{case}: live, unflagged crossing edge"
+        );
+
+        let before_rows = recompute_all(&before);
+        if edge_kind == "blocks" {
+            assert_eq!(
+                before_rows[&source].done,
+                Some(true),
+                "{case}: finished blocker"
+            );
+        } else {
+            assert_eq!(
+                live_source.fields.get("outcome"),
+                Some(&Value::Enum("pass".into())),
+                "{case}: passing verdict"
+            );
+        }
+        let before_row = &before_rows[&survivor];
+        assert_eq!(
+            (
+                before_row.open_blockers,
+                before_row.gated,
+                before_row.has_dangling
+            ),
+            (0, false, false),
+            "{case}: the source is already nonblocking"
+        );
+        let live_survivor = before.live(survivor).expect("the survivor starts live");
+
+        let deleted = s.ok(
+            tx(vec![Stmt::Delete {
+                target: Target::Id(source),
+                policy: None,
+                replaced_by: None,
+                release: false,
+                reason: None,
+            }]),
+            orch(),
+        );
+        assert_eq!((deleted.outcome, deleted.exit), (Outcome::Ok, 0), "{case}");
+        let commit = deleted.commit.expect("the delete commits");
+        assert_eq!(
+            s.st.dag.live("main").unwrap().tip,
+            Some(commit),
+            "{case}: delete commit is the tip"
+        );
+        let stored = &s.st.dag.commits[&commit];
+        assert_eq!(stored.parents, [parent], "{case}: delete parent");
+        let after = s.st.dag.state_at(Some(commit), &s.st.alloc);
+        let tombstone = &after.nodes[&source];
+        assert!(!tombstone.live(), "{case}: source is a tombstone");
+        assert!(
+            tombstone.out.is_empty(),
+            "{case}: source tombstone must have no outgoing edge"
+        );
+        assert_eq!(
+            after.live(survivor),
+            Some(live_survivor),
+            "{case}: live survivor"
+        );
+        assert_eq!(
+            &recompute_all(&after)[&survivor],
+            before_row,
+            "{case}: survivor predicates"
+        );
+        assert!(stored.affected_complete, "{case}: affected is complete");
+        assert_eq!(stored.affected, [source], "{case}: affected is source-only");
+    }
+}
+
 #[test]
 fn merge_after_delete_notifies_only_the_surviving_source() {
     let source = Nid(1);
