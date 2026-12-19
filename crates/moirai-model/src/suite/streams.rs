@@ -1775,6 +1775,80 @@ fn question_answer_requires_both_evidence_and_text() {
 }
 
 #[test]
+fn deleting_active_answer_keeps_a_live_superseded_answer() {
+    // EG-023 / CD-007: the superseded Note still answers the Question after the active answer is deleted.
+    let mut s = S::base();
+    s.ok(
+        tx(vec![
+            node(
+                "question",
+                "question",
+                &[("title", t("When does the library open?"))],
+            ),
+            node("active", "note", &[("title", t("Current hours"))]),
+            node("alternate", "note", &[("title", t("Earlier hours"))]),
+            node("successor", "note", &[("title", t("Revised hours"))]),
+        ]),
+        orch(),
+    );
+    s.ok(
+        tx(vec![
+            link(2, "answers", 1),
+            set(1, &[("answer", t("Nine o'clock"))]),
+            set(1, &[("done", P::Bool(true))]),
+            link(4, "supersedes", 3),
+        ]),
+        orch(),
+    );
+    s.ok(tx(vec![link(3, "answers", 1)]), orch());
+
+    let answer_edge = crate::state::EdgeKey {
+        kind: "answers".into(),
+        dst: Nid(1),
+        disc: None,
+    };
+    let before = i8_snapshot(&s, "main");
+    let active = &i8_snap_node(&before, 2).node;
+    let alternate = &i8_snap_node(&before, 3).node;
+    assert!(active.live());
+    assert_eq!(active.status, "active");
+    assert!(active.out.contains_key(&answer_edge));
+    assert!(alternate.live());
+    assert_eq!(alternate.status, "superseded");
+    let alternate_edge = &alternate.out[&answer_edge];
+    assert_eq!(i8_snap_node(&before, 1).node.status, "answered");
+
+    s.ok(
+        tx(vec![Stmt::Delete {
+            target: Target::Id(Nid(2)),
+            policy: None,
+            replaced_by: None,
+            release: false,
+            reason: Some("gone".into()),
+        }]),
+        orch(),
+    );
+
+    let after = i8_snapshot(&s, "main");
+    let deleted = &i8_snap_node(&after, 2).node;
+    assert_eq!(
+        deleted.tomb.as_ref().unwrap().reason.as_deref(),
+        Some("gone")
+    );
+    assert!(!deleted.out.contains_key(&answer_edge));
+    let alternate = &i8_snap_node(&after, 3).node;
+    assert!(alternate.live());
+    assert_eq!(alternate.status, "superseded");
+    assert_eq!(alternate.out.get(&answer_edge), Some(alternate_edge));
+    let question = i8_snap_node(&after, 1);
+    assert_eq!(
+        question.node.status, "answered",
+        "EG-023 Question status after deleting the active answer"
+    );
+    assert_eq!(question.derived.as_ref().unwrap().answered, Some(true));
+}
+
+#[test]
 fn mcp_writes_follow_the_mcp_write_rows() {
     let mut s = S::base();
     base_tx(&mut s);
