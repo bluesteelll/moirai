@@ -702,6 +702,110 @@ fn deleting_nonblocking_sources_with_default_policy_drops_edges_without_notice()
     }
 }
 
+/// [F08 §9.6] and EG-057/058/061/062 preserve a UID-normalized historical edge on either endpoint deletion.
+#[test]
+fn deleting_either_endpoint_preserves_normalized_symmetric_history() {
+    use crate::state::{EdgeKey, EdgeProps, Tomb};
+
+    for (case, edge_kind, node_kind, delete_source) in [
+        ("EG-057", "contradicts", "rule", false),
+        ("EG-058", "contradicts", "rule", true),
+        ("EG-061", "relates", "note", false),
+        ("EG-062", "relates", "note", true),
+    ] {
+        let mut s = S::base();
+        let created = s.ok(
+            tx(vec![
+                node("first", node_kind, &[("title", t("First endpoint"))]),
+                node("second", node_kind, &[("title", t("Second endpoint"))]),
+            ]),
+            orch(),
+        );
+        let mut endpoints = [
+            created.statements[0].targets[0],
+            created.statements[1].targets[0],
+        ];
+        let pair = s.st.dag.state_at(created.commit, &s.st.alloc);
+        endpoints.sort_by_key(|id| pair.nodes[id].uid);
+        let [source, destination] = endpoints;
+        assert!(
+            pair.nodes[&source].uid < pair.nodes[&destination].uid,
+            "{case}: distinct endpoint UIDs"
+        );
+
+        let linked = s.ok(tx(vec![link(destination.0, edge_kind, source.0)]), orch());
+        let parent = linked.commit.expect("the link commits");
+        let before = s.st.dag.state_at(Some(parent), &s.st.alloc);
+        let edge = EdgeKey {
+            kind: edge_kind.into(),
+            dst: destination,
+            disc: None,
+        };
+        let source_out = &before.live(source).expect("the source starts live").out;
+        let props = source_out
+            .get(&edge)
+            .unwrap_or_else(|| panic!("{case}: reverse link normalizes to the lower UID"));
+        assert_eq!(*props, EdgeProps::default(), "{case}: original properties");
+        assert_eq!(source_out.len(), 1, "{case}: one normalized edge");
+        assert!(
+            before.live(destination).unwrap().out.is_empty(),
+            "{case}: no reciprocal edge"
+        );
+
+        let (target, survivor, source_state) = if delete_source {
+            (source, destination, "source tombstone")
+        } else {
+            (destination, source, "live source")
+        };
+        let reason = "Historical endpoint removed";
+        let deleted = s.ok(
+            tx(vec![Stmt::Delete {
+                target: Target::Id(target),
+                policy: None,
+                replaced_by: None,
+                release: false,
+                reason: Some(reason.into()),
+            }]),
+            orch(),
+        );
+        assert_eq!((deleted.outcome, deleted.exit), (Outcome::Ok, 0), "{case}");
+        let commit = deleted.commit.expect("the delete commits");
+        assert_eq!(
+            s.st.dag.live("main").unwrap().tip,
+            Some(commit),
+            "{case}: delete commit is the tip"
+        );
+        assert_eq!(
+            s.st.dag.commits[&commit].parents,
+            [parent],
+            "{case}: delete parent"
+        );
+        let after = s.st.dag.state_at(Some(commit), &s.st.alloc);
+        let source_out = &after.nodes[&source].out;
+        assert_eq!(
+            source_out.get_key_value(&edge),
+            Some((&edge, props)),
+            "{case}: original {edge_kind} key and properties on the {source_state}"
+        );
+
+        let mut tombstone = before.nodes[&target].clone();
+        tombstone.tomb = Some(Tomb {
+            reason: Some(reason.into()),
+            replaced_by: None,
+        });
+        assert_eq!(
+            after.nodes.get(&target),
+            Some(&tombstone),
+            "{case}: exact tombstone"
+        );
+        assert_eq!(
+            after.live(survivor),
+            before.live(survivor),
+            "{case}: unchanged live survivor"
+        );
+    }
+}
+
 #[test]
 fn merge_after_delete_notifies_only_the_surviving_source() {
     let source = Nid(1);
