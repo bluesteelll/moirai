@@ -10191,6 +10191,63 @@ fn a_supersede_fork_resolved_theirs_keeps_one_superseder() {
     ids_verify(&s);
 }
 
+/// [RULES/merge-table] AP-004, EP-003 and RS-008: `--policy delete-wins` keeps the existence conflict and selects the
+/// tombstone, while the note's default `resurrect` keeps the retitled note live.
+#[test]
+fn a_delete_wins_override_keeps_the_note_conflict_and_selects_the_tombstone() {
+    use crate::state::Side;
+
+    let mut s = S::base();
+    s.ok(tx(vec![node("n", "note", &[("title", t("old"))])]), orch());
+    s.ok(branch("x", "main"), orch());
+    s.ok(branch("y", "main"), orch());
+    s.ok(delete(1), fresh_on("lane/x"));
+    s.ok(tx(vec![set(1, &[("title", t("new"))])]), fresh_on("lane/y"));
+
+    for (src, dst, deleting, modifying) in [
+        ("lane/y", "lane/x", Side::Ours, Side::Theirs),
+        ("lane/x", "lane/y", Side::Theirs, Side::Ours),
+    ] {
+        let mut default = S { st: s.st.clone() };
+        let mut override_store = S { st: s.st.clone() };
+        let default_reply = default.run(merge(src, dst), fresh_on(dst));
+        let override_reply = override_store.run(merge_p(src, dst, "delete-wins"), fresh_on(dst));
+        for reply in [&default_reply, &override_reply] {
+            assert_eq!(reply.outcome, Outcome::Ok, "{:?}", reply.error);
+            assert_eq!(
+                data(reply).conflicts,
+                [("#1.existence".into(), "DeleteVsModify".into())]
+            );
+        }
+
+        let default_state = state(&default, dst);
+        let default_note = &default_state.nodes[&Nid(1)];
+        assert_eq!(
+            (default_note.live(), default_note.text("title")),
+            (true, Some("new"))
+        );
+        assert_eq!(default_note.conflicts.len(), 1);
+        let default_conflict = &default_note.conflicts[&Aspect::Existence];
+        assert_eq!(default_conflict.class, "DeleteVsModify");
+        assert_eq!(default_conflict.prov, Some(modifying));
+
+        let override_state = state(&override_store, dst);
+        let override_note = &override_state.nodes[&Nid(1)];
+        assert!(
+            !override_note.live(),
+            "delete-wins must land a tombstone ({src} into {dst})"
+        );
+        assert_eq!(override_note.conflicts.len(), 1);
+        assert_eq!(
+            override_note.conflicts[&Aspect::Existence],
+            Conflict {
+                prov: Some(deleting),
+                ..default_conflict.clone()
+            }
+        );
+    }
+}
+
 /// The history of [`a_merge_over_an_existence_value_both_sides_hold_lands_a_change_only_src_made`]: note #1 deleted on
 /// `deleter` and retitled `new` on the other lane; `merge lane/y --into lane/x` lands `#1.existence DeleteVsModify`
 /// (note EP-003 `resurrect`: provisional on the modifying side, so #1 is live with the title `new`), and `merge lane/x
