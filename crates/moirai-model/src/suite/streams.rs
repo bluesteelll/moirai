@@ -308,6 +308,61 @@ fn status_machines_guard_transitions() {
     s.refused(tx(vec![set(3, &[("status", t("done"))])]), orch(), "E404");
 }
 
+/// TG-001 and GD-001 on the typed transaction SET door.
+#[test]
+fn an_in_progress_task_cannot_finish_with_an_unfinished_child() {
+    let snapshot = |s: &S| s.st.snapshot("main", s.st.dag.live("main").unwrap().tip);
+    for terminal_status in ["done", "cancelled"] {
+        let mut s = S::base();
+        let created = s.ok(
+            tx(vec![
+                task("parent", "Parent"),
+                child("child", "Child", Target::Var("parent".into())),
+            ]),
+            orch(),
+        );
+        let parent = created.statements[0].targets[0];
+        let child_id = created.statements[1].targets[0];
+        let assert_tasks = |snap: &crate::api::Snapshot, parent_status, child_status| {
+            for (id, status, parent_id) in [
+                (parent, parent_status, None),
+                (child_id, child_status, Some(parent)),
+            ] {
+                let node = &snap.nodes.iter().find(|row| row.id == id).unwrap().node;
+                assert!(node.live(), "{id} is live");
+                assert_eq!(node.kind, "task");
+                assert_eq!((node.status.as_str(), node.parent), (status, parent_id));
+            }
+        };
+        let finish_parent = || tx(vec![set(parent.0, &[("status", t("done"))])]);
+        s.ok(
+            tx(vec![set(parent.0, &[("status", t("in_progress"))])]),
+            orch(),
+        );
+        let before = snapshot(&s);
+        assert_tasks(&before, "in_progress", "open");
+        let refused = s.refused(finish_parent(), orch(), "E404");
+        assert_eq!(
+            refused.error.unwrap().detail,
+            format!("{parent} has unfinished children: {child_id}")
+        );
+        assert_eq!(snapshot(&s), before, "refusal preserves tip and state");
+
+        s.ok(
+            tx(vec![set(child_id.0, &[("status", t(terminal_status))])]),
+            orch(),
+        );
+        let child_finished = snapshot(&s);
+        assert_tasks(&child_finished, "in_progress", terminal_status);
+        let completed = s.ok(finish_parent(), orch());
+        let after = snapshot(&s);
+        assert!(completed.commit.is_some());
+        assert_eq!(after.commit, completed.commit);
+        assert_ne!(after.commit, child_finished.commit);
+        assert_tasks(&after, "done", terminal_status);
+    }
+}
+
 #[test]
 fn deleting_a_gate_endpoint_drops_or_repoints_the_structural_edge() {
     use crate::markers::MKind;
