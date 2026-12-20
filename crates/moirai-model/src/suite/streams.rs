@@ -309,6 +309,178 @@ fn status_machines_guard_transitions() {
 }
 
 #[test]
+fn deleting_a_gate_endpoint_drops_or_repoints_the_structural_edge() {
+    use crate::markers::MKind;
+    use crate::state::{EdgeKey, EdgeProps, Tomb};
+    use std::collections::BTreeMap;
+
+    let [task_id, verdict_id, replacement_task, replacement_verdict] = [1, 2, 3, 4].map(Nid);
+    let verdict = |name, title| {
+        node(
+            name,
+            "verdict",
+            &[
+                ("title", t(title)),
+                ("role", t("architecture-critic")),
+                ("outcome", t("fail_fixable")),
+            ],
+        )
+    };
+    let gate_to = |dst| EdgeKey {
+        kind: "gates".into(),
+        dst,
+        disc: None,
+    };
+    let original_key = gate_to(task_id);
+    let replacement_key = gate_to(replacement_task);
+    let main_snapshot = |s: &S| s.st.snapshot("main", s.st.dag.live("main").unwrap().tip);
+    let reason = "Remove gate endpoint";
+
+    for (row, target, replacement) in [
+        ("EG-011", task_id, None),
+        ("EG-012", task_id, Some(replacement_task)),
+        ("EG-013", verdict_id, Some(replacement_verdict)),
+    ] {
+        let mut s = S::base();
+        let setup = s.run(
+            tx(vec![
+                task("gated", "Gated task"),
+                verdict("gate", "Gating verdict"),
+                task("other", "Other gated task"),
+                verdict("other_gate", "Other gating verdict"),
+            ]),
+            orch(),
+        );
+        assert_eq!(
+            (setup.outcome, setup.exit),
+            (Outcome::Ok, 0),
+            "{row}: create endpoints"
+        );
+        let setup = s.run(
+            tx(vec![
+                link(verdict_id.0, "gates", task_id.0),
+                link(replacement_verdict.0, "gates", replacement_task.0),
+            ]),
+            orch(),
+        );
+        assert_eq!(
+            (setup.outcome, setup.exit),
+            (Outcome::Ok, 0),
+            "{row}: link two live gates"
+        );
+
+        let before = main_snapshot(&s);
+        let before_nodes: BTreeMap<_, _> = before.nodes.iter().map(|n| (n.id, &n.node)).collect();
+        let endpoints = [task_id, verdict_id, replacement_task, replacement_verdict];
+        for id in endpoints {
+            assert!(
+                before_nodes.get(&id).is_some_and(|node| node.live()),
+                "{row}: {id} is live before deletion"
+            );
+        }
+        let original = &before_nodes[&verdict_id].out;
+        let control = &before_nodes[&replacement_verdict].out;
+        assert_eq!(
+            original,
+            &BTreeMap::from([(original_key.clone(), EdgeProps::default())]),
+            "{row}: original gate before deletion"
+        );
+        assert_eq!(
+            control,
+            &BTreeMap::from([(replacement_key.clone(), EdgeProps::default())]),
+            "{row}: control gate before deletion"
+        );
+        let original_props = &original[&original_key];
+
+        let deleted = s.run(
+            tx(vec![Stmt::Delete {
+                target: Target::Id(target),
+                policy: None,
+                replaced_by: replacement.map(Target::Id),
+                release: false,
+                reason: Some(reason.into()),
+            }]),
+            orch(),
+        );
+        let commit = before
+            .commit
+            .unwrap_or_else(|| panic!("{row}: setup committed the original gates"))
+            + 1;
+        assert_eq!(
+            (
+                deleted.outcome,
+                deleted.exit,
+                deleted.branch.as_deref(),
+                deleted.rev,
+                deleted.commit,
+                deleted.rev_new
+            ),
+            (
+                Outcome::Ok,
+                0,
+                Some("main"),
+                before.commit,
+                Some(commit),
+                Some(commit)
+            ),
+            "{row}: delete commit receipt, refusal {:?}",
+            deleted.error
+        );
+        assert_eq!(deleted.markers.len(), 1, "{row}: one delete marker");
+        let marker = &deleted.markers[0];
+        assert_eq!(
+            (marker.kind, marker.id, marker.ref_.as_str(), marker.commit),
+            (MKind::Deleted, target, "main", commit),
+            "{row}: delete marker identifies the endpoint and commit"
+        );
+
+        let after = main_snapshot(&s);
+        assert_eq!(after.commit, Some(commit), "{row}: deletion advances main");
+        let after_nodes: BTreeMap<_, _> = after.nodes.iter().map(|n| (n.id, &n.node)).collect();
+        assert_eq!(
+            after_nodes.get(&target).and_then(|node| node.tomb.as_ref()),
+            Some(&Tomb {
+                reason: Some(reason.into()),
+                replaced_by: replacement,
+            }),
+            "{row}: deleted endpoint tombstone"
+        );
+        for id in endpoints.into_iter().filter(|id| *id != target) {
+            assert!(
+                after_nodes.get(&id).is_some_and(|node| node.live()),
+                "{row}: {id} survives deletion"
+            );
+        }
+
+        let original_out = &after_nodes[&verdict_id].out;
+        let replacement_out = &after_nodes[&replacement_verdict].out;
+        if target == verdict_id {
+            let mut expected = control.clone();
+            expected.insert(original_key.clone(), original_props.clone());
+            assert_eq!(
+                replacement_out, &expected,
+                "{row}: source repoint moves the exact gate to the replacement Verdict"
+            );
+            assert!(original_out.is_empty(), "{row}: old source loses its gate");
+        } else {
+            if replacement.is_some() {
+                assert_eq!(
+                    original_out,
+                    &BTreeMap::from([(replacement_key.clone(), original_props.clone())]),
+                    "{row}: destination repoint preserves the gate at the replacement Task"
+                );
+            } else {
+                assert!(
+                    original_out.is_empty(),
+                    "{row}: destination deletion drops the original gate"
+                );
+            }
+            assert_eq!(replacement_out, control, "{row}: control gate is unchanged");
+        }
+    }
+}
+
+#[test]
 fn flagged_gates_allows_claim_and_refuses_completion() {
     // policies.cases: $g_t (#12) is #1 here and $g_v (#13) is #2.
     let task_id = Nid(1);
