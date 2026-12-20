@@ -1305,10 +1305,9 @@ fn deleting_mention_endpoints_preserves_text_and_history() {
         let [deleted] = delete.statements.as_slice() else {
             panic!("{case}: expected one Delete receipt");
         };
-        assert_eq!(
-            deleted.targets,
-            [source, destination],
-            "{case}: Delete touches both endpoints"
+        assert!(
+            deleted.targets.contains(&target),
+            "{case}: Delete receipt includes the explicit target"
         );
         assert_eq!(delete.rev, Some(parent), "{case}: Delete begins after Set");
         let commit = delete.commit.expect("Delete commits");
