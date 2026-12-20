@@ -2413,6 +2413,171 @@ fn an_ordinary_merge_coalesces_equal_branch_edits() {
 }
 
 #[test]
+fn an_ordinary_merge_combines_independent_body_edits() {
+    use crate::state::{Body, Changeset};
+
+    const DESTINATION: &str = "lane/ours";
+    const SOURCE: &str = "lane/theirs";
+    let initial = "Initial observations.\n";
+    let destination_edit = "Destination added a checklist.\n";
+    let source_edit = "Source added a follow-up.\n";
+    let shared_edit = "Both lanes added the same heading.\n";
+    let body_key = |id| Key::Node(Nid(id), Aspect::Body);
+    let text = |body: &str| KState::Plain(Some(KVal::Body(Body::Text(body.into()))));
+    let set_body = |id, body: &str| Stmt::Set {
+        target: Target::Id(Nid(id)),
+        fields: vec![],
+        incr: vec![],
+        body: Some(Some(body.into())),
+        guard: None,
+    };
+    let section = |name, title| {
+        node(
+            name,
+            "doc",
+            &[("title", t(title)), ("doc_kind", t("section"))],
+        )
+    };
+    let check_bodies = |s: &S, lane, phase, expected| {
+        let st = state(s, lane);
+        let cases = [
+            (1, "MR-029"),
+            (2, "MR-030"),
+            (3, "MR-034"),
+            (4, "MR-035"),
+            (5, "MR-033"),
+        ];
+        for ((id, rule), body) in cases.into_iter().zip(expected) {
+            assert_eq!(st.kstate(&body_key(id)), text(body), "{rule} {phase} body");
+        }
+    };
+
+    let mut s = S::base();
+    s.ok(
+        tx(vec![
+            task("dst_task", "Destination task"),
+            task("src_task", "Source task"),
+            section("dst_section", "Destination section"),
+            section("src_section", "Source section"),
+            section("shared_section", "Shared section"),
+        ]),
+        orch(),
+    );
+    let base = s
+        .ok(
+            tx((1..=5).map(|id| set_body(id, initial)).collect()),
+            fresh_on("main"),
+        )
+        .commit
+        .unwrap();
+    assert_eq!(tip(&s, "main"), Some(base));
+    check_bodies(&s, "main", "base", [initial; 5]);
+    for id in 3..=5 {
+        let base_state = state(&s, "main");
+        assert_eq!(base_state.nodes[&Nid(id)].kind, "doc");
+        assert_eq!(
+            base_state.nodes[&Nid(id)].fields.get("doc_kind"),
+            Some(&Value::Enum("section".into()))
+        );
+    }
+
+    for lane in [DESTINATION, SOURCE] {
+        s.ok(branch(lane, "main"), orch());
+        assert_eq!(tip(&s, lane), Some(base));
+    }
+    let ours = s
+        .ok(
+            tx(vec![
+                set_body(1, destination_edit),
+                set_body(3, destination_edit),
+                set_body(5, shared_edit),
+            ]),
+            fresh_on(DESTINATION),
+        )
+        .commit
+        .unwrap();
+    let theirs = s
+        .ok(
+            tx(vec![
+                set_body(2, source_edit),
+                set_body(4, source_edit),
+                set_body(5, shared_edit),
+            ]),
+            fresh_on(SOURCE),
+        )
+        .commit
+        .unwrap();
+    assert_ne!(ours, theirs);
+    for (lane, seq) in [(DESTINATION, ours), (SOURCE, theirs)] {
+        assert_eq!(tip(&s, lane), Some(seq));
+        assert_eq!(s.st.dag.commits[&seq].parents, vec![base]);
+    }
+    check_bodies(
+        &s,
+        DESTINATION,
+        "destination before merge",
+        [
+            destination_edit,
+            initial,
+            destination_edit,
+            initial,
+            shared_edit,
+        ],
+    );
+    check_bodies(
+        &s,
+        SOURCE,
+        "source before merge",
+        [initial, source_edit, initial, source_edit, shared_edit],
+    );
+
+    let before = s.st.commit_seq;
+    let reply = s.ok(ordinary_merge(SOURCE, DESTINATION), fresh_on("main"));
+    let result = data(&reply);
+    assert_eq!(reply.exit, 0);
+    assert_eq!(result.outcome, "landed");
+    assert_eq!(result.lca, vec![base]);
+    assert!(!result.virtual_base);
+    assert!(result.sync.is_none());
+    assert!(result.conflicts.is_empty());
+    assert!(result.violations.is_empty());
+    assert!(result.staging_ref.is_none());
+
+    let merged = reply.rev_new.expect("ordinary merge landed");
+    assert_eq!(reply.rev, Some(ours));
+    assert_eq!(reply.commit, Some(merged));
+    assert_eq!(merged, before + 1);
+    assert_eq!(s.st.commit_seq, merged);
+    assert_eq!(tip(&s, DESTINATION), Some(merged));
+    assert_eq!(tip(&s, SOURCE), Some(theirs));
+    assert_eq!(tip(&s, "main"), Some(base));
+    let commit = &s.st.dag.commits[&merged];
+    assert_eq!(commit.kind, "merge");
+    assert_eq!(commit.parents, vec![ours, theirs]);
+    assert!(commit.violations.is_empty());
+    assert!(commit.stage.is_none());
+    check_bodies(
+        &s,
+        DESTINATION,
+        "merge selection",
+        [
+            destination_edit,
+            source_edit,
+            destination_edit,
+            source_edit,
+            shared_edit,
+        ],
+    );
+    assert_eq!(
+        commit.changeset,
+        Changeset::from([
+            (body_key(2), (text(initial), text(source_edit))),
+            (body_key(4), (text(initial), text(source_edit))),
+        ])
+    );
+}
+
+#[test]
 fn an_ordinary_merge_joins_comparable_forward_statuses() {
     let (mut s, base, ours) = finding_on_merge_lanes();
     let key = Key::Node(Nid(1), Aspect::Status);
