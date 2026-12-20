@@ -273,6 +273,78 @@ fn i5_subtree_move_rederives_descendant_blockers() {
     assert!(c_derived.blocked, "C inherits X's blocker after the move");
 }
 
+/// EG-003, EA-009 and EF-003: REPARENT retains ordered subtrees and re-derives their blockers.
+#[test]
+fn reparent_delete_preserves_subtrees_and_recomputes_inherited_blockers() {
+    let mut s = S::base();
+    let (parent, deleted, first, second, leaf, source) = (1, 2, 3, 4, 5, 6);
+    s.ok(
+        tx(vec![
+            task("p", "Parent"),
+            child("d", "Deleted", Target::Var("p".into())),
+            child("x", "First child", Target::Var("d".into())),
+            child("z", "Second child", Target::Var("d".into())),
+            child("y", "Leaf", Target::Var("x".into())),
+            task("s", "External blocker"),
+        ]),
+        orch(),
+    );
+    s.ok(tx(vec![link(source, "blocks", deleted)]), orch());
+
+    let ordered = |first: &SnapNode, second: &SnapNode| matches!((&first.node.order, &second.node.order), (Some(x), Some(z)) if x < z);
+    let before = repoint_snapshot(&mut s);
+    let d_before = repoint_node(&before, deleted);
+    let x_before = repoint_node(&before, first);
+    let z_before = repoint_node(&before, second);
+    let y_before = repoint_node(&before, leaf);
+    let s_before = repoint_node(&before, source);
+    assert_eq!(repoint_node(&before, parent).node.parent, None);
+    assert_eq!(d_before.node.parent, Some(Nid(parent)));
+    assert_eq!(x_before.node.parent, Some(Nid(deleted)));
+    assert_eq!(z_before.node.parent, Some(Nid(deleted)));
+    assert_eq!(y_before.node.parent, Some(Nid(first)));
+    assert_eq!(s_before.node.parent, None);
+    assert!(ordered(x_before, z_before), "X starts before Z under D");
+    assert!(s_before.node.live() && s_before.node.out.contains_key(&blocks_key(deleted)));
+    assert_eq!(d_before.derived.as_ref().unwrap().open_blockers_exo, 1);
+    let y_before = y_before.derived.as_ref().expect("Y is a live leaf");
+    assert_eq!(y_before.depth, 3);
+    assert_eq!(y_before.open_blockers, 0);
+    assert!(y_before.blocked, "Y inherits D's blocker");
+
+    let deletion = s.ok(
+        tx(vec![Stmt::Delete {
+            target: Target::Id(Nid(deleted)),
+            policy: Some("reparent".into()),
+            replaced_by: None,
+            release: false,
+            reason: None,
+        }]),
+        orch(),
+    );
+    let commit = deletion.commit.expect("REPARENT deletion commits");
+    let after = repoint_snapshot(&mut s);
+    assert_eq!(after.commit, Some(commit));
+    assert!(repoint_node(&after, deleted).node.tomb.is_some());
+
+    let x_after = repoint_node(&after, first);
+    let z_after = repoint_node(&after, second);
+    let y_after = repoint_node(&after, leaf);
+    let s_after = repoint_node(&after, source);
+    assert!(x_after.node.live() && z_after.node.live());
+    assert_eq!(x_after.node.parent, Some(Nid(parent)));
+    assert_eq!(z_after.node.parent, Some(Nid(parent)));
+    assert!(ordered(x_after, z_after), "X still precedes Z under P");
+    assert_eq!(y_after.node.parent, Some(Nid(first)));
+    assert!(s_after.node.live() && !s_after.node.out.contains_key(&blocks_key(deleted)));
+
+    let y_after = y_after.derived.as_ref().expect("Y is still a live leaf");
+    assert_eq!(y_after.depth, y_before.depth - 1);
+    assert_eq!(y_after.open_blockers, 0);
+    assert!(!y_after.blocked, "Y loses D's inherited blocker");
+    assert!(y_after.unblocked, "Y becomes unblocked after REPARENT");
+}
+
 const REPOINT_REASON: &str = "replace blocker";
 
 fn repoint_blockers(existing_key: bool) -> S {
