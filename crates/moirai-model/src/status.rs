@@ -653,6 +653,114 @@ mod tests {
         assert!(create_path("task", "open", "cancelled").is_some());
     }
 
+    #[test]
+    // rule: GR-001
+    fn every_core_transition_selects_its_declared_row() {
+        use std::collections::{BTreeMap, BTreeSet};
+
+        let tables = rules();
+        let mut statuses_by_kind = BTreeMap::<_, BTreeSet<_>>::new();
+        for row in &tables.table("statuses").rows {
+            let kind = row.tok("kind");
+            let status = row.tok("status");
+            assert!(
+                statuses_by_kind.entry(kind).or_default().insert(status),
+                "duplicate status {kind}/{status} in {}",
+                row.id
+            );
+        }
+
+        let doors = [
+            Door::SetStatus,
+            Door::TxComplete,
+            Door::ClaimStart,
+            Door::LeaseFirstWrite,
+            Door::Reopen,
+            Door::Supersede,
+            Door::Retract,
+            Door::Settle,
+            Door::FileRm,
+            Door::LinksFix,
+            Door::DeletionInference,
+            Door::DeletePolicy,
+            Door::LaneClose,
+        ];
+        let declared_doors: BTreeSet<_> = tables
+            .table("doors")
+            .rows
+            .iter()
+            .map(|row| row.tok("door"))
+            .collect();
+        let tested_doors: BTreeSet<_> = doors.iter().map(|door| door.token()).collect();
+        assert_eq!(declared_doors, tested_doors);
+        assert_eq!(tested_doors.len(), doors.len());
+
+        let mut expected = BTreeMap::new();
+        for row in &tables.table("transitions").rows {
+            let key = (
+                row.tok("kind"),
+                row.tok("from"),
+                row.tok("to"),
+                row.tok("door"),
+            );
+            assert!(
+                expected.insert(key, row.id.as_str()).is_none(),
+                "duplicate transition key {key:?} in {}",
+                row.id
+            );
+        }
+        let declared_count = expected.len();
+        let domain_count: usize = statuses_by_kind
+            .values()
+            .map(|statuses| statuses.len() * statuses.len() * doors.len())
+            .sum();
+        let mut selected_rows = BTreeSet::new();
+        let mut rejected = 0;
+        for (kind, statuses) in &statuses_by_kind {
+            for from in statuses {
+                for to in statuses {
+                    for door in doors {
+                        let key = (*kind, *from, *to, door.token());
+                        let selected = transition(kind, from, to, door).map(|row| row.id.as_str());
+                        if let Some(expected_id) = expected.remove(&key) {
+                            let actual_id = selected.unwrap_or_else(|error| {
+                                panic!(
+                                    "expected {expected_id} for {key:?}, got {}: {}",
+                                    error.code, error.detail
+                                )
+                            });
+                            assert_eq!(actual_id, expected_id, "transition key {key:?}");
+                            assert!(selected_rows.insert(actual_id), "repeated row {actual_id}");
+                        } else {
+                            let error = match selected {
+                                Err(error) => error,
+                                Ok(id) => panic!("expected E404 for {key:?}, selected {id}"),
+                            };
+                            assert_eq!(error.code, "E404", "transition key {key:?}");
+                            rejected += 1;
+                        }
+                    }
+                }
+            }
+        }
+
+        assert!(
+            expected.is_empty(),
+            "unvisited transition keys: {expected:?}"
+        );
+        assert!(!selected_rows.is_empty() && rejected > 0);
+        assert_eq!(selected_rows.len(), declared_count);
+        assert_eq!(selected_rows.len() + rejected, domain_count);
+        let selected_ids = selected_rows.into_iter().collect::<Vec<_>>();
+        println!(
+            "GR-001: {} kinds, {} doors, {domain_count} tuples, {} selected, {rejected} E404",
+            statuses_by_kind.len(),
+            doors.len(),
+            selected_ids.len()
+        );
+        println!("Selected transition rows: {}", selected_ids.join(", "));
+    }
+
     /// GR-017, second part: the transitive closure of the `move = up` transitions equals the SL order.
     #[test]
     // rule: GR-017
