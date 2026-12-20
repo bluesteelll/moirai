@@ -1596,6 +1596,108 @@ fn delete_with_live_replacement_records_tombstone() {
     );
 }
 
+// EG-063/064, EF-018/020 ([F08 §9.6], [F13 §6.2]): an `at` edge keeps its anchor when either endpoint is deleted.
+#[test]
+fn deleting_anchor_endpoints_preserves_file_link_history() {
+    fn main_snapshot(s: &mut S) -> Box<crate::api::Snapshot> {
+        let reply = s.ok(
+            Cmd::State {
+                ref_: Some("main".into()),
+                at: None,
+                parts: None,
+            },
+            in_tree(),
+        );
+        let Data::State(snapshot) = reply.data else {
+            panic!("expected a State snapshot");
+        };
+        snapshot
+    }
+
+    fn node(snapshot: &crate::api::Snapshot, id: Nid) -> &crate::api::SnapNode {
+        snapshot.nodes.iter().find(|node| node.id == id).unwrap()
+    }
+
+    let (task, file) = (Nid(2), Nid(5));
+    for (target, rule) in [(file, "EG-063"), (task, "EG-064")] {
+        let mut s = bound();
+        bind(&mut s);
+        let linked = link(&mut s, task.0, "docs/api.md:3");
+        assert_eq!(row(&linked, "anchor"), "a1");
+
+        let before = main_snapshot(&mut s);
+        assert_eq!(before.commit, linked.commit);
+        let before_task = node(&before, task);
+        let before_file = &node(&before, file).node;
+        assert!(before_task.node.live() && before_file.live());
+        assert_eq!(before_task.node.kind, "task");
+        assert_eq!(
+            (before_file.kind.as_str(), before_file.status.as_str()),
+            ("artifact", "present")
+        );
+        assert!(!before_task.derived.as_ref().unwrap().suspect);
+        let (edge, props) = before_task
+            .node
+            .out
+            .iter()
+            .find(|(edge, _)| edge.kind == "at" && edge.dst == file)
+            .expect("LinkFile captured an at edge to the file");
+        assert_eq!(s.st.files.anchors.get(&edge.disc.unwrap()), Some(&1));
+        let anchor = props.anchor.as_deref().expect("captured quote anchor");
+        assert_eq!(
+            (
+                anchor.kind.as_str(),
+                anchor.mode.as_str(),
+                anchor.watch.as_str()
+            ),
+            ("quote", "live", "span")
+        );
+        assert_eq!(anchor.hint, Some((3, 3)));
+        let text = anchor.text.as_deref().expect("captured anchor text");
+        assert_eq!(text.quote, b"## Commands");
+        assert_eq!(text.prefix, b"# API\n\n");
+        assert!(!text.suffix.is_empty());
+
+        let deleted = s.ok(delete_node(target, None), in_tree());
+        assert_eq!(deleted.outcome, Outcome::Ok);
+        assert_eq!(deleted.rev, before.commit);
+        let commit = deleted.commit.expect("Delete committed");
+        assert_ne!(Some(commit), before.commit);
+        assert_eq!(deleted.rev_new, Some(commit));
+        assert!(deleted.statements[0].targets.contains(&target));
+
+        let after = main_snapshot(&mut s);
+        assert_eq!(after.commit, Some(commit));
+        let original = &node(&before, target).node;
+        let tombstone = &node(&after, target).node;
+        assert_eq!(
+            (&tombstone.kind, tombstone.uid),
+            (&original.kind, original.uid)
+        );
+        assert_eq!(tombstone.tomb, Some(crate::state::Tomb::default()));
+
+        let after_task = node(&after, task);
+        assert_eq!(
+            after_task.node.out.get(edge),
+            Some(props),
+            "{rule} keeps the keyed anchor and its complete properties"
+        );
+        if target == file {
+            assert!(after_task.node.live());
+            assert!(
+                after_task.derived.as_ref().unwrap().suspect,
+                "EG-063 makes the live source suspect"
+            );
+        } else {
+            let after_file = &node(&after, file).node;
+            assert_eq!(
+                after_file, before_file,
+                "EG-064 leaves the live file unchanged"
+            );
+        }
+    }
+}
+
 /// `LinkFile` ([API §12.3]; [F20 §6.1]): the interim scanner rule refuses the symbol form (`anchor_spec`,
 /// `no-scanner`); a basename matching two files is `ambiguous_path` with the matches; a missing path is `not_found`
 /// unless planned; a planned link records the planning tree's HEAD; an identical capture reuses its anchor
