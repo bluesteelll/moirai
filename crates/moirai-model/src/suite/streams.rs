@@ -702,6 +702,178 @@ fn deleting_nonblocking_sources_with_default_policy_drops_edges_without_notice()
     }
 }
 
+/// [F08 §9.6] and EG-041 through EG-056 preserve directed historical edges on either endpoint deletion.
+#[test]
+fn deleting_either_endpoint_preserves_directed_historical_edges() {
+    use crate::derived::recompute_all;
+    use crate::state::{EdgeKey, EdgeProps, Tomb};
+
+    let endpoint = |name, kind, title| {
+        let mut fields = vec![("title", t(title))];
+        if kind == "finding" {
+            fields.push(("failure_scenario", t("Synthetic finding")));
+        }
+        node(name, kind, &fields)
+    };
+
+    for (edge_kind, src_kind, dst_kind, dst_case, src_case) in [
+        ("refutes", "finding", "finding", "EG-041", "EG-042"),
+        ("confirms", "finding", "finding", "EG-043", "EG-044"),
+        ("verifies", "verdict", "task", "EG-045", "EG-046"),
+        ("addresses", "task", "finding", "EG-047", "EG-048"),
+        ("about", "note", "task", "EG-049", "EG-050"),
+        ("discovered_from", "note", "task", "EG-051", "EG-052"),
+        ("produced", "run", "note", "EG-053", "EG-054"),
+        ("consumed", "run", "note", "EG-055", "EG-056"),
+    ] {
+        for (case, delete_source) in [(dst_case, false), (src_case, true)] {
+            let mut s = S::base();
+            let apply = |s: &mut S, phase: &str, stmts| {
+                let reply = s.run(tx(stmts), orch());
+                assert_eq!(
+                    (reply.outcome, reply.exit),
+                    (Outcome::Ok, 0),
+                    "{case}: {phase} refused: {:?}",
+                    reply.error
+                );
+                let commit = reply
+                    .commit
+                    .unwrap_or_else(|| panic!("{case}: {phase} has no commit"));
+                (reply, commit)
+            };
+            let (created, fixture_commit) = apply(
+                &mut s,
+                "create",
+                vec![
+                    endpoint("src", src_kind, "Source"),
+                    endpoint("dst", dst_kind, "Destination"),
+                ],
+            );
+            let [src_create, dst_create] = created.statements.as_slice() else {
+                panic!("{case}: expected two create receipts");
+            };
+            let [destination] = dst_create.targets.as_slice() else {
+                panic!("{case}: expected one destination");
+            };
+            let [source] = src_create.targets.as_slice() else {
+                panic!("{case}: expected one source");
+            };
+            let (source, destination) = (*source, *destination);
+
+            let pinned = (edge_kind == "consumed").then(|| s.st.dag.commits[&fixture_commit].id);
+            let (_, parent) = apply(
+                &mut s,
+                "link",
+                vec![Stmt::Link {
+                    src: Target::Id(source),
+                    kind: edge_kind.into(),
+                    dst: Target::Id(destination),
+                    pinned: pinned.map(|_| "main".into()),
+                }],
+            );
+            let before = s.st.dag.state_at(Some(parent), &s.st.alloc);
+            let edge = EdgeKey {
+                kind: edge_kind.into(),
+                dst: destination,
+                disc: None,
+            };
+            let live_source = before
+                .live(source)
+                .unwrap_or_else(|| panic!("{case}: source starts live"));
+            let live_destination = before
+                .live(destination)
+                .unwrap_or_else(|| panic!("{case}: destination starts live"));
+            assert!(
+                live_source.uid > live_destination.uid,
+                "{case}: stored direction runs from the higher UID"
+            );
+            let source_out = &live_source.out;
+            assert_eq!(source_out.len(), 1, "{case}: one outgoing edge");
+            let props = EdgeProps {
+                pinned,
+                ..EdgeProps::default()
+            };
+            assert_eq!(
+                source_out.get_key_value(&edge),
+                Some((&edge, &props)),
+                "{case}: original {edge_kind} key and properties"
+            );
+            assert!(
+                live_destination.out.is_empty(),
+                "{case}: no reciprocal edge"
+            );
+
+            let (target, survivor) = if delete_source {
+                (source, destination)
+            } else {
+                (destination, source)
+            };
+            let reason = "Directed history endpoint removed";
+            let (_, commit) = apply(
+                &mut s,
+                "delete",
+                vec![Stmt::Delete {
+                    target: Target::Id(target),
+                    policy: None,
+                    replaced_by: None,
+                    release: false,
+                    reason: Some(reason.into()),
+                }],
+            );
+            assert_eq!(
+                s.st.dag.live("main").and_then(|branch| branch.tip),
+                Some(commit),
+                "{case}: delete commit is the tip"
+            );
+            assert_eq!(
+                s.st.dag.commits[&commit].parents,
+                [parent],
+                "{case}: delete parent"
+            );
+            let after = s.st.dag.state_at(Some(commit), &s.st.alloc);
+            if delete_source {
+                let tomb_source = after.nodes.get(&source).filter(|node| !node.live());
+                assert_eq!(
+                    tomb_source.and_then(|node| node.out.get_key_value(&edge)),
+                    Some((&edge, &props)),
+                    "{case}: original {edge_kind} key and properties on the source tombstone"
+                );
+            } else {
+                assert_eq!(
+                    after
+                        .live(source)
+                        .and_then(|node| node.out.get_key_value(&edge)),
+                    Some((&edge, &props)),
+                    "{case}: original {edge_kind} key and properties on the live source"
+                );
+            }
+
+            let mut tombstone = before.nodes[&target].clone();
+            // The finding fixture's kind field is dropped by TB-012.
+            tombstone.fields.remove("failure_scenario");
+            tombstone.tomb = Some(Tomb {
+                reason: Some(reason.into()),
+                replaced_by: None,
+            });
+            assert_eq!(
+                after.nodes.get(&target),
+                Some(&tombstone),
+                "{case}: exact tombstone"
+            );
+            assert_eq!(
+                after.live(survivor),
+                before.live(survivor),
+                "{case}: unchanged live survivor"
+            );
+            assert_eq!(
+                recompute_all(&after).get(&survivor),
+                recompute_all(&before).get(&survivor),
+                "{case}: unchanged survivor predicates"
+            );
+        }
+    }
+}
+
 /// [F08 §9.6] and EG-057/058/061/062 preserve a UID-normalized historical edge on either endpoint deletion.
 #[test]
 fn deleting_either_endpoint_preserves_normalized_symmetric_history() {
