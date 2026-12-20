@@ -4,8 +4,8 @@
 //! maintained absorbed vectors with their definitions ([PLAN §6.2] R12). The result `markers` of a command are the
 //! listed entries of its group ([API §10.8]).
 //!
-//! WP-94 runs the full volume (≥ 10⁶ histories nightly, 10⁴ in the PR tier); this suite keeps its shape at unit-test
-//! size, and more cases with `MOIRAI_TEST_TIER=nightly` or `exit`, each tier from its own fixed seed ([PLAN §2.1]).
+//! The PR tier checks at least 10,000 complete histories (WP-94). The `nightly` and `exit` tiers each run 2,048
+//! histories. All tiers use separate fixed seeds ([PLAN §2.1]).
 //!
 //! Each history runs twice. Without a fold, every command's listed markers must be exactly the entries the
 //! definition's holder sets imply (a `settled` or `deleted` entry when a hold origin gains its first live holder, a
@@ -20,6 +20,7 @@ use crate::dag::{MoveReason, RefKind};
 use crate::markers::{Cause, Group, MKind, agrees_with_definition};
 use proptest::prelude::*;
 use proptest::test_runner::{RngAlgorithm, TestRng, TestRunner};
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 
 const REFS: [&str; 5] = ["main", "lane/a", "lane/b", "lane/c", "plan/p"];
@@ -395,17 +396,11 @@ fn same_with_fold(ops: Vec<G>) -> Result<(), TestCaseError> {
     Ok(())
 }
 
-/// The runner for the tier `MOIRAI_TEST_TIER` names ([PLAN §2.1]: `pr` by default, `nightly`, `exit`): 128 histories
-/// in the `pr` tier and 2048 in the others, each tier from its own fixed seed, so every run of a tier tries the same
-/// histories. Nothing is persisted: a minimised failure becomes a named unit test.
-fn runner() -> TestRunner {
-    let (tier, cases) = match std::env::var("MOIRAI_TEST_TIER").as_deref() {
-        Ok("nightly") => (2u8, 2048),
-        Ok("exit") => (3u8, 2048),
-        _ => (1u8, 128),
-    };
+/// Builds the deterministic runner for the selected tier ([PLAN §2.1]). The default PR tier verifies its history floor
+/// after the run. Nothing is persisted: a minimised failure becomes a named unit test.
+fn runner(seed_tag: u8, cases: u32) -> TestRunner {
     let mut seed = *b"moirai-model/gt18/proptest-seed1";
-    seed[31] ^= tier;
+    seed[31] ^= seed_tag;
     TestRunner::new_with_rng(
         ProptestConfig {
             cases,
@@ -422,10 +417,30 @@ fn runner() -> TestRunner {
 /// ([RULES/state-definition] ME-012, ME-013, open point 17 decided (a)).
 #[test]
 fn the_marker_cache_equals_the_definition() {
-    if let Err(e) = runner().run(&proptest::collection::vec(g(), 1..24), |ops| {
-        same_with_fold(ops)
+    const PR_SEED_TAG: u8 = 1;
+    const PR_HISTORY_FLOOR: u32 = 10_000;
+
+    let (seed_tag, cases) = match std::env::var("MOIRAI_TEST_TIER").as_deref() {
+        Ok("nightly") => (2, 2048),
+        Ok("exit") => (3, 2048),
+        _ => (PR_SEED_TAG, 10_000),
+    };
+    let completed = Cell::new(0u32);
+    if let Err(e) = runner(seed_tag, cases).run(&proptest::collection::vec(g(), 1..24), |ops| {
+        same_with_fold(ops)?;
+        completed.set(completed.get() + 1);
+        Ok(())
     }) {
         panic!("{e}");
+    }
+    if seed_tag == PR_SEED_TAG {
+        let observed = completed.get();
+        let minimum = PR_HISTORY_FLOOR;
+        assert!(
+            observed >= minimum,
+            "GT18 I26′ PR histories checked: observed {observed}, minimum {minimum}"
+        );
+        println!("GT18 I26′ PR histories checked: observed {observed}, minimum {minimum}");
     }
 }
 
