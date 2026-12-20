@@ -1422,6 +1422,71 @@ fn existence_row(m: &Merged) -> Option<&str> {
 }
 
 #[test]
+fn ordinary_citation_edges_select_equal_values_and_field_conflict() {
+    let task = Nid(1);
+    let edge = EdgeKey {
+        kind: "cites".into(),
+        dst: Nid(5),
+        disc: None,
+    };
+    let aspect = Aspect::Edge(edge.clone());
+    let key = Key::Node(task, aspect.clone());
+    let [base_props, dst_props, src_props] = [0x11, 0x22, 0x33].map(|pin| EdgeProps {
+        pinned: Some([pin; 32]),
+        ..EdgeProps::default()
+    });
+    let with_props = |mut st: State, props: &EdgeProps| {
+        st.nodes
+            .get_mut(&task)
+            .unwrap()
+            .out
+            .insert(edge.clone(), props.clone());
+        st
+    };
+    let b = with_props(base(), &base_props);
+    let dst = with_props(b.clone(), &dst_props);
+    let outgoing = BTreeMap::from([(edge.clone(), dst_props.clone())]);
+
+    for (source_props, row, expected, conflicts) in [
+        (
+            &dst_props,
+            "MR-047",
+            KState::Plain(Some(KVal::Edge(dst_props.clone()))),
+            vec![],
+        ),
+        (
+            &src_props,
+            "MR-050",
+            KState::Conflict(Box::new(Conflict {
+                class: "FieldEdit".into(),
+                base: Some(KVal::Edge(base_props.clone())),
+                ours: Some(KVal::Edge(dst_props.clone())),
+                theirs: Some(KVal::Edge(src_props.clone())),
+                prov: None,
+                images: [None, None, None],
+            })),
+            vec![(key.clone(), "FieldEdit".into())],
+        ),
+    ] {
+        let src = with_props(b.clone(), source_props);
+        let merged = run(&b, &dst, &src, Op::Merge);
+        assert_eq!(merged.rows.get(&key).map(String::as_str), Some(row));
+        assert_eq!(
+            cval(&merged.st, task, &aspect),
+            expected,
+            "{row}: typed citation edge"
+        );
+        assert_eq!(merged.st.nodes[&task].out, outgoing, "{row}");
+        assert_eq!(merged.conflicts, conflicts, "{row}");
+        assert!(
+            merged.violations.is_empty(),
+            "{row}: {:?}",
+            merged.violations
+        );
+    }
+}
+
+#[test]
 fn equal_and_one_sided_deletions_select_plain_existence_rows() {
     struct Case<'a> {
         name: &'static str,
