@@ -874,6 +874,162 @@ fn deleting_nonblocking_sources_with_default_policy_drops_edges_without_notice()
     }
 }
 
+/// EG-004/EF-004 and EG-032 apply the structural source-delete policies of [F08 §9.6].
+#[test]
+fn deleting_structural_sources_updates_parent_and_drops_dependencies() {
+    use crate::derived::Row;
+    use crate::state::{EdgeKey, EdgeProps};
+
+    let delete = |id| {
+        tx(vec![Stmt::Delete {
+            target: Target::Id(Nid(id)),
+            policy: None,
+            replaced_by: None,
+            release: false,
+            reason: None,
+        }])
+    };
+
+    {
+        let case = "EG-004/EF-004";
+        let (parent, leaf) = (1, 2);
+        let rollup = |row: &Row| {
+            (
+                row.children_total,
+                row.children_done,
+                row.container,
+                row.ready_to_close,
+            )
+        };
+        let mut s = S::base();
+        s.ok(
+            tx(vec![
+                task("parent", "Parent"),
+                child("leaf", "Leaf", Target::Var("parent".into())),
+            ]),
+            orch(),
+        );
+        s.ok(tx(vec![i8_close(leaf)]), orch());
+
+        let before = i8_snapshot(&s, "main");
+        let child = i8_snap_node(&before, leaf);
+        assert!(child.node.live(), "{case}: leaf starts live");
+        assert_eq!(
+            i8_pair(child),
+            ("done", "completed"),
+            "{case}: completed leaf"
+        );
+        assert_eq!(
+            child.node.parent,
+            Some(Nid(parent)),
+            "{case}: initial parent"
+        );
+        assert_eq!(
+            rollup(i8_snap_node(&before, parent).derived.as_ref().unwrap()),
+            (1, 1, true, true),
+            "{case}: parent rollup before deletion"
+        );
+
+        let reply = s.ok(delete(leaf), orch());
+        let after = i8_snapshot(&s, "main");
+        assert_eq!(
+            reply.commit,
+            before.commit.map(|seq| seq + 1),
+            "{case}: delete commits"
+        );
+        assert_eq!(
+            after.commit, reply.commit,
+            "{case}: delete commit is the tip"
+        );
+        let tombstone = &i8_snap_node(&after, leaf).node;
+        assert!(tombstone.tomb.is_some(), "{case}: leaf is a tombstone");
+        assert_eq!(
+            tombstone.parent, None,
+            "{case}: leaf tombstone has no parent"
+        );
+        let survivor = i8_snap_node(&after, parent);
+        assert!(survivor.node.live(), "{case}: parent stays live");
+        assert_eq!(
+            rollup(survivor.derived.as_ref().unwrap()),
+            (0, 0, false, false),
+            "{case}: parent rollup after deletion"
+        );
+    }
+
+    {
+        let case = "EG-032";
+        let (source, destination) = (1, 2);
+        let edge = EdgeKey {
+            kind: "depends_on".into(),
+            dst: Nid(destination),
+            disc: None,
+        };
+        let mut s = S::base();
+        s.ok(
+            tx(vec![
+                node("source", "doc", &[("title", t("Source"))]),
+                node("destination", "doc", &[("title", t("Destination"))]),
+            ]),
+            orch(),
+        );
+        s.ok(tx(vec![link(source, "depends_on", destination)]), orch());
+
+        let before = i8_snapshot(&s, "main");
+        let live_source = &i8_snap_node(&before, source).node;
+        assert!(live_source.live(), "{case}: source starts live");
+        assert_eq!(live_source.out.len(), 1, "{case}: one outgoing edge");
+        assert_eq!(
+            live_source.out.get(&edge),
+            Some(&EdgeProps::default()),
+            "{case}: exact initial dependency with default props"
+        );
+        let before_destination = i8_snap_node(&before, destination);
+        assert!(
+            before_destination.node.live(),
+            "{case}: destination starts live"
+        );
+        let before_row = before_destination.derived.as_ref().unwrap();
+
+        let reply = s.run(delete(source), orch());
+        assert_eq!(
+            (reply.outcome, reply.exit),
+            (Outcome::Ok, 0),
+            "{case}: source delete succeeds, got {:?}",
+            reply.error
+        );
+        let after = i8_snapshot(&s, "main");
+        assert_eq!(
+            reply.commit,
+            before.commit.map(|seq| seq + 1),
+            "{case}: delete commits"
+        );
+        assert_eq!(
+            after.commit, reply.commit,
+            "{case}: delete commit is the tip"
+        );
+        let tombstone = &i8_snap_node(&after, source).node;
+        assert!(tombstone.tomb.is_some(), "{case}: source is a tombstone");
+        assert!(
+            !tombstone.out.contains_key(&edge),
+            "{case}: source tombstone drops the exact dependency"
+        );
+        let after_destination = i8_snap_node(&after, destination);
+        assert!(
+            after_destination.node.live(),
+            "{case}: destination stays live"
+        );
+        assert_eq!(
+            after_destination.node, before_destination.node,
+            "{case}: destination node is unchanged"
+        );
+        assert_eq!(
+            after_destination.derived.as_ref(),
+            Some(before_row),
+            "{case}: destination predicates are unchanged"
+        );
+    }
+}
+
 /// [F08 §9.6] and EG-041 through EG-056 preserve directed historical edges on either endpoint deletion.
 #[test]
 fn deleting_either_endpoint_preserves_directed_historical_edges() {
