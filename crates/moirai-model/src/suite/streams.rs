@@ -2929,6 +2929,92 @@ fn question_answer_requires_both_evidence_and_text() {
     assert!(st.nodes[&note].out.contains_key(&edge));
 }
 
+/// EG-022 (EF-014): losing the last answer reopens the Question and restores its blocking effect.
+#[test]
+fn deleting_last_answer_reblocks_the_dependent_task() {
+    use crate::derived::recompute_all;
+    use crate::state::EdgeKey;
+
+    let mut s = S::base();
+    let [question, note, dependent] = [Nid(1), Nid(2), Nid(3)];
+    let answers = EdgeKey {
+        kind: "answers".into(),
+        dst: question,
+        disc: None,
+    };
+    let blocks = EdgeKey {
+        kind: "blocks".into(),
+        dst: dependent,
+        disc: None,
+    };
+    s.ok(
+        tx(vec![
+            node("q", "question", &[("title", t("Which paper size?"))]),
+            node("n", "note", &[("title", t("Paper size measurements"))]),
+            task("dependent", "Print the map"),
+        ]),
+        orch(),
+    );
+    s.ok(
+        tx(vec![
+            link(question.0, "blocks", dependent.0),
+            link(note.0, "answers", question.0),
+            set(question.0, &[("answer", t("A4"))]),
+            set(question.0, &[("done", P::Bool(true))]),
+        ]),
+        orch(),
+    );
+    let parent = s.st.dag.live("main").unwrap().tip;
+    let before = s.st.dag.state_at(parent, &s.st.alloc);
+    let before_question = before.live(question).unwrap();
+    assert_eq!(before_question.status, "answered");
+    let blocking_edge = before_question
+        .out
+        .get(&blocks)
+        .expect("Question blocks Task");
+    assert!(!blocking_edge.flagged);
+    assert!(before.live(note).unwrap().out.contains_key(&answers));
+    assert!(before.live(dependent).is_some());
+    let before_rows = recompute_all(&before);
+    assert_eq!(before_rows[&question].answered, Some(true));
+    let before_task = &before_rows[&dependent];
+    assert_eq!(before_task.open_blockers, 0);
+    assert!(before_task.unblocked);
+    assert!(!before_task.blocked);
+
+    let deleted = s.ok(
+        tx(vec![Stmt::Delete {
+            target: Target::Id(note),
+            policy: None,
+            replaced_by: None,
+            release: false,
+            reason: None,
+        }]),
+        orch(),
+    );
+    let commit = deleted.commit.expect("the delete commits");
+    assert_eq!(deleted.rev, parent);
+    assert_eq!(deleted.rev_new, Some(commit));
+    assert_eq!(s.st.dag.live("main").unwrap().tip, Some(commit));
+    let after = s.st.dag.state_at(Some(commit), &s.st.alloc);
+    let deleted_note = &after.nodes[&note];
+    assert!(!deleted_note.live());
+    assert!(!deleted_note.out.contains_key(&answers));
+    let after_question = after.live(question).unwrap();
+    assert_eq!(after_question.status, "open");
+    assert_eq!(after_question.out.get(&blocks), Some(blocking_edge));
+    assert!(after.live(dependent).is_some());
+    let after_rows = recompute_all(&after);
+    assert_eq!(after_rows[&question].answered, Some(false));
+    let after_task = &after_rows[&dependent];
+    assert_eq!(
+        after_task.open_blockers, 1,
+        "the reopened Question blocks its Task"
+    );
+    assert!(after_task.blocked);
+    assert!(!after_task.unblocked);
+}
+
 /// EG-021 (DP-006): deleting the Question at the destination of an `answers` edge is restricted.
 #[test]
 fn deleting_a_question_with_an_inbound_answer_is_refused_without_writes() {
