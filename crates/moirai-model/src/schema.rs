@@ -3003,6 +3003,114 @@ mod tests {
         assert_eq!(ec.rows.len(), 25);
     }
 
+    /// [RULES/status-machines] `statuses` and [RULES/merge-table] `status-lattice` reach both status lookups.
+    #[test]
+    fn every_core_status_matches_its_declared_schema_facts() {
+        use std::collections::BTreeSet;
+
+        let rules = rules();
+        let mut lattice_by_id = BTreeMap::new();
+        for row in &rules.table("status-lattice").rows {
+            assert!(
+                lattice_by_id.insert(row.id.as_str(), row).is_none(),
+                "duplicate lattice row {}",
+                row.id
+            );
+        }
+        assert_eq!(lattice_by_id.len(), 56);
+
+        let mut status_ids = BTreeSet::new();
+        let mut status_keys = BTreeSet::new();
+        let mut declared_by_kind = BTreeMap::<_, Vec<_>>::new();
+        for row in &rules.table("statuses").rows {
+            let kind = row.tok("kind");
+            let token = row.tok("status");
+            let lattice_id = row.tok("lattice");
+            assert!(
+                status_ids.insert(&row.id),
+                "duplicate status row {}",
+                row.id
+            );
+            assert!(
+                status_keys.insert((kind, token)),
+                "duplicate status {kind}.{token}"
+            );
+            let lattice = lattice_by_id
+                .remove(lattice_id)
+                .unwrap_or_else(|| panic!("{} requires unused lattice row {lattice_id}", row.id));
+            assert_eq!(
+                (lattice.tok("kind"), lattice.tok("status")),
+                (kind, token),
+                "{} links to {lattice_id}",
+                row.id
+            );
+            declared_by_kind
+                .entry(kind)
+                .or_default()
+                .push((row, lattice));
+        }
+        assert_eq!(status_ids.len(), 56);
+        assert!(
+            lattice_by_id.is_empty(),
+            "unused lattice rows: {:?}",
+            lattice_by_id.keys()
+        );
+        assert_eq!(declared_by_kind.len(), 13);
+
+        let schema = Schema::default();
+        let mut runtime_kinds = schema.kind_names();
+        runtime_kinds.sort_unstable();
+        assert_eq!(
+            runtime_kinds,
+            declared_by_kind.keys().copied().collect::<Vec<_>>()
+        );
+        for (kind, rows) in declared_by_kind {
+            let values = schema.values(kind, "status");
+            let statuses = crate::status::statuses(kind);
+            assert_eq!(values.len(), rows.len(), "{kind} schema status count");
+            assert_eq!(statuses.len(), rows.len(), "{kind} status list count");
+            for (rank, (row, lattice)) in rows.into_iter().enumerate() {
+                let token = row.tok("status");
+                let case = format!("{} {} {kind}.{token}", row.id, lattice.id);
+                let initial = match row.tok("initial") {
+                    "yes" => true,
+                    "no" => false,
+                    other => panic!("{case} invalid initial token {other}"),
+                };
+                let done = row.tok("done");
+                let mapped_done = match done {
+                    "yes" => true,
+                    "no" | "absent" | "derived" => false,
+                    other => panic!("{case} invalid done token {other}"),
+                };
+                let side = match lattice.tok("side") {
+                    "yes" => true,
+                    "no" => false,
+                    other => panic!("{case} invalid side token {other}"),
+                };
+                let covers = if lattice.get("covers").is_dash() {
+                    Vec::new()
+                } else {
+                    lattice.toks("covers")
+                };
+
+                assert_eq!(statuses[rank], (token, initial, done), "{case} status list");
+                let value = values[rank];
+                assert_eq!(value.name, token, "{case} ordered value");
+                assert_eq!(usize::from(value.rank), rank, "{case} rank");
+                assert_eq!(value.side, side, "{case} side");
+                assert_eq!(value.covers, covers, "{case} covers");
+                assert_eq!(value.done, mapped_done, "{case} mapped done");
+                assert_eq!(
+                    schema.value(kind, "status", token),
+                    Some(value),
+                    "{case} selected value"
+                );
+                println!("status schema row {case}");
+            }
+        }
+    }
+
     /// The `statuses` rows and the SL rows agree kind by kind ([RULES/status-machines] GR-017, first part).
     #[test]
     fn statuses_equal_the_lattice_rows() {
