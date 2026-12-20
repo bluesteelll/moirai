@@ -2659,6 +2659,73 @@ fn a_merge_into_main_syncs_first_and_lands_two_parents() {
 }
 
 #[test]
+fn a_tasks_phase_state_is_an_ordinary_scalar() {
+    let mut s = S::base();
+    s.ok(tx(vec![task("t", "task with a workflow phase")]), orch());
+    let initial = state(&s, "main");
+    let task = &initial.nodes[&Nid(1)];
+    assert!(task.live());
+    let status = (task.status.as_str(), task.resolution.as_str());
+    assert_eq!(status, ("open", "none"));
+
+    let assert_status = |s: &S, lane: &str| {
+        let st = state(s, lane);
+        let task = &st.nodes[&Nid(1)];
+        assert_eq!((task.status.as_str(), task.resolution.as_str()), status);
+    };
+    let phase_value = |phase: &str| Some(KVal::Value(Value::Enum(phase.into())));
+    for phase in ["implementing", "designing"] {
+        s.ok(
+            tx(vec![set(1, &[("phase_state", t(phase))])]),
+            fresh_on("main"),
+        );
+        assert_eq!(
+            field(&s, "main", 1, "phase_state"),
+            KState::Plain(phase_value(phase)),
+            "GR-016: direct phase-state write stores {phase}"
+        );
+        assert_status(&s, "main");
+    }
+    let base = tip(&s, "main").unwrap();
+    for (lane, phase) in [("lane/ours", "code_review"), ("lane/theirs", "testing")] {
+        s.ok(branch(lane, "main"), orch());
+        assert_eq!(tip(&s, lane), Some(base));
+        s.ok(
+            tx(vec![set(1, &[("phase_state", t(phase))])]),
+            fresh_on(lane),
+        );
+        assert_eq!(
+            field(&s, lane, 1, "phase_state"),
+            KState::Plain(phase_value(phase))
+        );
+        assert_status(&s, lane);
+    }
+
+    let r = s.ok(ordinary_merge("lane/theirs", "lane/ours"), fresh_on("main"));
+    let d = data(&r);
+    assert_eq!(d.outcome, "landed");
+    assert_eq!(d.lca, vec![base]);
+    assert_eq!(
+        d.conflicts,
+        [("#1.phase_state".to_string(), "FieldEdit".to_string())]
+    );
+    let KState::Conflict(conflict) = field(&s, "lane/ours", 1, "phase_state") else {
+        panic!("the landed phase_state must hold a FieldEdit");
+    };
+    assert_eq!(conflict.class, "FieldEdit");
+    assert_eq!(
+        (conflict.base, conflict.ours, conflict.theirs),
+        (
+            phase_value("designing"),
+            phase_value("code_review"),
+            phase_value("testing")
+        ),
+        "FC-036: phase-state conflict preserves base, ours, and theirs"
+    );
+    assert_status(&s, "lane/ours");
+}
+
+#[test]
 fn a_value_conflict_lands_and_strict_stages_until_continue() {
     let mut s = two_tasks();
     s.ok(tx(vec![set(1, &[("priority", P::Int(1))])]), orch());
