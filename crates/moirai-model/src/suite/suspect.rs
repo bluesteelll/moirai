@@ -485,6 +485,160 @@ fn the_target_state_clause_holds_for_each_citing_kind() {
     }
 }
 
+/// [F08 §9.6] and the delete-policy matrix §5: historical links retain their directed key and properties.
+#[test]
+fn retaining_supersedes_and_pinned_history_after_deletion() {
+    use crate::state::EdgeProps;
+
+    let commit = |s: &mut S, stmts, row: &str, phase: &str| {
+        let parent = tip(s, "main");
+        let reply = s.run(tx(stmts), fresh("main"));
+        assert_eq!(
+            (reply.outcome, reply.exit),
+            (Outcome::Ok, 0),
+            "{row}: {phase} succeeds: {:?}",
+            reply.error
+        );
+        let seq = reply
+            .commit
+            .unwrap_or_else(|| panic!("{row}: {phase} commits"));
+        assert_ne!(Some(seq), parent, "{row}: {phase} makes a new commit");
+        assert_eq!(tip(s, "main"), Some(seq), "{row}: {phase} becomes the tip");
+        seq
+    };
+
+    for (row, delete_source) in [("EG-033", false), ("EG-034", true)] {
+        let original_title = format!("{row} original");
+        let successor_title = format!("{row} successor");
+        let mut s = S::base();
+        commit(
+            &mut s,
+            vec![node("old", "note", &[("title", t(&original_title))])],
+            row,
+            "create original",
+        );
+        let old = titled(&s, &original_title);
+        let linked = commit(
+            &mut s,
+            supersede("note", &successor_title, old),
+            row,
+            "supersede",
+        );
+        let new = titled(&s, &successor_title);
+        let key = EdgeKey {
+            kind: "supersedes".into(),
+            dst: old,
+            disc: None,
+        };
+        let props = EdgeProps::default();
+        let before = s.st.dag.state_at(Some(linked), &s.st.alloc);
+        let source = before
+            .live(new)
+            .unwrap_or_else(|| panic!("{row}: live successor"));
+        let target = before
+            .live(old)
+            .unwrap_or_else(|| panic!("{row}: live original"));
+        assert_eq!(target.status, "superseded", "{row}: original is superseded");
+        assert_eq!(source.out.get(&key), Some(&props), "{row}: initial edge");
+
+        let (deleted, survivor) = if delete_source {
+            (new, old)
+        } else {
+            (old, new)
+        };
+        let deletion = commit(&mut s, vec![delete(deleted)], row, "delete endpoint");
+        let after = s.st.dag.state_at(Some(deletion), &s.st.alloc);
+        assert!(
+            after.nodes.get(&deleted).is_some_and(|node| !node.live()),
+            "{row}: deleted endpoint is a tombstone"
+        );
+        assert_eq!(
+            after.nodes.get(&new).and_then(|node| node.out.get(&key)),
+            Some(&props),
+            "{row}: original supersedes edge survives deletion"
+        );
+        let remaining = after
+            .live(survivor)
+            .unwrap_or_else(|| panic!("{row}: survivor is live"));
+        if delete_source {
+            assert_eq!(
+                remaining.status, "superseded",
+                "{row}: live original stays superseded"
+            );
+        }
+        assert_eq!(
+            Some(remaining),
+            before.live(survivor),
+            "{row}: survivor is unchanged"
+        );
+    }
+
+    for (row, kind, source_kind, target_kind) in [
+        ("EG-036", "derived_from", "note", "note"),
+        ("EG-038", "cites", "note", "note"),
+        ("EG-040", "implements", "task", "doc"),
+    ] {
+        let mut s = S::base();
+        let source_title = format!("{row} source");
+        let target_title = format!("{row} target");
+        let created = commit(
+            &mut s,
+            vec![
+                node("source", source_kind, &[("title", t(&source_title))]),
+                node("target", target_kind, &[("title", t(&target_title))]),
+            ],
+            row,
+            "create endpoints",
+        );
+        let (src, dst) = (titled(&s, &source_title), titled(&s, &target_title));
+        let props = EdgeProps {
+            pinned: Some(id(&s, created)),
+            ..EdgeProps::default()
+        };
+        let key = EdgeKey {
+            kind: kind.into(),
+            dst,
+            disc: None,
+        };
+        let linked = commit(
+            &mut s,
+            vec![pin_link(src, kind, dst, Some("main"))],
+            row,
+            "link with pin",
+        );
+        let before = s.st.dag.state_at(Some(linked), &s.st.alloc);
+        let source = before
+            .live(src)
+            .unwrap_or_else(|| panic!("{row}: live source"));
+        let target = before
+            .live(dst)
+            .unwrap_or_else(|| panic!("{row}: live target"));
+        assert_eq!(
+            source.out.get(&key),
+            Some(&props),
+            "{row}: initial pinned edge"
+        );
+
+        let deletion = commit(&mut s, vec![delete(src)], row, "delete source");
+        let after = s.st.dag.state_at(Some(deletion), &s.st.alloc);
+        let tombstone = after
+            .nodes
+            .get(&src)
+            .unwrap_or_else(|| panic!("{row}: source is present"));
+        assert!(!tombstone.live(), "{row}: source is a tombstone");
+        assert_eq!(
+            tombstone.out.get(&key),
+            Some(&props),
+            "{row}: source tombstone retains the exact pinned edge"
+        );
+        assert_eq!(
+            after.live(dst),
+            Some(target),
+            "{row}: target stays live and unchanged"
+        );
+    }
+}
+
 /// [F17 §8.2]'s model function over a write commit's first parent and the commit equals the `affected` and
 /// `affected_complete` the write stored: for a commit that adds a pinned edge, which changes no `P_F15` value, and for
 /// one that supersedes the target, which makes the citer suspect. Neither commit deletes or restores a node, so no
