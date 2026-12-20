@@ -2370,6 +2370,110 @@ fn observations_show_moves_parts_and_views() {
     );
 }
 
+/// EG-024, EG-027, EG-028, EG-030: a plain delete restricts the destination and drops the source's crossing edge.
+#[test]
+fn plain_delete_restricts_targets_and_drops_structural_sources() {
+    let snapshot = |s: &S| s.st.snapshot("main", s.st.dag.live("main").unwrap().tip);
+    let delete = |id| {
+        tx(vec![Stmt::Delete {
+            target: Target::Id(id),
+            policy: None,
+            replaced_by: None,
+            release: false,
+            reason: None,
+        }])
+    };
+    for (kind, destination_kind) in [("scoped_to", "area"), ("duplicate_of", "note")] {
+        let mut s = S::base();
+        let created = s.ok(
+            tx(vec![
+                node("source", "note", &[("title", t("Source"))]),
+                node(
+                    "destination",
+                    destination_kind,
+                    &[("title", t("Destination"))],
+                ),
+            ]),
+            orch(),
+        );
+        let source = created.statements[0].targets[0];
+        let destination = created.statements[1].targets[0];
+        assert_ne!(source, destination);
+        let linked = s.ok(tx(vec![link(source.0, kind, destination.0)]), orch());
+        let before = snapshot(&s);
+        assert_eq!(before.commit, linked.commit);
+        assert_eq!(before.nodes.len(), 2);
+        let source_before = repoint_node(&before, source.0);
+        let destination_before = repoint_node(&before, destination.0);
+        assert!(source_before.node.live() && destination_before.node.live());
+        assert_eq!(source_before.node.kind, "note");
+        assert_eq!(destination_before.node.kind, destination_kind);
+        assert!(destination_before.node.out.is_empty());
+        let edge = EdgeKey {
+            kind: kind.into(),
+            dst: destination,
+            disc: None,
+        };
+        assert_eq!(
+            source_before.node.out,
+            [(edge, EdgeProps::default())].into()
+        );
+
+        let runtime = s.ok(Cmd::Runtime, orch()).data;
+        let feed = s.st.feed.rows.clone();
+        let sequence = s.st.commit_seq;
+        let refusal = s.run(delete(destination), orch());
+        assert_eq!(
+            code(&refusal),
+            Some("E409"),
+            "{kind}: plain destination delete returned {:?}",
+            refusal.outcome
+        );
+        assert_eq!((refusal.outcome, refusal.exit), (Outcome::Refused, 6));
+        let error = refusal.error.unwrap();
+        let impact = format!("{source} {kind} {destination}");
+        assert_eq!(
+            error.detail.split_once(": ").map(|(_, edges)| edges),
+            Some(impact.as_str())
+        );
+        assert_eq!(error.get("written"), Some(&Kv::Bool(false)));
+        assert_eq!((refusal.commit, refusal.rev_new), (None, None));
+        assert!(refusal.diff.is_empty() && refusal.markers.is_empty());
+        assert!(refusal.ready.is_empty() && refusal.other.is_empty());
+        assert_eq!(snapshot(&s), before);
+        assert_eq!(s.st.commit_seq, sequence);
+        assert_eq!(s.ok(Cmd::Runtime, orch()).data, runtime);
+        assert_eq!(s.st.feed.rows, feed);
+
+        let deleted = s.ok(delete(source), orch());
+        let commit = sequence + 1;
+        let after = snapshot(&s);
+        assert_eq!(
+            (deleted.commit, deleted.rev_new, after.commit),
+            (Some(commit), Some(commit), Some(commit))
+        );
+        assert_eq!(after.nodes.len(), 2);
+        let source_after = repoint_node(&after, source.0);
+        assert!(source_after.node.tomb.is_some(), "{kind}: source tombstone");
+        assert_eq!(
+            source_after.node.out,
+            Default::default(),
+            "{kind}: crossing edge on source tombstone"
+        );
+        assert!(source_after.derived.is_none());
+        assert_eq!(repoint_node(&after, destination.0), destination_before);
+        let stored = &s.st.dag.commits[&commit];
+        assert!(stored.affected_complete, "{kind}: affected is complete");
+        assert_eq!(stored.affected, [source], "{kind}: only source is affected");
+        assert!(deleted.ready.is_empty(), "{kind}: no node becomes ready");
+
+        let deleted = s.ok(delete(destination), orch());
+        let after = snapshot(&s);
+        assert_eq!(after.commit, deleted.commit);
+        assert!(repoint_node(&after, destination.0).node.tomb.is_some());
+    }
+}
+
 /// `POLICY REASSIGN` ([API §9.2]; [RULES/delete-policy-matrix] DO-005, EG-025, EG-026; spec sync 2b S2B-F-57): an
 /// area's inbound `scoped_to` edges move to its parent area; with no parent area the delete is refused like the plain
 /// restrict, and nothing is written.
