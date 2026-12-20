@@ -2273,6 +2273,146 @@ fn assert_ordinary_status_merge(s: &S, r: &Reply, base: u64, ours: u64, theirs: 
 }
 
 #[test]
+fn an_ordinary_merge_coalesces_equal_branch_edits() {
+    use crate::state::Body;
+
+    let task_edit = |priority, body: &str| Stmt::Set {
+        target: Target::Id(Nid(1)),
+        fields: vec![("priority".into(), P::Int(priority))],
+        incr: vec![],
+        body: Some(Some(body.into())),
+        guard: None,
+    };
+    let base_body = "Initial findings.\n";
+    let edited_body = "Initial findings.\nBoth lanes verified the result.\n";
+    let base_title = "merge finding";
+    let source_title = "verified merge finding";
+    let mut s = S::base();
+    s.ok(
+        tx(vec![
+            task("t", "merge task"),
+            node(
+                "f",
+                "finding",
+                &[
+                    ("title", t(base_title)),
+                    ("failure_scenario", t("synthetic")),
+                    ("f_kind", t("correctness")),
+                ],
+            ),
+        ]),
+        orch(),
+    );
+    let base = s
+        .ok(tx(vec![task_edit(3, base_body)]), fresh_on("main"))
+        .commit
+        .unwrap();
+    assert_eq!(tip(&s, "main"), Some(base));
+    for lane in ["lane/ours", "lane/theirs"] {
+        s.ok(branch(lane, "main"), orch());
+        assert_eq!(tip(&s, lane), Some(base));
+    }
+
+    let ours = s
+        .ok(
+            tx(vec![
+                task_edit(1, edited_body),
+                set(2, &[("status", t("confirmed"))]),
+            ]),
+            fresh_on("lane/ours"),
+        )
+        .commit
+        .unwrap();
+    let theirs = s
+        .ok(
+            tx(vec![
+                task_edit(1, edited_body),
+                set(2, &[("status", t("confirmed")), ("title", t(source_title))]),
+            ]),
+            fresh_on("lane/theirs"),
+        )
+        .commit
+        .unwrap();
+    assert_ne!(ours, theirs);
+    for (lane, seq) in [("lane/ours", ours), ("lane/theirs", theirs)] {
+        assert_eq!(tip(&s, lane), Some(seq));
+        assert_eq!(s.st.dag.commits[&seq].parents, vec![base]);
+    }
+
+    let priority_key = Key::Node(Nid(1), Aspect::Field("priority".into()));
+    let title_key = Key::Node(Nid(2), Aspect::Field("title".into()));
+    let title_value = |title: &str| KState::Plain(Some(KVal::Value(Value::Text(title.into()))));
+    let check_shared = |s: &S, seq, priority, status, body: &str| {
+        let st = s.st.dag.state_at(Some(seq), &s.st.alloc);
+        assert_eq!(
+            st.kstate(&priority_key),
+            prio(priority),
+            "MR-006: priority at s{seq}"
+        );
+        let finding = &st.nodes[&Nid(2)];
+        assert_eq!(
+            (finding.status.as_str(), finding.resolution.as_str()),
+            (status, "none"),
+            "MR-021: status pair at s{seq}"
+        );
+        assert_eq!(
+            st.nodes[&Nid(1)].body,
+            Some(Body::Text(body.into())),
+            "MR-028: ordinary body at s{seq}"
+        );
+    };
+    check_shared(&s, base, "P3", "open", base_body);
+    check_shared(&s, ours, "P1", "confirmed", edited_body);
+    check_shared(&s, theirs, "P1", "confirmed", edited_body);
+    assert_eq!(field(&s, "main", 2, "title"), title_value(base_title));
+    assert_eq!(field(&s, "lane/ours", 2, "title"), title_value(base_title));
+    assert_eq!(
+        field(&s, "lane/theirs", 2, "title"),
+        title_value(source_title)
+    );
+
+    let before = s.st.commit_seq;
+    let r = s.ok(ordinary_merge("lane/theirs", "lane/ours"), fresh_on("main"));
+    let d = data(&r);
+    assert_eq!(r.exit, 0);
+    assert_eq!(d.outcome, "landed");
+    assert_eq!(d.lca, vec![base]);
+    assert!(!d.virtual_base);
+    assert!(d.sync.is_none());
+    assert!(d.conflicts.is_empty());
+    assert!(d.violations.is_empty());
+    assert!(d.staging_ref.is_none());
+
+    let merged = r.rev_new.expect("ordinary merge landed");
+    assert_eq!(r.rev, Some(ours));
+    assert_eq!(r.commit, Some(merged));
+    assert_eq!(merged, before + 1);
+    assert_eq!(s.st.commit_seq, merged);
+    assert_eq!(tip(&s, "lane/ours"), Some(merged));
+    assert_eq!(tip(&s, "lane/theirs"), Some(theirs));
+    assert_eq!(tip(&s, "main"), Some(base));
+    let commit = &s.st.dag.commits[&merged];
+    assert_eq!(commit.kind, "merge");
+    assert_eq!(commit.parents, vec![ours, theirs]);
+    assert!(commit.violations.is_empty());
+    assert!(commit.stage.is_none());
+
+    check_shared(&s, merged, "P1", "confirmed", edited_body);
+    let landed = state(&s, "lane/ours");
+    assert!(landed.nodes[&Nid(1)].conflicts.is_empty());
+    assert!(landed.nodes[&Nid(2)].conflicts.is_empty());
+    assert_eq!(landed.kstate(&title_key), title_value(source_title));
+    assert_eq!(
+        commit.changeset.keys().collect::<Vec<_>>(),
+        vec![&title_key]
+    );
+    assert_eq!(
+        commit.changeset[&title_key],
+        (title_value(base_title), title_value(source_title))
+    );
+}
+
+#[test]
 fn an_ordinary_merge_joins_comparable_forward_statuses() {
     let (mut s, base, ours) = finding_on_merge_lanes();
     let key = Key::Node(Nid(1), Aspect::Status);
