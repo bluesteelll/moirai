@@ -273,6 +273,97 @@ fn i5_subtree_move_rederives_descendant_blockers() {
     assert!(c_derived.blocked, "C inherits X's blocker after the move");
 }
 
+/// EG-002, EF-002 and DS-002: CASCADE deletes the target and its live descendants.
+#[test]
+fn cascade_delete_reaches_nested_descendants_only() {
+    let mut s = S::base();
+    let (parent, deleted, sibling, x, z, y, control) = (1, 2, 3, 4, 5, 6, 7);
+    s.ok(
+        tx(vec![
+            task("p", "Parent"),
+            child("d", "Delete target", Target::Var("p".into())),
+            child("s", "Sibling", Target::Var("p".into())),
+            child("x", "Child X", Target::Var("d".into())),
+            child("z", "Child Z", Target::Var("d".into())),
+            child("y", "Nested leaf", Target::Var("x".into())),
+            child("c", "Control leaf", Target::Var("s".into())),
+        ]),
+        orch(),
+    );
+    let setup = s.ok(tx(vec![link(sibling, "relates", control)]), orch());
+
+    let before = repoint_snapshot(&mut s);
+    assert_eq!(before.commit, Some(setup.commit.expect("setup commits")));
+    assert_eq!(before.nodes.len(), 7);
+    for (id, expected_parent) in [
+        (parent, None),
+        (deleted, Some(parent)),
+        (sibling, Some(parent)),
+        (x, Some(deleted)),
+        (z, Some(deleted)),
+        (y, Some(x)),
+        (control, Some(sibling)),
+    ] {
+        let node = &repoint_node(&before, id).node;
+        assert!(node.live(), "Task #{id} starts live");
+        assert_eq!(node.kind, "task");
+        assert_eq!(node.parent, expected_parent.map(Nid), "parent of #{id}");
+    }
+    let has_relation = |src, dst| {
+        repoint_node(&before, src)
+            .node
+            .out
+            .keys()
+            .any(|edge| edge.kind == "relates" && edge.dst == Nid(dst))
+    };
+    assert!(
+        has_relation(sibling, control) || has_relation(control, sibling),
+        "control subtree starts with S related to its leaf"
+    );
+
+    let deletion = s.ok(
+        tx(vec![Stmt::Delete {
+            target: Target::Id(Nid(deleted)),
+            policy: Some("cascade".into()),
+            replaced_by: None,
+            release: false,
+            reason: None,
+        }]),
+        orch(),
+    );
+    let commit = deletion.commit.expect("CASCADE deletion commits");
+    assert_ne!(before.commit, Some(commit));
+    let after = repoint_snapshot(&mut s);
+    assert_eq!(after.commit, Some(commit));
+    assert_eq!(after.nodes.len(), before.nodes.len());
+    let mut tombstones: Vec<_> = after
+        .nodes
+        .iter()
+        .filter(|node| node.node.tomb.is_some())
+        .map(|node| node.id)
+        .collect();
+    tombstones.sort_unstable();
+    assert_eq!(
+        tombstones,
+        [deleted, x, z, y].map(Nid),
+        "CASCADE must tombstone D, X, Z and nested leaf Y"
+    );
+
+    for id in [parent, sibling, control] {
+        let original = &repoint_node(&before, id).node;
+        let survivor = &repoint_node(&after, id).node;
+        assert!(survivor.live(), "control Task #{id} survives");
+        assert_eq!(survivor.uid, original.uid);
+        assert_eq!(survivor.parent, original.parent);
+    }
+    for id in [sibling, control] {
+        assert_eq!(
+            repoint_node(&after, id).node.out,
+            repoint_node(&before, id).node.out
+        );
+    }
+}
+
 /// EG-003, EA-009 and EF-003: REPARENT retains ordered subtrees and re-derives their blockers.
 #[test]
 fn reparent_delete_preserves_subtrees_and_recomputes_inherited_blockers() {
