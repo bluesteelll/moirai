@@ -1421,6 +1421,73 @@ fn existence_row(m: &Merged) -> Option<&str> {
         .map(String::as_str)
 }
 
+#[test]
+fn equal_and_one_sided_deletions_select_plain_existence_rows() {
+    struct Case<'a> {
+        name: &'static str,
+        dst: &'a State,
+        src: &'a State,
+        row: &'static str,
+    }
+
+    let live = base();
+    let mut deleted = live.clone();
+    apply(&mut deleted, &[Edit::Delete(1)]);
+    let task = Nid(1);
+    let tombstone = KState::Plain(Some(gone()));
+
+    assert!(live.nodes[&task].parent.is_none());
+    assert_eq!(
+        cval(&live, task, &Aspect::Existence),
+        KState::Plain(Some(KVal::Live("task".into()))),
+        "live base and surviving tip"
+    );
+    assert_eq!(cval(&deleted, task, &Aspect::Existence), tombstone);
+
+    for case in [
+        Case {
+            name: "equal deletions",
+            dst: &deleted,
+            src: &deleted,
+            row: "MR-041",
+        },
+        Case {
+            name: "destination-only deletion",
+            dst: &deleted,
+            src: &live,
+            row: "MR-043",
+        },
+        Case {
+            name: "source-only deletion",
+            dst: &live,
+            src: &deleted,
+            row: "MR-044",
+        },
+    ] {
+        let merged = run(&live, case.dst, case.src, Op::Merge);
+        assert_eq!(existence_row(&merged), Some(case.row), "{}", case.name);
+        assert_eq!(
+            cval(&merged.st, task, &Aspect::Existence),
+            tombstone,
+            "{} ({}): typed Existence",
+            case.name,
+            case.row
+        );
+        assert!(
+            merged.conflicts.is_empty(),
+            "{}: {:?}",
+            case.name,
+            merged.conflicts
+        );
+        assert!(
+            merged.violations.is_empty(),
+            "{}: {:?}",
+            case.name,
+            merged.violations
+        );
+    }
+}
+
 /// An automatic side's existence value whose flat sides are one live and one deleted ([RULES/merge-table] PR-007,
 /// AP-002; RS-007's scope): the node is taken whole from that side, live with its keys, and counts as a node an
 /// existence policy fixed. b's #1 holds a priority; o holds #1 with its own `DeleteVsModify` value provisional on the
