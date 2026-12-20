@@ -1202,6 +1202,180 @@ fn deleting_either_endpoint_preserves_directed_historical_edges() {
     }
 }
 
+/// [F08 §10.4] and [RULES/delete-policy-matrix] EG-059/060 retain text-derived mentions across endpoint deletion.
+#[test]
+fn deleting_mention_endpoints_preserves_text_and_history() {
+    use crate::api::{QueryInput, SnapNode, Snapshot};
+    use crate::lq::ctx::Params;
+    use crate::lq::eval::{Mode, V};
+    use crate::state::{Body, EdgeKey, EdgeProps, Tomb};
+
+    fn state(s: &mut S, at: Option<u64>) -> Box<Snapshot> {
+        let reply = s.ok(
+            Cmd::State {
+                ref_: None,
+                at,
+                parts: None,
+            },
+            orch(),
+        );
+        let Data::State(snapshot) = reply.data else {
+            panic!("expected a State snapshot");
+        };
+        snapshot
+    }
+
+    fn at(snap: &Snapshot, id: Nid) -> &SnapNode {
+        snap.nodes
+            .iter()
+            .find(|node| node.id == id)
+            .unwrap_or_else(|| panic!("missing {id}"))
+    }
+
+    for (case, delete_source) in [("EG-059", false), ("EG-060", true)] {
+        let mut s = S::base();
+        let create = s.ok(
+            tx(vec![
+                node("src", "note", &[("title", t("Source"))]),
+                node("dst", "note", &[("title", t("Destination"))]),
+            ]),
+            orch(),
+        );
+        let [src, dst] = create.statements.as_slice() else {
+            panic!("{case}: expected two create receipts");
+        };
+        let ([source], [destination]) = (src.targets.as_slice(), dst.targets.as_slice()) else {
+            panic!("{case}: each create must name one endpoint");
+        };
+        let (source, destination) = (*source, *destination);
+        let text = format!("see {destination}");
+        let edge = EdgeKey {
+            kind: "mentions".into(),
+            dst: destination,
+            disc: None,
+        };
+        let exact_edge = [(edge, EdgeProps::default())].into_iter().collect();
+
+        let set = s.ok(
+            tx(vec![Stmt::Set {
+                target: Target::Id(source),
+                fields: vec![],
+                incr: vec![],
+                body: Some(Some(text.clone())),
+                guard: None,
+            }]),
+            orch(),
+        );
+        let [set_body] = set.statements.as_slice() else {
+            panic!("{case}: expected one Set receipt");
+        };
+        assert_eq!(set_body.targets, [source], "{case}: Set target");
+        assert_eq!(set.rev, create.commit, "{case}: Set begins after Create");
+        let parent = set.commit.expect("Set commits");
+        let before = state(&mut s, None);
+        assert_eq!(before.commit, Some(parent), "{case}: Set commit is current");
+        let live_source = &at(&before, source).node;
+        assert!(live_source.live(), "{case}: source starts live");
+        assert!(
+            at(&before, destination).node.live(),
+            "{case}: destination starts live"
+        );
+        assert_eq!(
+            live_source.body,
+            Some(Body::Text(text.clone())),
+            "{case}: stored source body"
+        );
+        assert_eq!(
+            live_source.out, exact_edge,
+            "{case}: body creates the exact mention"
+        );
+
+        let target = if delete_source { source } else { destination };
+        let reason = "Mention endpoint removed";
+        let delete = s.ok(
+            tx(vec![Stmt::Delete {
+                target: Target::Id(target),
+                policy: None,
+                replaced_by: None,
+                release: false,
+                reason: Some(reason.into()),
+            }]),
+            orch(),
+        );
+        let [deleted] = delete.statements.as_slice() else {
+            panic!("{case}: expected one Delete receipt");
+        };
+        assert_eq!(
+            deleted.targets,
+            [source, destination],
+            "{case}: Delete touches both endpoints"
+        );
+        assert_eq!(delete.rev, Some(parent), "{case}: Delete begins after Set");
+        let commit = delete.commit.expect("Delete commits");
+        assert_ne!(commit, parent, "{case}: Delete advances the tip");
+        let after = state(&mut s, None);
+        assert_eq!(
+            after.commit,
+            Some(commit),
+            "{case}: Delete commit is current"
+        );
+        let actual_source = &at(&after, source).node;
+        assert_eq!(
+            at(&after, target).node.tomb,
+            Some(Tomb {
+                reason: Some(reason.into()),
+                replaced_by: None,
+            }),
+            "{case}: deleted endpoint is the expected tombstone"
+        );
+        if delete_source {
+            assert_eq!(
+                actual_source.out, exact_edge,
+                "{case}: exact mention on source tombstone"
+            );
+            assert_eq!(
+                at(&after, destination),
+                at(&before, destination),
+                "{case}: live destination is unchanged"
+            );
+        } else {
+            assert!(actual_source.live(), "{case}: source remains live");
+            assert_eq!(
+                actual_source.out, exact_edge,
+                "{case}: exact mention to destination tombstone"
+            );
+            let reply = s.ok(
+                Cmd::Query {
+                    input: QueryInput::Lq(format!(
+                        "MATCH (src:note {{id: {source}}})-[:MENTIONS]->(dst:DELETED)                          RETURN src.body, dst.id, dst.deleted_reason"
+                    )),
+                    params: Params::new(),
+                    at: None,
+                    mode: Mode::Run,
+                    strict_gql: false,
+                    ablations: Default::default(),
+                },
+                orch(),
+            );
+            let Data::Query(out) = reply.data else {
+                panic!("{case}: expected query rows");
+            };
+            assert_eq!(
+                out.rows,
+                vec![vec![V::text(text), V::Node(destination), V::text(reason)]],
+                "{case}: unchanged source text and destination tombstone through MENTIONS"
+            );
+        }
+
+        let past = state(&mut s, Some(parent));
+        assert_eq!(past.commit, before.commit, "{case}: historical commit");
+        assert_eq!(
+            past.nodes, before.nodes,
+            "{case}: pre-delete nodes remain readable"
+        );
+    }
+}
+
 /// [F08 §9.6] and EG-057/058/061/062 preserve a UID-normalized historical edge on either endpoint deletion.
 #[test]
 fn deleting_either_endpoint_preserves_normalized_symmetric_history() {
