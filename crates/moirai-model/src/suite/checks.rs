@@ -277,34 +277,45 @@ fn i5_subtree_move_rederives_descendant_blockers() {
 #[test]
 fn reparent_delete_preserves_subtrees_and_recomputes_inherited_blockers() {
     let mut s = S::base();
-    let (parent, deleted, first, second, leaf, source) = (1, 2, 3, 4, 5, 6);
+    let (parent, deleted, x, z, leaf, source) = (1, 2, 3, 4, 5, 6);
     s.ok(
         tx(vec![
             task("p", "Parent"),
             child("d", "Deleted", Target::Var("p".into())),
-            child("x", "First child", Target::Var("d".into())),
-            child("z", "Second child", Target::Var("d".into())),
+            child("x", "Child X", Target::Var("d".into())),
+            child("z", "Child Z", Target::Var("d".into())),
             child("y", "Leaf", Target::Var("x".into())),
             task("s", "External blocker"),
         ]),
         orch(),
     );
-    s.ok(tx(vec![link(source, "blocks", deleted)]), orch());
+    s.ok(
+        tx(vec![
+            Stmt::Move {
+                target: Target::Id(Nid(z)),
+                under: Some(Target::Id(Nid(deleted))),
+                position: Some(Position::First),
+            },
+            link(source, "blocks", deleted),
+        ]),
+        orch(),
+    );
 
     let ordered = |first: &SnapNode, second: &SnapNode| matches!((&first.node.order, &second.node.order), (Some(x), Some(z)) if x < z);
     let before = repoint_snapshot(&mut s);
     let d_before = repoint_node(&before, deleted);
-    let x_before = repoint_node(&before, first);
-    let z_before = repoint_node(&before, second);
+    let x_before = repoint_node(&before, x);
+    let z_before = repoint_node(&before, z);
     let y_before = repoint_node(&before, leaf);
     let s_before = repoint_node(&before, source);
     assert_eq!(repoint_node(&before, parent).node.parent, None);
     assert_eq!(d_before.node.parent, Some(Nid(parent)));
     assert_eq!(x_before.node.parent, Some(Nid(deleted)));
     assert_eq!(z_before.node.parent, Some(Nid(deleted)));
-    assert_eq!(y_before.node.parent, Some(Nid(first)));
+    assert_eq!(y_before.node.parent, Some(Nid(x)));
     assert_eq!(s_before.node.parent, None);
-    assert!(ordered(x_before, z_before), "X starts before Z under D");
+    assert!(x_before.id < z_before.id, "X has the lower node ID");
+    assert!(ordered(z_before, x_before), "Z starts before X under D");
     assert!(s_before.node.live() && s_before.node.out.contains_key(&blocks_key(deleted)));
     assert_eq!(d_before.derived.as_ref().unwrap().open_blockers_exo, 1);
     let y_before = y_before.derived.as_ref().expect("Y is a live leaf");
@@ -327,15 +338,15 @@ fn reparent_delete_preserves_subtrees_and_recomputes_inherited_blockers() {
     assert_eq!(after.commit, Some(commit));
     assert!(repoint_node(&after, deleted).node.tomb.is_some());
 
-    let x_after = repoint_node(&after, first);
-    let z_after = repoint_node(&after, second);
+    let x_after = repoint_node(&after, x);
+    let z_after = repoint_node(&after, z);
     let y_after = repoint_node(&after, leaf);
     let s_after = repoint_node(&after, source);
     assert!(x_after.node.live() && z_after.node.live());
     assert_eq!(x_after.node.parent, Some(Nid(parent)));
     assert_eq!(z_after.node.parent, Some(Nid(parent)));
-    assert!(ordered(x_after, z_after), "X still precedes Z under P");
-    assert_eq!(y_after.node.parent, Some(Nid(first)));
+    assert!(ordered(z_after, x_after), "Z still precedes X under P");
+    assert_eq!(y_after.node.parent, Some(Nid(x)));
     assert!(s_after.node.live() && !s_after.node.out.contains_key(&blocks_key(deleted)));
 
     let y_after = y_after.derived.as_ref().expect("Y is still a live leaf");
