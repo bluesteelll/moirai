@@ -205,6 +205,98 @@ mod tests {
         assert_eq!(notice_mode(&c), ("lines", "per-node", 600));
     }
 
+    #[test]
+    fn rule_rows_select_pack_budget() {
+        let defaults = Conf::default();
+        let configured = Conf {
+            store: [
+                ("pack.budget.developer".into(), "17000".into()),
+                ("pack.budget.architect".into(), "23000".into()),
+                ("hooks.subagent-start.budget".into(), "3400".into()),
+                ("brief.budget".into(), "9100".into()),
+                ("hooks.delta.budget".into(), "750".into()),
+            ]
+            .into(),
+            ..Conf::default()
+        };
+        for (row, pack, role, default, overridden) in [
+            ("PK-002", "rules-reshow", "developer", 16_000, 17_000),
+            ("PK-002", "rules-reshow", "architect", 24_000, 23_000),
+            ("PK-003", "more-page", "developer", 16_000, 17_000),
+            ("PK-003", "more-page", "architect", 24_000, 23_000),
+            ("PK-004", "hook-role-pack", "developer", 3000, 3400),
+            ("PK-006", "brief-more", "developer", 8000, 9100),
+            ("PK-007", "resume", "developer", 600, 750),
+            ("PK-008", "prompt-delta", "developer", 600, 750),
+        ] {
+            assert_eq!(
+                budget(&configured, pack, role),
+                overridden,
+                "{row}: store budget for {pack}, {role}"
+            );
+            assert_eq!(
+                budget(&defaults, pack, role),
+                default,
+                "{row}: default budget for {pack}, {role}"
+            );
+        }
+    }
+
+    #[test]
+    fn rule_rows_select_pack_quota() {
+        let defaults = Conf::default();
+        let configured = Conf {
+            store: [
+                ("pack.quota.c2".into(), "12".into()),
+                ("pack.quota.c3".into(), "24".into()),
+                ("pack.quota.c4-dev".into(), "33".into()),
+                ("pack.quota.c5".into(), "7".into()),
+            ]
+            .into(),
+            ..Conf::default()
+        };
+        for (row, class, role, default, overridden) in [
+            ("PQ-001", "C2", "tester", 15, 12),
+            ("PQ-002", "C3", "architect", 20, 24),
+            ("PQ-003", "C4", "developer", 30, 33),
+            ("PQ-003", "C4", "tester", 30, 33),
+            ("PQ-006", "C5", "code-reviewer", 10, 7),
+            ("PQ-007", "C6", "developer", 0, 0),
+            ("PQ-008", "C7", "tester", 0, 0),
+            ("PQ-009", "C8", "architect", 0, 0),
+        ] {
+            assert_eq!(
+                quota(&configured, class, role),
+                overridden,
+                "{row}: store-configured quota for {class}, {role}"
+            );
+            assert_eq!(
+                quota(&defaults, class, role),
+                default,
+                "{row}: default quota for {class}, {role}"
+            );
+        }
+    }
+
+    #[test]
+    fn rule_rows_select_pack_notice_mode() {
+        assert_eq!(
+            notice_mode(&Conf::default()),
+            ("lines", "per-node", 600),
+            "NM-003: default notice mode"
+        );
+        for (row, mode, expected) in [
+            ("NM-001", "off", ("off", "none", 0)),
+            ("NM-002", "ids", ("ids", "one-line", 600)),
+        ] {
+            let configured = Conf {
+                store: [("pack.staleness-notice".into(), mode.into())].into(),
+                ..Conf::default()
+            };
+            assert_eq!(notice_mode(&configured), expected, "{row}: notice mode");
+        }
+    }
+
     /// The largest value a key instance accepts ([CFG §4.1] ranges and the per-instance bound of [CFG §10.8]).
     fn instance_max(instance: &str) -> u64 {
         let (d, _) = crate::registry::find(instance).expect("a registered key");
