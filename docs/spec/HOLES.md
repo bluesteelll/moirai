@@ -47,9 +47,9 @@
 | `F17-tail-overlay` | [F17 §3] P09, [F17 §5]; [CFG §10.2] | production value of `store.tail.max-overlay-bytes` | measurement 10 (WP-53d), with measurement 11 (WP-52) | 1 MiB; 512 KiB |
 | `F17-tail-overlay-quiet` | [F17 §3] P10, [F17 §5.3]; [CFG §10.2] | production value of `store.tail.max-overlay-bytes.quiet` | measurement 10 (WP-53d) | 2 MiB; 1.5 MiB |
 | `F17-quiet-mult` | [F17 §3] P11, [F17 §5.3]; [CFG §10.2] | production value of `quiet.tail-cap-multiplier` | measurement 10 (WP-53d) | 8; 4 |
-| `F17-promo-ops` | [F17 §3] P19, [F17 §7]; [CFG §10.2] | production value of `store.promotion.overlay-ops` | measurement 3 (WP-53a) | 3,000; 4,000; 5,000 |
-| `F17-promo-bytes` | [F17 §3] P20, [F17 §7]; [CFG §10.2] | production value of `store.promotion.overlay-bytes` | measurement 3 (WP-53a) | 1 MiB; 768 KiB |
-| `F17-promo-age` | [F17 §3] P21, [F17 §7]; [CFG §10.2] | production value of `store.promotion.age-checkpoints` | measurements 3 (WP-53a) and 5 (WP-53c) | 16; 8 |
+| `F17-promo-ops` | [F17 §3] P19, [F17 §7]; [CFG §10.2] | production value of `store.promotion.overlay-ops` | measurement 3 (WP-53a), on the product before M1's exit ([PLAN §5]) | 3,000; 4,000; 5,000 |
+| `F17-promo-bytes` | [F17 §3] P20, [F17 §7]; [CFG §10.2] | production value of `store.promotion.overlay-bytes` | measurement 3 (WP-53a), on the product before M1's exit ([PLAN §5]) | 1 MiB; 768 KiB |
+| `F17-promo-age` | [F17 §3] P21, [F17 §7]; [CFG §10.2] | production value of `store.promotion.age-checkpoints` | measurements 3 (WP-53a) and 5 (WP-53c), on the product before M1's exit ([PLAN §5]) | 16; 8 |
 | `F17-loose-pack` | [F17 §3] P24, [F17 §9.1]; [CFG §10.2] | production value of `store.image.loose-pack-threshold` | measurement 8 (WP-54), due before M4 | 8; 4; 16 |
 | `F17-lock-writer` | [F17 §3] P26, [F17 §10]; [CFG §10.2]; used by [F03] Holes and [F16] P-27, P-41, P-72; alias in [OS/lock §4] | production value of `lock.writer-wait-ms` | measurements 2 and 12 (WP-52) | 2,000 ms; 1,000 ms; 5,000 ms |
 | `F17-lock-flush` | [F17 §3] P27, [F17 §10]; [CFG §10.2]; used by [F03] Holes and [F16] P-27, P-41, P-72; alias in [OS/lock §4] | production value of `lock.flush-wait-ms` | measurement 2 (WP-52), with measurement 12 for the flush byte | 2,000 ms; 1,000 ms; 5,000 ms |
@@ -89,7 +89,7 @@
 
 | id | chapter § | what | decided by | candidates |
 |---|---|---|---|---|
-| `LQ-display-spelling` | [LQ/gql-spelling §4]; [LQ/card §1], [LQ/card §3], [LQ/card §4], [LQ/envelope §4], [LQ/errors §2] | the quantifier forms that every printed text uses: the card, `--show-query` and `--show-tx`, error replacement texts and the reading echo | LQ-Bench display-spelling ablation (WP-72, [90 §8.1] L1) | the Cypher column of [LQ/gql-spelling §4] (kept unless GQL wins beyond the run-to-run spread); the GQL column |
+| `LQ-display-spelling` | [LQ/gql-spelling §4]; [LQ/card §1], [LQ/card §3], [LQ/card §4], [LQ/envelope §4], [LQ/errors §2] | the quantifier forms that every printed text uses: the card, `--show-query` and `--show-tx`, error replacement texts and the reading echo | LQ-Bench display-spelling ablation (WP-72, [90 §8.1] L1), due before M2 ([PLAN §5]) | the Cypher column of [LQ/gql-spelling §4] (kept unless GQL wins beyond the run-to-run spread); the GQL column |
 | `LQ-card-shrink` | [LQ/card §1], [LQ/card §7] | how many shrink steps of [LQ/card] §7.3 the card takes (0 when the body passes as written) | the card's token count: WP-58 (Claude) and `moirai-tokcount` (o200k), gated in WP-72 | 0 to 8 steps (pass 1, P1-42; review pass 2, A2-17: step 7 covers the 1,160-token upper estimate) |
 | `LQ-card-examples` | [LQ/card §6] | how many examples the frozen card keeps | LQ-Bench 0/4/7 ablation (WP-72, [50 §7.4] item 7) | 7; 4; 0 |
 
@@ -159,7 +159,7 @@ between whole designs or confirm one rather than fill a value:
 | decision | where recorded | decided by | effect |
 |---|---|---|---|
 | whether M1 builds the leader | [reviews/a1-dispositions] Holes; [F16] P-95 | measurements 1, 2 and T2 (WP-52, WP-53e) | changes no rule of [F16] |
-| T1's structure (Option A, sealed columnar segments and a tail overlay) | [F09] open point OP-09-01 | measurement 14 (WP-53e) | Option B would replace [F09], not fill it |
+| T1's structure (Option A, sealed columnar segments and a tail overlay) | [F09] open point OP-09-01 | R-50, with the product recheck at M1's exit ([PLAN §5]) | Option A with item 1a is provisional until that exit; Option B is the format-v2 fallback |
 | `MOVEFILE_WRITE_THROUGH` on every Windows rename | [F15 §5.8], [F16] P-82 | measurement 17, deferred with the rig to after the release | stays until then; decides nothing at M0 |
 | failed-flush behaviour | [F15 §3.3] FM-3.9 | measurement 18, deferred | item (3) keeps its widest reading |
 | Unknown-boot mode on Windows | [F15 §3.7] FM-7.4 | measurement 22 (WP-52), through `OS-win-boot-source` | the model contains both modes |
