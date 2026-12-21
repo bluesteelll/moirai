@@ -90,8 +90,8 @@
 | id | chapter § | what | decided by | candidates |
 |---|---|---|---|---|
 | `LQ-display-spelling` | [LQ/gql-spelling §4]; [LQ/card §1], [LQ/card §3], [LQ/card §4], [LQ/envelope §4], [LQ/errors §2] | the quantifier forms that every printed text uses: the card, `--show-query` and `--show-tx`, error replacement texts and the reading echo | LQ-Bench display-spelling ablation (WP-72, [90 §8.1] L1), due before M2 ([PLAN §5]) | the Cypher column of [LQ/gql-spelling §4] (kept unless GQL wins beyond the run-to-run spread); the GQL column |
-| `LQ-card-shrink` | [LQ/card §1], [LQ/card §7] | how many shrink steps of [LQ/card] §7.3 the card takes (0 when the body passes as written) | the card's token count: WP-58 (Claude) and `moirai-tokcount` (o200k), gated in WP-72 | 0 to 8 steps (pass 1, P1-42; review pass 2, A2-17: step 7 covers the 1,160-token upper estimate) |
-| `LQ-card-examples` | [LQ/card §6] | how many examples the frozen card keeps | LQ-Bench 0/4/7 ablation (WP-72, [50 §7.4] item 7) | 7; 4; 0 |
+| `LQ-card-shrink` | [LQ/card §1], [LQ/card §7] | how many shrink steps of [LQ/card] §7.3 the card takes (0 when the body passes as written) | the card's token count: WP-58 (Claude) and `moirai-tokcount` (o200k), gated in WP-72, due before M2 ([PLAN §5]) | 0 to 8 steps (pass 1, P1-42; review pass 2, A2-17: step 7 covers the 1,160-token upper estimate) |
+| `LQ-card-examples` | [LQ/card §6] | how many examples the frozen card keeps | LQ-Bench 0/4/7 ablation (WP-72, [50 §7.4] item 7), due before M2 ([PLAN §5]) | 7; 4; 0 |
 
 ### 2.4 Configuration
 
@@ -100,7 +100,7 @@
 | `CFG-codex-store-writes` | [CFG §10.9] | default of `integrate.codex.store-writes` | probe P7 of measurement 7 (WP-56) | `writable-root` (the design default; also the value without Codex access); `execpolicy-store` |
 | `CFG-codex-approval` | [CFG §10.9] | default of `integrate.codex.approval` | probe P6 of measurement 7 (WP-56) | `split` (the design default; also the value without Codex access); `writes`; `prompt`; `approve` |
 | `CFG-codex-mcp-result` | [CFG §10.8]; [F19 §3.2]; [RULES/pack-classes] PE-004 (the `default_bytes` it cites) | default of `mcp.result-max-bytes.codex` | probes P3 and P4 of measurement 7 (WP-56) | 16,000 (the design value; also the value without Codex access); 12,000; 8,000 |
-| `CFG-model-profile-opus` | [CFG §10.9] | default of `lq.model-profile.claude-opus-5-5` | GT13 on LQ-3 (WP-72) | `gated`; `compatible`; `unknown` |
+| `CFG-model-profile-opus` | [CFG §10.9] | default of `lq.model-profile.claude-opus-5-5` | GT13 on LQ-3 (WP-72), due before M2 ([PLAN §5]) | `gated`; `compatible`; `unknown` |
 
 ### 2.5 By measurement or work package
 
