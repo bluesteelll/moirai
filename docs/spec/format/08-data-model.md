@@ -74,9 +74,8 @@ are [F01 §8]'s.
 ### 3.1 Layout
 
 Every row of a view is one `NodeHdr` of exactly 60 bytes ([AR §3.1]). It is byte-packed ([F01 §4.3]), little-endian,
-and in the field order of [AR §3.1], except that byte 3, [AR §3.1]'s `priority`, is `_reserved`: `priority` is the cold
-column of §4 (the owner's ruling R-66 of 2026-10-14; WP-81a corrects [AR §3.1] and [AR §4.4]). No field is aligned
-(open point 2). [F09] places the rows (the `NODE` section: `[NodeHdr; n]`, [AR §4.4]; open point 1).
+and in the field order of [AR §3.1]. Byte 3 is `_reserved`. The `priority` cold column is defined in §4 (the owner's
+ruling R-66 of 2026-10-14; [AR §3.1] and [AR §4.4]). No field is aligned (open point 2). [F09] places the rows (the `NODE` section: `[NodeHdr; n]`, [AR §4.4]; open point 1).
 
 | offset | width | type | name | meaning |
 |---|---|---|---|---|
@@ -194,7 +193,7 @@ owns their sections. The logical columns:
 | `topo` | `u32` | Pearce–Kelly position in the precedence graph (§3.4); derived |
 | `defer_until` | `u32` | Unix seconds (UTC, [F01 §5.7] without the millisecond scale): the node is not dispatchable before this time ([AR §3.5]); 0 = none. The largest value, 2^32 − 1, is 2106-02-07T06:28:15Z |
 | `due` | `u32` | Unix seconds, as `defer_until`; 0 = none |
-| `priority` | `u8` | 0–4 = P0–P4 (§9.4); default 2. The node's priority, which [AR §3.1] puts at `NodeHdr` byte 3; it is stored in [F09]'s row column `PRIO` ([F09 §5.4]) (the owner's ruling R-66 of 2026-10-14). Its field storage stays `header`, code 1 (§8.4.2, §9.2; the orchestrator's ruling R-69 of 2026-10-14) |
+| `priority` | `u8` | 0–4 = P0–P4 (§9.4); default 2. The node's priority, stored in the separate row column `PRIO` ([AR §3.1]; [F09 §5.4]) (the owner's ruling R-66 of 2026-10-14). Its field storage stays `header`, code 1 (§8.4.2, §9.2; the orchestrator's ruling R-69 of 2026-10-14) |
 | `CREATOR` | `Creator` (below) | the actor and role of the creating commit, set at `Create` and never changed ([50] F4); for a merged or re-keyed node, the original creator ([F06 §7.4]; W3D-SF-7; the orchestrator's ruling R-52 of 2026-10-13) |
 | `DOCLEN` | [F09] | [50] F12's per-field token lengths; whether a writer writes it is [F09]'s hole `F09-doclen`, decided by GT13 before M2 (the orchestrator's ruling R-69 of 2026-10-14) |
 
@@ -1554,11 +1553,11 @@ lengths ([F20 §7]); whether a writer writes `DOCLEN` ([F09]).
 
 ## Open points for the review
 
-1. **`NodeHdr` as rows** (conflict inside [AR]). [AR §3.1] says the header is "stored as structure-of-arrays columns",
-   [AR §4.4] says `NODE` is `[NodeHdr; n]`, 60 B fixed. This chapter specifies the 60-byte row and reads §3.1 as the
-   hot/cold split (the header's columns are one fixed row; cold columns are separate arrays). [F09] (WP-13) confirms
-   the section form. `priority` alone leaves the row: byte 3 is `_reserved`, and `priority` is a cold column, [F09]'s
-   row column `PRIO` (the owner's ruling R-66 of 2026-10-14); every other byte of the row stays.
+1. **`NodeHdr` as rows.** Earlier [AR §3.1] described the header as "stored as structure-of-arrays columns"; [AR §4.4]
+   already specified `NODE` as `[NodeHdr; n]`, 60 B fixed. Both sections now describe the fixed header rows and separate
+   cold arrays specified here and in [F09] (WP-13). `priority` alone leaves the row: byte 3 is `_reserved`, and
+   `priority` is a cold column, [F09]'s row column `PRIO` (the owner's ruling R-66 of 2026-10-14); every other byte of
+   the row stays.
 2. **Field order.** The offset table keeps [AR §3.1]'s field order (byte 3 is now `_reserved`, open point 1), which
    leaves `rev_seq` and `last_op_lsn` unaligned. With a 60-byte stride no ordering keeps 8-byte fields aligned in every
    row, readers never assume alignment ([F01 §4.3]), and the design's order is the least surprising.
