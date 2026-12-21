@@ -1968,18 +1968,87 @@ fn bm25_scores_a_small_store() {
 /// [50 §3.6]: a `DELETED` pattern binds a tombstone, whose properties are those of the deletion.
 #[test]
 fn tombstones_read_their_deletion() {
-    let mut st = store();
-    let r = tx_lq(
-        &mut st,
+    use crate::clock::{EnvClock, EnvSlots};
+
+    let mut s = S { st: store() };
+    s.ok(
+        Cmd::EnvSlots(EnvSlots {
+            hold: vec!["claude:s2".into()],
+            ..Default::default()
+        }),
+        Ctx::default(),
+    );
+    let mut second_session = Ctx {
+        agent: Some("orch2".into()),
+        ..Default::default()
+    };
+    second_session.env.insert("CLAUDECODE".into(), "1".into());
+    second_session
+        .env
+        .insert("CLAUDE_CODE_SESSION_ID".into(), "s2".into());
+    let claim = s.ok(
+        Cmd::Claim {
+            ids: vec![],
+            next: false,
+            scope: None,
+            role: Some("orchestrator".into()),
+            agent: None,
+            ttl: None,
+            start: false,
+            run: None,
+            session: true,
+        },
+        second_session,
+    );
+    let lease = claim.yields[0].rows[0]
+        .iter()
+        .find(|(key, _)| key == "lease")
+        .expect("the second orchestrator claim grants a lease")
+        .1
+        .clone();
+    let deleter = Ctx {
+        lease: Some(lease),
+        ..ctx()
+    };
+
+    let advance_clock = |s: &mut S| {
+        s.ok(
+            Cmd::EnvClock(EnvClock {
+                advance_ms: Some(1_000),
+                ..Default::default()
+            }),
+            Ctx::default(),
+        );
+    };
+    advance_clock(&mut s);
+    let deletion = tx_lq(
+        &mut s.st,
         "TX { DELETE #141 REPLACED BY #140 REASON 'dup of #140' }",
+        Params::new(),
+        &deleter,
+    );
+    assert_eq!(deletion.outcome, Outcome::Ok, "{:?}", deletion.error);
+    let deleted = deletion.commit.expect("the deletion commits");
+    let deleted_ms = (s.st.dag.commits[&deleted].append_hlc >> 16) as i64;
+
+    advance_clock(&mut s);
+    let edit = tx_lq(
+        &mut s.st,
+        "TX { SET #1.title = 'Later note' }",
         Params::new(),
         &ctx(),
     );
-    assert_eq!(r.outcome, Outcome::Ok, "{:?}", r.error);
+    assert_eq!(edit.outcome, Outcome::Ok, "{:?}", edit.error);
+    let tip = edit.commit.expect("the unrelated edit commits");
+    let tip_ms = (s.st.dag.commits[&tip].append_hlc >> 16) as i64;
+    assert_ne!(tip_ms, deleted_ms);
+
     let o = rows(
-        &mut st,
-        "MATCH (x:DELETED {id: #141}) RETURN x.kind, x.title, x.deleted_reason, x.replaced_by, x.deleted_by IS NULL",
+        &mut s.st,
+        "MATCH (x:DELETED {id: #141}) RETURN x.kind, x.title, x.deleted_reason, x.replaced_by, \
+         x.deleted_by IS NULL, x.deleted_by, x.deleted_at",
     );
+    assert_eq!(o.views[0].commit, Some(tip));
     assert_eq!(
         o.rows,
         vec![vec![
@@ -1987,9 +2056,11 @@ fn tombstones_read_their_deletion() {
             V::text("Never kill processes by image name"),
             V::text("dup of #140"),
             V::Node(Nid(140)),
-            V::Bool(false)
+            V::Bool(false),
+            V::text("orch2"),
+            V::Time(deleted_ms),
         ]]
     );
-    let live = rows(&mut st, "MATCH (x {id: #141}) RETURN x");
+    let live = rows(&mut s.st, "MATCH (x {id: #141}) RETURN x");
     assert!(live.rows.is_empty());
 }
