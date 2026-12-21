@@ -952,6 +952,21 @@ mod tests {
 
     impl Built {
         fn new(refs: u32, nodes: u32) -> Built {
+            let cs: Changeset = (1..=nodes)
+                .map(|n| {
+                    (
+                        Key::Node(Nid(n), Aspect::Existence),
+                        (
+                            KState::ABSENT,
+                            KState::Plain(Some(KVal::Live("task".into()))),
+                        ),
+                    )
+                })
+                .collect();
+            Self::with_root(refs, nodes, cs)
+        }
+
+        fn with_root(refs: u32, nodes: u32, root: Changeset) -> Built {
             let mut dag = Dag::default();
             for id in 0..refs {
                 dag.refs.insert(
@@ -980,18 +995,7 @@ mod tests {
                 next_seq: BTreeMap::new(),
                 nodes,
             };
-            let cs: Changeset = (1..=nodes)
-                .map(|n| {
-                    (
-                        Key::Node(Nid(n), Aspect::Existence),
-                        (
-                            KState::ABSENT,
-                            KState::Plain(Some(KVal::Live("task".into()))),
-                        ),
-                    )
-                })
-                .collect();
-            b.add(0, vec![], cs);
+            b.add(0, vec![], root);
             for id in 0..refs {
                 b.dag.refs.get_mut(&id).unwrap().tip = Some(1);
             }
@@ -1078,6 +1082,51 @@ mod tests {
             reason: None,
             replaced_by: None,
         }))
+    }
+
+    #[test]
+    fn a_parentless_closed_hold_uses_its_own_origin() {
+        let n = Nid(1);
+        let root = Changeset::from([
+            (Key::Node(n, Aspect::Existence), (KState::ABSENT, live())),
+            (
+                Key::Node(n, Aspect::Status),
+                (KState::ABSENT, status("done")),
+            ),
+        ]);
+        let b = Built::with_root(1, 1, root);
+        let tip = b.dag.refs[&0].tip.expect("the work ref has a root");
+        let commit = &b.dag.commits[&tip];
+        assert_eq!(commit.seq, 1);
+        assert_eq!(commit.kind, "ordinary");
+        assert!(commit.parents.is_empty());
+
+        let row = rules()
+            .table("origin-rules")
+            .rows
+            .iter()
+            .find(|row| row.int("parents") as usize == commit.parents.len())
+            .expect("a parentless origin rule");
+        assert_eq!(
+            (
+                row.id.as_str(),
+                row.int("parents"),
+                row.tok("condition"),
+                row.tok("origin")
+            ),
+            ("OR-001", 0, "always", "c")
+        );
+
+        let state = b.dag.state_at(Some(tip), &Fixed);
+        assert_eq!(coord::hold(&state, n), "done", "the materialized root hold");
+        assert_eq!(
+            b.m.fact_at(&b.dag, Some(tip), n),
+            ("done", 1),
+            "OR-001 cached root fact"
+        );
+
+        let mut oracle = Oracle::new(&b.dag, &Fixed);
+        assert_eq!((oracle.hold_at(tip, n), oracle.origin(tip, n)), ("done", 1));
     }
 
     /// OR-004 to OR-006 and VR-003 on two-parent commits: a merge whose destination already held the value keeps its
