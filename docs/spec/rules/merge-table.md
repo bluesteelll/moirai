@@ -40,9 +40,9 @@ source *src*. For one key k:
 
 A key is a key of the canonical net changeset ([AR §4.6] item 10): a field `(uid, field)`, the status `(uid, status)`
 with its resolution, a counter `(uid, field)`, the body `(uid, body)`, an edge `(src uid, kind, dst uid, disc)`, the
-existence `(uid)`, the hierarchy `(uid) → (parent uid, order)`, a schema item, or a conflict value. Two exceptions,
-both from [40 §2.2] and [AR §3.1]: the six observation fields of an `artifact` are **one** merge key, and a struct
-field whose components have their own FC rows (`applies_to`) is merged per component.
+existence `(uid)`, the hierarchy `(uid) → (parent uid, order)`, a schema item, or a conflict value. The six observation
+fields of an `artifact` are **one** merge key ([40 §2.2]). Each `applies_to` is one field key, and each
+`measurement.env_*` field is its own field key ([F08 §9.3]).
 
 **Values.** `absent` is a value. Two values are equal if and only if their canonical encodings ([F07]) are
 byte-equal ([F12 §7.3]). A conflict value `{class, base, ours, theirs}` is a value like any other. On an existence key it
@@ -396,18 +396,20 @@ design writes it; its encoding in the closed type set is [F08]'s ([OP-11]).
 | FC-055 | note | `mechanism` | text | text | design | [AR §3.2] | - |
 | FC-056 | note | `defence` | text | text | design | [AR §3.2] | - |
 | FC-057 | note | `incidents` | counter | counter | design | [AR §3.2] | - |
-| FC-058 | note | `applies_to.roles` | set | set | proposed | [AR §3.2]; [OP-12] | Per component. |
-| FC-059 | note | `applies_to.phases` | set | set | proposed | [AR §3.2]; [OP-12] | Per component. |
-| FC-060 | note | `applies_to.lanes` | set | set | proposed | [AR §3.2]; [OP-12] | Per component. |
-| FC-061 | note | `applies_to.globs` | set<glob> | glob-set | design | [40 §2.4]; [72 M5]; [OP-12] | - |
+| FC-058 | note | `applies_to.roles` | set | set | withdrawn | [AR §3.2]; [OP-12] | Per component. |
+| FC-059 | note | `applies_to.phases` | set | set | withdrawn | [AR §3.2]; [OP-12] | Per component. |
+| FC-060 | note | `applies_to.lanes` | set | set | withdrawn | [AR §3.2]; [OP-12] | Per component. |
+| FC-061 | note | `applies_to.globs` | set<glob> | glob-set | withdrawn | [40 §2.4]; [72 M5]; [OP-12] | - |
+| FC-139 | note | `applies_to` | set<sym> | glob-set | design | [F08 §5.4.6]; [F08 §9.3]; [F08 open point 10] | One tagged set. Only `path:` elements compose through directory moves. Empty means `*`. |
 | FC-062 | note | `observed_git_sha` | oid | scalar | derived | [AR §3.2] | - |
 | FC-063 | note | `review_after` | u32 | scalar | design | [AR §3.2] | - |
 | FC-064 | rule | `text` | text | text | design | [AR §3.2]; [OP-1] | - |
 | FC-065 | rule | `enforcement` | enum | scalar | design | [AR §3.2] | - |
-| FC-066 | rule | `applies_to.roles` | set | set | proposed | [AR §3.2]; [OP-12] | - |
-| FC-067 | rule | `applies_to.phases` | set | set | proposed | [AR §3.2]; [OP-12] | - |
-| FC-068 | rule | `applies_to.lanes` | set | set | proposed | [AR §3.2]; [OP-12] | - |
-| FC-069 | rule | `applies_to.globs` | set<glob> | glob-set | design | [40 §2.4]; [72 M5]; [OP-12] | - |
+| FC-066 | rule | `applies_to.roles` | set | set | withdrawn | [AR §3.2]; [OP-12] | - |
+| FC-067 | rule | `applies_to.phases` | set | set | withdrawn | [AR §3.2]; [OP-12] | - |
+| FC-068 | rule | `applies_to.lanes` | set | set | withdrawn | [AR §3.2]; [OP-12] | - |
+| FC-069 | rule | `applies_to.globs` | set<glob> | glob-set | withdrawn | [40 §2.4]; [72 M5]; [OP-12] | - |
+| FC-140 | rule | `applies_to` | set<sym> | glob-set | design | [F08 §5.4.6]; [F08 §9.3]; [F08 open point 10] | One tagged set. Only `path:` elements compose through directory moves. Empty means `*`. |
 | FC-070 | rule | `since` | u32 | scalar | design | [AR §3.2] | - |
 | FC-071 | rule | `rationale` | text | text | design | [AR §3.2] | - |
 | FC-072 | rule | `owner_quote` | text | owner | design | [AR §5a.7] step 4 row "owner-authority fields" | - |
@@ -442,7 +444,11 @@ design writes it; its encoding in the closed type set is [F08]'s ([OP-11]).
 | FC-101 | measurement | `target` | f64 | scalar | design | [AR §3.2] | - |
 | FC-102 | measurement | `command` | text | text | design | [AR §3.2] | - |
 | FC-103 | measurement | `measured_on` | oid | scalar | derived | [AR §3.2] | sha + algo. |
-| FC-104 | measurement | `env` | struct | scalar | proposed | [AR §3.2]; [OP-11] | Atomic struct {host, profile, load, scale}. |
+| FC-104 | measurement | `env` | struct | scalar | withdrawn | [AR §3.2]; [OP-11] | Atomic struct {host, profile, load, scale}. |
+| FC-141 | measurement | `env_host` | sym | scalar | design | [F08 §9.3]; [F08 open point 10] | Independent scalar field for `env.host`. |
+| FC-142 | measurement | `env_profile` | sym | scalar | design | [F08 §9.3]; [F08 open point 10] | Independent scalar field for `env.profile`. |
+| FC-143 | measurement | `env_load` | enum | scalar | design | [F08 §9.3]; [F08 §9.4]; [F08 open point 10] | Independent scalar field for `env.load`. |
+| FC-144 | measurement | `env_scale` | sym | scalar | design | [F08 §9.3]; [F08 open point 10] | Independent scalar field for `env.scale`. |
 | FC-105 | measurement | `baseline` | ref | scalar | design | [AR §3.2] | - |
 | FC-106 | artifact | `origin_path` | path | identity | design | [40 §2.2] | - |
 | FC-107 | artifact | `origin_pred` | u128 | identity | design | [40 §2.2] | - |
@@ -818,15 +824,19 @@ Each point names the rows it affects and the chapter or WP that owns the final t
     column takes [F13 §5]'s positions. Separately, VA-016 proposes that every
     edge kind declared acyclic be checked with `Cycle`, because two branches can close a cycle that each branch's
     "acyclic by construction" cannot see.
-11. **Field types outside the closed type set** (FC-004, FC-005, FC-050, FC-051, FC-077, FC-081, FC-104). The closed
-    type set of [AR §3.1] has no list, struct or symbol type, yet [AR §3.2] declares `list<…>` and struct fields and
+11. **Field types outside the closed type set** (FC-004, FC-005, FC-050, FC-051, FC-077, FC-081, FC-104, FC-139–144).
+    The closed type set of [AR §3.1] has no list, struct or symbol type, yet [AR §3.2] declares `list<…>` and struct fields and
     `sym` fields. Proposed: lists and structs merge as atomic scalars; `sym` fields are scalars. `title` and
     `abstract` are single-line and merge as scalars (`FieldEdit`, not `TextHunk`); the `.moi` conflict key for `title`
     is WP-15's. WP-14 maps each field to the closed set.
-12. **`applies_to` per component** (FC-058 to FC-069). Proposed: each of roles, phases, lanes and globs merges as its
-    own set, globs with composition. Because an empty `applies_to` means `*`, a union can narrow a rule that one side
-    widened (base {X}; one side removes X, meaning "all"; the other adds Y; the result is {Y}). The review decides
-    whether a side that empties a component should conflict instead.
+    [F08 §9.3] and [F08 open point 10] settle the former `applies_to` and `env` struct mappings. Each `applies_to`
+    becomes one tagged `glob-set` field (FC-139, FC-140), and `measurement.env` becomes four independent scalar
+    fields (FC-141–144), withdrawing FC-104.
+12. **Emptying the whole `applies_to` scope** (FC-058–061, FC-066–069, FC-139, FC-140). [F08 §5.4.6], [F08 §9.3]
+    and [F08 open point 10] settle the field shape: each scope is one tagged `glob-set`, with composition only for
+    `path:` elements. The component rows are withdrawn. An empty scope means `*`: with base {X}, one side removes X
+    and the other adds Y. Ordinary set merging yields {Y}, which narrows the widening to all. The review still
+    decides whether emptying the whole scope should conflict with a concurrent modification.
 13. **diff3 must be one specified function** (MR-031, CS-011). Whether diff3 finds a conflict depends on the line
     diff. The model and the engine agree only if [F12] specifies the diff (FL-1's histogram diff) and the hunk rule
     exactly; the model then implements that text independently. Answered by [F12 §7.5] (the line diff HD and diff3).
