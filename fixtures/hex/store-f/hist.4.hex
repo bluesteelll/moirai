@@ -347,7 +347,7 @@ f1.end:
   01 fe 04 73 56 92 f1 b6 01 49 02 37 cf b6 8a 01
   ed 03 00 01 00 00 80 15 54 c4 a0 01 02
   d6 00 00 00 01 02 00 00 86 06 00 00 00 00 00 00  # record at lsn 1670: kind 1, 214 bytes, as [F05] wrote it (copied from log.1)
-  2b f8 94 fe 72 f3 6e 3c 5b b5 d9 26 d2 8e 46 47
+  2b f8 94 fe 72 f3 6e 3c cb 32 4f 01 67 7d 95 82
   00 e2 00 00 be 1a 0b ab 49 b4 9a 32 1b ed da 1e
   44 72 e7 f8 ab 3b 4f 95 8a 85 46 d0 75 26 ca 77
   4c 54 74 55 00 01 02 02 01 01 00 01 00 00 00 10
@@ -357,9 +357,9 @@ f1.end:
   73 20 65 78 70 6f 72 74 65 72 20 68 61 64 20 64
   72 6f 70 70 65 64 01 01 03 8c 80 1e 89 54 10 16
   65 fc f9 3a 0b 5d bc ce f2 47 fd 82 ab 03 60 ca
-  f4 4e de ca eb b3 dd ab 8a 01 84 0b 7a df 7b 00
-  d8 5f a1 d7 70 4f 3e 65 d1 24 d5 ff 00 00 5e 2f
-  cc 19 4b fa 4f 2b
+  f4 4e de ca eb b3 dd ab 8a 01 ac 0b 19 a8 e7 bc
+  9b 48 7e 37 9d 7f 4b d3 68 9b 91 45 00 00 bc ce
+  25 02 74 6e 42 06
   86 00 00 00 1d 02 00 00 5c 07 00 00 00 00 00 00  # record at lsn 1884: kind 29, 134 bytes, as [F05] wrote it (copied from log.1)
   2b f8 94 fe 72 f3 6e 3c b2 5f e0 a3 13 ee 7d db
   01 d0 81 33 61 32 4d f4 c4 62 db d7 6c f3 fa 29
@@ -367,8 +367,8 @@ f1.end:
   6d 61 64 65 2d 75 70 20 74 6f 6b 65 6e 20 77 61
   73 20 70 61 73 74 65 64 20 69 6e 74 6f 20 6e 6f
   74 65 20 23 31 3b 20 69 74 20 69 73 20 72 6f 74
-  61 74 65 64 01 00 00 e0 ff 54 c4 a0 01 01 2f f4
-  1d c4 ca e6 cc 75
+  61 74 65 64 01 00 00 e0 ff 54 c4 a0 01 01 f2 d4
+  2d d3 7f c0 a4 2a
 fr0.e:
 s_0302.e:
 end:

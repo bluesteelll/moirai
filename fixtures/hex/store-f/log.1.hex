@@ -485,8 +485,8 @@ g6.r2.p:
     8c 80 1e 89 54 10 16 65 fc f9 3a 0b 5d bc ce f2  # changeset_digest (synthetic: BLAKE3-256("moirai-fixture-commit:F/f2/changeset"))
     47 fd 82 ab 03 60 ca f4 4e de ca eb b3 dd ab 8a
     {uvar 1}                                   # cs_ref.file
-    {uvar 1412}                                # cs_ref.len = cs.1's total_len
-    7a df 7b 00 d8 5f a1 d7 70 4f 3e 65 d1 24 d5 ff  # cs_ref.b3 = seg_digest[0..16] of cs.1
+    {uvar 1452}                                # cs_ref.len = cs.1's total_len
+    19 a8 e7 bc 9b 48 7e 37 9d 7f 4b d3 68 9b 91 45  # cs_ref.b3 = seg_digest[0..16] of cs.1
     {uvar 0}                                   # n_ops (BK-1)
     {uvar 0}                                   # n_bodies (BK-1)
 g6.r2.pl:

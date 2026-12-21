@@ -3359,7 +3359,7 @@ g22.r1.p:
     {u32 1}                                 # segments[0].file_no
     02                                      # segments[0].kind (delta)
     {u64 11321}                             # segments[0].upto_lsn
-    3c 68 56 bc de 51 65 90 98 3e a0 0f 55 82 9c 28  # segments[0].blake3_16
+    57 ef 99 63 5c 00 7d a1 a2 3f ee c3 a0 c9 a0 74  # segments[0].blake3_16
     {uvar 0}                                # window_start
     {uvar 3}                                # n_refs
     {uvar 0}                                # RefList.ref_id
@@ -3567,8 +3567,8 @@ g24.r1.p:
     {uvar 1}                                # n_promotions
     {uvar 1}                                # Promotion.ref_id
     {uvar 5}                                # Promotion.seg_file
-    {uvar 2812}                             # Promotion.total_len
-    97 e0 c9 fc f6 0b 79 bc b5 2d 3b 7b 05 9a 51 1d  # Promotion.digest
+    {uvar 2852}                             # Promotion.total_len
+    48 03 d2 38 72 92 b4 74 65 b0 93 d9 9e f7 fe f6  # Promotion.digest
     {uvar 11321}                            # Promotion.base_pin
     {uvar 9003}                             # Promotion.tip_lsn
     {uvar 4}                                # Promotion.tip_ref_seq
@@ -4076,8 +4076,8 @@ g32.r1.p:
     d0 eb d4 29 86 c0 63 a3 4c 10 fa cf 6f 79 49 a9  # changeset_digest (synthetic)
     5a 3d 99 df 9a 9b bc ac 80 bc d1 c7 04 41 35 4c
     {uvar 6}                                # cs_ref.file
-    {uvar 2172}                             # cs_ref.len
-    20 94 6d ca 13 70 06 f9 2d 7a b6 4c 70 63 41 af  # cs_ref.b3 = seg_digest[0..16] of cs.<file>
+    {uvar 2212}                             # cs_ref.len
+    8c 42 4e fe ce 83 94 a6 71 bd 2c 8b 6a c5 4e d0  # cs_ref.b3 = seg_digest[0..16] of cs.<file>
     {uvar 0}                                # n_ops
     {uvar 0}                                # n_bodies
 g32.r1.pl:
@@ -4948,11 +4948,11 @@ g46.r1.p:
     {u32 1}                                 # segments[0].file_no
     02                                      # segments[0].kind (delta)
     {u64 11321}                             # segments[0].upto_lsn
-    3c 68 56 bc de 51 65 90 98 3e a0 0f 55 82 9c 28  # segments[0].blake3_16
+    57 ef 99 63 5c 00 7d a1 a2 3f ee c3 a0 c9 a0 74  # segments[0].blake3_16
     {u32 7}                                 # segments[1].file_no
     02                                      # segments[1].kind (delta)
     {u64 16725}                             # segments[1].upto_lsn
-    5e f3 f4 72 bf 57 9e e7 dc 4d 14 84 aa a4 24 7f  # segments[1].blake3_16
+    28 ef 4d f7 ec 23 07 e2 e4 df b3 51 42 22 dd c3  # segments[1].blake3_16
     {uvar 11321}                            # window_start
     {uvar 2}                                # n_refs
     {uvar 0}                                # RefList.ref_id
@@ -5608,15 +5608,15 @@ g49.r1.p:
     {u32 1}                                 # segments[0].file_no
     02                                      # segments[0].kind (delta)
     {u64 11321}                             # segments[0].upto_lsn
-    3c 68 56 bc de 51 65 90 98 3e a0 0f 55 82 9c 28  # segments[0].blake3_16
+    57 ef 99 63 5c 00 7d a1 a2 3f ee c3 a0 c9 a0 74  # segments[0].blake3_16
     {u32 7}                                 # segments[1].file_no
     02                                      # segments[1].kind (delta)
     {u64 16725}                             # segments[1].upto_lsn
-    5e f3 f4 72 bf 57 9e e7 dc 4d 14 84 aa a4 24 7f  # segments[1].blake3_16
+    28 ef 4d f7 ec 23 07 e2 e4 df b3 51 42 22 dd c3  # segments[1].blake3_16
     {u32 8}                                 # segments[2].file_no
     02                                      # segments[2].kind (delta)
     {u64 16725}                             # segments[2].upto_lsn
-    b8 bd 0a 3c b5 7e 62 22 e2 c6 31 67 c7 54 ce fa  # segments[2].blake3_16
+    df e2 a4 99 20 85 aa 1f f1 53 ff dc b7 2d 3f 5a  # segments[2].blake3_16
     {uvar 19540}                            # rt_upto_lsn
     {uvar 1}                                # n_added
     06                                      # added.family 6 blobs
@@ -5652,7 +5652,7 @@ g50.r1.p:
     {u32 10}                                # segments[0].file_no
     01                                      # segments[0].kind (base)
     {u64 16725}                             # segments[0].upto_lsn
-    35 15 5b 09 b6 1c b9 12 f3 4d cc b7 72 00 5d 4f  # segments[0].blake3_16
+    de 63 f9 62 2b 73 b6 de 43 d7 c0 88 5f 73 47 e8  # segments[0].blake3_16
     {uvar 3}                                # n_released
     04                                      # released.family 4 seg-delta
     {uvar 1}                                # released.file_no

@@ -27,7 +27,7 @@ slotA:
   {u32 2}                                    # segments[0].file_no
   02                                         # segments[0].kind (delta)
   {u64 65674}                                # segments[0].upto_lsn
-  3e fc 84 6b d5 58 e3 87 a9 75 bf 0c 26 07 bd 04  # segments[0].blake3_16
+  3b 01 c3 87 5a 14 27 95 f2 93 f5 cb bf ea 2d 64  # segments[0].blake3_16
   00*29                                      # segments[1]: empty
   00*29                                      # segments[2]: empty
   00*29                                      # segments[3]: empty
@@ -117,7 +117,7 @@ slotB:
   {u32 2}                                    # segments[0].file_no
   02                                         # segments[0].kind (delta)
   {u64 65674}                                # segments[0].upto_lsn
-  3e fc 84 6b d5 58 e3 87 a9 75 bf 0c 26 07 bd 04  # segments[0].blake3_16
+  3b 01 c3 87 5a 14 27 95 f2 93 f5 cb bf ea 2d 64  # segments[0].blake3_16
   00*29                                      # segments[1]: empty
   00*29                                      # segments[2]: empty
   00*29                                      # segments[3]: empty

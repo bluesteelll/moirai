@@ -12,7 +12,7 @@ seghdr:
   09                                         # seg_kind 9 `cs`
   00                                         # tok_ver
   {u32 1}                                    # n_rows
-  {u16 28}                                   # n_sections
+  {u16 29}                                   # n_sections
   {u16 0}                                    # _reserved
   {u32 1}                                    # file_no
   {u32 0}                                    # ref_id
@@ -26,7 +26,7 @@ seghdr:
   {blake3_256 data..end}                     # seg_digest: BLAKE3-256 over [data_off, total_len)
   {xxh3_64 table..data}                      # table_xxh3 over the section table
   {xxh3_64 0..112}                           # hdr_xxh3 over [0, 112)
-# section table (28 entries of 32 B, [F09 §2.2])
+# section table (29 entries of 32 B, [F09 §2.2])
 table:
   # SecEnt IDS (0x0001)
   {u16 1}                                    # tag
@@ -77,6 +77,13 @@ table:
   {len 0..s_0007 u64}                        # off (absolute)
   {len s_0007..s_0007.e u64}                 # len
   {xxh3_64 s_0007..s_0007.e}                 # xxh3
+  # SecEnt PRIO (0x0009)
+  {u16 9}                                    # tag
+  {u16 0}                                    # flags
+  {u32 1}                                    # count
+  {len 0..s_0009 u64}                        # off (absolute)
+  {len s_0009..s_0009.e u64}                 # len
+  {xxh3_64 s_0009..s_0009.e}                 # xxh3
   # SecEnt TITLE_BLOB (0x0010)
   {u16 16}                                   # tag
   {u16 0}                                    # flags
@@ -238,7 +245,7 @@ s_0002:
     03                                         # kind 3 `note`
     00                                         # status `active`
     00                                         # resolution
-    02                                         # priority P2
+    00                                         # reserved-zero
     02                                         # criticality normal
     00                                         # confidence unset
     04                                         # authority agent
@@ -293,6 +300,12 @@ s_0007:
     {u32 3}                                    # id
 s_0007.e:
 {align 8}                                  # sections start at multiples of 8 ([F09 §2.2] P-2)
+
+# === section PRIO (0x0009)
+s_0009:
+  02  # one priority per row, in IDS order
+s_0009.e:
+{align 8}                                   # sections start at multiples of 8 ([F09 §2.2] P-2)
 
 # === section TITLE_BLOB (0x0010)
 s_0010:

@@ -15,7 +15,7 @@ seghdr:
   03                                        # seg_kind 3 `seg-base`
   01                                        # tok_ver
   {u32 16}                                  # n_rows
-  {u16 95}                                  # n_sections
+  {u16 96}                                  # n_sections
   {u16 0}                                   # _reserved
   {u32 10}                                  # file_no
   {u32 0}                                   # ref_id
@@ -29,7 +29,7 @@ seghdr:
   {blake3_256 data..end}                    # seg_digest: BLAKE3-256 over [data_off, total_len)
   {xxh3_64 table..data}                     # table_xxh3 over the section table
   {xxh3_64 0..112}                          # hdr_xxh3 over [0, 112)
-# section table (95 entries of 32 B, [F09 §2.2])
+# section table (96 entries of 32 B, [F09 §2.2])
 table:
   # SecEnt NODE (0x0002)
   {u16 2}                                   # tag
@@ -73,6 +73,13 @@ table:
   {len 0..s_0007 u64}                       # off (absolute)
   {len s_0007..s_0007.e u64}                # len
   {xxh3_64 s_0007..s_0007.e}                # xxh3
+  # SecEnt PRIO (0x0009)
+  {u16 9}                                   # tag
+  {u16 0}                                   # flags
+  {u32 16}                                  # count
+  {len 0..s_0009 u64}                       # off (absolute)
+  {len s_0009..s_0009.e u64}                # len
+  {xxh3_64 s_0009..s_0009.e}                # xxh3
   # SecEnt TITLE_BLOB (0x0010)
   {u16 16}                                  # tag
   {u16 0}                                   # flags
@@ -704,7 +711,7 @@ s_0002:
     01                                      # kind
     02                                      # status
     01                                      # resolution
-    01                                      # priority
+    00                                      # reserved-zero
     02                                      # criticality
     00                                      # confidence
     04                                      # authority
@@ -726,7 +733,7 @@ s_0002:
     01                                      # kind
     00                                      # status
     00                                      # resolution
-    02                                      # priority
+    00                                      # reserved-zero
     02                                      # criticality
     00                                      # confidence
     04                                      # authority
@@ -748,7 +755,7 @@ s_0002:
     0d                                      # kind
     00                                      # status
     00                                      # resolution
-    02                                      # priority
+    00                                      # reserved-zero
     02                                      # criticality
     00                                      # confidence
     04                                      # authority
@@ -770,7 +777,7 @@ s_0002:
     0d                                      # kind
     00                                      # status
     00                                      # resolution
-    02                                      # priority
+    00                                      # reserved-zero
     02                                      # criticality
     00                                      # confidence
     04                                      # authority
@@ -792,7 +799,7 @@ s_0002:
     0a                                      # kind
     01                                      # status
     00                                      # resolution
-    02                                      # priority
+    00                                      # reserved-zero
     02                                      # criticality
     00                                      # confidence
     04                                      # authority
@@ -814,7 +821,7 @@ s_0002:
     09                                      # kind
     00                                      # status
     00                                      # resolution
-    02                                      # priority
+    00                                      # reserved-zero
     02                                      # criticality
     00                                      # confidence
     04                                      # authority
@@ -836,7 +843,7 @@ s_0002:
     03                                      # kind
     00                                      # status
     00                                      # resolution
-    02                                      # priority
+    00                                      # reserved-zero
     02                                      # criticality
     00                                      # confidence
     04                                      # authority
@@ -858,7 +865,7 @@ s_0002:
     05                                      # kind
     01                                      # status
     00                                      # resolution
-    02                                      # priority
+    00                                      # reserved-zero
     02                                      # criticality
     00                                      # confidence
     04                                      # authority
@@ -880,7 +887,7 @@ s_0002:
     07                                      # kind
     01                                      # status
     00                                      # resolution
-    02                                      # priority
+    00                                      # reserved-zero
     02                                      # criticality
     00                                      # confidence
     04                                      # authority
@@ -902,7 +909,7 @@ s_0002:
     08                                      # kind
     00                                      # status
     00                                      # resolution
-    02                                      # priority
+    00                                      # reserved-zero
     02                                      # criticality
     00                                      # confidence
     04                                      # authority
@@ -924,7 +931,7 @@ s_0002:
     01                                      # kind
     00                                      # status
     00                                      # resolution
-    00                                      # priority
+    00                                      # reserved-zero
     02                                      # criticality
     00                                      # confidence
     04                                      # authority
@@ -946,7 +953,7 @@ s_0002:
     01                                      # kind
     00                                      # status
     00                                      # resolution
-    02                                      # priority
+    00                                      # reserved-zero
     02                                      # criticality
     00                                      # confidence
     04                                      # authority
@@ -974,7 +981,7 @@ s_0002:
     03                                      # kind
     00                                      # status
     00                                      # resolution
-    02                                      # priority
+    00                                      # reserved-zero
     02                                      # criticality
     00                                      # confidence
     04                                      # authority
@@ -1139,6 +1146,12 @@ s_0007:
     f1 00 00 00 00 00 00 00 00 00 00 00 00 00 00 01  # uid
     {u32 9}                                 # id
 s_0007.e:
+{align 8}                                   # sections start at multiples of 8 ([F09 §2.2] P-2)
+
+# === section PRIO (0x0009)
+s_0009:
+  01 02 02 02 02 02 02 02 02 02 00 02 00 00 00 02  # one priority per row, in dense node order
+s_0009.e:
 {align 8}                                   # sections start at multiples of 8 ([F09 §2.2] P-2)
 
 # === section TITLE_BLOB (0x0010)
@@ -3567,8 +3580,8 @@ s_0102:
     {u32 0}                                 # _reserved
     {u64 0}                                 # from_lsn
     {u64 9328}                              # upto_lsn
-    {u64 2812}                              # total_len
-    97 e0 c9 fc f6 0b 79 bc b5 2d 3b 7b 05 9a 51 1d  # digest16
+    {u64 2852}                              # total_len
+    48 03 d2 38 72 92 b4 74 65 b0 93 d9 9e f7 fe f6  # digest16
   # row 1
     06                                      # file.family
     {u32 0}                                 # file.ref_id
@@ -3615,8 +3628,8 @@ s_0102:
     {u32 0}                                 # _reserved
     {u64 0}                                 # from_lsn
     {u64 13357}                             # upto_lsn
-    {u64 2172}                              # total_len
-    20 94 6d ca 13 70 06 f9 2d 7a b6 4c 70 63 41 af  # digest16
+    {u64 2212}                              # total_len
+    8c 42 4e fe ce 83 94 a6 71 bd 2c 8b 6a c5 4e d0  # digest16
 s_0102.e:
 {align 8}                                   # sections start at multiples of 8 ([F09 §2.2] P-2)
 
