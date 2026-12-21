@@ -1228,6 +1228,109 @@ mod tests {
         );
     }
 
+    /// VBC-7 ([F12 §5.7]): a two-LCA virtual base recursively folds its two inner LCAs.
+    #[test]
+    fn two_lca_inner_base_is_folded_recursively() {
+        use crate::state::{self, Creator, Node};
+        use crate::value::Value;
+
+        const TASK: Nid = Nid(1);
+        const TASK_UID: Uid = Uid(1u128.to_be_bytes());
+
+        struct TaskAlloc;
+        impl Alloc for TaskAlloc {
+            fn uid(&self, n: Nid) -> Uid {
+                assert_eq!(n, TASK);
+                TASK_UID
+            }
+
+            fn creator(&self, _: Nid) -> Creator {
+                Creator {
+                    actor: "a".into(),
+                    role: "orchestrator".into(),
+                }
+            }
+        }
+
+        let alloc = TaskAlloc;
+        let uid = |n| alloc.uid(n);
+        let nid = |u| (u == TASK_UID).then_some(TASK);
+        let history: [(u64, u8, &[u64], i64); 9] = [
+            (1, 0x10, &[], 2),      // R
+            (2, 0x20, &[1], 7),     // U
+            (3, 0x30, &[1], 11),    // V
+            (4, 0x40, &[2, 3], 16), // X
+            (5, 0x50, &[3, 2], 16), // Y
+            (6, 0x60, &[4], 19),    // L1
+            (7, 0x70, &[5], 27),    // L2
+            (8, 0x80, &[6, 7], 30), // T1
+            (9, 0x90, &[7, 6], 30), // T2
+        ];
+        let empty = State::default();
+        let mut authored = BTreeMap::new();
+        let mut dag = Dag::default();
+        for (seq, id, parents, counter) in history {
+            let mut after = State::default();
+            let mut node = Node::new(TASK_UID, "task", &after.schema, alloc.creator(TASK));
+            node.set_field(&after.schema, "title", Some(Value::Text("task".into())));
+            node.set_field(&after.schema, "reopen_count", Some(Value::Counter(counter)));
+            after.nodes.insert(TASK, node);
+
+            let before = parents.first().map_or(&empty, |parent| &authored[parent]);
+            let kind = if parents.len() == 2 {
+                "merge"
+            } else {
+                "ordinary"
+            };
+            let mut commit = Commit::new(
+                seq,
+                0,
+                seq,
+                kind,
+                parents.to_vec(),
+                seq << 16,
+                state::diff(before, &after),
+            );
+            commit.id = [id; 32];
+            dag.insert(commit);
+            authored.insert(seq, after);
+        }
+
+        assert_eq!(
+            dag.commits[&5].parents,
+            [3, 2],
+            "Y's authored ordered parents"
+        );
+        let (t1, t2) = (Some(8), Some(9));
+        assert_eq!(dag.lcas(t1, t2), [6, 7], "ordered tip LCAs");
+        assert_eq!(dag.lcas(Some(6), Some(7)), [2, 3], "inner frontier");
+
+        let mut bases = Bases::new(&dag, &alloc, &uid, &nid);
+        let base = bases.base(t1, t2, None);
+        assert_eq!(base.lcas, [6, 7], "ordered virtual-base LCAs");
+        assert!(base.virtual_base);
+
+        let counter_key = Key::Node(TASK, Aspect::Counter("reopen_count".into()));
+        let plain_counter = |n| KState::Plain(Some(KVal::Value(Value::Counter(n))));
+        // The outer fold uses the inner counter: 19 + 27 - 16 = 30.
+        assert_eq!(
+            base.st.kstate(&counter_key),
+            plain_counter(30),
+            "outer fold counter"
+        );
+
+        // The same query must have folded U and V using R: 7 + 11 - 2 = 16.
+        let (inner, _) = bases
+            .memo
+            .get(&[2_u64, 3][..])
+            .expect("memoized inner base");
+        assert_eq!(
+            inner.kstate(&counter_key),
+            plain_counter(16),
+            "inner fold counter"
+        );
+    }
+
     /// VBC-8 ([F12 §5.7]): two unrelated roots have no LCA, and their base is the empty state with no ancestors.
     #[test]
     fn vbc_8_unrelated_roots_have_the_empty_base() {
