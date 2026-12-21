@@ -505,14 +505,40 @@ fn tag_readiness_is_refused_without_holding_main() {
 #[test]
 fn i18p_asof_output() {
     let mut s = S::base();
+    let defer_until = s.st.env.wall_ms.div_euclid(1_000) + 1;
     let historical_seq = s
         .ok(
-            tx(vec![task("blocker", "Blocker"), task("blocked", "Blocked")]),
+            tx(vec![
+                task("blocker", "Blocker"),
+                task("blocked", "Blocked"),
+                node(
+                    "deferred",
+                    "task",
+                    &[
+                        ("title", t("Deferred")),
+                        ("defer_until", P::Int(defer_until)),
+                    ],
+                ),
+                task("parent", "Parent"),
+            ]),
             orch(),
         )
         .commit
-        .expect("the two tasks were committed");
-    s.ok(tx(vec![link(1, "blocks", 2)]), orch());
+        .expect("the tasks were committed");
+    s.ok(
+        Cmd::EnvClock(crate::clock::EnvClock {
+            advance_ms: Some(2_000),
+            ..Default::default()
+        }),
+        Ctx::default(),
+    );
+    s.ok(
+        tx(vec![
+            link(1, "blocks", 2),
+            child("child", "Child", Target::Id(Nid(4))),
+        ]),
+        orch(),
+    );
 
     let task_kind = KindSet::one(Schema::core().kind("task").unwrap());
     let stored = rows(
@@ -544,6 +570,141 @@ fn i18p_asof_output() {
         projected.rows,
         [vec![n(2), V::Int(0)]],
         "historical blocker count"
+    );
+
+    let blocker = "MATCH (t:task) WHERE t.id = #2 RETURN t.id, t.unblocked, t.blocked";
+    let parent = "MATCH (t:task) WHERE t.id = #4 RETURN t.id, t.container";
+    for (view, unblocked, container) in [("USE main~1 ", true, false), ("USE main ", false, true)] {
+        let blocker = rows(&mut s.st, &format!("{view}{blocker}"));
+        let parent = rows(&mut s.st, &format!("{view}{parent}"));
+        assert_eq!(blocker.types, [Ty::Node(task_kind), Ty::Bool, Ty::Bool]);
+        assert_eq!(parent.types, [Ty::Node(task_kind), Ty::Bool]);
+        assert_eq!(
+            (blocker.rows, parent.rows),
+            (
+                vec![vec![n(2), V::Bool(unblocked), V::Bool(!unblocked)]],
+                vec![vec![n(4), V::Bool(container)]],
+            ),
+            "structural projections at {view}"
+        );
+    }
+
+    let deferred = "MATCH (t:task) WHERE t.id = #3 RETURN t.id, t.unblocked";
+    for (view, unblocked) in [("USE main~1 ", false), ("USE main ", true)] {
+        let output = rows(&mut s.st, &format!("{view}{deferred}"));
+        assert_eq!(output.types, [Ty::Node(task_kind), Ty::Bool]);
+        assert_eq!(
+            output.rows,
+            [vec![n(3), V::Bool(unblocked)]],
+            "deferred task at {view}"
+        );
+    }
+}
+
+/// VD-007 and VD-008: runtime holds are visible at main's tip and refused at a resolved earlier view.
+#[test]
+fn elsewhere_holds_are_only_readable_at_a_tip() {
+    let mut s = S::base();
+    let earlier = s
+        .ok(
+            tx(vec![
+                task("settled", "Settled elsewhere"),
+                task("deleted", "Deleted elsewhere"),
+                task("unchanged", "Unchanged"),
+            ]),
+            orch(),
+        )
+        .commit
+        .expect("the tasks were committed");
+    let work = "lane/holds";
+    s.ok(
+        Cmd::BranchCreate {
+            name: work.into(),
+            from: Some("main".into()),
+            kind: None,
+        },
+        orch(),
+    );
+    let claim = s.ok(
+        Cmd::Claim {
+            ids: vec![Target::Id(Nid(1))],
+            next: false,
+            scope: None,
+            role: None,
+            agent: None,
+            ttl: None,
+            start: false,
+            run: None,
+            session: false,
+        },
+        orch_on(work),
+    );
+    let lease = claim.yields[0].rows[0]
+        .iter()
+        .find(|(key, _)| key == "lease")
+        .expect("the claim grants a task lease")
+        .1
+        .clone();
+    s.ok(
+        Cmd::Complete {
+            id: Target::Id(Nid(1)),
+            outcome: "done".into(),
+            summary: "Finished on the work branch".into(),
+            evidence: vec![],
+            move_lease: None,
+        },
+        Ctx {
+            lease: Some(lease),
+            ..Default::default()
+        },
+    );
+    s.ok(
+        tx(vec![Stmt::Delete {
+            target: Target::Id(Nid(2)),
+            policy: None,
+            replaced_by: None,
+            release: false,
+            reason: None,
+        }]),
+        orch_on(work),
+    );
+    s.ok(
+        tx(vec![crate::suite::set(
+            1,
+            &[("title", t("Still live on main"))],
+        )]),
+        orch(),
+    );
+
+    let task_kind = KindSet::one(Schema::core().kind("task").unwrap());
+    let tip = rows(
+        &mut s.st,
+        "USE main MATCH (t:task) RETURN t.id, t.settled_elsewhere, t.deleted_elsewhere ORDER BY t.id",
+    );
+    assert_eq!(tip.types, [Ty::Node(task_kind), Ty::Bool, Ty::Bool]);
+    assert_eq!(
+        tip.rows,
+        [
+            vec![n(1), V::Bool(true), V::Bool(false)],
+            vec![n(2), V::Bool(false), V::Bool(true)],
+            vec![n(3), V::Bool(false), V::Bool(false)],
+        ]
+    );
+
+    let past = format!("USE s{earlier} MATCH (t:task)");
+    let identity = rows(&mut s.st, &format!("{past} RETURN t.id ORDER BY t.id"));
+    assert_eq!(identity.views.len(), 1);
+    assert_eq!(identity.views[0].kind, ViewKind::AsOf);
+    assert_eq!(identity.views[0].commit, Some(earlier));
+    assert_eq!(identity.types, [Ty::Node(task_kind)]);
+    assert_eq!(identity.rows, [vec![n(1)], vec![n(2)], vec![n(3)]]);
+
+    let settled = q(&mut s.st, &format!("{past} RETURN t.settled_elsewhere"));
+    let deleted = q(&mut s.st, &format!("{past} RETURN t.deleted_elsewhere"));
+    assert_eq!(
+        (code_of(&settled), code_of(&deleted)),
+        (Some("E302"), Some("E302")),
+        "historical settled_elsewhere and deleted_elsewhere"
     );
 }
 
