@@ -54,6 +54,104 @@ fn base() -> State {
     st
 }
 
+/// FC-120 and [F08 §7.1]: a live artifact's derived title is excluded from merge while its path observation remains.
+#[test]
+fn a_live_artifact_has_no_merge_title_key() {
+    let mut rows = rules().table("field-class").rows.iter().filter(|row| {
+        row.tok("kind") == "artifact"
+            && row.tok("field") == "title"
+            && row.tok("basis") != "withdrawn"
+    });
+    let row = rows.next().expect("missing active artifact.title row");
+    assert!(rows.next().is_none(), "multiple active artifact.title rows");
+    assert_eq!(row.id, "FC-120");
+    assert_eq!(row.tok("type"), "text", "FC-120 type");
+    assert_eq!(row.tok("class"), "none", "FC-120 merge class");
+    assert_eq!(row.tok("basis"), "design", "FC-120 basis");
+
+    let mut st = State::default();
+    let artifact_id = Nid(1);
+    let task_id = Nid(2);
+    let mut artifact = Node::new(uid(artifact_id), "artifact", &st.schema, Creator::default());
+    artifact
+        .fields
+        .insert("title".into(), Value::Text("fixture title".into()));
+    artifact.fields.insert(
+        "path".into(),
+        Value::Path(PathVal {
+            root: "project".into(),
+            text: "docs/projection.md".into(),
+        }),
+    );
+    let mut task = Node::new(uid(task_id), "task", &st.schema, Creator::default());
+    task.set_field(
+        &st.schema,
+        "title",
+        Some(Value::Text("fixture title".into())),
+    );
+
+    let title = Aspect::Field("title".into());
+    assert_eq!(
+        artifact.get(&st.schema, &title),
+        Some(KVal::Value(Value::Text("fixture title".into()))),
+        "raw artifact title"
+    );
+    assert_eq!(
+        task.get(&st.schema, &title),
+        Some(KVal::Value(Value::Text("fixture title".into()))),
+        "raw task title"
+    );
+    assert!(
+        artifact.aspects(true).contains(&title),
+        "raw artifact title aspect"
+    );
+    assert!(
+        task.aspects(false).contains(&title),
+        "raw task title aspect"
+    );
+    st.nodes.insert(artifact_id, artifact);
+    st.nodes.insert(task_id, task);
+
+    assert_eq!(
+        cval(&st, artifact_id, &title),
+        KState::ABSENT,
+        "projected artifact title"
+    );
+    let artifact_aspects = aspects(&st, artifact_id);
+    assert!(
+        !artifact_aspects.contains(&title),
+        "projected artifact title aspect"
+    );
+    assert!(
+        artifact_aspects.contains(&Aspect::Observation),
+        "projected artifact observation aspect"
+    );
+    assert_eq!(
+        cval(&st, artifact_id, &Aspect::Observation),
+        KState::Plain(Some(KVal::Observation(vec![
+            Some(Value::Path(PathVal {
+                root: "project".into(),
+                text: "docs/projection.md".into(),
+            })),
+            None,
+            None,
+            None,
+            None,
+            None,
+        ]))),
+        "projected artifact observation"
+    );
+    assert!(
+        aspects(&st, task_id).contains(&title),
+        "projected task title aspect"
+    );
+    assert_eq!(
+        cval(&st, task_id, &title),
+        KState::Plain(Some(KVal::Value(Value::Text("fixture title".into())))),
+        "projected task title"
+    );
+}
+
 /// One edit a side makes to the base.
 #[derive(Clone, Debug)]
 enum Edit {
