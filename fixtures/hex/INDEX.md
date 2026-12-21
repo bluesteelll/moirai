@@ -522,13 +522,14 @@ item instead; "outside `hex/`" names the fixture family that holds it.
 | X-F1 | `hex/lock/*.hex`, `hex/unknown-boot/LOCK.hex` |
 | X-F2 | `ProcId` of all three OS tags in `hex/lock/live.hex` and `hex/store-b/log.2.hex`; `Anchor` kinds 0, 1, 2 and 4 in the `Lease` and `FsIntent` records and the `LEASES` and `FSINTENT` rows of stores A and B; `hex/unknown-boot/*.hex`; kind 3 `leader` is held by no v1 record (§6) |
 | X-F3 | every chained group; `hex/chain/*` |
-| X-F4, X-F5, X-F12 | not byte structures beyond `RecHdr.flags` bit 0 (every record; g52 shows a configurable kind made durable) |
+| X-F4, X-F5 | not byte structures beyond `RecHdr.flags` bit 0 (every record; g52 shows a configurable kind made durable) |
 | X-F6 | `total_len` in every `SegHdr`, `GitmapHdr` and `DictHdr` |
 | X-F7 | `PATHIDX` keys in store A; the canonical path form is `r4/` |
 | X-F8 | `OsFileId`, `VolumeCaps`, `FsTime`, `DIRMAP`, `TREES` rows in store A; `JOURNALCUR` rows in store J; every `OsFileId` kind and further `VolumeCaps` and `FsTime` forms in `hex/fragments/runtime/os-ids.hex` |
 | X-F9 | the query name in store A's `QUERIES` item; the file name is `moi/`'s |
 | X-F10 | every file name here |
 | X-F11 | not a byte structure |
+| X-F12 | [GT12](../../docs/spec/os/shell.md#9-gt12-t10) checks transport through real shells. The [LQ fixture index](../lq/INDEX.md) lists partial T6 evidence. |
 | 90-LEASES | `LEASES` in store A's and store B's segments |
 | 90-Anchor | session hashes (§2) in `hex/lock/live.hex` and the leases' anchors |
 | 90-CommitHeader | `actor_src` in every commit of store A |
