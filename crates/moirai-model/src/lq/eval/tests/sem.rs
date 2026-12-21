@@ -426,6 +426,81 @@ fn plan_tip_ready_is_readable_without_holding_main() {
     assert_eq!(rows(&mut s.st, main).rows, both);
 }
 
+/// VK-005: a divergent tag exposes structural state but neither exposes readiness nor holds a task on main.
+#[test]
+fn tag_readiness_is_refused_without_holding_main() {
+    use crate::dag::{MoveReason, Ref, RefKind, RefMove};
+
+    let mut s = S::base();
+    s.ok(
+        tx(vec![task("a", "First task"), task("b", "Second task")]),
+        orch(),
+    );
+    let main_tip = s.st.dag.live("main").unwrap().tip.unwrap();
+    s.ok(
+        Cmd::BranchCreate {
+            name: "plan/readiness".into(),
+            from: Some("main".into()),
+            kind: Some(RefKind::Plan),
+        },
+        orch(),
+    );
+    s.ok(
+        tx(vec![Stmt::Delete {
+            target: Target::Id(Nid(1)),
+            policy: None,
+            replaced_by: None,
+            release: false,
+            reason: None,
+        }]),
+        orch_on("plan/readiness"),
+    );
+    let at = s.st.dag.live("plan/readiness").unwrap().tip.unwrap();
+    assert_eq!(s.st.dag.commits[&at].parents, [main_tip]);
+
+    let main = "USE main MATCH (t:task) RETURN t.id, t.ready ORDER BY t.id";
+    let both = vec![vec![n(1), V::Bool(true)], vec![n(2), V::Bool(true)]];
+    assert_eq!(rows(&mut s.st, main).rows, both, "before tag insertion");
+
+    let id = s.st.next_ref_id;
+    s.st.next_ref_id += 1;
+    s.st.dag.refs.insert(
+        id,
+        Ref {
+            id,
+            name: "tags/readiness".into(),
+            kind: RefKind::Tag,
+            tip: Some(at),
+            ref_seq_next: 1,
+            fork: Some(at),
+            deleted: false,
+            message: None,
+            pinned: false,
+            moves: vec![RefMove {
+                old: None,
+                new: Some(at),
+                reason: MoveReason::Create,
+                actor: "orchestrator".into(),
+                hlc: 0,
+            }],
+        },
+    );
+    let tag = s.st.dag.live("tags/readiness").unwrap();
+    assert_eq!((tag.kind, tag.tip), (RefKind::Tag, Some(at)));
+    assert_eq!(rows(&mut s.st, main).rows, both, "after tag insertion");
+
+    let structure = "USE tags/readiness MATCH (t:task) RETURN t.id, t.unblocked ORDER BY t.id";
+    assert_eq!(
+        rows(&mut s.st, structure).rows,
+        vec![vec![n(2), V::Bool(true)]]
+    );
+    let ready = q(
+        &mut s.st,
+        "USE tags/readiness MATCH (t:task) RETURN t.ready",
+    );
+    assert_eq!(ready.error.map(|e| e.code), Some("E302".into()));
+}
+
 /// [F13 §3.6]: a typed as-of query projects derived properties only when selected.
 #[test]
 fn i18p_asof_output() {
