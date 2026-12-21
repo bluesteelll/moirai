@@ -1021,10 +1021,10 @@ section reference is an `about` edge to the section ([AR §3.3], [40 §2.8]; ope
 | 23 | `target` | `f64` | scalar | optional | — | §5.3 |
 | 24 | `command` | `text` | text | optional | — | — |
 | 25 | `measured_on` | `oid` | scalar | optional | — | a git commit id ("sha + algo") |
-| 26 | `env_host` | `sym` | scalar | optional | — | [AR §3.2] `env.host` |
-| 27 | `env_profile` | `sym` | scalar | optional | — | `env.profile` |
-| 28 | `env_load` | `enum` | scalar | optional | — | `env.load`, §9.4 |
-| 29 | `env_scale` | `sym` | scalar | optional | — | `env.scale` |
+| 26 | `env_host` | `sym` | scalar | optional | — | formerly `env.host` in [AR §3.2] |
+| 27 | `env_profile` | `sym` | scalar | optional | — | formerly `env.profile` |
+| 28 | `env_load` | `enum` | scalar | optional | — | formerly `env.load`, §9.4 |
+| 29 | `env_scale` | `sym` | scalar | optional | — | formerly `env.scale` |
 | 30 | `baseline` | `ref` | scalar | optional | — | — |
 
 The tester's "env + `measured_on` mandatory" is a role-policy rule ([AR §7.3], [RULES/role-write-policy]), not a schema
