@@ -1111,6 +1111,66 @@ proptest! {
     }
 }
 
+#[test]
+fn core_existence_policy_rows_select_declared_defaults() {
+    let table = rules().table("existence-policy");
+    let auto = BTreeMap::new();
+    let cx = ctx(&auto, Op::Merge);
+    let id = Nid(1);
+
+    for (row_id, kind_key, policy) in [
+        ("EP-002", "doc", "resurrect"),
+        ("EP-004", "rule", "resurrect"),
+        ("EP-005", "decision", "resurrect"),
+        ("EP-006", "question", "resurrect"),
+        ("EP-007", "finding", "resurrect"),
+        ("EP-008", "verdict", "resurrect"),
+        ("EP-009", "measurement", "resurrect"),
+        ("EP-010", "run", "resurrect"),
+        ("EP-011", "lane", "resurrect"),
+        ("EP-012", "area", "resurrect"),
+        ("EP-013", "area/root", "none"),
+        ("EP-014", "artifact", "none"),
+    ] {
+        let mut st = State::default();
+        let kind = if kind_key == "area/root" {
+            "area"
+        } else {
+            kind_key
+        };
+        let mut node = Node::new(uid(id), kind, &st.schema, Creator::default());
+        if kind_key == "area/root" {
+            node.set_field(&st.schema, "root", Some(Value::Text("project".into())));
+        }
+        st.nodes.insert(id, node);
+        let engine = Engine {
+            s: [Cow::Borrowed(&st), Cow::Borrowed(&st), Cow::Borrowed(&st)],
+            cx: &cx,
+            fresh: &mut Fresh::default(),
+            out: run(&st, &st, &st, Op::Virtual),
+            precomp: BTreeMap::new(),
+            skipped: BTreeSet::new(),
+            hinted: Vec::new(),
+        };
+
+        assert_eq!(
+            engine.existence_policy(id),
+            policy,
+            "{row_id} ({kind_key}): existence policy selector"
+        );
+        let mut rows = table.rows.iter().filter(|row| row.tok("kind") == kind_key);
+        let row = rows
+            .next()
+            .expect("expected an exact existence policy kind");
+        assert!(
+            rows.next().is_none(),
+            "{row_id} ({kind_key}): duplicate policy kind"
+        );
+        assert_eq!(row.id, row_id, "{kind_key}: policy row ID");
+        assert_eq!(row.tok("policy"), policy, "{row_id}: parsed policy");
+    }
+}
+
 /// `DeleteVsModify`: a task (EP-001 `delete-wins`) is provisionally deleted, a note (EP-003 `resurrect`) stays live
 /// with the modifying side's keys; the live side carries its node image (MR-042, RS-008); `merge.policy.task =
 /// theirs` resolves it with no conflict (AP-003).
@@ -1548,6 +1608,78 @@ fn equal_and_one_sided_deletions_select_plain_existence_rows() {
             merged.violations.is_empty(),
             "{}: {:?}",
             case.name,
+            merged.violations
+        );
+    }
+}
+
+#[test]
+fn two_distinct_tombstones_keep_destination_reason_and_replacement() {
+    let task = Nid(1);
+    let mut live = base();
+    live.nodes.retain(|id, _| *id <= Nid(3));
+    let mut left = live.clone();
+    left.nodes.get_mut(&task).unwrap().tomb = Some(Tomb {
+        reason: Some("left deletion".into()),
+        replaced_by: Some(Nid(2)),
+    });
+    let mut right = live.clone();
+    right.nodes.get_mut(&task).unwrap().tomb = Some(Tomb {
+        reason: Some("right deletion".into()),
+        replaced_by: Some(Nid(3)),
+    });
+    let live_task = KState::Plain(Some(KVal::Live("task".into())));
+    let left_tombstone = KState::Plain(Some(KVal::Deleted {
+        kind: "task".into(),
+        reason: Some("left deletion".into()),
+        replaced_by: Some(Nid(2)),
+    }));
+    let right_tombstone = KState::Plain(Some(KVal::Deleted {
+        kind: "task".into(),
+        reason: Some("right deletion".into()),
+        replaced_by: Some(Nid(3)),
+    }));
+
+    assert_eq!(cval(&live, task, &Aspect::Existence), live_task, "base");
+    assert_eq!(
+        cval(&left, task, &Aspect::Existence),
+        left_tombstone,
+        "left tip"
+    );
+    assert_eq!(
+        cval(&right, task, &Aspect::Existence),
+        right_tombstone,
+        "right tip"
+    );
+    for (name, state) in [("base", &live), ("left tip", &left), ("right tip", &right)] {
+        for replacement in [Nid(2), Nid(3)] {
+            assert_eq!(
+                cval(state, replacement, &Aspect::Existence),
+                live_task,
+                "{name}: live replacement {replacement:?}"
+            );
+        }
+    }
+
+    for (name, dst, src, expected) in [
+        ("left destination", &left, &right, left_tombstone),
+        ("right destination", &right, &left, right_tombstone),
+    ] {
+        let merged = run(&live, dst, src, Op::Merge);
+        assert_eq!(existence_row(&merged), Some("MR-046"), "{name}");
+        assert_eq!(
+            cval(&merged.st, task, &Aspect::Existence),
+            expected,
+            "{name} (MR-046): typed Existence"
+        );
+        assert!(
+            merged.conflicts.is_empty(),
+            "{name}: {:?}",
+            merged.conflicts
+        );
+        assert!(
+            merged.violations.is_empty(),
+            "{name}: {:?}",
             merged.violations
         );
     }
