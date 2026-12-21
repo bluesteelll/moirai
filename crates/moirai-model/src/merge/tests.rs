@@ -152,6 +152,98 @@ fn a_live_artifact_has_no_merge_title_key() {
     );
 }
 
+fn artifact_observation(size: i64) -> KState {
+    KState::Plain(Some(KVal::Observation(vec![
+        Some(Value::Path(PathVal {
+            root: "project".into(),
+            text: "docs/observation.md".into(),
+        })),
+        None,
+        Some(Value::Int(size)),
+        None,
+        None,
+        None,
+    ])))
+}
+
+fn assert_artifact_observation_merge(row: &str, sizes: [i64; 3], expected: KState) {
+    let id = Nid(1);
+    let key = Key::Node(id, Aspect::Observation);
+    let path = Value::Path(PathVal {
+        root: "project".into(),
+        text: "docs/observation.md".into(),
+    });
+    let artifact_uid = uid_file("project", "docs/observation.md", None);
+    let [base, dst, src] = sizes.map(|size| {
+        let mut state = State::default();
+        let mut artifact = Node::new(artifact_uid, "artifact", &state.schema, Creator::default());
+        artifact.status = "planned".into();
+        artifact.fields.extend([
+            ("root".into(), Value::Text("project".into())),
+            ("origin_path".into(), path.clone()),
+            ("path".into(), path.clone()),
+            ("bytes".into(), Value::Int(size)),
+        ]);
+        state.nodes.insert(id, artifact);
+        state
+    });
+
+    for ((side, input), size) in [("base", &base), ("dst", &dst), ("src", &src)]
+        .into_iter()
+        .zip(sizes)
+    {
+        assert_eq!(
+            input.kstate(&key),
+            artifact_observation(size),
+            "{row} {sizes:?} {side} observation"
+        );
+        assert_eq!(
+            crate::inv::i11_schema_conformance(input),
+            Ok(()),
+            "{row} {sizes:?} {side} I11"
+        );
+    }
+
+    let merged = run(&base, &dst, &src, Op::Merge);
+    assert_eq!(
+        merged.rows.get(&key).map(String::as_str),
+        Some(row),
+        "{row} {sizes:?} observation row"
+    );
+    assert_eq!(
+        merged.st.kstate(&key),
+        expected,
+        "{row} {sizes:?} merged observation"
+    );
+    assert_eq!(merged.conflicts, [], "{row} {sizes:?} conflicts");
+    assert_eq!(merged.violations, [], "{row} {sizes:?} violations");
+    assert_eq!(
+        crate::inv::i11_schema_conformance(&merged.st),
+        Ok(()),
+        "{row} {sizes:?} merged I11"
+    );
+    assert_eq!(
+        land_or_stage(merged.violations.len(), merged.conflicts.len(), false),
+        "land",
+        "{row} {sizes:?} disposition"
+    );
+}
+
+/// Equal changed tips and one-sided changes each select a whole observation.
+#[test]
+fn artifact_observations_select_equal_and_one_sided_rows() {
+    assert_artifact_observation_merge("LM-001", [10, 20, 20], artifact_observation(20));
+    assert_artifact_observation_merge("LM-002", [10, 20, 10], artifact_observation(20));
+    assert_artifact_observation_merge("LM-003", [10, 10, 20], artifact_observation(20));
+}
+
+/// Divergent observations at the same path select the destination in both orientations.
+#[test]
+fn different_artifact_observations_at_the_same_path_keep_destination() {
+    assert_artifact_observation_merge("LM-004", [10, 20, 30], artifact_observation(20));
+    assert_artifact_observation_merge("LM-004", [10, 30, 20], artifact_observation(30));
+}
+
 /// One edit a side makes to the base.
 #[derive(Clone, Debug)]
 enum Edit {
