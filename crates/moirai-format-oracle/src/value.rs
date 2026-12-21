@@ -460,8 +460,6 @@ pub struct NodeHdr {
     pub status: u8,
     /// Resolution.
     pub resolution: u8,
-    /// Priority 0–4.
-    pub priority: u8,
     /// Criticality.
     pub criticality: u8,
     /// Confidence.
@@ -500,11 +498,14 @@ impl NodeHdr {
     /// Decodes 60 bytes; checks the reserved bytes and bits and the §3.3 structural rules decidable from the row.
     pub fn decode(r: &mut Reader<'_>) -> Result<Self> {
         let at = r.offset();
+        let kind = r.u8()?;
+        let status = r.u8()?;
+        let resolution = r.u8()?;
+        r.zeros(1, "NodeHdr._reserved")?;
         let h = NodeHdr {
-            kind: r.u8()?,
-            status: r.u8()?,
-            resolution: r.u8()?,
-            priority: r.u8()?,
+            kind,
+            status,
+            resolution,
             criticality: r.u8()?,
             confidence: r.u8()?,
             authority: r.u8()?,
@@ -532,9 +533,6 @@ impl NodeHdr {
         if h.kind != 0 && !((1..=13).contains(&h.kind) || (64..=254).contains(&h.kind)) {
             return err(at, format!("NodeHdr.kind {} is invalid [F08 §3.3]", h.kind));
         }
-        if h.kind != 0 && h.priority > 4 {
-            return err(at + 3, "NodeHdr.priority above 4 [F08 §3.3]");
-        }
         Ok(h)
     }
 
@@ -543,7 +541,7 @@ impl NodeHdr {
         w.u8(self.kind);
         w.u8(self.status);
         w.u8(self.resolution);
-        w.u8(self.priority);
+        w.zeros(1);
         w.u8(self.criticality);
         w.u8(self.confidence);
         w.u8(self.authority);
@@ -1756,7 +1754,6 @@ mod tests {
         let h = NodeHdr {
             kind: 1,
             status: 1,
-            priority: 2,
             criticality: 2,
             authority: 4,
             flags: 0x0008,
@@ -1771,6 +1768,8 @@ mod tests {
         let mut w = Writer::new();
         h.encode(&mut w);
         assert_eq!(w.len(), 60);
+        assert_eq!(w.as_slice()[3], 0, "reserved NODE byte");
+        assert_eq!(w.as_slice()[4], 2, "criticality offset");
         assert_eq!(&w.as_slice()[45..49], &0u32.to_le_bytes());
         assert_eq!(NodeHdr::decode(&mut Reader::new(w.as_slice())).unwrap(), h);
         let mut z = [0u8; 60];

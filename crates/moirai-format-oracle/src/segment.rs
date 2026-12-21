@@ -766,9 +766,13 @@ fn placement(tag: u16, kind: u8) -> Option<Pl> {
     };
     let row: [Pl; 4] = match tag {
         0x0001 => [F, R, R, R],
-        0x0002..=0x0007 | 0x0010..=0x0012 | 0x0020..=0x0026 | 0x0030 | 0x0031 | 0x0080..=0x0084 => {
-            [R, R, R, R]
-        }
+        0x0002..=0x0007
+        | 0x0009
+        | 0x0010..=0x0012
+        | 0x0020..=0x0026
+        | 0x0030
+        | 0x0031
+        | 0x0080..=0x0084 => [R, R, R, R],
         0x0008 => [F, F, R, F],
         0x0032 | 0x0040 => [R, C, C, C],
         0x0050..=0x0052 | 0x0061 | 0x4000..=0x4FFF | 0x5000..=0x5FFF | 0x8000..=0xFFFE => {
@@ -914,7 +918,7 @@ fn decode_sec(tag: u16, b: &[u8], at: usize, kind: u8) -> Result<Sec> {
         0x0004..=0x0006 | 0x0020 | 0x0021 | 0x0023 | 0x0024 => {
             Sec::U32s(column(b, at, 4, |r| r.u32())?)
         }
-        0x0022 | 0x0025 => Sec::U8s(column(b, at, 1, |r| r.u8())?),
+        0x0009 | 0x0022 | 0x0025 => Sec::U8s(column(b, at, 1, |r| r.u8())?),
         0x00C0 => Sec::U64s(column(b, at, 8, |r| r.u64())?),
         0x0007 => {
             let (n, mut r) = fixed_table(b, at, 20)?;
@@ -2288,6 +2292,8 @@ fn check_segment(s: &Segment, offs: &BTreeMap<u16, usize>) -> Result<()> {
         Ok(())
     };
     col_len(0x0002, nodes.len())?;
+    let prio = s.u8s(0x0009);
+    col_len(0x0009, prio.len())?;
     // From here on `nodes[i]` is row i's header. A row is present when its kind is not 0 (§5.2), deleted when it is
     // present with the `deleted` flag (§8.1).
     let row_of = |id: u32| rows.index(id).map(|i| (i, &nodes[i]));
@@ -2349,11 +2355,23 @@ fn check_segment(s: &Segment, offs: &BTreeMap<u16, usize>) -> Result<()> {
         _ => 0,
     };
     let (mut n_present, mut n_deleted) = (0usize, 0usize);
-    for h in nodes {
+    for (i, (h, &priority)) in nodes.iter().zip(prio).enumerate() {
         // [F09 §5.2]: an absent row is all zero (NodeHdr::decode checks it), so its offsets are 0, not NONE32, and it
         // stores no title, field block or body.
         if h.kind == 0 {
+            if priority != 0 {
+                return fail(
+                    0x0009,
+                    format!("PRIO is not zero for the absent row {i} [F09 §5.2, §5.4]"),
+                );
+            }
             continue;
+        }
+        if priority > 4 {
+            return fail(
+                0x0009,
+                format!("PRIO value {priority} is above 4 for row {i} [F08 §4]"),
+            );
         }
         n_present += 1;
         n_deleted += usize::from(h.flags & 1 != 0);
@@ -3519,7 +3537,6 @@ pub(crate) mod tests {
     pub(crate) fn small_base() -> Segment {
         let task = NodeHdr {
             kind: 1,
-            priority: 2,
             criticality: 2,
             authority: 4,
             rev_seq: 3,
@@ -3535,7 +3552,6 @@ pub(crate) mod tests {
             kind: 1,
             status: 4,
             flags: 1,
-            priority: 2,
             criticality: 2,
             authority: 4,
             rev_seq: 4,
@@ -3560,6 +3576,7 @@ pub(crate) mod tests {
             (ent(0x0005, 2), Sec::U32s(vec![0, 0])),
             (ent(0x0006, 2), Sec::U32s(vec![0, 0])),
             (ent(0x0007, 2), Sec::Uid(vec![([1; 16], 1), ([2; 16], 2)])),
+            (ent(0x0009, 2), Sec::U8s(vec![2, 2])),
             (
                 ent(0x0010, 2),
                 Sec::Titles(vec!["first".into(), "gone".into()]),
@@ -4318,6 +4335,187 @@ pub(crate) mod tests {
         recount(d)
     }
 
+    /// A complete segment with aligned priority rows, or with all row-scoped sections empty.
+    fn priority_sample(kind: u8, priorities: &[u8]) -> Segment {
+        let base = small_base();
+        let mut s = if kind == 3 {
+            base
+        } else {
+            decodable_delta(&base)
+        };
+        s.hdr.seg_kind = kind;
+        s.hdr.n_rows = priorities.len() as u32;
+        if kind == 3 {
+            s.sections.retain(|(e, _)| e.tag != 0x8000);
+            s = with(s, 0x0040, Sec::Bmdir(vec![]));
+        }
+        if matches!(kind, 5 | 9) {
+            s.sections.retain(|(e, _)| e.tag < 0x0100);
+            s.hdr.rt_upto_lsn = 0;
+        }
+        if kind == 5 {
+            s.hdr.ref_id = 1;
+        }
+        if kind == 9 {
+            s.hdr.base_seq = 0;
+            s.hdr.from_lsn = 0;
+            s.hdr.upto_lsn = 0;
+            s = with(s, 0x00C0, Sec::U64s(vec![0; priorities.len()]));
+        }
+
+        let ids = match (kind, priorities.is_empty()) {
+            (_, true) => vec![],
+            (3, false) => vec![1, 2, 3, 4],
+            _ => vec![3, 11, 24],
+        };
+        let mut nodes = Vec::new();
+        let mut creators = Vec::new();
+        let mut topo = Vec::new();
+        let mut uid = Vec::new();
+        let mut titles = Vec::new();
+        let mut tombs = Vec::new();
+        let rev = if kind == 9 { 0 } else { 4 };
+        for &id in &ids {
+            if kind == 3 && id == 2 {
+                nodes.push(NodeHdr::default());
+                creators.push(Creator { actor: 0, role: 0 });
+                topo.push(0);
+                continue;
+            }
+            let deleted = Some(&id) == ids.last();
+            nodes.push(NodeHdr {
+                kind: 1,
+                status: if deleted { 4 } else { 1 },
+                criticality: 2,
+                authority: 4,
+                flags: u16::from(deleted),
+                rev_seq: u64::from(rev),
+                created_tx: 1,
+                updated_tx: rev,
+                last_op_lsn: if kind == 9 { u64::MAX } else { 500 },
+                title_off: 5 * titles.len() as u32,
+                fields_off: NONE32,
+                ..NodeHdr::default()
+            });
+            creators.push(Creator { actor: 1, role: 0 });
+            topo.push(if deleted { 0 } else { id });
+            uid.push(([id as u8; 16], id));
+            titles.push("task".into());
+            if deleted {
+                tombs.push((id, 4, 0, 0));
+            }
+        }
+        if kind == 5 {
+            s = with(s, 0x0008, Sec::Bitset(Bitset::from_members(&ids)));
+        }
+        if kind != 3 {
+            s = with(s, 0x0001, Sec::Ids(ids));
+        }
+        let no_edges: Vec<&[(u8, u32)]> = vec![&[]; priorities.len()];
+        s = with_csr(s, &no_edges, &no_edges);
+        for (tag, sec) in [
+            (0x0002, Sec::Node(nodes)),
+            (0x0003, Sec::Creator(creators)),
+            (0x0004, Sec::U32s(topo)),
+            (0x0005, Sec::U32s(vec![0; priorities.len()])),
+            (0x0006, Sec::U32s(vec![0; priorities.len()])),
+            (0x0007, Sec::Uid(uid)),
+            (0x0009, Sec::U8s(priorities.to_vec())),
+            (0x0010, Sec::Titles(titles)),
+            (0x0011, Sec::Fields(vec![])),
+            (0x0012, Sec::BlobTab(vec![])),
+            (0x0030, Sec::Tomb(tombs)),
+        ] {
+            s = with(s, tag, sec);
+        }
+        recount(s)
+    }
+
+    fn wire_section<'a>(c: &Container<'a>, tag: u16) -> Option<(SecEnt, &'a [u8])> {
+        c.entries
+            .iter()
+            .zip(&c.sections)
+            .find(|(e, _)| e.tag == tag)
+            .map(|(e, (bytes, _))| (*e, *bytes))
+    }
+
+    #[test]
+    fn priority_placement_is_required_for_all_kinds() {
+        assert_eq!(
+            [3, 4, 5, 9].map(|kind| placement(0x0009, kind)),
+            [Some(Pl::R); 4],
+            "PRIO classification in kind order [3, 4, 5, 9]"
+        );
+    }
+
+    #[test]
+    fn priority_columns_round_trip_all_kinds() {
+        let cases: [(u8, &[u8]); 4] = [
+            (3, &[0, 0, 2, 4]),
+            (4, &[2, 0, 3]),
+            (5, &[1, 3, 4]),
+            (9, &[3, 1, 4]),
+        ];
+        let results = cases.map(|(kind, priorities)| {
+            let bytes = encode_segment(&priority_sample(kind, priorities));
+            let decoded = decode_segment(&bytes).map_err(|e| (kind, e.to_string()))?;
+            assert!(
+                matches!(decoded.get(0x0009), Some(Sec::U8s(v)) if v == priorities),
+                "PRIO values in kind {kind}"
+            );
+            assert_eq!(encode_segment(&decoded), bytes, "kind {kind}");
+            Ok::<(), (u8, String)>(())
+        });
+        assert_eq!(results, [Ok(()), Ok(()), Ok(()), Ok(())]);
+    }
+
+    #[test]
+    fn priority_column_is_present_for_zero_rows() {
+        let results = [3, 4, 5, 9].map(|kind| {
+            let bytes = encode_segment(&priority_sample(kind, &[]));
+            let decoded = decode_segment(&bytes).map_err(|e| (kind, e.to_string()))?;
+            assert_eq!(decoded.hdr.n_rows, 0, "kind {kind}");
+            assert!(
+                matches!(decoded.get(0x0009), Some(Sec::U8s(v)) if v.is_empty()),
+                "empty PRIO in kind {kind}"
+            );
+            let container = decode_container(&bytes).unwrap();
+            let (prio, payload) = wire_section(&container, 0x0009).unwrap();
+            assert_eq!(prio.count, 0, "kind {kind}");
+            assert!(payload.is_empty(), "kind {kind}");
+            assert_eq!(encode_segment(&decoded), bytes, "kind {kind}");
+            Ok::<(), (u8, String)>(())
+        });
+        assert_eq!(results, [Ok(()), Ok(()), Ok(()), Ok(())]);
+    }
+
+    #[test]
+    fn priority_field_placement_on_wire() {
+        let bytes = encode_segment(&small_base());
+        let container = decode_container(&bytes).unwrap();
+        let (_, node) = wire_section(&container, 0x0002).unwrap();
+        assert_eq!(
+            ([node[3], node[63]], wire_section(&container, 0x0009)),
+            ([0, 0], Some((ent(0x0009, 2), &[2, 2][..]))),
+            "base builder's reserved bytes and PRIO section"
+        );
+
+        let bytes = encode_segment(&priority_sample(3, &[0, 0, 2, 4]));
+        let container = decode_container(&bytes).unwrap();
+        let (_, node) = wire_section(&container, 0x0002).unwrap();
+        assert_eq!(node.len(), 4 * 60);
+        let (rows, _) = node.as_chunks::<60>();
+        let kinds_and_reserved: Vec<_> = rows.iter().map(|row| (row[0], row[3])).collect();
+        assert_eq!(kinds_and_reserved, [(1, 0), (0, 0), (1, 0), (1, 0)]);
+        let tomb = &rows[3];
+        assert_eq!(u16::from_le_bytes([tomb[7], tomb[8]]) & 1, 1);
+        let (prio, payload) = wire_section(&container, 0x0009).unwrap();
+        assert_eq!(prio.flags, 0);
+        assert_eq!(prio.count, 4);
+        assert_eq!(payload.len(), 4);
+        assert_eq!(payload, [0, 0, 2, 4]);
+    }
+
     /// The segment `s` must decode and re-encode to its bytes.
     fn segment_round_trip(s: &Segment, what: &str) {
         let b = encode_segment(s);
@@ -4560,6 +4758,7 @@ pub(crate) mod tests {
                 (0x0002, Sec::Node(v)) => v.push(NodeHdr::default()),
                 (0x0003, Sec::Creator(v)) => v.push(Creator { actor: 0, role: 0 }),
                 (0x0004..=0x0006, Sec::U32s(v)) => v.push(0),
+                (0x0009, Sec::U8s(v)) => v.push(0),
                 (0x0020 | 0x0023, Sec::U32s(v)) => v.push(*v.last().expect("n + 1 offsets")),
                 _ => {}
             }
