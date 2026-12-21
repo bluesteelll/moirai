@@ -185,8 +185,8 @@ the baseline ([50 §7.4] item 6).
 
 | Id | What | Decided by | Candidates | Constraint the value must meet |
 |---|---|---|---|---|
-| HOLE(LQ-card-shrink) | how many shrink steps of §7.3 the card takes (0 when the body passes as written) | the card's token count: WP-58's with/without usage delta (Claude) and `moirai-tokcount` (o200k), gated in WP-72 | 0 to 8 steps (the body is ≈ 870–1,160 tokens, est.; step 7 covers the upper estimate) | max(Claude, o200k) ≤ 1,000 tokens and bytes ≤ 3,500 after the steps; beyond step 8 the fix is a WP-73 remedy |
-| HOLE(LQ-card-examples) | how many examples the frozen card keeps | LQ-Bench 0/4/7 ablation, WP-72 ([50 §7.4] item 7) | 7 (§3), 4 (§6.2), 0 (§6.2) | the chosen card meets every GT13 gate; the model runs every example kept |
+| HOLE(LQ-card-shrink) | how many shrink steps of §7.3 the card takes (0 when the body passes as written) | the card's token count: WP-58's with/without usage delta (Claude) and `moirai-tokcount` (o200k), gated in WP-72, due before M2 ([PLAN §5]) | 0 to 8 steps (the body is ≈ 870–1,160 tokens, est.; step 7 covers the upper estimate) | max(Claude, o200k) ≤ 1,000 tokens and bytes ≤ 3,500 after the steps; beyond step 8 the fix is a WP-73 remedy |
+| HOLE(LQ-card-examples) | how many examples the frozen card keeps | LQ-Bench 0/4/7 ablation, WP-72 ([50 §7.4] item 7), due before M2 ([PLAN §5]) | 7 (§3), 4 (§6.2), 0 (§6.2) | the chosen card meets every GT13 gate; the model runs every example kept |
 
 Lines 10 and 27 of the body also depend on `HOLE(LQ-display-spelling)` of [LQ/gql-spelling]: §3 is the Cypher candidate
 (3,116 B), §4 the GQL one (3,110 B).
