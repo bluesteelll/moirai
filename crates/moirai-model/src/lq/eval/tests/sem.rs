@@ -387,6 +387,45 @@ fn runtime_state_exists_at_tips() {
     assert_eq!(col_nodes(&l, 0), vec![89]);
 }
 
+/// VK-002: a plan tip exposes readiness and its deletion does not hold a task on main.
+#[test]
+fn plan_tip_ready_is_readable_without_holding_main() {
+    let mut s = S::base();
+    s.ok(
+        tx(vec![task("a", "First task"), task("b", "Second task")]),
+        orch(),
+    );
+    s.ok(
+        Cmd::BranchCreate {
+            name: "plan/readiness".into(),
+            from: Some("main".into()),
+            kind: Some(crate::dag::RefKind::Plan),
+        },
+        orch(),
+    );
+
+    let main = "USE main MATCH (t:task) RETURN t.id, t.ready ORDER BY t.id";
+    let plan = "USE plan/readiness MATCH (t:task) RETURN t.id, t.ready ORDER BY t.id";
+    let second = vec![n(2), V::Bool(true)];
+    let both = vec![vec![n(1), V::Bool(true)], second.clone()];
+    assert_eq!(rows(&mut s.st, main).rows, both);
+    assert_eq!(rows(&mut s.st, plan).rows, both);
+
+    s.ok(
+        tx(vec![Stmt::Delete {
+            target: Target::Id(Nid(1)),
+            policy: None,
+            replaced_by: None,
+            release: false,
+            reason: None,
+        }]),
+        orch_on("plan/readiness"),
+    );
+
+    assert_eq!(rows(&mut s.st, plan).rows, vec![second]);
+    assert_eq!(rows(&mut s.st, main).rows, both);
+}
+
 /// [F13 §3.6]: a typed as-of query projects derived properties only when selected.
 #[test]
 fn i18p_asof_output() {
