@@ -2272,6 +2272,188 @@ fn assert_ordinary_status_merge(s: &S, r: &Reply, base: u64, ours: u64, theirs: 
     );
 }
 
+mod clean_named_query_merge {
+    use super::*;
+    use crate::schema::{Item, ItemKey, QueryItem};
+
+    const NAME: &str = "task_summary";
+    const DST: &str = "lane/ours";
+    const SRC: &str = "lane/theirs";
+    const STAGE: &str = "merge/lane/ours/from/lane/theirs";
+
+    fn definition(params: &str, budget: &str, text: &str) -> QueryItem {
+        QueryItem {
+            name: NAME.into(),
+            lq_version: 1,
+            params: params.into(),
+            shape: "table".into(),
+            budget: budget.into(),
+            text: text.into(),
+        }
+    }
+
+    fn original() -> QueryItem {
+        definition(
+            "$limit: int = 2",
+            "light",
+            "DEFINE QUERY task_summary($limit: int = 2) SHAPE table BUDGET light AS { \
+             MATCH (t:task) RETURN t.title LIMIT $limit }",
+        )
+    }
+
+    fn changed() -> QueryItem {
+        definition(
+            "$limit: int = 3",
+            "medium",
+            "DEFINE QUERY task_summary($limit: int = 3) SHAPE table BUDGET medium AS { \
+             MATCH (t:task) RETURN t.status LIMIT $limit }",
+        )
+    }
+
+    fn assert_query(s: &S, branch: &str, expected: Option<&QueryItem>, case: &str) {
+        let view = state(s, branch);
+        assert_eq!(
+            view.schema.query(NAME),
+            expected,
+            "{case}: active query at {branch}"
+        );
+        let key = Key::Schema(ItemKey::Query(NAME.into()));
+        let value = expected.map(|q| KVal::Item(Item::Query(q.clone())));
+        assert_eq!(
+            view.kstate(&key),
+            KState::Plain(value),
+            "{case}: plain query value at {branch}"
+        );
+    }
+
+    fn prepare(
+        s: &mut S,
+        branch: &str,
+        before: Option<&QueryItem>,
+        after: Option<&QueryItem>,
+        case: &str,
+    ) -> u64 {
+        let cmd = if before == after {
+            // Give the unchanged query side a sibling commit of its own.
+            tx(vec![task("t", "synthetic merge task")])
+        } else {
+            let statement = after.map_or_else(|| format!("DROP QUERY {NAME}"), |q| q.text.clone());
+            Cmd::TxLq {
+                lq: format!("TX {{ {statement} }}"),
+                params: crate::lq::ctx::Params::new(),
+                message: String::new(),
+                if_targets: None,
+            }
+        };
+        let r = s.ok(cmd, fresh_on(branch));
+        let authored = r.commit.expect("the branch edit commits");
+        assert_eq!(tip(s, branch), Some(authored), "{case}: prepared {branch}");
+        assert_query(s, branch, after, case);
+        authored
+    }
+
+    fn check_merge(
+        case: &str,
+        base: Option<&QueryItem>,
+        ours: Option<&QueryItem>,
+        theirs: Option<&QueryItem>,
+        expected: Option<&QueryItem>,
+    ) {
+        let mut s = S::base();
+        let base_tip = prepare(&mut s, "main", None, base, case);
+        for lane in ["ours", "theirs"] {
+            s.ok(branch(lane, "main"), orch());
+        }
+        let ours_tip = prepare(&mut s, DST, base, ours, case);
+        let theirs_tip = prepare(&mut s, SRC, base, theirs, case);
+
+        assert_ne!(ours_tip, theirs_tip, "{case}: distinct sibling commits");
+        for sibling in [ours_tip, theirs_tip] {
+            assert_eq!(
+                s.st.dag.commits[&sibling].parents,
+                [base_tip],
+                "{case}: sibling parent"
+            );
+        }
+
+        let r = s.run(ordinary_merge(SRC, DST), fresh_on(DST));
+        assert_eq!(
+            (r.outcome, r.exit),
+            (Outcome::Ok, 0),
+            "{case}: {:?}",
+            r.error
+        );
+        let d = data(&r);
+        assert_eq!(
+            (d.src.as_str(), d.into.as_str(), d.outcome),
+            (SRC, DST, "landed"),
+            "{case}: merge destination"
+        );
+        assert_eq!(d.lca, [base_tip], "{case}: merge base");
+        assert!(!d.virtual_base && d.sync.is_none(), "{case}: sibling merge");
+        assert!(d.conflicts.is_empty(), "{case}: {:?}", d.conflicts);
+        assert!(d.violations.is_empty(), "{case}: {:?}", d.violations);
+        assert!(d.staging_ref.is_none(), "{case}: unexpected staging ref");
+
+        let merged = r.commit.expect("the clean merge commits");
+        assert_eq!((r.rev, r.rev_new), (Some(ours_tip), Some(merged)), "{case}");
+        let commit = &s.st.dag.commits[&merged];
+        assert_eq!(commit.kind, "merge", "{case}: commit kind");
+        assert_eq!(
+            commit.parents,
+            [ours_tip, theirs_tip],
+            "{case}: merge parents"
+        );
+        assert_eq!(tip(&s, DST), Some(merged), "{case}: destination tip");
+        assert_eq!(tip(&s, SRC), Some(theirs_tip), "{case}: source tip");
+        assert_eq!(tip(&s, "main"), Some(base_tip), "{case}: base tip");
+        assert_eq!(tip(&s, STAGE), None, "{case}: unexpected stage tip");
+        assert_query(&s, SRC, theirs, case);
+        assert_query(&s, DST, expected, case);
+    }
+
+    #[test]
+    fn mr057_identical_named_query_definitions_coalesce() {
+        let original = &original();
+        let original = Some(original);
+        check_merge("identical additions", None, original, original, original);
+    }
+
+    #[test]
+    fn mr058_ours_only_named_query_changes_land() {
+        let original = &original();
+        let original = Some(original);
+        let changed = &changed();
+        let changed = Some(changed);
+        check_merge("ours-only addition", None, changed, None, changed);
+        check_merge(
+            "ours-only replacement",
+            original,
+            changed,
+            original,
+            changed,
+        );
+        check_merge("ours-only deletion", original, None, original, None);
+    }
+
+    #[test]
+    fn mr059_theirs_only_named_query_changes_land() {
+        let original = &original();
+        let original = Some(original);
+        let changed = &changed();
+        let changed = Some(changed);
+        check_merge("theirs-only addition", None, None, changed, changed);
+        check_merge(
+            "theirs-only replacement",
+            original,
+            original,
+            changed,
+            changed,
+        );
+        check_merge("theirs-only deletion", original, original, None, None);
+    }
+}
+
 /// MR-062 treats a named query definition as one value, even when the edits affect different parts.
 #[test]
 fn distinct_named_query_edits_preserve_whole_definitions() {
