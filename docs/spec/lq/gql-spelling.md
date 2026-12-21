@@ -218,7 +218,7 @@ grouping, and for functions the canonical names of [LQ/canonical-ast §5.3] Tabl
 
 | Id | What | Decided by | Candidates | Constraint the value must meet |
 |---|---|---|---|---|
-| HOLE(LQ-display-spelling) | the quantifier forms of §4.2 that every printed text uses: the card ([LQ/card] lines 10 and 27), `--show-query` and `--show-tx`, error replacement texts ([LQ/errors §2.4]) and the reading echo ([LQ/envelope §4.3]) | LQ-Bench display-spelling ablation, WP-72 ([90 §8.1] L1) | the Cypher and the GQL columns of §4.2 | Cypher kept unless GQL wins beyond the ablation's run-to-run spread on Opus 5.5; the canonical form, every hash and the `.moi` query files unchanged ([50 §5.3]); every error text stays ≤ 600 B |
+| HOLE(LQ-display-spelling) | the quantifier forms of §4.2 that every printed text uses: the card ([LQ/card] lines 10 and 27), `--show-query` and `--show-tx`, error replacement texts ([LQ/errors §2.4]) and the reading echo ([LQ/envelope §4.3]) | LQ-Bench display-spelling ablation, WP-72 ([90 §8.1] L1), due before M2 ([PLAN §5]) | the Cypher and the GQL columns of §4.2 | Cypher kept unless GQL wins beyond the ablation's run-to-run spread on Opus 5.5; the canonical form, every hash and the `.moi` query files unchanged ([50 §5.3]); every error text stays ≤ 600 B |
 
 ## Open points for the review
 
