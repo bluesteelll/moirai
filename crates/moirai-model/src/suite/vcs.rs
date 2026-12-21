@@ -5582,6 +5582,62 @@ fn vbc_3_one_side_untouched_takes_the_resolution() {
     ids_verify(&s2);
 }
 
+/// VBC-4: two LCAs agree on an untouched title, and the ordinary merge reports no conflict.
+#[test]
+fn vbc_4_an_untouched_key_lands_cleanly() {
+    let mut s = criss_crossed(Some(Take::Ours), Some(Take::Theirs));
+    let dst = tip(&s, "lane/a").unwrap();
+    let src = tip(&s, "lane/b").unwrap();
+    let dag = &s.st.dag;
+    // The preserved lane tips are the two incomparable commits used by the reciprocal merges.
+    let mut expected_lcas = [tip(&s, "lane/a1").unwrap(), tip(&s, "lane/b1").unwrap()];
+    expected_lcas.sort_by_key(|seq| {
+        let commit = &dag.commits[seq];
+        (commit.generation, commit.id)
+    });
+    assert_eq!(dag.lcas(Some(dst), Some(src)), expected_lcas);
+
+    let key = Key::Node(Nid(2), Aspect::Field("title".into()));
+    let expected_title = KState::Plain(Some(KVal::Value(Value::Text("task m".into()))));
+    for (role, seq) in [
+        ("first LCA", expected_lcas[0]),
+        ("second LCA", expected_lcas[1]),
+        ("destination tip", dst),
+        ("source tip", src),
+    ] {
+        let state = dag.state_at(Some(seq), &s.st.alloc);
+        assert_eq!(
+            state.kstate(&key),
+            expected_title,
+            "untouched value at {role}"
+        );
+    }
+
+    let reply = s.ok(merge("lane/b", "lane/a"), orch());
+    let report = data(&reply);
+    assert_eq!(report.lca, expected_lcas, "ordered Store reply LCAs");
+    assert!(report.virtual_base);
+    assert_eq!(reply.outcome, Outcome::Ok);
+    assert_eq!(
+        (report.src.as_str(), report.into.as_str(), report.outcome),
+        ("lane/b", "lane/a", "landed")
+    );
+    let landed = tip(&s, "lane/a").unwrap();
+    assert_eq!(tip(&s, "lane/b"), Some(src));
+    assert_eq!(reply.commit, Some(landed));
+    assert_eq!(reply.rev_new, Some(landed));
+    assert_eq!(s.st.dag.commits[&landed].parents, [dst, src]);
+    let folded = s.st.dag.state_from_scratch(Some(landed), &s.st.alloc);
+    assert_eq!(
+        folded.kstate(&key),
+        expected_title,
+        "untouched landed value"
+    );
+    assert!(report.violations.is_empty());
+    assert!(report.staging_ref.is_none());
+    assert_eq!(report.conflicts, [], "ordinary VBC-4 reply conflicts");
+}
+
 /// VBC-4: a key both LCAs agree on and neither side touched never conflicts; VBC-9: a counter incremented on both
 /// LCAs and on both sides sums over the virtual base.
 #[test]
