@@ -244,6 +244,115 @@ fn different_artifact_observations_at_the_same_path_keep_destination() {
     assert_artifact_observation_merge("LM-004", [10, 30, 20], artifact_observation(30));
 }
 
+/// LM-006 and [F12 §§6.1–6.3]: different paths with no gained move land as one typed observation conflict.
+#[test]
+fn different_artifact_paths_make_one_observation_conflict() {
+    let id = Nid(1);
+    let key = Key::Node(id, Aspect::Observation);
+    let artifact_uid = uid_file("project", "docs/origin.md", None);
+    let path_value = |text: &str| {
+        Value::Path(PathVal {
+            root: "project".into(),
+            text: text.into(),
+        })
+    };
+    let [base, dst, src] = [
+        ("docs/origin.md", 10),
+        ("docs/ours.md", 20),
+        ("docs/theirs.md", 30),
+    ]
+    .map(|(path, bytes)| {
+        let mut state = State::default();
+        let mut artifact = Node::new(artifact_uid, "artifact", &state.schema, Creator::default());
+        artifact.status = "planned".into();
+        artifact.fields.extend([
+            ("root".into(), Value::Text("project".into())),
+            ("origin_path".into(), path_value("docs/origin.md")),
+            ("path".into(), path_value(path)),
+            ("bytes".into(), Value::Int(bytes)),
+        ]);
+        state.nodes.insert(id, artifact);
+        state
+    });
+
+    let expected_base = Some(KVal::Observation(vec![
+        Some(Value::Path(PathVal {
+            root: "project".into(),
+            text: "docs/origin.md".into(),
+        })),
+        None,
+        Some(Value::Int(10)),
+        None,
+        None,
+        None,
+    ]));
+    let expected_ours = Some(KVal::Observation(vec![
+        Some(Value::Path(PathVal {
+            root: "project".into(),
+            text: "docs/ours.md".into(),
+        })),
+        None,
+        Some(Value::Int(20)),
+        None,
+        None,
+        None,
+    ]));
+    let expected_theirs = Some(KVal::Observation(vec![
+        Some(Value::Path(PathVal {
+            root: "project".into(),
+            text: "docs/theirs.md".into(),
+        })),
+        None,
+        Some(Value::Int(30)),
+        None,
+        None,
+        None,
+    ]));
+    for (side, state, expected) in [
+        ("base", &base, &expected_base),
+        ("dst", &dst, &expected_ours),
+        ("src", &src, &expected_theirs),
+    ] {
+        assert_eq!(
+            state.kstate(&key),
+            KState::Plain(expected.clone()),
+            "LM-006 {side} observation"
+        );
+        assert_eq!(
+            crate::inv::i11_schema_conformance(state),
+            Ok(()),
+            "LM-006 {side} I11"
+        );
+    }
+
+    let merged = run(&base, &dst, &src, Op::Merge);
+    assert_eq!(
+        merged.rows.get(&key).map(String::as_str),
+        Some("LM-006"),
+        "observation row"
+    );
+    assert_eq!(
+        merged.st.kstate(&key),
+        KState::Conflict(Box::new(Conflict {
+            class: "FieldEdit".into(),
+            base: expected_base,
+            ours: expected_ours,
+            theirs: expected_theirs,
+            prov: None,
+            images: [None, None, None],
+        })),
+        "LM-006 typed observation conflict"
+    );
+    assert_eq!(merged.conflicts, [(key, "FieldEdit".into())]);
+    assert_eq!(merged.violations, []);
+    assert_eq!(crate::inv::i11_schema_conformance(&merged.st), Ok(()));
+    assert_eq!(
+        land_or_stage(merged.violations.len(), merged.conflicts.len(), false),
+        "land-conflicted",
+        "LM-006 disposition"
+    );
+}
+
 /// One edit a side makes to the base.
 #[derive(Clone, Debug)]
 enum Edit {
