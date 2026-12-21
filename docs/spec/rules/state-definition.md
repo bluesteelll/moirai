@@ -48,11 +48,11 @@ The format is [RULES/README]. Notation used in the notes:
 |---|---|---|---|---|---|---|
 | VK-001 | work | yes | yes | design | [AR §3.4] I26′ "some live ref X ≠ R of kind `work`"; [AR §5a.1] | `main` and `lane/*`. |
 | VK-002 | plan | no | yes | design | [AR §3.4] I26′; [AR §2.17] X13 | A what-if branch never blocks dispatch elsewhere; `ready` may be read at its tip. |
-| VK-003 | merge | no | yes | design | [AR §3.4] I26′ "staging refs produce none"; [72 M4] fix 2 | - |
-| VK-004 | import | no | yes | derived | [AR §5a.1]; [72 M4] fix 2 | A staging ref of the importer, like VK-003. |
+| VK-003 | merge | no | no | design | [AR §3.4] I26′ "staging refs produce none"; [72 M4] fix 2 | - |
+| VK-004 | import | no | no | derived | [AR §5a.1]; [72 M4] fix 2 | A staging ref of the importer, like VK-003. |
 | VK-005 | tag | no | no | proposed | [AR §5a.1]; [50 §3.9] items 4, 6; [OP-11] | A tag is immutable and not a branch tip: `ready` there is E302. |
 | VK-006 | past-view | no | no | design | [50 §3.8]; [50 §3.9] item 4; [AR §3.5] `ready` | A commit, `s…`, `~n`, `@n` or `@time`: `ready` is E302 with `unblocked` as the fix. |
-| VK-007 | orphans | no | yes | derived | [AR §3.4] I26′ "some live ref X ≠ R of kind `work`"; [F12 §2]; [F13 §4.1]; [F05 §9.2] reason 5 `park` | An `orphans/<ref>` ref (kind 6) holds a commit whose ref CAS failed at replay, parked there by [F16] P-70; it is not of kind `work`, so it never holds, and its tip is read like VK-004's (review pass 1 round 2, residue of P1-3, S1-11, A1-11). |
+| VK-007 | orphans | no | no | derived | [AR §3.4] I26′ "some live ref X ≠ R of kind `work`"; [F12 §2]; [F13 §4.1]; [F05 §9.2] reason 5 `park` | An `orphans/<ref>` ref (kind 6) holds a commit whose ref CAS failed at replay, parked there by [F16] P-70; it is not of kind `work`, so it never holds, and its tip is read like VK-004's (review pass 1 round 2, residue of P1-3, S1-11, A1-11). |
 
 The **hold** of `#N` at a commit c is the closed value its state has there; `none` otherwise. A deleted node's hold is
 `deleted` whatever its status was.
