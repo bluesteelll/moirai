@@ -1027,7 +1027,7 @@ simulator arrives with FL-2 (M6).
 
 | id | What | Decided by | Candidates | Constraint the value must meet |
 |---|---|---|---|---|
-| HOLE(F15-lock-release) | The distribution of the lock-release delay after `TerminateProcess` of a holder, per byte kind (writer, flush, slot), idle and loaded: p50, p99, max, and the empirical CDF the in-memory `Vfs` samples as class (a) of FM-8.1 | Measurement 12 (WP-52), filled by WP-81a | Prior evidence: ≤ 32 ms observed, p99 1–8 ms after `TerminateProcess` ([80 §2.2.2], [M, X18 §5]) | The simulator's delay law must stochastically dominate the loaded CDF for each byte kind, and classes (b) and (c) of FM-8.1 always stay in addition. A value never removes the unbounded tail |
+| HOLE(F15-lock-release) | The distribution of the lock-release delay after `TerminateProcess` of a holder, per byte kind (writer, flush, slot), idle and loaded: p50, p99, max, and the empirical CDF the in-memory `Vfs` samples as class (a) of FM-8.1 | Measurement 12 (WP-52), filled by WP-81a; due before M1's GT3 and GT4 runs; loaded rows before M1's exit ([PLAN §5]) | Prior evidence: ≤ 32 ms observed, p99 1–8 ms after `TerminateProcess` ([80 §2.2.2], [M, X18 §5]) | The simulator's delay law must stochastically dominate the loaded CDF for each byte kind, and classes (b) and (c) of FM-8.1 always stay in addition. A value never removes the unbounded tail |
 
 No other value in this chapter depends on a measurement:
 - Item (3) keeps its widest reading whatever measurement 18 shows (FM-3.9).
