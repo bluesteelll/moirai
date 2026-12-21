@@ -1113,6 +1113,121 @@ mod tests {
         }
     }
 
+    /// VBC-6 ([F12 §5.7]): the three-LCA fold uses a different singleton inner base at each step.
+    #[test]
+    fn three_lca_virtual_base_uses_the_second_inner_base() {
+        use crate::state::{self, Creator, Node};
+        use crate::value::Value;
+
+        const TASK: Nid = Nid(1);
+        const TASK_UID: Uid = Uid(1u128.to_be_bytes());
+
+        struct TaskAlloc;
+        impl Alloc for TaskAlloc {
+            fn uid(&self, n: Nid) -> Uid {
+                assert_eq!(n, TASK);
+                TASK_UID
+            }
+
+            fn creator(&self, _: Nid) -> Creator {
+                Creator {
+                    actor: "a".into(),
+                    role: "orchestrator".into(),
+                }
+            }
+        }
+
+        let alloc = TaskAlloc;
+        let uid = |n| alloc.uid(n);
+        let nid = |u| (u == TASK_UID).then_some(TASK);
+        let history: [(u64, u8, &[u64], i64); 9] = [
+            (1, 0x10, &[], 2),      // R
+            (2, 0x20, &[1], 5),     // H
+            (3, 0x40, &[2], 16),    // L3
+            (4, 0x50, &[1], 9),     // L2
+            (5, 0x30, &[2], 12),    // L1
+            (6, 0x60, &[4, 5], 19), // M12
+            (7, 0x70, &[4, 3], 23), // M23
+            (8, 0x80, &[6, 3], 30), // T1
+            (9, 0x90, &[5, 7], 30), // T2
+        ];
+        let empty = State::default();
+        let mut authored = BTreeMap::new();
+        let mut dag = Dag::default();
+        for (seq, id, parents, counter) in history {
+            let mut after = State::default();
+            let mut node = Node::new(TASK_UID, "task", &after.schema, alloc.creator(TASK));
+            node.set_field(&after.schema, "title", Some(Value::Text("task".into())));
+            node.set_field(&after.schema, "reopen_count", Some(Value::Counter(counter)));
+            after.nodes.insert(TASK, node);
+
+            let before = parents.first().map_or(&empty, |parent| &authored[parent]);
+            let kind = if parents.len() == 2 {
+                "merge"
+            } else {
+                "ordinary"
+            };
+            let mut commit = Commit::new(
+                seq,
+                0,
+                seq,
+                kind,
+                parents.to_vec(),
+                seq << 16,
+                state::diff(before, &after),
+            );
+            commit.id = [id; 32];
+            dag.insert(commit);
+            authored.insert(seq, after);
+        }
+
+        assert_eq!(
+            dag.commits[&3].parents,
+            [2],
+            "L3's authored ordered parents"
+        );
+        let (t1, t2) = (Some(8), Some(9));
+        assert_eq!(dag.lcas(t1, t2), [4, 5, 3], "ordered tip LCAs");
+        assert_eq!(dag.lcas(Some(4), Some(5)), [1], "first inner frontier");
+
+        let (prefix, prefix_ancestors) = Bases::new(&dag, &alloc, &uid, &nid).of(&[4, 5]);
+        let l3_ancestors = dag.ancestors(Some(3));
+        let common = prefix_ancestors
+            .intersection(&l3_ancestors)
+            .copied()
+            .collect();
+        assert_eq!(dag.maximal(&common), [2], "second inner frontier");
+
+        let counter_key = Key::Node(TASK, Aspect::Counter("reopen_count".into()));
+        let plain_counter = |n| KState::Plain(Some(KVal::Value(Value::Counter(n))));
+        assert_eq!(
+            dag.state_at(Some(1), &alloc).kstate(&counter_key),
+            plain_counter(2),
+            "R counter"
+        );
+        assert_eq!(
+            dag.state_at(Some(2), &alloc).kstate(&counter_key),
+            plain_counter(5),
+            "H counter"
+        );
+        // The first step uses R: 9 + 12 - 2 = 19.
+        assert_eq!(
+            prefix.kstate(&counter_key),
+            plain_counter(19),
+            "prefix counter"
+        );
+
+        let base = Bases::new(&dag, &alloc, &uid, &nid).base(t1, t2, None);
+        assert_eq!(base.lcas, [4, 5, 3], "ordered virtual-base LCAs");
+        assert!(base.virtual_base);
+        // The second step uses H: 19 + 16 - 5 = 30.
+        assert_eq!(
+            base.st.kstate(&counter_key),
+            plain_counter(30),
+            "second fold counter"
+        );
+    }
+
     /// VBC-8 ([F12 §5.7]): two unrelated roots have no LCA, and their base is the empty state with no ancestors.
     #[test]
     fn vbc_8_unrelated_roots_have_the_empty_base() {
