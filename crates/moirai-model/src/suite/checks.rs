@@ -2648,6 +2648,68 @@ fn plain_delete_restricts_targets_and_drops_structural_sources() {
     }
 }
 
+/// TB-005, F08 §3.5: the tombstone keeps the deleting commit as its local revision.
+#[test]
+fn ordinary_tombstone_retains_deleting_commit() {
+    let mut s = S::base();
+    let created = s.ok(
+        tx(vec![
+            node("target", "note", &[("title", t("Target"))]),
+            node("other", "note", &[("title", t("Other"))]),
+        ]),
+        orch(),
+    );
+    let target = created.statements[0].targets[0];
+    let other = created.statements[1].targets[0];
+    assert_ne!(target, other);
+    let delete_seq = created.commit.expect("create commit") + 1;
+    let deleted = s.ok(
+        tx(vec![Stmt::Delete {
+            target: Target::Id(target),
+            policy: None,
+            replaced_by: None,
+            release: false,
+            reason: None,
+        }]),
+        orch(),
+    );
+    assert_eq!(
+        (deleted.commit, deleted.rev_new),
+        (Some(delete_seq), Some(delete_seq))
+    );
+    let delete_id = s.st.dag.commits[&delete_seq].id;
+
+    let later = s.ok(
+        tx(vec![set(other.0, &[("title", t("Revised other"))])]),
+        orch(),
+    );
+    let later_tip = later.commit.expect("unrelated write commit");
+    assert!(later_tip > delete_seq);
+    let tip = s.st.dag.live("main").expect("main branch").tip;
+    assert_eq!(tip, Some(later_tip));
+    let snapshot = s.st.snapshot("main", tip);
+    let tombstone = snapshot
+        .nodes
+        .iter()
+        .find(|node| node.id == target)
+        .expect("target tombstone");
+    assert!(tombstone.node.tomb.is_some());
+
+    let (rev, _, updated) = tombstone.local;
+    assert_eq!(
+        rev, delete_seq,
+        "TB-005: tombstone rev is the deleting sequence"
+    );
+    assert_eq!(
+        updated, delete_seq,
+        "TB-005: tombstone updated is the deleting sequence"
+    );
+    assert_eq!(
+        s.st.dag.commits[&rev].id, delete_id,
+        "TB-005: tombstone deleting commit ID"
+    );
+}
+
 /// `POLICY REASSIGN` ([API §9.2]; [RULES/delete-policy-matrix] DO-005, EG-025, EG-026; spec sync 2b S2B-F-57): an
 /// area's inbound `scoped_to` edges move to its parent area; with no parent area the delete is refused like the plain
 /// restrict, and nothing is written.
