@@ -4347,7 +4347,32 @@ pub(crate) mod tests {
         s.hdr.n_rows = priorities.len() as u32;
         if kind == 3 {
             s.sections.retain(|(e, _)| e.tag != 0x8000);
-            s = with(s, 0x0040, Sec::Bmdir(vec![]));
+            let mut keys = Vec::new();
+            if !priorities.is_empty() {
+                // Kind, retained open status, live in-progress status, and deleted predicate, in directory order.
+                let groups: [([u8; 4], &[u32]); 4] = [
+                    ([1, 1, 0, 0], &[1, 3, 4]),
+                    ([2, 1, 0, 0], &[4]),
+                    ([2, 1, 1, 0], &[1, 3]),
+                    ([3, 0, 0, 3], &[4]),
+                ];
+                for (i, (key, members)) in groups.into_iter().enumerate() {
+                    keys.push(key);
+                    s = with(
+                        s,
+                        0x8000 + i as u16,
+                        Sec::Bitset(Bitset::from_members(members)),
+                    );
+                }
+                s = edit(s, 0x0100, |sec| {
+                    if let Sec::Symtab(symbols) = sec {
+                        symbols
+                            .classes
+                            .insert(0, (1, 1, vec!["codex:priority-witness".into()]));
+                    }
+                });
+            }
+            s = with(s, 0x0040, Sec::Bmdir(keys));
         }
         if matches!(kind, 5 | 9) {
             s.sections.retain(|(e, _)| e.tag < 0x0100);
@@ -4385,7 +4410,7 @@ pub(crate) mod tests {
             let deleted = Some(&id) == ids.last();
             nodes.push(NodeHdr {
                 kind: 1,
-                status: if deleted { 4 } else { 1 },
+                status: if deleted { 0 } else { 1 },
                 criticality: 2,
                 authority: 4,
                 flags: u16::from(deleted),
@@ -4448,6 +4473,47 @@ pub(crate) mod tests {
         );
     }
 
+    fn assert_priority_base_view(base: &Segment) {
+        let Some(Sec::Bmdir(keys)) = base.get(0x0040) else {
+            panic!("base has no bitmap directory");
+        };
+        let bitmaps: Vec<_> = base
+            .sections
+            .iter()
+            .filter(|(entry, _)| (0x8000..=0xFFFE).contains(&entry.tag))
+            .map(|(entry, sec)| {
+                let Sec::Bitset(bitmap) = sec else {
+                    panic!("base section {:#06x} is not a frozen bitmap", entry.tag);
+                };
+                (entry.tag, entry.count, bitmap.iter().collect::<Vec<_>>())
+            })
+            .collect();
+        let Some(Sec::Creator(creators)) = base.get(0x0003) else {
+            panic!("base has no CREATOR column");
+        };
+        let symbols = SetSymbols::of([base]).unwrap();
+        let resolved: Vec<_> = creators
+            .iter()
+            .map(|c| (c.actor, c.role, symbols.get(1, c.actor)))
+            .collect();
+        let actor = (1, 0, Some("codex:priority-witness"));
+        assert_eq!(
+            (keys.as_slice(), bitmaps, resolved, symbols.get(10, 1)),
+            (
+                &[[1, 1, 0, 0], [2, 1, 0, 0], [2, 1, 1, 0], [3, 0, 0, 3]][..],
+                vec![
+                    (0x8000, 3, vec![1, 3, 4]),
+                    (0x8001, 1, vec![4]),
+                    (0x8002, 2, vec![1, 3]),
+                    (0x8003, 1, vec![4]),
+                ],
+                vec![actor, (0, 0, None), actor, actor],
+                Some("estimate"),
+            ),
+            "base bitmap keys, bitmap counts and members, creator lookups and name symbol"
+        );
+    }
+
     #[test]
     fn priority_columns_round_trip_all_kinds() {
         let cases: [(u8, &[u8]); 4] = [
@@ -4464,6 +4530,9 @@ pub(crate) mod tests {
                 "PRIO values in kind {kind}"
             );
             assert_eq!(encode_segment(&decoded), bytes, "kind {kind}");
+            if kind == 3 {
+                assert_priority_base_view(&decoded);
+            }
             Ok::<(), (u8, String)>(())
         });
         assert_eq!(results, [Ok(()), Ok(()), Ok(()), Ok(())]);
