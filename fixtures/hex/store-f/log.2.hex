@@ -19,7 +19,7 @@ g9.r1:
   # payload
 g9.r1.p:
     {u64 0}                                    # epoch_lsn
-    c0 f5 82 04 75 aa 59 d7                    # chain_in: the trailer of log.1's pad
+    0d 37 6d 3a 5f a6 87 21                    # chain_in: the trailer of log.1's pad
     # init: InitParams (32 B, [F04 §4.4])
       {u64 65536}                                # log_extent_bytes
       {u32 4}                                    # hist_frame_commits
@@ -37,7 +37,7 @@ g9.r1.p:
     {u64 0x1a0c45156600000}                    # hlc_commit
 g9.r1.pl:
 g9.tr:
-{xxh3_64 g9..g9.tr seed=0xd759aa750482f5c0}  # chain trailer: XXH3-64 over the group's bytes before the trailer, seeded with the chain value at the group's first byte
+{xxh3_64 g9..g9.tr seed=g9.r1.p+8..g9.r1.p+16}  # chain trailer: XXH3-64 over the group's bytes before the trailer, seeded with the chain value at the group's first byte
 g9.end:
 g9.r1.end:
 
@@ -64,7 +64,7 @@ g10.r1.p:
     {u32 2}                                    # segments[0].file_no
     02                                         # segments[0].kind (delta)
     {u64 65674}                                # segments[0].upto_lsn
-    3e fc 84 6b d5 58 e3 87 a9 75 bf 0c 26 07 bd 04  # segments[0].blake3_16
+    3b 01 c3 87 5a 14 27 95 f2 93 f5 cb bf ea 2d 64  # segments[0].blake3_16
     {uvar 0}                                   # window_start
     {uvar 2}                                   # n_refs
     {uvar 0}                                   # RefList.ref_id (main)
@@ -109,12 +109,12 @@ g11.r1.p:
     {u32 2}                                    # segments[0].file_no
     02                                         # segments[0].kind (delta)
     {u64 65674}                                # segments[0].upto_lsn
-    3e fc 84 6b d5 58 e3 87 a9 75 bf 0c 26 07 bd 04  # segments[0].blake3_16
+    3b 01 c3 87 5a 14 27 95 f2 93 f5 cb bf ea 2d 64  # segments[0].blake3_16
     {uvar 1}                                   # n_retirements
     {uvar 1}                                   # Retirement.extent
     {uvar 4}                                   # Retirement.hist_file
     {uvar 3284}                                # Retirement.total_len
-    33 6a bd 67 9e a5 61 b1 f2 e1 39 87 8c 5d 96 80  # Retirement.digest
+    fa 45 39 b5 2e 45 b0 4a 86 ae d8 77 ef 05 e4 fc  # Retirement.digest
 g11.r1.pl:
 g11.tr:
 {xxh3_64 g11..g11.tr seed=g10.tr..g10.end}  # chain trailer: XXH3-64 over the group's bytes before the trailer, seeded with the preceding trailer

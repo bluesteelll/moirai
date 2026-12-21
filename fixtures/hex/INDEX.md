@@ -146,6 +146,11 @@ below the first checkpoint at lsn 11,321. See [F06 §7.1.1] and [F06 §7.3.1].
 
 Sealed files:
 
+For R-66 and R-69, the base, branch, deltas and changeset keep 60-byte `NODE` rows with byte 3 reserved-zero.
+`PRIO` carries the priority in dense node order for the rollup and `IDS` order for the upper layers. The rollup covers
+absent rows #13–#15 and a live P0. The branch keeps #6's priority on its tombstone. The `PRIO` entry in `seg.d8` is
+present with count and byte length zero.
+
 | File | Kind | Holds |
 |---|---|---|
 | `seg.d1.hex` | `seg-delta` | the first delta, written at g22: rows #1–#12 (no base below: every row touched, every set a plus list), `SCHEMA` (the named query), `FPROMO`/`FCOL`/`FIDX`, `BM` ± lists, `SYMTAB`, and every store-level section as of its bound. Every `FPROMO` row implies its `FCOL`, so `FCOL.assignee` (0x4002) is present with every absent bit set; there is no `FIDX.assignee`, since an upper segment carries an `FIDX` only for a changed value set ([F09 §10.1]). The two used `IDEM` entries without `result_inline` hold `result` (0, 0), outside the heap order ([F11 §2.3], §8). Both as spec sync 2b states them (S2B-R-1, S2B-R-6) |
@@ -401,7 +406,7 @@ item instead; "outside `hex/`" names the fixture family that holds it.
 | 60-AR-Ops | `hex/store-a/log.1.hex` (every op tag, with before-images, `prev`, run flags and known and unknown locators); `hex/decode-only/nc9-revert/log.1.hex` (inverse Delete, complete known Create span and matching ordered before-image); `hex/fragments/ops/variants.hex` |
 | 60-AR-Values | `hex/fragments/values/op-values.hex`, `field-block.hex`, `cv.hex`; stored values throughout store A's ops, field blocks and promoted columns |
 | 60-AR-Canonical | outside `hex/`: `canonical/`, `carrier/` (WP-21). The paired NC-9 extent in `hex/decode-only/nc9-revert/` carries the linked F07 ids and digests. The other hex commit fixtures use label hashes (§2) |
-| 60-AR-Seg-hdr | `hex/store-a/seg.*.hex`, `hex/store-a/cs.6.hex`, `hex/store-b/seg.d3.hex`: every section tag of [F09 §3.1] (`0x020D` and `0x020E` in `hex/store-f/seg.d2.hex` only); a dropped `BlobRef` in `hex/store-f/seg.d2.hex` and `cs.1.hex`; `EDGE_PROPS` in each; `TERMS`/`POST` in `seg.d7`, `seg.d8`, `seg.base.10` |
+| 60-AR-Seg-hdr | `hex/store-a/seg.*.hex`, `hex/store-a/cs.6.hex`, `hex/store-b/seg.d3.hex`: every section tag of [F09 §3.1] (`0x020D` and `0x020E` in `hex/store-f/seg.d2.hex` only); a dropped `BlobRef` in `hex/store-f/seg.d2.hex` and `cs.1.hex`; `EDGE_PROPS` in each; `TERMS`/`POST` in `seg.d7`, `seg.d8`, `seg.base.10`; required `0x0009` `PRIO` in all nine graph fixtures in stores A, B and F, including both append-time changesets and empty `seg.d8` ([F09 §5.4]) |
 | 60-AR-Seg-runtime | `REFS`, `PINS`, `HEADS`, `MARKERS` in `hex/store-a/seg.d1.hex`, `seg.d7.hex`, `seg.d8.hex`, `seg.base.10.hex`, `hex/store-b/seg.d3.hex`; the `RefTable`, `Pin`, `ClientHead` and `Marker` records of `hex/store-a/log.1.hex` that fold into them; `hex/fragments/binding/heads-row.hex`; `DROPPED` and `HARVEST` in `hex/store-f/seg.d2.hex`, folded from the `BodyDrop` and `Harvest` records of `hex/store-f/log.1.hex` |
 | 60-AR-Seg-branch | `hex/store-a/seg.b1.5.hex` (`TOUCH`) |
 | 60-AR-Seg-sealed | `hex/store-b/hist.2.hex`, `hist.5.hex`, `hex/codec/hist.*.hex`, `hex/store-f/hist.4.hex` (frames, split frames, `HCIDX`); `hex/store-a/blobs.*.hex`, `hex/store-b/blobs.4.hex`, `hex/store-f/blobs.3.hex`, `hex/codec/blobs.*.hex`, `hex/codec/dict.*.hex`; `hex/store-a/gitmap.3.hex`, `gitmap.4.hex` |
@@ -545,7 +550,7 @@ item instead; "outside `hex/`" names the fixture family that holds it.
 | Value types ([F08 §5]) | 0–13, sets of every element type | — |
 | Anchor records ([F08 §10.3]) | kinds 1–6, every `aflags` bit, scopes for `rust` and `markdown` | scope `lang` 3 `toml`: bytes identical in form |
 | Schema items ([F08 §8.5]) | classes 1–6 (6 `policy`, [F08 §8.5.6]; spec sync 2b S2B-F-21), retired | — |
-| Section tags ([F09 §3.1]) | every tag and both ranges (`FCOL`, `FIDX`, `BM`); `0x020D` `DROPPED` and `0x020E` `HARVEST` in `hex/store-f/seg.d2.hex` only: both are conditional and absent elsewhere | — |
+| Section tags ([F09 §3.1]) | every tag and both ranges (`FCOL`, `FIDX`, `BM`); `0x0009` `PRIO` in all nine graph files, including the zero-row delta; `0x020D` `DROPPED` and `0x020E` `HARVEST` in `hex/store-f/seg.d2.hex` only: both are conditional and absent elsewhere | — |
 | Symbol classes ([F05 §8.1], [F09 §14.1]) | 1–11 in the `SymDefs` blocks of the stores; 12 `model` in f1's `SymDefs` (`hex/store-f/log.1.hex`) and in `SYMTAB` of `hex/store-f/seg.d2.hex` | — |
 | `BodyDrop` origins and reasons ([F05 §9.29]) | origins 1 `command` and 2 `import`; reasons 1 `secret`, 2 `private`, 3 `other` (`hex/store-f/log.1.hex` g6, g7; `log.2.hex` g12) | — |
 | Dropped `BlobRef` ([F09 §6.3]) | in a graph segment's `BLOBTAB` (`hex/store-f/seg.d2.hex`) and a `cs.<n>`'s (`hex/store-f/cs.1.hex`) | — |

@@ -12,7 +12,7 @@ seghdr:
   05                                        # seg_kind 5 `seg-branch`
   00                                        # tok_ver
   {u32 4}                                   # n_rows
-  {u16 38}                                  # n_sections
+  {u16 39}                                  # n_sections
   {u16 0}                                   # _reserved
   {u32 5}                                   # file_no
   {u32 1}                                   # ref_id
@@ -26,7 +26,7 @@ seghdr:
   {blake3_256 data..end}                    # seg_digest: BLAKE3-256 over [data_off, total_len)
   {xxh3_64 table..data}                     # table_xxh3 over the section table
   {xxh3_64 0..112}                          # hdr_xxh3 over [0, 112)
-# section table (38 entries of 32 B, [F09 §2.2])
+# section table (39 entries of 32 B, [F09 §2.2])
 table:
   # SecEnt IDS (0x0001)
   {u16 1}                                   # tag
@@ -84,6 +84,13 @@ table:
   {len 0..s_0008 u64}                       # off (absolute)
   {len s_0008..s_0008.e u64}                # len
   {xxh3_64 s_0008..s_0008.e}                # xxh3
+  # SecEnt PRIO (0x0009)
+  {u16 9}                                   # tag
+  {u16 0}                                   # flags
+  {u32 4}                                   # count
+  {len 0..s_0009 u64}                       # off (absolute)
+  {len s_0009..s_0009.e u64}                # len
+  {xxh3_64 s_0009..s_0009.e}                # xxh3
   # SecEnt TITLE_BLOB (0x0010)
   {u16 16}                                  # tag
   {u16 0}                                   # flags
@@ -311,7 +318,7 @@ s_0002:
     01                                      # kind
     02                                      # status
     01                                      # resolution
-    01                                      # priority
+    00                                      # reserved-zero
     02                                      # criticality
     00                                      # confidence
     04                                      # authority
@@ -333,7 +340,7 @@ s_0002:
     09                                      # kind
     00                                      # status
     00                                      # resolution
-    02                                      # priority
+    00                                      # reserved-zero
     02                                      # criticality
     00                                      # confidence
     04                                      # authority
@@ -355,7 +362,7 @@ s_0002:
     01                                      # kind
     00                                      # status
     00                                      # resolution
-    00                                      # priority
+    00                                      # reserved-zero
     02                                      # criticality
     00                                      # confidence
     04                                      # authority
@@ -377,7 +384,7 @@ s_0002:
     01                                      # kind
     00                                      # status
     00                                      # resolution
-    02                                      # priority
+    00                                      # reserved-zero
     02                                      # criticality
     00                                      # confidence
     04                                      # authority
@@ -470,6 +477,12 @@ s_0008:
   {u16 11}                                  # array: #11
   {u16 12}                                  # array: #12
 s_0008.e:
+{align 8}                                   # sections start at multiples of 8 ([F09 §2.2] P-2)
+
+# === section PRIO (0x0009)
+s_0009:
+  01 02 00 02  # one priority per row, in IDS order
+s_0009.e:
 {align 8}                                   # sections start at multiples of 8 ([F09 §2.2] P-2)
 
 # === section TITLE_BLOB (0x0010)
