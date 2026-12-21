@@ -1324,19 +1324,18 @@ rebuild ([60 §2.6]) and the format oracle's byte-identical re-encode (E3) hold.
 
 The following decisions of other work packages condition this chapter without being holes of it:
 
-- **T1's structure** ([60 §3.1], measurement 14, WP-53e): this chapter specifies T1's Option A, which [AR §2.1] decides.
-  If measurement 14 selects Option B before the freeze, this chapter is replaced, not filled (OP-09-01).
+- **T1's structure** (OP-09-01): the owner's ruling R-50 chooses Option A with item 1a through M1's exit. Option B is
+  the format-v2 fallback considered at that exit ([PLAN §5], [F06 §7.3.1]).
 - **Production thresholds** ([F17]): when checkpoints, folds, promotions and tier 2 happen. No layout here depends on their
   values (SP-R2 of [F17 §1.4]).
 - **The codec** ([F10]'s holes): graph segments hold no compressed bytes; `BLOBTAB` points into `blobs` files.
 
 ## Open points for the review
 
-- **OP-09-01 (T1 Option A).** The chapter is the byte-level form of [AR §2.1]'s Option A (sealed columnar segments plus a
-  tail overlay). Measurement 14 "confirms the §2.5 layouts" and decides T1 before the freeze ([60 §3.1], [60 §5.2] row 14).
-  Option B (copy-on-write B+tree pages) has no layout in the design, so it cannot be a hole with complete candidates. If it
-  were chosen, this chapter would be rewritten before the freeze. The review should confirm that this is recorded in WP-53e's
-  decision draft.
+- **OP-09-01 (T1 Option A).** This chapter specifies Option A's sealed columnar segments and tail overlay. The owner's
+  ruling R-50 chose Option A with item 1a, provisional until M1's exit ([PLAN §5]). The locator in [F06 §7.3.1] lets a
+  reader reach an op inside an older record. At M1 exit, the product check uses the item 1a offset read at the chosen
+  thresholds, idle and loaded at the owner's mix. Option B is the format-v2 fallback decided at M1's exit.
 - **OP-09-02 (`SegHdr` field order and additions; gap of [PLAN §3.3] "explicit offsets").** [AR §4.4] lists the header's
   fields without offsets: `magic`, `format`, `seg_kind`, `n_rows`, `base_seq`, `upto_lsn`, `total_len`, `n_sections`, the
   table, `blake3`. This chapter orders them for natural alignment and adds, each as a closed gap:
