@@ -2272,6 +2272,130 @@ fn assert_ordinary_status_merge(s: &S, r: &Reply, base: u64, ours: u64, theirs: 
     );
 }
 
+/// MR-062 treats a named query definition as one value, even when the edits affect different parts.
+#[test]
+fn distinct_named_query_edits_preserve_whole_definitions() {
+    use crate::schema::{Item, ItemKey, QueryItem};
+
+    let name = "task_summary";
+    let query = |params: &str, text: &str| QueryItem {
+        name: name.into(),
+        lq_version: 1,
+        params: params.into(),
+        shape: "table".into(),
+        budget: "light".into(),
+        text: text.into(),
+    };
+    let base = query(
+        "$limit: int = 2",
+        "DEFINE QUERY task_summary($limit: int = 2) SHAPE table BUDGET light AS { \
+         MATCH (t:task) RETURN t.title LIMIT $limit }",
+    );
+    let ours = query(
+        "$limit: int = 3",
+        "DEFINE QUERY task_summary($limit: int = 3) SHAPE table BUDGET light AS { \
+         MATCH (t:task) RETURN t.title LIMIT $limit }",
+    );
+    let theirs = query(
+        "$limit: int = 2",
+        "DEFINE QUERY task_summary($limit: int = 2) SHAPE table BUDGET light AS { \
+         MATCH (t:task) RETURN t.status LIMIT $limit }",
+    );
+    let key = Key::Schema(ItemKey::Query(name.into()));
+    let value = |q: &QueryItem| Some(KVal::Item(Item::Query(q.clone())));
+    let define = |s: &mut S, branch: &str, q: &QueryItem| {
+        let r = s.ok(
+            Cmd::TxLq {
+                lq: format!("TX {{ {} }}", q.text),
+                params: crate::lq::ctx::Params::new(),
+                message: String::new(),
+                if_targets: None,
+            },
+            fresh_on(branch),
+        );
+        let authored = r.commit.expect("the named query definition commits");
+        assert_eq!(tip(s, branch), Some(authored));
+        let prepared = state(s, branch);
+        assert_eq!(prepared.schema.query(name), Some(q));
+        assert_eq!(prepared.kstate(&key), KState::Plain(value(q)));
+        authored
+    };
+
+    let dst = "lane/ours";
+    let src = "lane/theirs";
+    let stage = "merge/lane/ours/from/lane/theirs";
+    let expected_conflict = KState::Conflict(Box::new(Conflict {
+        class: "FieldEdit".into(),
+        base: value(&base),
+        ours: value(&ours),
+        theirs: value(&theirs),
+        images: [None, None, None],
+        prov: None,
+    }));
+    for (cmd, outcome, exit, result, staging) in [
+        (
+            strict_merge(src, dst),
+            Outcome::Staged,
+            6,
+            "staged",
+            Some(stage),
+        ),
+        (ordinary_merge(src, dst), Outcome::Ok, 0, "landed", None),
+    ] {
+        let mut s = S::base();
+        let base_tip = define(&mut s, "main", &base);
+        for lane in ["ours", "theirs"] {
+            s.ok(branch(lane, "main"), orch());
+        }
+        let ours_tip = define(&mut s, dst, &ours);
+        let theirs_tip = define(&mut s, src, &theirs);
+
+        let r = s.run(cmd, fresh_on(dst));
+        assert_eq!((r.outcome, r.exit), (outcome, exit), "{:?}", r.error);
+        let d = data(&r);
+        assert_eq!(
+            (d.src.as_str(), d.into.as_str(), d.outcome),
+            (src, dst, result)
+        );
+        assert_eq!(d.lca, [base_tip]);
+        assert!(!d.virtual_base && d.sync.is_none());
+        assert_eq!(
+            d.conflicts,
+            [("query:task_summary".into(), "FieldEdit".into())]
+        );
+        assert!(d.violations.is_empty());
+        assert_eq!(d.staging_ref.as_deref(), staging);
+
+        let merged = r.commit.expect("merge produced a commit");
+        assert_eq!((r.rev, r.rev_new), (Some(ours_tip), Some(merged)));
+        let commit = &s.st.dag.commits[&merged];
+        assert_eq!(commit.kind, "merge");
+        assert_eq!(commit.parents, [ours_tip, theirs_tip]);
+        assert_eq!(tip(&s, "main"), Some(base_tip));
+        assert_eq!(tip(&s, src), Some(theirs_tip));
+        assert_eq!(tip(&s, stage), staging.map(|_| merged));
+        if staging.is_some() {
+            assert_eq!(tip(&s, dst), Some(ours_tip));
+            let unchanged = state(&s, dst);
+            assert_eq!(unchanged.kstate(&key), KState::Plain(value(&ours)));
+            assert_eq!(unchanged.schema.query(name), Some(&ours));
+        } else {
+            assert_eq!(tip(&s, dst), Some(merged));
+        }
+        let merged_view = state(&s, staging.unwrap_or(dst));
+        assert_eq!(
+            merged_view.kstate(&key),
+            expected_conflict,
+            "{result}: atomic named-query conflict alternatives"
+        );
+        assert_eq!(
+            merged_view.schema.query(name),
+            Some(&ours),
+            "{result}: provisional named query"
+        );
+    }
+}
+
 #[test]
 fn an_ordinary_merge_coalesces_equal_branch_edits() {
     use crate::state::Body;
