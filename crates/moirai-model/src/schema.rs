@@ -2985,6 +2985,138 @@ mod tests {
         assert!(checked > 60, "{checked} field rows checked");
     }
 
+    #[test]
+    fn reconciled_field_class_rows_match_the_core_schema() {
+        let schema = Schema::default();
+        let table = rules().table("field-class");
+        let genesis_field = |kind, field| {
+            schema
+                .field(kind, field)
+                .filter(|item| item.kind.as_deref() == Some(kind))
+                .unwrap_or_else(|| panic!("missing genesis field: {kind}.{field}"))
+        };
+
+        for (id, kind, field, token, class, ty) in [
+            (
+                "FC-139",
+                "note",
+                "applies_to",
+                "set<sym>",
+                "glob-set",
+                Ty::Set(Elem::Sym),
+            ),
+            (
+                "FC-140",
+                "rule",
+                "applies_to",
+                "set<sym>",
+                "glob-set",
+                Ty::Set(Elem::Sym),
+            ),
+            (
+                "FC-141",
+                "measurement",
+                "env_host",
+                "sym",
+                "scalar",
+                Ty::Sym,
+            ),
+            (
+                "FC-142",
+                "measurement",
+                "env_profile",
+                "sym",
+                "scalar",
+                Ty::Sym,
+            ),
+            (
+                "FC-143",
+                "measurement",
+                "env_load",
+                "enum",
+                "scalar",
+                Ty::Enum,
+            ),
+            (
+                "FC-144",
+                "measurement",
+                "env_scale",
+                "sym",
+                "scalar",
+                Ty::Sym,
+            ),
+        ] {
+            let mut rows = table.rows.iter().filter(|row| {
+                row.tok("kind") == kind
+                    && row.tok("field") == field
+                    && row.tok("basis") != "withdrawn"
+            });
+            let row = rows
+                .next()
+                .unwrap_or_else(|| panic!("missing active field-class row: {kind}.{field}"));
+            assert!(
+                rows.next().is_none(),
+                "multiple active rows: {kind}.{field}"
+            );
+            assert_eq!(row.id, id, "{kind}.{field} row ID");
+            assert_eq!(row.tok("basis"), "design", "{id} {kind}.{field} basis");
+            assert_eq!(row.tok("type"), token, "{id} {kind}.{field} type");
+            assert_eq!(row.tok("class"), class, "{id} {kind}.{field} class");
+
+            let item = genesis_field(kind, field);
+            assert_eq!(item.class, class, "{id} {kind}.{field} schema class");
+            assert_eq!(item.ty, ty, "{id} {kind}.{field} schema type");
+        }
+
+        assert!(
+            schema
+                .kind("area")
+                .expect("missing genesis area kind")
+                .root_variant,
+            "genesis area has no root variant"
+        );
+        for (id, field, class) in [
+            ("FC-137", "root", "identity"),
+            ("FC-138", "path_moves", "pathmove-set"),
+        ] {
+            let row = table
+                .row(id)
+                .unwrap_or_else(|| panic!("missing field-class row: {id}"));
+            assert_eq!(row.tok("kind"), "area/root", "{id} kind");
+            assert_eq!(row.tok("field"), field, "{id} field");
+            assert_ne!(
+                row.tok("basis"),
+                "withdrawn",
+                "{id} area/root.{field} basis"
+            );
+            assert_eq!(row.tok("class"), class, "{id} area/root.{field} class");
+            assert_eq!(
+                genesis_field("area", field).class,
+                class,
+                "{id} area.{field} schema class"
+            );
+        }
+
+        for (id, kind, field) in [
+            ("FC-058", "note", "applies_to.roles"),
+            ("FC-059", "note", "applies_to.phases"),
+            ("FC-060", "note", "applies_to.lanes"),
+            ("FC-061", "note", "applies_to.globs"),
+            ("FC-066", "rule", "applies_to.roles"),
+            ("FC-067", "rule", "applies_to.phases"),
+            ("FC-068", "rule", "applies_to.lanes"),
+            ("FC-069", "rule", "applies_to.globs"),
+            ("FC-104", "measurement", "env"),
+        ] {
+            let row = table
+                .row(id)
+                .unwrap_or_else(|| panic!("missing field-class row: {id}"));
+            assert_eq!(row.tok("kind"), kind, "{id} kind");
+            assert_eq!(row.tok("field"), field, "{id} field");
+            assert_eq!(row.tok("basis"), "withdrawn", "{id} {kind}.{field} basis");
+        }
+    }
+
     /// Every core edge kind's class equals its `edge-class` row.
     #[test]
     fn core_edge_classes_equal_the_edge_class_rows() {
