@@ -1322,6 +1322,166 @@ fn a_source_integer_outside_the_merged_field_range_stages() {
     assert!(all_match, "{}", observations.join("\n"));
 }
 
+/// Equal additions of an unused optional field land with the complete definition (MR-052).
+#[test]
+fn equal_new_schema_field_definitions_merge_cleanly() {
+    use crate::schema::{FieldItem, Item, ItemKey, Storage, Ty};
+
+    let base = base();
+    let name = "review_effort";
+    let item_key = ItemKey::Field("task".into(), name.into());
+    assert!(base.schema.field("task", name).is_none());
+    assert!(!base.schema.items.contains_key(&item_key));
+    assert!(!base.schema_conflicts.contains_key(&item_key));
+    assert!(
+        base.nodes
+            .values()
+            .all(|node| !node.fields.contains_key(name))
+    );
+    assert_eq!(crate::inv::i11_schema_conformance(&base), Ok(()));
+
+    let decl = crate::schema::core()
+        .fields
+        .iter()
+        .map(|field| field.decl)
+        .chain(base.schema.items.values().filter_map(|item| match item {
+            Item::Field(field) => Some(field.decl),
+            _ => None,
+        }))
+        .max()
+        .unwrap_or(0)
+        + 1;
+    let definition = |range| {
+        Item::Field(FieldItem {
+            kind: Some("task".into()),
+            name: name.into(),
+            ty: Ty::Int,
+            class: "scalar",
+            storage: Storage::Field,
+            decl,
+            optional: true,
+            default: None,
+            range: Some(range),
+            one_line: false,
+            ascii: false,
+            shape: Shape::Plain,
+            index: "none",
+            coerce: "none",
+            retired: false,
+        })
+    };
+    let tip = |range| {
+        let item = definition(range);
+        base.schema.check_item(&item).unwrap();
+        let mut tip = base.clone();
+        tip.schema.items.insert(item_key.clone(), item);
+        assert_eq!(crate::inv::i11_schema_conformance(&tip), Ok(()));
+        tip
+    };
+    let dst = tip((0, 10));
+    let src = tip((0, 10));
+
+    let merged = run(&base, &dst, &src, Op::Merge);
+    assert_eq!(merged.rows[&Key::Schema(item_key.clone())], "MR-052");
+    assert!(merged.conflicts.is_empty());
+    assert!(merged.violations.is_empty());
+    assert!(merged.st.schema_conflicts.is_empty());
+    assert_eq!(
+        land_or_stage(merged.violations.len(), merged.conflicts.len(), false),
+        "land"
+    );
+    assert_eq!(merged.st.nodes, base.nodes);
+    assert_eq!(
+        merged.st.schema.items.get(&item_key),
+        Some(&definition((0, 10))),
+        "MR-052 must retain the complete field definition"
+    );
+}
+
+/// Different additions of an unused optional field stage with the destination definition (MR-056).
+#[test]
+fn different_new_schema_field_definitions_stage_with_destination() {
+    use crate::schema::{FieldItem, Item, ItemKey, Storage, Ty};
+
+    let base = base();
+    let name = "planning_effort";
+    let item_key = ItemKey::Field("task".into(), name.into());
+    assert!(base.schema.field("task", name).is_none());
+    assert!(!base.schema.items.contains_key(&item_key));
+    assert!(!base.schema_conflicts.contains_key(&item_key));
+    assert!(
+        base.nodes
+            .values()
+            .all(|node| !node.fields.contains_key(name))
+    );
+    assert_eq!(crate::inv::i11_schema_conformance(&base), Ok(()));
+
+    let decl = crate::schema::core()
+        .fields
+        .iter()
+        .map(|field| field.decl)
+        .chain(base.schema.items.values().filter_map(|item| match item {
+            Item::Field(field) => Some(field.decl),
+            _ => None,
+        }))
+        .max()
+        .unwrap_or(0)
+        + 1;
+    let definition = |range| {
+        Item::Field(FieldItem {
+            kind: Some("task".into()),
+            name: name.into(),
+            ty: Ty::Int,
+            class: "scalar",
+            storage: Storage::Field,
+            decl,
+            optional: true,
+            default: None,
+            range: Some(range),
+            one_line: false,
+            ascii: false,
+            shape: Shape::Plain,
+            index: "none",
+            coerce: "none",
+            retired: false,
+        })
+    };
+    let tip = |range| {
+        let item = definition(range);
+        base.schema.check_item(&item).unwrap();
+        let mut tip = base.clone();
+        tip.schema.items.insert(item_key.clone(), item);
+        assert_eq!(crate::inv::i11_schema_conformance(&tip), Ok(()));
+        tip
+    };
+    let first = tip((0, 10));
+    let second = tip((2, 5));
+    let key = Key::Schema(item_key.clone());
+
+    for (dst, src, expected_range) in [(&first, &second, (0, 10)), (&second, &first, (2, 5))] {
+        let merged = run(&base, dst, src, Op::Merge);
+        assert_eq!(merged.rows[&key], "MR-056");
+        assert!(
+            matches!(merged.violations.as_slice(), [violation]
+                if violation.class == "SchemaConflict" && violation.key.as_ref() == Some(&key)),
+            "{:?}",
+            merged.violations
+        );
+        assert!(merged.conflicts.is_empty());
+        assert!(merged.st.schema_conflicts.is_empty());
+        assert_eq!(
+            land_or_stage(merged.violations.len(), merged.conflicts.len(), false),
+            "stage"
+        );
+        assert_eq!(merged.st.nodes, base.nodes);
+        assert_eq!(
+            merged.st.schema.items.get(&item_key),
+            Some(&definition(expected_range)),
+            "MR-056 must retain the complete destination field definition"
+        );
+    }
+}
+
 #[test]
 fn land_or_stage_reads_its_table() {
     assert_eq!(land_or_stage(1, 0, false), "stage");
