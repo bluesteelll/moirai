@@ -862,8 +862,8 @@ The rows of `COVERAGE.md` that cite this file ([F01 §2.7]).
 
 | Id | What | Decided by | Candidates | Constraint the value must meet |
 |---|---|---|---|---|
-| HOLE(OS-pfs-gran-probe-k) | the number of distinct stamp mtimes §4.4 waits for | measurement 15 (WP-55) | 3, 4 | with the budget below, identifies the effective resolution of the owner's project volume (a Windows clock tick of up to 15.625 ms, or 1 ms under a raised timer resolution) in ≥ 99 % of idle and loaded runs |
-| HOLE(OS-pfs-gran-probe-budget) | the mono-time budget of the §4.4 probe | measurement 15 (WP-55) | 50 ms, 100 ms | ≥ 2 effective ticks of the slowest resolution in the constraint above plus scheduling noise under load; run only outside hook and server paths, so it never counts against `files.session-start-cap-ms` or an MCP slice |
+| HOLE(OS-pfs-gran-probe-k) | the number of distinct stamp mtimes §4.4 waits for | measurement 15 (WP-55), due before M6 (PLAN §5, R-23, R-54) | 3, 4 | with the budget below, identifies the effective resolution of the owner's project volume (a Windows clock tick of up to 15.625 ms, or 1 ms under a raised timer resolution) in ≥ 99 % of idle and loaded runs |
+| HOLE(OS-pfs-gran-probe-budget) | the mono-time budget of the §4.4 probe | measurement 15 (WP-55), due before M6 (PLAN §5, R-23, R-54) | 50 ms, 100 ms | ≥ 2 effective ticks of the slowest resolution in the constraint above plus scheduling noise under load; run only outside hook and server paths, so it never counts against `files.session-start-cap-ms` or an MCP slice |
 
 ## Open points for the review
 
