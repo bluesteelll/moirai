@@ -331,4 +331,21 @@ mod tests {
         assert!(closed("deleted") && !closed("none"));
         assert_eq!(view_kind(RefKind::Work), (true, true));
     }
+
+    #[test]
+    fn view_kinds_match_branch_tip_runtime_reads() {
+        for (vk, kind) in [
+            ("VK-003", RefKind::Merge),
+            ("VK-004", RefKind::Import),
+            ("VK-007", RefKind::Orphans),
+        ] {
+            let token = kind.token();
+            let (holds_count, tip_reads) = view_kind(kind);
+            assert!(
+                !holds_count,
+                "{vk} {token} holds_count: expected no, got yes"
+            );
+            assert!(!tip_reads, "{vk} {token} tip_reads: expected no, got yes");
+        }
+    }
 }
