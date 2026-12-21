@@ -405,7 +405,7 @@ Every fatal or serious finding of [20], [21] and [22], with its disposition. "Ad
 
 ### 3.1 Node header (hot, columnar, one row per `#N`)
 
-Every node has a fixed **60-byte** header stored as structure-of-arrays columns in segments (little-endian, `zerocopy` views, u32 row = `#N − 1`). Rows are never reused; a deleted node keeps its row with `deleted` set. Column choice follows [B §3.2] with the changes of [D §3 D3] (no `plane`, no `proposed`, `rev_seq` u64) and [21] N12 (no versioned `claimed`).
+Every node has a fixed **60-byte** header in the `NODE` array of packed `NodeHdr` rows, with cold columns in separate arrays (§4.4; [F09 §5.2]). The headers are little-endian and support `zerocopy` views (u32 row = `#N − 1`). Rows are never reused; a deleted node keeps its row with `deleted` set. Column choice follows [B §3.2] with the changes of [D §3 D3] (no `plane`, no `proposed`, `rev_seq` u64) and [21] N12 (no versioned `claimed`).
 
 | Column | Type | Bytes | Meaning |
 |---|---|---|---|
