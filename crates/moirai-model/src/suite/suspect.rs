@@ -684,6 +684,7 @@ fn affected_with_budget_equals_the_stored_affected_of_a_write() {
 #[test]
 fn deleting_finished_blocker_with_drop_notify_names_dependent_in_complete_affected() {
     use crate::derived::{affected, recompute_all};
+    use crate::lq::eval::{QueryReq, V};
     use crate::schema::{Item, PolicyItem};
 
     let [blocker, dependent] = [Nid(1), Nid(2)];
@@ -777,6 +778,38 @@ fn deleting_finished_blocker_with_drop_notify_names_dependent_in_complete_affect
         };
         assert!(stored.affected_complete, "{case}: affected is complete");
         assert_eq!(stored.affected, expected, "{case}: stored affected list");
+
+        let feed_query = format!(
+            "CALL changes(since: s{parent}) YIELD seq, ref, commit, node, op, aspect, name, affected \
+             WHERE name = 'BLOCKS' RETURN seq, ref, commit, node, op, aspect, name, affected"
+        );
+        let rows =
+            s.st.query(&QueryReq::lq(&feed_query), &fresh("main"))
+                .expect("the change feed is readable")
+                .rows;
+        if linked {
+            let delete_seq =
+                i64::try_from(commit).expect("the delete sequence fits in an LQ integer");
+            assert_eq!(
+                rows,
+                [vec![
+                    V::Int(delete_seq),
+                    V::text("main"),
+                    V::Rev(commit),
+                    V::Node(blocker),
+                    V::text("-"),
+                    V::text("edge"),
+                    V::text("BLOCKS"),
+                    V::List(vec![V::Node(blocker), V::Node(dependent)]),
+                ]],
+                "linked: BLOCKS removal feed row"
+            );
+        } else {
+            assert!(
+                rows.is_empty(),
+                "unlinked: unexpected BLOCKS feed rows {rows:?}"
+            );
+        }
     }
 }
 
