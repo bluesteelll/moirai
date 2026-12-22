@@ -5888,6 +5888,129 @@ fn vbc_3_one_side_untouched_takes_the_resolution() {
     ids_verify(&s2);
 }
 
+/// RVB-1 (MR-001): equivalent unresolved values stay in the destination's orientation in both merge directions.
+#[test]
+fn rvb_1_equivalent_unresolved_priority_conflicts_stay_unresolved() {
+    use crate::{canon, state::Alloc, vcs::Bases};
+    use std::collections::BTreeMap;
+
+    let priority_key = Key::Node(Nid(1), Aspect::Field("priority".into()));
+    let title_aspect = Aspect::Field("title".into());
+    let title_key = Key::Node(Nid(2), title_aspect.clone());
+    let title = |text: &str| KState::Plain(Some(KVal::Value(Value::Text(text.into()))));
+    let before_title = title("task m");
+    let new_title = "retitled task m";
+    let after_title = title(new_title);
+    let conflicts = |ours: &str, theirs: &str| {
+        KState::Conflict(Box::new(Conflict {
+            class: "FieldEdit".into(),
+            base: None,
+            ours: Some(KVal::Value(Value::Enum(ours.into()))),
+            theirs: Some(KVal::Value(Value::Enum(theirs.into()))),
+            prov: None,
+            images: [None, None, None],
+        }))
+    };
+    for (dst, src, ours, theirs) in [
+        ("lane/a", "lane/b", "P0", "P4"),
+        ("lane/b", "lane/a", "P4", "P0"),
+    ] {
+        let mut s = criss_crossed(None, None);
+        s.ok(tx(vec![set(2, &[("title", t(new_title))])]), orch_on(src));
+        let dst_tip = tip(&s, dst).unwrap();
+        let src_tip = tip(&s, src).unwrap();
+        let expected_priority = conflicts(ours, theirs);
+        assert_eq!(field(&s, dst, 1, "priority"), expected_priority);
+        assert_eq!(field(&s, src, 1, "priority"), conflicts(theirs, ours));
+        assert_eq!(field(&s, dst, 2, "title"), before_title);
+        assert_eq!(field(&s, src, 2, "title"), after_title);
+
+        let dag = &s.st.dag;
+        let mut predecessors = [
+            (tip(&s, "lane/a1").unwrap(), "P0"),
+            (tip(&s, "lane/b1").unwrap(), "P4"),
+        ];
+        predecessors.sort_by_key(|&(seq, _)| {
+            let commit = &dag.commits[&seq];
+            (commit.generation, commit.id)
+        });
+        let [(first, first_priority), (second, second_priority)] = predecessors;
+        let expected_lcas = [first, second];
+        for (seq, p) in predecessors {
+            assert_eq!(
+                dag.state_at(Some(seq), &s.st.alloc).kstate(&priority_key),
+                prio(p),
+                "priority of preserved LCA s{seq}"
+            );
+        }
+        let uid = |n: Nid| s.st.alloc.uid(n);
+        let mut bases = Bases::new(dag, &s.st.alloc, &uid, &|_| None);
+        let base = bases.base(Some(dst_tip), Some(src_tip), None);
+        assert_eq!(base.lcas, expected_lcas);
+        assert!(base.virtual_base);
+        assert_eq!(
+            base.st.kstate(&priority_key),
+            conflicts(first_priority, second_priority),
+            "RVB-1 virtual base priority"
+        );
+
+        let reply = s.ok(merge(src, dst), orch());
+        let report = data(&reply);
+        assert_eq!(reply.outcome, Outcome::Ok);
+        assert_eq!(
+            (report.src.as_str(), report.into.as_str(), report.outcome),
+            (src, dst, "landed")
+        );
+        assert_eq!(report.lca, expected_lcas, "ordered Store reply LCAs");
+        assert!(report.virtual_base);
+        assert!(report.violations.is_empty());
+        assert!(report.sync.is_none() && report.staging_ref.is_none());
+        let landed = tip(&s, dst).unwrap();
+        assert_eq!(tip(&s, src), Some(src_tip));
+        assert_eq!(reply.commit, Some(landed));
+        assert_eq!(reply.rev_new, Some(landed));
+        let dag = &s.st.dag;
+        let commit = &dag.commits[&landed];
+        assert_eq!(commit.parents, [dst_tip, src_tip]);
+        let folded = dag.state_from_scratch(Some(landed), &s.st.alloc);
+        assert_eq!(
+            folded.kstate(&priority_key),
+            expected_priority,
+            "RVB-1 landed priority for {src} into {dst}"
+        );
+        assert_eq!(folded.kstate(&title_key), after_title);
+        assert_eq!(
+            report.conflicts,
+            [],
+            "RVB-1 reply conflicts for {src} into {dst}"
+        );
+        assert_eq!(
+            commit.changeset,
+            BTreeMap::from([(
+                title_key.clone(),
+                (before_title.clone(), after_title.clone()),
+            )]),
+            "RVB-1 first-parent changeset for {src} into {dst}"
+        );
+        assert!(commit.resolves.is_empty());
+
+        let first_parent = dag.state_from_scratch(Some(dst_tip), &s.st.alloc);
+        let uid = |n: Nid| s.st.alloc.uid(n);
+        let canonical_title = canon::node_ckey(uid(Nid(2)), &title_aspect, &uid, false);
+        let before = canon::kstate_cval(&title_aspect, &before_title, &uid).unwrap();
+        let after = canon::kstate_cval(&title_aspect, &after_title, &uid).unwrap();
+        assert_eq!(
+            canon::entries(
+                &canon::canonical_state(&first_parent, &uid),
+                &canon::canonical_state(&folded, &uid),
+            ),
+            [canon::entry(&canonical_title, Some(&before), Some(&after))],
+            "RVB-1 canonical first-parent entries for {src} into {dst}"
+        );
+        ids_verify(&s);
+    }
+}
+
 /// VBC-4: two LCAs agree on an untouched title, and the ordinary merge reports no conflict.
 #[test]
 fn vbc_4_an_untouched_key_lands_cleanly() {
