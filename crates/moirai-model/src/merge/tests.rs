@@ -58,6 +58,56 @@ fn base() -> State {
     st
 }
 
+/// FC-012 and FC-013: both ordinary flags take one-sided scalar changes and default to false when cleared.
+#[test]
+fn pinned_and_archived_flags_merge_as_independent_scalars() {
+    let n = Nid(5);
+    for (set_flag, clear_flag) in [("pinned", "archived"), ("archived", "pinned")] {
+        let mut b = base();
+        b.nodes
+            .get_mut(&n)
+            .unwrap()
+            .set_field(&b.schema, clear_flag, Some(Value::Bool(true)));
+        let mut ours = b.clone();
+        ours.nodes
+            .get_mut(&n)
+            .unwrap()
+            .set_field(&ours.schema, set_flag, Some(Value::Bool(true)));
+        let mut theirs = b.clone();
+        theirs.nodes.get_mut(&n).unwrap().set_field(
+            &theirs.schema,
+            clear_flag,
+            Some(Value::Bool(false)),
+        );
+
+        let merged = run(&b, &ours, &theirs, Op::Merge);
+        assert!(merged.conflicts.is_empty(), "{:?}", merged.conflicts);
+        assert!(merged.violations.is_empty(), "{:?}", merged.violations);
+        let note = &merged.st.nodes[&n];
+        assert!(note.live());
+        assert_eq!(note.kind, "note");
+
+        for (name, row, canonical, typed) in [
+            (
+                set_flag,
+                "MR-007",
+                KState::Plain(Some(KVal::Value(Value::Bool(true)))),
+                true,
+            ),
+            (clear_flag, "MR-008", KState::ABSENT, false),
+        ] {
+            let key = Key::Node(n, Aspect::Field(name.into()));
+            assert_eq!(merged.rows[&key], row, "{name} merge row");
+            assert_eq!(merged.st.kstate(&key), canonical, "{name} canonical state");
+            assert_eq!(
+                note.field(&merged.st.schema, name),
+                Some(Value::Bool(typed)),
+                "{name} typed readback"
+            );
+        }
+    }
+}
+
 /// FC-120 and [F08 §7.1]: a live artifact's derived title is excluded from merge while its path observation remains.
 #[test]
 fn a_live_artifact_has_no_merge_title_key() {
