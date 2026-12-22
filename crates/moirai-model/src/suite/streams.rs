@@ -3070,6 +3070,155 @@ fn deleting_last_answer_reblocks_the_dependent_task() {
     assert!(!after_task.unblocked);
 }
 
+/// EG-008 (EF-008, FL-003): deleting an unanswered Question keeps its Task subtree blocked.
+#[test]
+fn deleting_an_unanswered_question_preserves_inherited_block() {
+    use crate::state::{EdgeKey, EdgeProps, Tomb};
+
+    let mut s = S::base();
+    let [question, parent, leaf] = [Nid(1), Nid(2), Nid(3)];
+    let blocks_key = EdgeKey {
+        kind: "blocks".into(),
+        dst: parent,
+        disc: None,
+    };
+    let ready = |s: &S| {
+        crate::coord::ready_set(
+            &s.st.dag,
+            &s.st.alloc,
+            "main",
+            &s.st.leases,
+            &s.st.env,
+            None,
+            None,
+        )
+    };
+    let assert_open_task = |task: &crate::api::SnapNode, expected_parent| {
+        assert!(task.node.live());
+        assert_eq!(task.node.kind, "task");
+        assert_eq!(task.node.status, "open");
+        assert_eq!(task.node.parent, expected_parent);
+    };
+
+    s.ok(
+        tx(vec![
+            node("q", "question", &[("title", t("Where is the map?"))]),
+            task("parent", "Plan the walk"),
+            child("leaf", "Pick the route", Target::Var("parent".into())),
+        ]),
+        orch(),
+    );
+    let unlinked = i8_snapshot(&s, "main");
+    assert_open_task(i8_snap_node(&unlinked, leaf.0), Some(parent));
+    assert_eq!(ready(&s), [Nid(3)]);
+
+    s.ok(tx(vec![link(question.0, "blocks", parent.0)]), orch());
+    let before = i8_snapshot(&s, "main");
+    let live_question = i8_snap_node(&before, question.0);
+    assert!(live_question.node.live());
+    assert_eq!(live_question.node.kind, "question");
+    assert_eq!(live_question.node.status, "open");
+    assert_eq!(live_question.node.parent, None);
+    assert_eq!(
+        live_question.derived.as_ref().unwrap().answered,
+        Some(false)
+    );
+    assert!(!before.nodes.iter().any(|entry| {
+        entry
+            .node
+            .out
+            .keys()
+            .any(|edge| edge.kind == "answers" && edge.dst == question)
+    }));
+    assert_eq!(live_question.node.out.len(), 1);
+    assert_eq!(
+        live_question.node.out.get(&blocks_key),
+        Some(&EdgeProps::default())
+    );
+
+    let before_parent = i8_snap_node(&before, parent.0);
+    let before_leaf = i8_snap_node(&before, leaf.0);
+    assert_open_task(before_parent, None);
+    assert_open_task(before_leaf, Some(parent));
+    let before_parent_row = before_parent.derived.as_ref().unwrap();
+    assert!(before_parent_row.container);
+    assert!(!before_parent_row.has_dangling);
+    assert_eq!(before_parent_row.open_blockers, 1);
+    assert_eq!(before_parent_row.open_blockers_exo, 1);
+    assert!(before_parent_row.blocked);
+    assert!(!before_parent_row.unblocked);
+    let before_leaf_row = before_leaf.derived.as_ref().unwrap();
+    assert!(!before_leaf_row.container);
+    assert!(!before_leaf_row.has_dangling);
+    assert_eq!(before_leaf_row.open_blockers, 0);
+    assert_eq!(before_leaf_row.open_blockers_exo, 0);
+    assert!(before_leaf_row.blocked);
+    assert!(!before_leaf_row.unblocked);
+    assert_eq!(ready(&s), []);
+
+    let deleted = s.ok(
+        tx(vec![Stmt::Delete {
+            target: Target::Id(question),
+            policy: None,
+            replaced_by: None,
+            release: false,
+            reason: None,
+        }]),
+        orch(),
+    );
+    assert_eq!((deleted.outcome, deleted.exit), (Outcome::Ok, 0));
+    let commit = deleted.commit.expect("the Question delete commits");
+    assert_eq!(deleted.rev, before.commit);
+    assert_ne!(Some(commit), before.commit);
+    assert_eq!(s.st.dag.live("main").unwrap().tip, Some(commit));
+    let after = i8_snapshot(&s, "main");
+    assert_eq!(after.commit, Some(commit));
+    let tombstoned_question = i8_snap_node(&after, question.0);
+    assert_eq!(tombstoned_question.id, live_question.id);
+    assert_eq!(tombstoned_question.node.kind, "question");
+    assert_eq!(
+        tombstoned_question.node.tomb,
+        Some(Tomb {
+            reason: None,
+            replaced_by: None,
+        })
+    );
+    assert_eq!(tombstoned_question.derived, None);
+    assert_eq!(
+        tombstoned_question.node.out.get(&blocks_key),
+        Some(&EdgeProps {
+            flagged: true,
+            pinned: None,
+            anchor: None,
+        }),
+        "the Question tombstone retains the exact flagged blocks edge"
+    );
+    assert_eq!(tombstoned_question.node.out.len(), 1);
+
+    let after_parent = i8_snap_node(&after, parent.0);
+    let after_leaf = i8_snap_node(&after, leaf.0);
+    assert_open_task(after_parent, None);
+    assert_open_task(after_leaf, Some(parent));
+    let after_parent_row = after_parent.derived.as_ref().unwrap();
+    assert!(after_parent_row.container);
+    assert!(after_parent_row.has_dangling);
+    assert_eq!(after_parent_row.open_blockers, 1);
+    let after_leaf_row = after_leaf.derived.as_ref().unwrap();
+    assert!(!after_leaf_row.container);
+    assert!(!after_leaf_row.has_dangling);
+    assert_eq!(
+        after_leaf_row.open_blockers, 0,
+        "an inherited block does not add a direct blocker to the leaf"
+    );
+    assert_eq!(after_leaf_row.open_blockers_exo, 0);
+    assert!(after_leaf_row.blocked);
+    assert!(!after_leaf_row.unblocked);
+    assert_eq!(ready(&s), []);
+    assert_eq!(after_parent_row.open_blockers_exo, 1);
+    assert!(after_parent_row.blocked);
+    assert!(!after_parent_row.unblocked);
+}
+
 /// EG-021 (DP-006): deleting the Question at the destination of an `answers` edge is restricted.
 #[test]
 fn deleting_a_question_with_an_inbound_answer_is_refused_without_writes() {
