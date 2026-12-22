@@ -204,7 +204,7 @@ such a change from the commit that made it; they never originate one.
 - The settle's unification (Statement) reads an exact rename in a writer tree fresh for both claimants, never an
   absence: it is the automatic form of `links fix --same-as`, the resolution of a `PathClaim` that §2.1 names (review
   pass 2, S2-4).
-- `links fix --split` writes `removed{reason: split}` ([40 §3.7]); [40 §2.10]'s list omits it (open point 22).
+- `links fix --split` writes `removed{reason: split}` ([40 §§2.10, 3.7]).
 
 ### 2.8 I-F8 — path rules
 
@@ -1010,9 +1010,8 @@ are fixed here, and the thresholds they mention are [F20]'s holes.
 21. **For WP-16: [F13 §3.9]'s statements** (§2.15) predate reviews S-01/S-03 (I-F2's `pred`), S-14 (I-F14's history doors),
     S-19 (I-F8's root clause) and this chapter's I-F7 addition. Proposal: [F13] cites §2 for the wording. **Closed** (pass 1,
     round 1, A1-44): [F13 §3.9] names §2.1–§2.14 as the statements of record and lets this chapter win.
-22. **I-F7 and `links fix --split`** (§2.7). [40 §3.7] makes the split's old node `removed{reason: split}`, but [40 §2.10]'s
-    I-F7 list omits it. It is an explicit door, so adding it keeps the invariant's intent; [40 §2.10] should list it at
-    WP-81a.
+22. **I-F7 and `links fix --split`** (§2.7). **Closed.** [40 §2.10] lists `links fix --split` as an explicit door, matching
+    [40 §3.7]'s `removed{reason: split}` on the old node.
 23. **I-F9 and empty windows** (§2.9). [F20 §6.1] makes a span of trivial lines a `lines` anchor, whose window can be empty
     in a file with no other non-trivial line; such an anchor would be a bare line number. Resolution: that capture is refused
     ([F19] gives the code; exit 2 proposed, like other capture refusals).
