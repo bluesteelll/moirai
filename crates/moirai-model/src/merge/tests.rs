@@ -393,6 +393,75 @@ fn assert_clean_artifact_merge(merged: &Merged) {
 }
 
 #[test]
+fn two_live_artifact_registrations_share_one_node_and_merge_other_keys() {
+    let n = Nid(1);
+    let mut base = State::default();
+    base.nodes
+        .insert(Nid(2), link_root(&base.schema, "project"));
+    let [mut dst, mut src] = [base.clone(), base.clone()];
+    dst.nodes.insert(
+        n,
+        link_artifact(&dst.schema, "project", ORIGINAL_ARTIFACT_PATH),
+    );
+    let mut artifact = link_artifact(&src.schema, "project", ORIGINAL_ARTIFACT_PATH);
+    let doc = Value::Enum("doc".into());
+    artifact.set_field(&src.schema, "artifact_kind", Some(doc.clone()));
+    src.nodes.insert(n, artifact);
+
+    let existence = Key::Node(n, Aspect::Existence);
+    let marker = Key::Node(n, Aspect::Field("artifact_kind".into()));
+    let status = Key::Node(n, Aspect::Status);
+    let observation = Key::Node(n, Aspect::Observation);
+    let live = KState::Plain(Some(KVal::Live("artifact".into())));
+    let marked = KState::Plain(Some(KVal::Value(doc)));
+    assert_eq!(base.kstate(&existence), KState::ABSENT);
+    assert_eq!(base.kstate(&marker), KState::ABSENT);
+    for tip in [&dst, &src] {
+        assert_eq!(tip.kstate(&existence), live);
+        assert_eq!(tip.kstate(&status), KState::ABSENT);
+        let artifact = &tip.nodes[&n];
+        assert_eq!(
+            artifact.uid,
+            uid_file("project", ORIGINAL_ARTIFACT_PATH, None)
+        );
+        assert_eq!(artifact.status, "present");
+        assert_eq!(artifact.resolution, "none");
+        assert_eq!(crate::inv::i11_schema_conformance(tip), Ok(()));
+    }
+    assert_eq!(dst.kstate(&marker), KState::ABSENT);
+    assert_eq!(src.kstate(&marker), marked);
+
+    let merged = run(&base, &dst, &src, Op::Merge);
+    assert!(
+        merged
+            .st
+            .nodes
+            .iter()
+            .filter(|(_, node)| node.kind == "artifact")
+            .map(|(&id, _)| id)
+            .eq([n])
+    );
+    assert_live_artifact_at(&merged.st, ORIGINAL_ARTIFACT_PATH);
+    let artifact = &merged.st.nodes[&n];
+    assert_eq!(artifact.status, "present");
+    assert_eq!(artifact.resolution, "none");
+    assert_eq!(merged.st.kstate(&status), KState::ABSENT);
+    assert!(!merged.rows.contains_key(&status));
+    assert_eq!(merged.rows[&observation], "LM-001");
+    assert_eq!(merged.rows[&marker], "MR-008");
+    assert_eq!(
+        merged.st.kstate(&marker),
+        marked,
+        "source-only artifact kind"
+    );
+    assert_clean_artifact_merge(&merged);
+    assert_eq!(
+        merged.rows[&existence], "LM-008",
+        "live registration existence row"
+    );
+}
+
+#[test]
 fn equal_artifact_deletions_keep_the_shared_last_path_title() {
     let mut base = artifact_deletion_base();
     let mut finding = Node::new(uid(Nid(4)), "finding", &base.schema, Creator::default());
