@@ -2825,6 +2825,106 @@ fn an_edge_only_merge_updates_only_the_touched_node_revision() {
     assert_eq!(s.st.dag.local_seqs(Some(4), Nid(2)), (2, 1, 2));
 }
 
+/// FC-027 and FC-028: an ordinary landing derives node times from the destination's first-parent history.
+#[test]
+fn merge_node_times_follow_the_destination_first_parent() {
+    use crate::lq::eval::{QueryReq, V};
+
+    const DESTINATION: &str = "lane/ours";
+    const SOURCE: &str = "lane/theirs";
+    let mut s = S::base();
+    let base = s.ok(
+        tx(vec![node(
+            "shared",
+            "task",
+            &[("title", t("Shared task")), ("priority", P::Int(3))],
+        )]),
+        orch(),
+    );
+    assert_eq!(base.commit, Some(1));
+    assert_eq!(field(&s, "main", 1, "priority"), prio("P3"));
+    for lane in [DESTINATION, SOURCE] {
+        s.ok(branch(lane, "main"), orch());
+        assert_eq!(tip(&s, lane), Some(1));
+    }
+
+    let edit_priority = || set(1, &[("priority", P::Int(1))]);
+    let ours = s.ok(tx(vec![edit_priority()]), fresh_on(DESTINATION));
+    let theirs = s.ok(
+        tx(vec![edit_priority(), task("incoming", "Incoming task")]),
+        fresh_on(SOURCE),
+    );
+    assert_eq!((ours.commit, theirs.commit), (Some(2), Some(3)));
+    let priority = Key::Node(Nid(1), Aspect::Field("priority".into()));
+    for (lane, seq) in [(DESTINATION, 2), (SOURCE, 3)] {
+        assert_eq!(tip(&s, lane), Some(seq));
+        let commit = &s.st.dag.commits[&seq];
+        assert_eq!(commit.parents, [1]);
+        assert_eq!(commit.changeset[&priority], (prio("P3"), prio("P1")));
+    }
+
+    let node_times = |s: &S, lane| {
+        let text =
+            format!("USE {lane} MATCH (n:task) RETURN n.id, n.created, n.updated ORDER BY n.id");
+        let read = s.st.query(&QueryReq::lq(&text), &fresh_on("main")).unwrap();
+        assert_eq!(read.exit, 0, "{lane}");
+        read.rows
+    };
+    assert_eq!(
+        node_times(&s, DESTINATION),
+        [vec![V::Node(Nid(1)), V::Rev(1), V::Rev(2)]]
+    );
+    let [source_shared, source_incoming]: [Vec<V>; 2] = node_times(&s, SOURCE).try_into().unwrap();
+    assert_eq!(source_shared, [V::Node(Nid(1)), V::Rev(1), V::Rev(3)]);
+    assert_eq!(source_incoming, [V::Node(Nid(2)), V::Rev(3), V::Rev(3)]);
+
+    let reply = s.ok(ordinary_merge(SOURCE, DESTINATION), fresh_on("main"));
+    let merge = data(&reply);
+    assert_eq!((reply.outcome, reply.exit), (Outcome::Ok, 0));
+    assert_eq!(merge.outcome, "landed");
+    assert_eq!(merge.lca, [1]);
+    assert!(!merge.virtual_base);
+    assert!(merge.sync.is_none() && merge.staging_ref.is_none());
+    assert!(merge.conflicts.is_empty() && merge.violations.is_empty());
+    assert_eq!(
+        (reply.rev, reply.commit, reply.rev_new),
+        (Some(2), Some(4), Some(4))
+    );
+    assert_eq!(s.st.commit_seq, 4);
+    assert_eq!(tip(&s, DESTINATION), Some(4));
+    assert_eq!(tip(&s, SOURCE), Some(3));
+    assert_eq!(tip(&s, "main"), Some(1));
+    let commit = &s.st.dag.commits[&4];
+    assert_eq!((commit.kind, commit.seq, commit.ref_seq), ("merge", 4, 2));
+    assert_eq!(commit.parents, [2, 3]);
+    assert!(commit.sync_base.is_none() && commit.stage.is_none());
+
+    let existence = Key::Node(Nid(2), Aspect::Existence);
+    assert_eq!(
+        commit.changeset[&existence],
+        (
+            KState::ABSENT,
+            KState::Plain(Some(KVal::Live("task".into())))
+        )
+    );
+    assert!(
+        commit
+            .changeset
+            .keys()
+            .all(|key| matches!(key, Key::Node(Nid(2), _)))
+    );
+
+    let [shared, incoming]: [Vec<V>; 2] = node_times(&s, DESTINATION).try_into().unwrap();
+    let [incoming_id, incoming_created, incoming_updated]: [V; 3] = incoming.try_into().unwrap();
+    assert_eq!(incoming_id, V::Node(Nid(2)));
+    assert_eq!(incoming_created, V::Rev(4), "landed Task #2 created");
+    assert_eq!(incoming_updated, V::Rev(4), "landed Task #2 updated");
+    let [shared_id, shared_created, shared_updated]: [V; 3] = shared.try_into().unwrap();
+    assert_eq!(shared_id, V::Node(Nid(1)));
+    assert_eq!(shared_created, V::Rev(1), "landed Task #1 created");
+    assert_eq!(shared_updated, V::Rev(2), "landed Task #1 updated");
+}
+
 #[test]
 fn an_ordinary_merge_combines_independent_body_edits() {
     use crate::state::{Body, Changeset};
