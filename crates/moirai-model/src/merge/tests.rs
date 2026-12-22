@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::state::{Body, Creator, EdgeProps, Tomb};
+use crate::value::MoveClass;
 use proptest::prelude::*;
 
 fn uid(n: Nid) -> Uid {
@@ -242,6 +243,291 @@ fn artifact_observations_select_equal_and_one_sided_rows() {
 fn different_artifact_observations_at_the_same_path_keep_destination() {
     assert_artifact_observation_merge("LM-004", [10, 20, 30], artifact_observation(20));
     assert_artifact_observation_merge("LM-004", [10, 30, 20], artifact_observation(30));
+}
+
+fn link_path(root: &str, text: &str) -> PathVal {
+    PathVal {
+        root: root.into(),
+        text: text.into(),
+    }
+}
+
+fn link_move(root: &str, from: &str, to: &str, hlc: u64, class: MoveClass) -> Value {
+    Value::PathMove(Box::new(PathMove {
+        hlc,
+        class,
+        from: link_path(root, from),
+        to: link_path(root, to),
+        git: None,
+    }))
+}
+
+fn link_root(schema: &Schema, root: &str) -> Node {
+    let mut node = Node::new(uid_root(root), "area", schema, Creator::default());
+    node.set_field(schema, "root", Some(Value::Text(root.into())));
+    node.set_field(schema, "title", Some(Value::Text(format!("root:{root}"))));
+    node
+}
+
+fn link_artifact(schema: &Schema, root: &str, origin: &str) -> Node {
+    let mut node = Node::new(
+        uid_file(root, origin, None),
+        "artifact",
+        schema,
+        Creator::default(),
+    );
+    node.status = "present".into();
+    let path = Value::Path(link_path(root, origin));
+    node.set_field(schema, "root", Some(Value::Text(root.into())));
+    node.set_field(schema, "origin_path", Some(path.clone()));
+    node.set_field(schema, "path", Some(path));
+    node
+}
+
+fn project_link_base(origin: &str) -> State {
+    let mut st = State::default();
+    let schema = &st.schema;
+    st.nodes
+        .insert(Nid(1), link_artifact(schema, "project", origin));
+    st.nodes.insert(Nid(2), link_root(schema, "project"));
+    let mut task = Node::new(uid(Nid(3)), "task", schema, Creator::default());
+    task.set_field(schema, "title", Some(Value::Text("Review docs".into())));
+    task.set_field(
+        schema,
+        "files_owned",
+        Value::set(vec![Value::Text("src/*.rs".into())]),
+    );
+    st.nodes.insert(Nid(3), task);
+    st
+}
+
+fn assert_link_merge_outputs(
+    base: &State,
+    moved: &State,
+    edited: &State,
+    outputs: &[(Key, Option<&str>, Option<KVal>, &str)],
+) {
+    for (side, input) in [("base", base), ("moved", moved), ("edited", edited)] {
+        assert_eq!(
+            crate::inv::i11_schema_conformance(input),
+            Ok(()),
+            "{side} I11"
+        );
+    }
+    for (dst, src, orientation) in [
+        (moved, edited, "move into destination"),
+        (edited, moved, "move from source"),
+    ] {
+        let merged = run(base, dst, src, Op::Merge);
+        for (key, row, expected, label) in outputs {
+            assert_eq!(
+                merged.st.kstate(key),
+                KState::Plain(expected.clone()),
+                "{orientation} {label}"
+            );
+            assert_eq!(
+                merged.rows.get(key).map(String::as_str),
+                *row,
+                "{orientation} {label} row"
+            );
+        }
+        assert_eq!(merged.conflicts, [], "{orientation} conflicts");
+        assert_eq!(merged.violations, [], "{orientation} violations");
+        assert_eq!(
+            crate::inv::i11_schema_conformance(&merged.st),
+            Ok(()),
+            "{orientation} I11"
+        );
+        assert_eq!(
+            land_or_stage(merged.violations.len(), merged.conflicts.len(), false),
+            "land",
+            "{orientation} disposition"
+        );
+    }
+}
+
+/// LM-005, LM-015, LM-016 and LM-017: a two-step move composes an artifact rename and a newly added glob.
+#[test]
+fn directory_moves_compose_artifact_aliases_and_task_globs() {
+    let path = |text| Value::Path(link_path("project", text));
+    let observation = |text, bytes, relink: &str| {
+        KVal::Observation(vec![
+            Some(path(text)),
+            None,
+            Some(Value::Int(bytes)),
+            None,
+            None,
+            Some(Value::Text(relink.into())),
+        ])
+    };
+    let prior = link_move("project", "assets/", "resources/", 5, MoveClass::Confirmed);
+    let first = link_move("project", "docs/", "book/", 20, MoveClass::Explicit);
+    let second = link_move("project", "book/", "manual/", 30, MoveClass::Explicit);
+    let independent = link_move("project", "tests/", "checks/", 40, MoveClass::Explicit);
+
+    let project = project_link_base("docs/draft.md");
+    let [base, moved, edited] = [
+        (
+            observation("docs/api.md", 10, "agent/manual"),
+            vec![path("docs/draft.md")],
+            vec![prior.clone()],
+        ),
+        (
+            observation("manual/api.md", 10, "explicit/intent"),
+            vec![
+                path("docs/draft.md"),
+                path("docs/api.md"),
+                path("book/api.md"),
+            ],
+            vec![prior.clone(), first.clone(), second.clone()],
+        ),
+        (
+            observation("docs/guide.md", 30, "agent/manual"),
+            vec![
+                path("docs/draft.md"),
+                path("docs/api.md"),
+                path("docs/guide-draft.md"),
+            ],
+            vec![prior.clone(), independent.clone()],
+        ),
+    ]
+    .map(|(observation, aliases, moves)| {
+        let mut st = project.clone();
+        let artifact = st.nodes.get_mut(&Nid(1)).unwrap();
+        artifact.put_value(&st.schema, &Aspect::Observation, Some(observation));
+        artifact.set_field(&st.schema, "aliases", Value::set(aliases));
+        st.nodes
+            .get_mut(&Nid(2))
+            .unwrap()
+            .set_field(&st.schema, "path_moves", Value::set(moves));
+        st
+    });
+    let mut edited = edited;
+    edited.nodes.get_mut(&Nid(3)).unwrap().set_field(
+        &edited.schema,
+        "files_owned",
+        Value::set(vec![
+            Value::Text("src/*.rs".into()),
+            Value::Text("docs/guides/*.md".into()),
+        ]),
+    );
+
+    assert_link_merge_outputs(
+        &base,
+        &moved,
+        &edited,
+        &[
+            (
+                Key::Node(Nid(1), Aspect::Observation),
+                Some("LM-005"),
+                Some(observation("manual/guide.md", 30, "merge-compose/prefix")),
+                "merged artifact observation",
+            ),
+            (
+                Key::Node(Nid(1), Aspect::Field("aliases".into())),
+                Some("LM-015"),
+                Value::set(vec![
+                    path("book/api.md"),
+                    path("docs/api.md"),
+                    path("docs/draft.md"),
+                    path("docs/guide-draft.md"),
+                    path("docs/guide.md"),
+                ])
+                .map(KVal::Value),
+                "merged artifact aliases",
+            ),
+            (
+                Key::Node(Nid(3), Aspect::Field("files_owned".into())),
+                Some("LM-016"),
+                Value::set(vec![
+                    Value::Text("manual/guides/*.md".into()),
+                    Value::Text("src/*.rs".into()),
+                ])
+                .map(KVal::Value),
+                "merged task globs",
+            ),
+            (
+                Key::Node(Nid(2), Aspect::Field("path_moves".into())),
+                Some("LM-017"),
+                Value::set(vec![prior, first, second, independent]).map(KVal::Value),
+                "merged project moves",
+            ),
+        ],
+    );
+}
+
+/// CP-011: a matching directory move in a named root leaves a newly added project glob at its original path.
+#[test]
+fn task_glob_addition_ignores_a_named_root_move() {
+    let origin = "reference/overview.md";
+    let mut base = project_link_base(origin);
+    base.nodes.insert(Nid(4), link_root(&base.schema, "notes"));
+    base.nodes
+        .insert(Nid(5), link_artifact(&base.schema, "notes", origin));
+
+    let mut moved = base.clone();
+    let dir = link_move("notes", "reference/", "catalog/", 20, MoveClass::Explicit);
+    moved.nodes.get_mut(&Nid(4)).unwrap().set_field(
+        &moved.schema,
+        "path_moves",
+        Value::set(vec![dir.clone()]),
+    );
+    let artifact = moved.nodes.get_mut(&Nid(5)).unwrap();
+    artifact.set_field(
+        &moved.schema,
+        "path",
+        Some(Value::Path(link_path("notes", "catalog/overview.md"))),
+    );
+    artifact.set_field(
+        &moved.schema,
+        "aliases",
+        Value::set(vec![Value::Path(link_path("notes", origin))]),
+    );
+    artifact.set_field(
+        &moved.schema,
+        "relink",
+        Some(Value::Text("explicit/intent".into())),
+    );
+
+    let mut edited = base.clone();
+    edited.nodes.get_mut(&Nid(3)).unwrap().set_field(
+        &edited.schema,
+        "files_owned",
+        Value::set(vec![
+            Value::Text("src/*.rs".into()),
+            Value::Text("reference/*.md".into()),
+        ]),
+    );
+
+    assert_link_merge_outputs(
+        &base,
+        &moved,
+        &edited,
+        &[
+            (
+                Key::Node(Nid(3), Aspect::Field("files_owned".into())),
+                Some("LM-016"),
+                Value::set(vec![
+                    Value::Text("reference/*.md".into()),
+                    Value::Text("src/*.rs".into()),
+                ])
+                .map(KVal::Value),
+                "project glob scope",
+            ),
+            (
+                Key::Node(Nid(4), Aspect::Field("path_moves".into())),
+                Some("LM-017"),
+                Value::set(vec![dir]).map(KVal::Value),
+                "merged named-root moves",
+            ),
+            (
+                Key::Node(Nid(2), Aspect::Field("path_moves".into())),
+                None,
+                None,
+                "absent project moves",
+            ),
+        ],
+    );
 }
 
 /// LM-006 and [F12 §§6.1–6.3]: different paths with no gained move land as one typed observation conflict.
