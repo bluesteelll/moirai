@@ -526,12 +526,12 @@ pub enum SwapRecovery { NoIntent, NothingDone, RolledBack, Completed }
 
 Linux `renameat2(a_parent_fd, a, b_parent_fd, b, RENAME_EXCHANGE)`; macOS `renameatx_np(a_parent_fd, a, b_parent_fd, b,
 RENAME_SWAP)`. Then `sync_dir` of both parents. Result `Exchanged`. `EINVAL`, `ENOTSUP` or `EOPNOTSUPP` (no exchange on
-this file system) → the two-rename form. Windows has no exchange primitive and always uses the two-rename form.
+this file system) selects the fallback in §4.9.2. Windows has no exchange primitive and always uses that fallback.
 
-#### 4.9.2 Two renames guarded by an intent
+#### 4.9.2 Three directory renames guarded by an intent
 
 Let `A` = `a_parent/a`, `B` = `b_parent/b`, `T` = `a_parent/<a>.swap-old`, and the intent file `I` = `a_parent/<a>.swap`
-([80 §2.3.2]: "two renames guarded by an intent file in the parent directory that `doctor` completes or rolls back").
+([80 §2.3.2], [F15 §5.6]).
 
 1. If `I` or `T` exists: fail `AlreadyExists` (the caller prints "run `moirai doctor`" and exits 7).
 2. Read `a_id = path_identity(A)` and `b_id = path_identity(B)`.
@@ -835,7 +835,7 @@ exists until the last handle closes, it cannot be opened (`DeletePending`), and 
 | A17 | `unlink` | clear `FILE_ATTRIBUTE_READONLY` (`SetFileAttributesW`), `DeleteFileW`; delete-pending tolerated; retry per §6.3 | `unlinkat(root_fd, rel, 0)` | same as Linux |
 | A18 | `rename_noreplace` | `MoveFileExW(from, to, MOVEFILE_WRITE_THROUGH)` | `renameat2(…, RENAME_NOREPLACE)`; `EINVAL` → `Unsupported` | `renameatx_np(…, RENAME_EXCL)`; `ENOTSUP` → `Unsupported` |
 | A19 | `rename_replace` | `MoveFileExW(from, to, MOVEFILE_REPLACE_EXISTING \| MOVEFILE_WRITE_THROUGH)` | `renameat` | `renameat` |
-| A20 | `swap_dirs` | two renames guarded by `<a>.swap` (§4.9.2) | `renameat2(…, RENAME_EXCHANGE)`, else §4.9.2 | `renameatx_np(…, RENAME_SWAP)`, else §4.9.2 |
+| A20 | `swap_dirs` | three directory renames guarded by `<a>.swap` (§4.9.2) | `renameat2(…, RENAME_EXCHANGE)`, else §4.9.2 | `renameatx_np(…, RENAME_SWAP)`, else §4.9.2 |
 | A21 | `file_size` | `GetFileInformationByHandleEx(FileStandardInfo)` | `fstat` | `fstat` |
 | A22 | `identity`, `root_identity`, `path_identity` | `GetFileInformationByHandleEx(FileIdInfo)`; for a path, a relative open with `FILE_READ_ATTRIBUTES` + `BACKUP_SEMANTICS` | `fstat`; `fstatat(…, AT_SYMLINK_NOFOLLOW)` | same as Linux |
 | A23 | `free_space` | `GetDiskFreeSpaceExW` | `fstatvfs` | `fstatfs` |
