@@ -725,8 +725,8 @@ independently until its parent is flushed).
 and destination `VolumeKey`s differ in the plan step, is **refused** with exit 7 `cross_volume` and the fix line "move it
 with a raw mv; links re-bind by evidence or show a proposal to confirm" ([F19 §10.2] owns the text; pass 1, A1-59: a raw
 cross-volume `mv` loses the file id, so an identical copy usually lands as a proposal). This adopts A1P-01's preferred fix: the alternative copy path had no
-namespace ordering and could lose the user's only copy on power loss. It supersedes the copy branch of [40 §3.4] step 3
-and the `EXDEV` copy clause of [80 §2.11.4] rule 6 for the explicit verb; a raw cross-volume move is still resolved lazily
+namespace ordering and could lose the user's only copy on power loss. [40 §3.4] steps 1 and 3 and [80 §2.11.4] rule 6
+state the refusal for the explicit verb. A raw cross-volume move is still resolved lazily
 by evidence (open point 1). `file rm --trash` with the store on another volume was already refused ([40 §3.5]).
 
 ### 6.5 The protocol points served ([80 §2.3.2], X-F5)
@@ -869,7 +869,7 @@ The rows of `COVERAGE.md` that cite this file ([F01 §2.7]).
 
 | # | Point | Resolution in this file | For |
 |---|---|---|---|
-| 1 | A1P-01: the cross-volume `file mv` copy path has no namespace ordering and `ProjectFs` has no copy operation | preferred fix adopted: refusal (§6.4), no copy operation; [40 §3.4]'s copy branch and [80 §2.11.4] rule 6's copy clause are superseded for the explicit verb; lens A confirms the agent-facing text (A1P open point 3); if the review keeps the copy path instead, `ProjectFs` gains `copy_durable(from, to)` with A1P-01's sequence and chapter 16 a protocol point | R-REV-A, WP-16 |
+| 1 | A1P-01: the cross-volume `file mv` copy path has no namespace ordering and `ProjectFs` has no copy operation | Preferred fix adopted in §6.4. Explicit cross-volume `file mv` is refused and `ProjectFs` has no copy operation ([40 §3.4] steps 1 and 3, [80 §2.11.4] rule 6). Lens A confirms the agent-facing text (A1P open point 3). The alternative considered during review would have added `copy_durable(from, to)` with A1P-01's sequence and a chapter 16 protocol point. | R-REV-A, WP-16 |
 | 2 | A1P-02: recovery must re-establish the directory barrier before rolling forward | `sync_dir` is in the trait (§6.2), idempotent; the recovery row is §6.5; chapter 16 adds the protocol point and WP-40 the seeded bug | WP-16, WP-40 |
 | 3 | A1P-05: the two passes of the `oid` reader must use one handle and detect an in-place writer | `ProjectRead::rewind` and `snapshot` (§5.5) | WP-62, WP-64 |
 | 4 | A1P-07: flush accounting must separate log flushes from directory flushes | `PfsCounters.dir_syncs` (§2.4) | WP-50, WP-55 |

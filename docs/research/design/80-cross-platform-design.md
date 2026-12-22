@@ -91,12 +91,12 @@
 
 ### 2.1 Modules and boundary
 
-The crate `moirai-os` is the only place where code differs by target. It has one submodule per target family (`windows/`, `unix/`, `linux/`, `macos/`, where `unix/` holds the code Linux and macOS share) and a target-independent part (the in-process lock table, the evidence records). Everything above it is target-independent.
+The crate `moirai-os` is the only place where code differs by target. It has one submodule per target family (`windows/`, `unix/`, `linux/`, `macos/`, where `unix/` holds the code Linux and macOS share) and a target-independent part (the process-global lock registry, the evidence records). The lock registry holds the kernel lock handles. The pure `GrantTable` type lives in `moirai-vfs`, shared by the simulator and `moirai-os` (M0 PLAN §6.2 R2, OS/lock §5.1). Everything above `moirai-os` is target-independent.
 
 | Module | Surface (operations; names are the contract, signatures are fixed in the M0 specification) | Seam | Sections |
 |---|---|---|---|
 | `os::fs` | `open_store_file`, `read_at`, `write_at`, `sync(Data \| DataAndMeta)`, `sync_dir`, `sync_group`, `create_extent`, `seal`, `unlink`, `rename_noreplace`, `rename_replace`, `swap_dirs`, `file_size`, `identity(file)` | `Vfs` | §2.3 |
-| `os::lock` | `LockFile::open`, `try_acquire(byte)`, `acquire_within(byte, T) → Granted \| Busy`, `probe(byte) → Held \| Free \| Unknown`, `release`; the process-global grant table | `Vfs` | §2.2 |
+| `os::lock` | `LockFile::open`, `try_acquire(byte)`, `acquire_within(byte, T) → Granted \| Busy`, `probe(byte) → Held \| Free \| Unknown`, `release`; the process-global lock registry | `Vfs` | §2.2, OS/lock §5.1 |
 | `os::map` | `map_sealed(file, expected_len)`, `unmap`; the process-global mapping registry; the fault handler | `Vfs` | §2.5 |
 | `os::env` | `classify(store_dir) → Local{fs, caps} \| Refused{reason}`; `probe_store(dir)` at `init`; the OS-version check | `Vfs` | §2.6, §2.13 |
 | `os::proc` | `ProcId` of self and parent; `boot_id() → Known(16 B) \| Unknown`; `boot_clock_ns()` (monotonic, includes suspend); `alive(ProcId) → Alive \| Dead \| Unknown` (diagnostics only); `watch_parent()` | injected | §2.7 |
@@ -109,7 +109,7 @@ The crate `moirai-os` is the only place where code differs by target. It has one
 | `os::test_host` (test builds only) | `kill`, `suspend`, `resume`, `small_volume(bytes)`, clock offset | — | §5.2 |
 
 **Boundary rules.**
-- **Allowed dependencies.** `windows-sys` and `libc` are declared as direct dependencies only by `moirai-os`, as [AR §2.10] already allows them (third-party crates may reach them transitively only through the reviewed allow-list of GT20 d, §5.5); the binary crate carries only the process entry glue; `std::fs` and `std::process` above the layer only for operations whose semantics are identical on all OSes (§2.12). Every store file and every project file goes through `Vfs` or `ProjectFs`.
+- **Allowed dependencies.** GT20 (d) limits direct dependencies on `windows-sys` and `libc` to `moirai-os` and binary entry glue ([AR §8.3], §5.5). Each binary composition root carries only process entry glue and may declare only the dependencies listed for it in the reviewed `xtask/roots.toml`. Neither `moirai-probes-bin` nor `moirai` lists `windows-sys` or `libc`. Third-party crates may reach them transitively only through the reviewed allow-list of GT20 (d). Above the layer, `std::fs` and `std::process` are used only for operations whose semantics are identical on all OSes (§2.12). Every store file and every project file goes through `Vfs` or `ProjectFs`.
 - **Store and project file operations in product crates:** GT20 (d) forbids `File::lock` (it is `flock` on Unix, which conflicts with OFD locks on macOS and is invisible to them on Linux [X18 §2.4–§2.5]) and `std::fs::rename` (on Unix it silently replaces an existing destination [X19 §8.6]; `rename_replace` is the explicit form). Reviewed test and tool crates may use these calls under the allow-list [AR §8.3] (A1P-10).
 - **Threads.** The layer adds one kind of thread, only on Unix: a lock-waiter thread with a 64 KiB stack [I]. It exists while a contended acquisition is pending; an **abandoned** waiter (its caller timed out) stays parked until it obtains the byte, which it then releases at once, so it lives at most as long as another process holds that role byte — seconds for the writer and flush bytes; the maintenance byte is never waited on ([81] m5). This clarifies [AR §2.2]'s "no thread outside a command", like [40 §4.8]'s scoped worker threads; the idle rule counts such a waiter while it exists. At idle there are no timers and no threads beyond the MCP server's stdin reader.
 
@@ -118,7 +118,7 @@ The crate `moirai-os` is the only place where code differs by target. It has one
 #### 2.2.1 Contract (identical on every OS)
 
 1. **Lock bytes carry no data.** Every lock byte lies beyond the end of `LOCK` (at 2^62 and above), so Windows' mandatory byte-range locking never blocks a read of real bytes. Every lock is one byte and exclusive [X18 §6.1 items 1, 3].
-2. **Ownership is decided in user space first** ([81] M1). A process-global grant table in `moirai-os` records, per lock byte, the client instance (the `LockFile` value) that holds it and the in-process clients that wait for it.
+2. **Ownership is decided in user space first** ([81] M1). One `GrantTable` per `LOCK` per process records, per lock byte, the client instance (the `LockFile` value) that holds it and the in-process clients that wait for it. `moirai-os` looks up the table in its process-global registry by the `LOCK` file's identity (OS/lock §5.1).
    - A second in-process client asking for a byte this process holds gets `Busy` from `try_acquire`, or waits in-process for the holder's release from `acquire_within`, **before any kernel call**, identically on every OS. The kernel therefore never sees two in-process acquisitions of one byte: Windows' non-reentrant refusal and the OFD merge (whose `F_UNLCK` would drop the other client's grant) never occur.
    - The kernel lock is taken on one handle or OFD per role per process, opened lazily and reused across grants (a Windows open is costly); every slot grant has its own handle or OFD.
    - Release always unlocks in the kernel; in-process waiters then compete through a fresh kernel acquisition like any other process.
