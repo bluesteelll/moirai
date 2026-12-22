@@ -212,7 +212,7 @@ grouping, and for functions the canonical names of [LQ/canonical-ast §5.3] Tabl
 | Item | Where (and who covers the rest) |
 |---|---|
 | [90 §10.1] "LQ card", part "display spelling chosen by the L1 ablation", for every printed text | §4, Holes; the card's text: [LQ/card] |
-| [60 §2.5] "Harness-agnostic interface" row, part "the card's display spelling" | §4 |
+| [60 §2.5] GT13 paragraph after the protocol decisions, "selects and freezes the card's display spelling" | §4 |
 
 ## Holes
 
