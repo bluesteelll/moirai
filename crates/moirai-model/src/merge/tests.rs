@@ -287,6 +287,236 @@ fn link_artifact(schema: &Schema, root: &str, origin: &str) -> Node {
     node
 }
 
+const ORIGINAL_ARTIFACT_PATH: &str = "docs/original.md";
+const SHARED_ARTIFACT_PATH: &str = "docs/shared.md";
+
+fn artifact_deletion_base() -> State {
+    let mut st = State::default();
+    st.nodes.insert(Nid(2), link_root(&st.schema, "project"));
+    st.nodes.insert(
+        Nid(1),
+        link_artifact(&st.schema, "project", ORIGINAL_ARTIFACT_PATH),
+    );
+    st
+}
+
+fn assert_live_artifact_at(st: &State, path: &str) {
+    let node = &st.nodes[&Nid(1)];
+    assert_eq!(node.uid, uid_file("project", ORIGINAL_ARTIFACT_PATH, None));
+    assert_eq!(
+        node.fields.get("origin_path"),
+        Some(&Value::Path(link_path("project", ORIGINAL_ARTIFACT_PATH)))
+    );
+    assert_eq!(
+        cval(st, Nid(1), &Aspect::Existence),
+        KState::Plain(Some(KVal::Live("artifact".into())))
+    );
+    assert!(node.tomb.is_none());
+    assert_eq!(
+        cval(st, Nid(1), &Aspect::Field("title".into())),
+        KState::ABSENT
+    );
+    assert!(!node.fields.contains_key("title"));
+    let KState::Plain(Some(KVal::Observation(observation))) =
+        cval(st, Nid(1), &Aspect::Observation)
+    else {
+        panic!("expected a plain artifact observation");
+    };
+    assert_eq!(
+        observation[0],
+        Some(Value::Path(link_path("project", path)))
+    );
+    assert_eq!(crate::inv::i11_schema_conformance(st), Ok(()));
+}
+
+fn manually_rebind_artifact(st: &mut State) {
+    let artifact = st.nodes.get_mut(&Nid(1)).unwrap();
+    let old_path = artifact.fields["path"].clone();
+    let aliases = Value::set(vec![old_path]);
+    artifact.set_field(&st.schema, "aliases", aliases.clone());
+    artifact.set_field(
+        &st.schema,
+        "path",
+        Some(Value::Path(link_path("project", SHARED_ARTIFACT_PATH))),
+    );
+    artifact.set_field(
+        &st.schema,
+        "relink",
+        Some(Value::Text("agent/manual".into())),
+    );
+    assert_eq!(artifact.fields.get("aliases"), aliases.as_ref());
+    assert_eq!(artifact.text("relink"), Some("agent/manual"));
+    assert_live_artifact_at(st, SHARED_ARTIFACT_PATH);
+}
+
+fn delete_rebound_artifact(mut st: State) -> State {
+    let node = st.nodes.get_mut(&Nid(1)).unwrap();
+    let Value::Path(path) = &node.fields["path"] else {
+        panic!("expected an artifact path at deletion");
+    };
+    node.fields = BTreeMap::from([("title".into(), Value::Text(path.text.clone()))]);
+    node.tomb = Some(Tomb::default());
+    st
+}
+
+fn assert_shared_artifact_tombstone(st: &State) {
+    let node = &st.nodes[&Nid(1)];
+    assert_eq!(node.uid, uid_file("project", ORIGINAL_ARTIFACT_PATH, None));
+    assert_eq!(node.tomb, Some(Tomb::default()));
+    assert_eq!(
+        cval(st, Nid(1), &Aspect::Existence),
+        KState::Plain(Some(KVal::Deleted {
+            kind: "artifact".into(),
+            reason: None,
+            replaced_by: None,
+        }))
+    );
+    let title = Value::Text(SHARED_ARTIFACT_PATH.into());
+    assert_eq!(
+        cval(st, Nid(1), &Aspect::Field("title".into())),
+        KState::Plain(Some(KVal::Value(title.clone())))
+    );
+    assert_eq!(node.fields.get("title"), Some(&title));
+    assert_eq!(cval(st, Nid(1), &Aspect::Observation), KState::ABSENT);
+    assert_eq!(node.get(&st.schema, &Aspect::Observation), None);
+    assert_eq!(crate::inv::i11_schema_conformance(st), Ok(()));
+}
+
+fn assert_clean_artifact_merge(merged: &Merged) {
+    assert_eq!(merged.conflicts, []);
+    assert_eq!(merged.violations, []);
+    assert_eq!(crate::inv::i11_schema_conformance(&merged.st), Ok(()));
+    assert_eq!(
+        land_or_stage(merged.violations.len(), merged.conflicts.len(), false),
+        "land"
+    );
+}
+
+#[test]
+fn equal_artifact_deletions_keep_the_shared_last_path_title() {
+    let mut base = artifact_deletion_base();
+    let mut finding = Node::new(uid(Nid(4)), "finding", &base.schema, Creator::default());
+    finding.set_field(
+        &base.schema,
+        "title",
+        Some(Value::Text("Stale docs".into())),
+    );
+    finding.set_field(
+        &base.schema,
+        "failure_scenario",
+        Some(Value::Text("The docs name an obsolete option".into())),
+    );
+    base.nodes.insert(Nid(4), finding);
+    assert_live_artifact_at(&base, ORIGINAL_ARTIFACT_PATH);
+
+    let [mut unmarked, mut marked] = [base.clone(), base.clone()];
+    manually_rebind_artifact(&mut unmarked);
+    manually_rebind_artifact(&mut marked);
+    let edge = EdgeKey {
+        kind: "addresses".into(),
+        dst: Nid(4),
+        disc: None,
+    };
+    let props = EdgeProps::default();
+    marked
+        .nodes
+        .get_mut(&Nid(1))
+        .unwrap()
+        .out
+        .insert(edge.clone(), props.clone());
+    assert_eq!(crate::inv::i11_schema_conformance(&marked), Ok(()));
+    let unmarked = delete_rebound_artifact(unmarked);
+    let marked = delete_rebound_artifact(marked);
+    assert_shared_artifact_tombstone(&unmarked);
+    assert_shared_artifact_tombstone(&marked);
+
+    let existence = Key::Node(Nid(1), Aspect::Existence);
+    let edge_key = Key::Node(Nid(1), Aspect::Edge(edge.clone()));
+    let retained = KState::Plain(Some(KVal::Edge(props.clone())));
+    let adjacency = BTreeMap::from([(edge, props)]);
+    assert_eq!(base.kstate(&edge_key), KState::ABSENT);
+    assert_eq!(unmarked.kstate(&edge_key), KState::ABSENT);
+    assert_eq!(marked.kstate(&edge_key), retained);
+
+    for (dst, src, row) in [
+        (&unmarked, &marked, "MR-049"),
+        (&marked, &unmarked, "MR-048"),
+    ] {
+        let merged = run(&base, dst, src, Op::Merge);
+        assert_eq!(merged.rows[&existence], "LM-009");
+        assert_shared_artifact_tombstone(&merged.st);
+        assert_eq!(merged.rows[&edge_key], row);
+        assert_eq!(merged.st.kstate(&edge_key), retained, "{row} typed edge");
+        assert_eq!(merged.st.nodes[&Nid(1)].out, adjacency, "{row} adjacency");
+        assert!(merged.st.nodes[&Nid(4)].live());
+        assert_clean_artifact_merge(&merged);
+    }
+}
+
+#[test]
+fn one_sided_artifact_deletion_keeps_the_deleting_tip_title() {
+    let base = artifact_deletion_base();
+    assert_live_artifact_at(&base, ORIGINAL_ARTIFACT_PATH);
+    let mut deleted = base.clone();
+    manually_rebind_artifact(&mut deleted);
+    let deleted = delete_rebound_artifact(deleted);
+    assert_shared_artifact_tombstone(&deleted);
+
+    let existence = Key::Node(Nid(1), Aspect::Existence);
+    for (dst, src, row) in [(&deleted, &base, "LM-011"), (&base, &deleted, "LM-012")] {
+        let merged = run(&base, dst, src, Op::Merge);
+        assert_eq!(merged.rows[&existence], row);
+        assert_shared_artifact_tombstone(&merged.st);
+        assert_clean_artifact_merge(&merged);
+    }
+}
+
+#[test]
+fn two_artifact_link_drops_keep_live_existence_without_a_stored_title() {
+    let mut base = State::default();
+    base.nodes
+        .insert(Nid(2), link_root(&base.schema, "project"));
+    let register_and_drop = || {
+        let mut st = base.clone();
+        let mut artifact = link_artifact(&st.schema, "project", ORIGINAL_ARTIFACT_PATH);
+        let observation = artifact.get(&st.schema, &Aspect::Observation);
+        artifact.status = "removed".into();
+        artifact.set_field(&st.schema, "reason", Some(Value::Text("obsolete".into())));
+        assert_eq!(artifact.get(&st.schema, &Aspect::Observation), observation);
+        assert_eq!(artifact.text("reason"), Some("obsolete"));
+        st.nodes.insert(Nid(1), artifact);
+        assert_live_artifact_at(&st, ORIGINAL_ARTIFACT_PATH);
+        st
+    };
+    let dst = register_and_drop();
+    let src = register_and_drop();
+
+    let existence = Key::Node(Nid(1), Aspect::Existence);
+    let status = Key::Node(Nid(1), Aspect::Status);
+    let observation = Key::Node(Nid(1), Aspect::Observation);
+    let removed = KState::Plain(Some(KVal::Status {
+        status: "removed".into(),
+        resolution: "none".into(),
+    }));
+    let observed = dst.kstate(&observation);
+    assert_eq!(crate::inv::i11_schema_conformance(&base), Ok(()));
+    assert_eq!(base.kstate(&existence), KState::ABSENT);
+    assert_eq!(base.kstate(&status), KState::ABSENT);
+    assert_eq!(base.kstate(&observation), KState::ABSENT);
+    assert_eq!(dst.kstate(&status), removed);
+    assert_eq!(src.kstate(&status), removed);
+    assert_eq!(src.kstate(&observation), observed);
+
+    let merged = run(&base, &dst, &src, Op::Merge);
+    assert_eq!(merged.rows[&existence], "LM-009");
+    assert_eq!(merged.rows[&status], "MR-021");
+    assert_eq!(merged.st.kstate(&status), removed);
+    assert_eq!(merged.rows[&observation], "LM-001");
+    assert_eq!(merged.st.kstate(&observation), observed);
+    assert_live_artifact_at(&merged.st, ORIGINAL_ARTIFACT_PATH);
+    assert_clean_artifact_merge(&merged);
+}
+
 fn project_link_base(origin: &str) -> State {
     let mut st = State::default();
     let schema = &st.schema;
