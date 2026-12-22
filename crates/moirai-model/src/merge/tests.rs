@@ -462,6 +462,70 @@ fn two_live_artifact_registrations_share_one_node_and_merge_other_keys() {
 }
 
 #[test]
+fn artifact_registration_dispatches_origin_path_in_each_tip_orientation() {
+    let file = Nid(1);
+    let root = "project";
+    let path = "docs/a.md";
+    let mut base = State::default();
+    base.nodes.insert(Nid(2), link_root(&base.schema, root));
+    let [mut dst, mut src] = [base.clone(), base.clone()];
+    for tip in [&mut dst, &mut src] {
+        tip.nodes
+            .insert(file, link_artifact(&tip.schema, root, path));
+    }
+    for state in [&base, &dst, &src] {
+        assert_eq!(crate::inv::i11_schema_conformance(state), Ok(()));
+    }
+
+    let origin_path = Aspect::Field("origin_path".into());
+    let origin_key = Key::Node(file, origin_path.clone());
+    let value = Value::Path(link_path(root, path));
+    let present = KState::Plain(Some(KVal::Value(value.clone())));
+    let absent = KState::ABSENT;
+    for (row, ours, theirs, ours_origin, theirs_origin) in [
+        ("LM-023", &dst, &src, &present, &present),
+        ("LM-024", &dst, &base, &present, &absent),
+        ("LM-025", &base, &src, &absent, &present),
+    ] {
+        assert_eq!(
+            [
+                cval(&base, file, &origin_path),
+                cval(ours, file, &origin_path),
+                cval(theirs, file, &origin_path),
+            ],
+            [KState::ABSENT, ours_origin.clone(), theirs_origin.clone()],
+            "{row} canonical origin_path inputs"
+        );
+
+        let merged = run(&base, ours, theirs, Op::Merge);
+        assert!(
+            merged
+                .st
+                .nodes
+                .iter()
+                .filter(|(_, node)| node.kind == "artifact")
+                .map(|(&id, _)| id)
+                .eq([file]),
+            "{row} single artifact at the registered id"
+        );
+        let artifact = &merged.st.nodes[&file];
+        assert_eq!(
+            artifact.uid,
+            uid_file(root, path, None),
+            "{row} artifact UID"
+        );
+        assert!(artifact.live(), "{row} live artifact");
+        assert_eq!(
+            artifact.fields.get("origin_path"),
+            Some(&value),
+            "{row} typed origin_path"
+        );
+        assert_clean_artifact_merge(&merged);
+        assert_eq!(merged.rows[&origin_key], row, "{row} origin_path dispatch");
+    }
+}
+
+#[test]
 fn equal_artifact_deletions_keep_the_shared_last_path_title() {
     let mut base = artifact_deletion_base();
     let mut finding = Node::new(uid(Nid(4)), "finding", &base.schema, Creator::default());
