@@ -886,7 +886,7 @@ A case that asserts the hash carries the encoding in hex and the hash line above
 | [60 §2.5] "Commit body" row ([AR §4.3] idempotency pair) | the value of `idem_payload`: `H` of the `TX` root. The field layout is [F06]'s; the idempotency record is [F11]'s | §7.2 |
 | [50] F1 | how the C-AST uses `lq_name`, the forward names, the stored name, `reverse_names` and `symmetric`. The schema row is [F08]'s | §5.4, C-8 |
 | [50] F2 | how the C-AST uses `coerce` (priority, revision-integer). The schema row is [F08]'s | §5.5 |
-| [90 §10.1] "LQ card" row (and [60 §2.5] "Harness-agnostic interface": the card's display spelling) | that the canonical form, its encoding and every hash are independent of the display spelling. The spelling and its ablation are [LQ/gql-spelling §4]'s and [LQ/card]'s | §1.3 |
+| [90 §10.1] "LQ card" row (and [60 §2.5] GT13 paragraph after the protocol decisions) | that the canonical form, its encoding and every hash are independent of the display spelling. The spelling and its ablation are [LQ/gql-spelling §4]'s and [LQ/card]'s | §1.3 |
 
 No other [60 §2.5] row, R-1…R-18 item, F-item, X-F item or [90 §10.1] item is specified here.
 
