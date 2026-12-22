@@ -2718,6 +2718,113 @@ fn an_ordinary_merge_coalesces_equal_branch_edits() {
     );
 }
 
+/// FC-026 and RE-007: an ordinary edge-only landing advances the owner's revision without updating its fields.
+#[test]
+fn an_edge_only_merge_updates_only_the_touched_node_revision() {
+    use crate::lq::eval::{QueryReq, V};
+    use crate::state::{EdgeKey, EdgeProps};
+
+    let mut s = S::base();
+    assert!(s.st.dag.commits.is_empty());
+    assert_eq!(tip(&s, "main"), None);
+    let base = s.ok(
+        tx(vec![
+            task("source", "Revision source"),
+            task("control", "Revision control"),
+        ]),
+        orch(),
+    );
+    assert_eq!(base.commit, Some(1));
+    for lane in ["lane/ours", "lane/theirs"] {
+        s.ok(branch(lane, "main"), orch());
+        assert_eq!(tip(&s, lane), Some(1));
+    }
+
+    let ours = s.ok(
+        tx(vec![set(2, &[("priority", P::Int(1))])]),
+        fresh_on("lane/ours"),
+    );
+    assert_eq!(ours.commit, Some(2));
+    let theirs = s.ok(tx(vec![link(1, "blocks", 2)]), fresh_on("lane/theirs"));
+    assert_eq!(theirs.commit, Some(3));
+    for (lane, seq) in [("lane/ours", 2), ("lane/theirs", 3)] {
+        assert_eq!(tip(&s, lane), Some(seq));
+        assert_eq!(s.st.dag.commits[&seq].parents, [1]);
+    }
+
+    let revisions = |s: &S, lane, id| {
+        let text = format!("MATCH (n:task) WHERE n.id = #{id} RETURN n.rev, n.created, n.updated");
+        let read = s.st.query(&QueryReq::lq(&text), &fresh_on(lane)).unwrap();
+        assert_eq!(read.exit, 0, "{lane} #{id}");
+        let [row]: [Vec<V>; 1] = read.rows.try_into().expect("one live task row");
+        let [rev, created, updated] = row.try_into().expect("three revision cells");
+        [rev, created, updated]
+    };
+    let ours_before = [revisions(&s, "lane/ours", 1), revisions(&s, "lane/ours", 2)];
+    let theirs_before = [
+        revisions(&s, "lane/theirs", 1),
+        revisions(&s, "lane/theirs", 2),
+    ];
+
+    let reply = s.ok(ordinary_merge("lane/theirs", "lane/ours"), fresh_on("main"));
+    let merge = data(&reply);
+    assert_eq!((reply.outcome, reply.exit), (Outcome::Ok, 0));
+    assert_eq!(merge.outcome, "landed");
+    assert_eq!(merge.lca, [1]);
+    assert!(!merge.virtual_base);
+    assert!(merge.sync.is_none() && merge.staging_ref.is_none());
+    assert!(merge.conflicts.is_empty() && merge.violations.is_empty());
+    assert_eq!(
+        (reply.rev, reply.commit, reply.rev_new),
+        (Some(2), Some(4), Some(4))
+    );
+    assert_eq!(tip(&s, "lane/ours"), Some(4));
+    assert_eq!(tip(&s, "lane/theirs"), Some(3));
+    let commit = &s.st.dag.commits[&4];
+    assert_eq!((commit.kind, commit.seq, commit.ref_seq), ("merge", 4, 2));
+    assert_eq!(commit.parents, [2, 3]);
+    assert!(commit.sync_base.is_none() && commit.stage.is_none());
+
+    let edge_key = Key::Node(
+        Nid(1),
+        Aspect::Edge(EdgeKey {
+            kind: "blocks".into(),
+            dst: Nid(2),
+            disc: None,
+        }),
+    );
+    let edge = KState::Plain(Some(KVal::Edge(EdgeProps::default())));
+    assert_eq!(commit.changeset.len(), 1);
+    assert_eq!(commit.changeset[&edge_key], (KState::ABSENT, edge.clone()));
+    assert_eq!(state(&s, "lane/ours").kstate(&edge_key), edge);
+    assert_eq!(field(&s, "lane/ours", 2, "priority"), prio("P1"));
+
+    let [rev, created, updated] = revisions(&s, "lane/ours", 1);
+    assert_eq!(rev, V::Rev(4), "landed Task #1 rev");
+    assert_eq!((created, updated), (V::Rev(1), V::Rev(1)));
+    assert_eq!(
+        revisions(&s, "lane/ours", 2),
+        [V::Rev(2), V::Rev(1), V::Rev(2)]
+    );
+    assert_eq!(
+        ours_before,
+        [
+            [V::Rev(1), V::Rev(1), V::Rev(1)],
+            [V::Rev(2), V::Rev(1), V::Rev(2)]
+        ]
+    );
+    assert_eq!(
+        theirs_before,
+        [
+            [V::Rev(3), V::Rev(1), V::Rev(1)],
+            [V::Rev(1), V::Rev(1), V::Rev(1)]
+        ]
+    );
+
+    assert_eq!(s.st.dag.local_seqs(Some(4), Nid(1)), (4, 1, 1));
+    assert_eq!(s.st.dag.local_seqs(Some(4), Nid(2)), (2, 1, 2));
+}
+
 #[test]
 fn an_ordinary_merge_combines_independent_body_edits() {
     use crate::state::{Body, Changeset};
