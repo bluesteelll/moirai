@@ -531,6 +531,45 @@ fn deleting_a_gate_endpoint_drops_or_repoints_the_structural_edge() {
                 );
             }
             assert_eq!(replacement_out, control, "{row}: control gate is unchanged");
+            if replacement.is_none() {
+                let [
+                    [task_before, verdict_before, control_before],
+                    [task_after, verdict_after, control_after],
+                ] = [&before, &after].map(|snapshot| {
+                    [task_id, verdict_id, replacement_task].map(|id| {
+                        snapshot
+                            .nodes
+                            .iter()
+                            .find(|node| node.id == id)
+                            .unwrap_or_else(|| panic!("{row}: snapshot contains {id}"))
+                            .derived
+                            .as_ref()
+                    })
+                });
+                assert!(
+                    task_before.is_some_and(|task| task.gated),
+                    "{row}: original Task was gated"
+                );
+                assert!(
+                    task_after.is_none(),
+                    "{row}: deleted Task has no derived row"
+                );
+                assert!(
+                    control_before.is_some_and(|task| task.gated),
+                    "{row}: control Task was gated"
+                );
+                assert!(
+                    control_after.is_some_and(|task| task.gated),
+                    "{row}: control Task is still gated"
+                );
+                assert_eq!(
+                    verdict_before
+                        .expect("EG-011: surviving Verdict has a derived row before deletion"),
+                    verdict_after
+                        .expect("EG-011: surviving Verdict has a derived row after deletion"),
+                    "{row}: surviving Verdict derived row changed"
+                );
+            }
         }
     }
 }
