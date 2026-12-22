@@ -2,8 +2,11 @@
 //! RS-007's hierarchy rule, the existence policies, and properties over random edits of both sides.
 
 use super::*;
+use crate::r4::anchor::{Anchor, Consts, Form, Watch, capture};
+use crate::r4::text::oid;
+use crate::r4::uid::{CaptureId, EdgeAnchor};
 use crate::state::{Body, Creator, EdgeProps, Tomb};
-use crate::value::MoveClass;
+use crate::value::{Algo, MoveClass};
 use proptest::prelude::*;
 
 fn uid(n: Nid) -> Uid {
@@ -636,6 +639,331 @@ fn different_artifact_paths_make_one_observation_conflict() {
         land_or_stage(merged.violations.len(), merged.conflicts.len(), false),
         "land-conflicted",
         "LM-006 disposition"
+    );
+}
+
+const ANCHOR_TASK: Nid = Nid(1);
+const ANCHOR_FILE: Nid = Nid(2);
+const ANCHOR_CONTENT: &[u8] =
+    b"New citation.\nRemoved citation.\nOriginal citation.\nNorth citation.\nSouth citation.\n";
+const ANCHOR_ALGO: Algo = Algo::Sha256;
+
+fn anchor_merge_base() -> State {
+    let mut state = State::default();
+    let schema = &state.schema;
+    let mut task = Node::new(uid(ANCHOR_TASK), "task", schema, Creator::default());
+    task.set_field(
+        schema,
+        "title",
+        Some(Value::Text("Review citations".into())),
+    );
+    let mut artifact = link_artifact(schema, "project", "docs/anchor-merge.md");
+    artifact.set_field(
+        schema,
+        "oid",
+        Some(Value::Oid(oid(ANCHOR_ALGO, ANCHOR_CONTENT))),
+    );
+    artifact.set_field(
+        schema,
+        "bytes",
+        Some(Value::Int(ANCHOR_CONTENT.len() as i64)),
+    );
+    state.nodes.insert(ANCHOR_TASK, task);
+    state.nodes.insert(ANCHOR_FILE, artifact);
+    state
+}
+
+fn capture_test_anchor(
+    state: &State,
+    line: u32,
+    watch: Option<Watch>,
+    existing: &[EdgeAnchor],
+) -> Anchor {
+    let task = &state.nodes[&ANCHOR_TASK];
+    let file = &state.nodes[&ANCHOR_FILE];
+    assert!(task.live() && file.live());
+    assert_eq!(file.status, "present");
+    let (anchor, identity) = capture(
+        task.uid,
+        file.uid,
+        &Form::Lines(line, line),
+        Some(ANCHOR_CONTENT),
+        watch,
+        None,
+        ANCHOR_ALGO,
+        existing,
+        &Consts::DRAFT,
+    )
+    .expect("ordinary line capture");
+    assert!(matches!(identity, CaptureId::New { .. }));
+    assert_ne!(anchor.uid, Uid::ZERO);
+    let record = anchor.to_canon();
+    assert_eq!(
+        (&*record.kind, &*record.mode, &*record.watch),
+        ("quote", "live", "span")
+    );
+    assert_eq!(record.hint, Some((line, line)));
+    assert!(!record.window.is_empty());
+    assert!(record.span_hash.is_some());
+    assert_eq!(record.blob.map(Value::Oid).as_ref(), file.fields.get("oid"));
+    assert_eq!(
+        record.text.expect("held selector text").quote,
+        ANCHOR_CONTENT
+            .split(|&byte| byte == b'\n')
+            .nth(line as usize - 1)
+            .unwrap(),
+        "line {line} quote"
+    );
+    anchor
+}
+
+fn repin_test_anchor(state: &State, old: &Anchor, line: u32) -> Anchor {
+    // Explicit --at repin recaptures the selector and retains the original identity fields.
+    let mut repinned = capture_test_anchor(state, line, Some(old.watch), &[]);
+    repinned.uid = old.uid;
+    repinned.captured = old.captured;
+    repinned.pred = old.pred;
+    repinned
+}
+
+fn anchor_edge(anchor: &Anchor) -> (EdgeKey, EdgeProps) {
+    (
+        EdgeKey {
+            kind: "at".into(),
+            dst: ANCHOR_FILE,
+            disc: Some(anchor.uid),
+        },
+        EdgeProps {
+            flagged: false,
+            pinned: None,
+            anchor: Some(Box::new(anchor.to_canon())),
+        },
+    )
+}
+
+fn with_anchors(state: &State, edges: &[(EdgeKey, EdgeProps)]) -> State {
+    let mut state = state.clone();
+    state
+        .nodes
+        .get_mut(&ANCHOR_TASK)
+        .unwrap()
+        .out
+        .extend(edges.iter().cloned());
+    state
+}
+
+fn anchor_value(props: Option<&EdgeProps>) -> KState {
+    KState::Plain(props.cloned().map(KVal::Edge))
+}
+
+fn anchor_key(edge: &EdgeKey) -> Key {
+    Key::Node(ANCHOR_TASK, Aspect::Edge(edge.clone()))
+}
+
+fn merge_anchors(base: &State, dst: &State, src: &State, label: &str) -> Merged {
+    for (side, state) in [("base", base), ("dst", dst), ("src", src)] {
+        assert_eq!(
+            crate::inv::i11_schema_conformance(state),
+            Ok(()),
+            "{label} {side} I11"
+        );
+        assert_eq!(
+            state.nodes[&ANCHOR_FILE], base.nodes[&ANCHOR_FILE],
+            "{label} {side} artifact"
+        );
+    }
+    let merged = run(base, dst, src, Op::Merge);
+    assert_eq!(
+        crate::inv::i11_schema_conformance(&merged.st),
+        Ok(()),
+        "{label} merged I11"
+    );
+    assert_eq!(
+        merged.st.nodes[&ANCHOR_FILE], base.nodes[&ANCHOR_FILE],
+        "{label} merged artifact"
+    );
+    assert_eq!(merged.violations, [], "{label} violations");
+    merged
+}
+
+fn assert_anchor_output(merged: &Merged, key: &Key, row: &str, action: &str, expected: KState) {
+    assert_eq!(
+        merged.rows.get(key).map(String::as_str),
+        Some(row),
+        "{row} {action} row"
+    );
+    assert_eq!(
+        merged.st.kstate(key),
+        expected,
+        "{row} {action} keyed value"
+    );
+}
+
+/// LM-018: two independent ordinary captures from an absent base land once.
+#[test]
+fn same_anchor_capture_from_both_tips_lands_once() {
+    let base = anchor_merge_base();
+    let ours = anchor_edge(&capture_test_anchor(&base, 1, None, &[]));
+    let theirs = anchor_edge(&capture_test_anchor(&base, 1, None, &[]));
+    assert_eq!(
+        ours, theirs,
+        "LM-018 same capture key and complete properties"
+    );
+    let key = anchor_key(&ours.0);
+    let expected = anchor_value(Some(&ours.1));
+    let dst = with_anchors(&base, std::slice::from_ref(&ours));
+    let src = with_anchors(&base, &[theirs]);
+    assert_eq!(base.kstate(&key), KState::ABSENT, "LM-018 absent base");
+    assert_eq!(dst.kstate(&key), expected, "LM-018 dst capture");
+    assert_eq!(src.kstate(&key), expected, "LM-018 src capture");
+
+    let merged = merge_anchors(&base, &dst, &src, "LM-018");
+    assert_anchor_output(&merged, &key, "LM-018", "equal captures", expected);
+    assert_eq!(
+        merged.st.nodes[&ANCHOR_TASK].out,
+        BTreeMap::from([ours]),
+        "LM-018 raw edges"
+    );
+    assert_eq!(merged.conflicts, [], "LM-018 conflicts");
+    assert_eq!(
+        land_or_stage(merged.violations.len(), merged.conflicts.len(), false),
+        "land",
+        "LM-018 disposition"
+    );
+}
+
+/// LM-019 and LM-020: add, remove and repin land when either tip made the changes.
+#[test]
+fn one_sided_anchor_changes_land_in_either_orientation() {
+    let empty = anchor_merge_base();
+    let removed = capture_test_anchor(&empty, 2, None, &[]);
+    let original = capture_test_anchor(&empty, 3, None, &[removed.edge_anchor()]);
+    let repin = repin_test_anchor(&empty, &original, 4);
+    let added = anchor_edge(&capture_test_anchor(
+        &empty,
+        1,
+        None,
+        &[repin.edge_anchor()],
+    ));
+    let removed = anchor_edge(&removed);
+    let original = anchor_edge(&original);
+    let repin = anchor_edge(&repin);
+    assert_ne!(removed.0, original.0);
+    assert_ne!(added.0, removed.0);
+    assert_ne!(added.0, original.0);
+    assert_eq!(original.0, repin.0);
+    assert_ne!(canon::edge_value(&original.1), canon::edge_value(&repin.1));
+    let base = with_anchors(&empty, &[removed.clone(), original.clone()]);
+    let changed = with_anchors(&empty, &[added.clone(), repin.clone()]);
+    let cases = [
+        ("add", anchor_key(&added.0), None, Some(&added.1)),
+        ("remove", anchor_key(&removed.0), Some(&removed.1), None),
+        (
+            "repin",
+            anchor_key(&original.0),
+            Some(&original.1),
+            Some(&repin.1),
+        ),
+    ];
+    for (action, key, before, after) in &cases {
+        assert_eq!(
+            base.kstate(key),
+            anchor_value(*before),
+            "{action} base value"
+        );
+        assert_eq!(
+            changed.kstate(key),
+            anchor_value(*after),
+            "{action} changed tip value"
+        );
+    }
+
+    let expected_edges = BTreeMap::from([added.clone(), repin.clone()]);
+    for (dst, src, row) in [(&changed, &base, "LM-019"), (&base, &changed, "LM-020")] {
+        let merged = merge_anchors(&base, dst, src, row);
+        for (action, key, _, after) in &cases {
+            assert_anchor_output(&merged, key, row, action, anchor_value(*after));
+        }
+        assert_eq!(
+            merged.st.nodes[&ANCHOR_TASK].out, expected_edges,
+            "{row} raw edges"
+        );
+        assert_eq!(merged.conflicts, [], "{row} conflicts");
+        assert_eq!(
+            land_or_stage(merged.violations.len(), merged.conflicts.len(), false),
+            "land",
+            "{row} disposition"
+        );
+    }
+}
+
+/// LM-021: two different repins produce one ordered FieldEdit over a single raw anchor.
+#[test]
+fn differing_repins_make_one_anchor_field_edit() {
+    let empty = anchor_merge_base();
+    let capture = capture_test_anchor(&empty, 3, None, &[]);
+    let original = anchor_edge(&capture);
+    let ours = anchor_edge(&repin_test_anchor(&empty, &capture, 4));
+    let theirs = anchor_edge(&repin_test_anchor(&empty, &capture, 5));
+    assert_eq!(original.0, ours.0);
+    assert_eq!(original.0, theirs.0);
+    let identities = [&original.1, &ours.1, &theirs.1].map(|props| {
+        let anchor = props.anchor.as_ref().unwrap();
+        (anchor.captured, anchor.pred)
+    });
+    assert_eq!(
+        identities,
+        [(capture.captured, capture.pred.map(|p| p.0)); 3]
+    );
+    let [base_value, dst_value, src_value] =
+        [&original.1, &ours.1, &theirs.1].map(canon::edge_value);
+    assert_ne!(base_value, dst_value);
+    assert_ne!(base_value, src_value);
+    assert_ne!(dst_value, src_value);
+    let key = anchor_key(&original.0);
+    let [base, dst, src] =
+        [&original, &ours, &theirs].map(|edge| with_anchors(&empty, std::slice::from_ref(edge)));
+    for (side, state, props) in [
+        ("base", &base, &original.1),
+        ("dst", &dst, &ours.1),
+        ("src", &src, &theirs.1),
+    ] {
+        assert_eq!(
+            state.kstate(&key),
+            anchor_value(Some(props)),
+            "LM-021 {side} value"
+        );
+    }
+
+    let merged = merge_anchors(&base, &dst, &src, "LM-021");
+    assert_anchor_output(
+        &merged,
+        &key,
+        "LM-021",
+        "differing repins",
+        KState::Conflict(Box::new(Conflict {
+            class: "FieldEdit".into(),
+            base: Some(KVal::Edge(original.1)),
+            ours: Some(KVal::Edge(ours.1.clone())),
+            theirs: Some(KVal::Edge(theirs.1)),
+            prov: None,
+            images: [None, None, None],
+        })),
+    );
+    assert_eq!(
+        merged.st.nodes[&ANCHOR_TASK].out,
+        BTreeMap::from([ours]),
+        "LM-021 provisional raw edge"
+    );
+    assert_eq!(
+        merged.conflicts,
+        [(key, "FieldEdit".into())],
+        "LM-021 conflicts"
+    );
+    assert_eq!(
+        land_or_stage(merged.violations.len(), merged.conflicts.len(), false),
+        "land-conflicted",
+        "LM-021 disposition"
     );
 }
 
