@@ -158,7 +158,7 @@ between whole designs or confirm one rather than fill a value:
 
 | decision | where recorded | decided by | effect |
 |---|---|---|---|
-| whether M1 builds the leader | [reviews/a1-dispositions] Holes; [F16] P-95 | measurements 1, 2 and T2 (WP-52, WP-53e) | changes no rule of [F16] |
+| M1 builds the leader with CLI forwarding | [AR §2.2]; [60 §3.1, §3.14]; [F16] P-95 | measurements 1 and 2 (WP-52) support the recorded decision; T2 remains part of measurement 14 (WP-53e) | forwarded writes use the durability path of [F16]; M1 rechecks writer wait and hold on the product ([AR §8.2]) |
 | T1's structure (Option A, sealed columnar segments and a tail overlay) | [F09] open point OP-09-01 | R-50, with the product recheck at M1's exit ([PLAN §5]) | Option A with item 1a is provisional until that exit; Option B is the format-v2 fallback |
 | `MOVEFILE_WRITE_THROUGH` on every Windows rename | [F15 §5.8], [F16] P-82 | measurement 17, deferred with the rig to after the release | stays until then; decides nothing at M0 |
 | failed-flush behaviour | [F15 §3.3] FM-3.9 | measurement 18, deferred | item (3) keeps its widest reading |
