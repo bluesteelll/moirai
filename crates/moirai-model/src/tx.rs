@@ -2973,8 +2973,8 @@ impl<'a> Cand<'a> {
     /// `resolve` ([API §9.2]; [F12 §6.5]): on a work or plan branch a flagged edge's key re-points or drops it
     /// (FL-005, FL-006); a conflict key takes a side's value or a given value; on a staging ref, a key of G's staged
     /// violations takes a value too ([`Cand::resolve_violation`]). `drop` is usage on every key but a flagged edge. Any
-    /// other key that parses is `not_found` ([F12 §6.6]). It is the explicit door that settles a file node's
-    /// `DeleteVsModify`, which has no automatic policy ([RULES/link-merge-rules] LV-009).
+    /// other key that parses is `not_found` ([F12 §6.6]). This is the explicit resolution door for an emitted
+    /// file-node `DeleteVsModify` ([RULES/link-merge-rules] LV-009).
     // rule: FL-007, LV-009
     pub fn resolve_key(&mut self, key: &str, take: &Take) -> Res<()> {
         self.cx.rights.statement(self.stmt, "resolve")?;

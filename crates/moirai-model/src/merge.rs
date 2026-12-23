@@ -119,9 +119,10 @@ pub struct Ctx<'a> {
     pub dst_main: bool,
     /// dst is a `plan/*` ref (V12).
     pub dst_plan: bool,
-    /// `--policy` (`delete-wins` or `resurrect`, AP-004, AP-005).
+    /// Explicit `--policy` (`delete-wins` or `resurrect`, AP-004, AP-005). In ordinary artifact LM-010 it takes
+    /// priority over the destination policy, including automatic sides (R-1061).
     pub policy: Option<&'a str>,
-    /// `merge.policy.<kind>`: `none`, `ours` or `theirs` (AP-001 to AP-003).
+    /// Destination `merge.policy.<kind>` values (AP-001 to AP-005).
     pub auto: &'a BTreeMap<String, String>,
     /// The store's uid of a `#N` (a node none of the three states holds: a tombstone reference).
     pub uid: &'a dyn Fn(Nid) -> Uid,
@@ -773,9 +774,14 @@ impl Engine<'_, '_> {
                 Disp::Structural if self.cx.op != Op::Virtual => Some(static_class(conflict)),
                 _ => None,
             };
-            // AP-002, AP-003: an automatic side for a value conflict on a key of the node's kind (never inside a
-            // virtual merge, VB-019).
+            // R-1061 keeps RS-008's conflict when an ordinary artifact merge supplies an explicit existence policy.
+            let command_artifact_policy = self.cx.op == Op::Merge
+                && self.cx.policy.is_some()
+                && r.id == "LM-010"
+                && matches!(k, Key::Node(n, Aspect::Existence) if self.kind(*n).as_deref() == Some("artifact"));
+            // AP-002 and AP-003 take the configured side of an eligible value conflict (VB-019 excludes virtual merges).
             if d == Disp::Value
+                && !command_artifact_policy
                 && let Some(side) = self.auto_side(k)
             {
                 let v = if side == Side::Ours {
