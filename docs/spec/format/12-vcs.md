@@ -1071,8 +1071,8 @@ G's view is the staged candidate: tip(dst) with the merged changes and the confl
 ### 9.3 Resolving on a staging ref
 
 `resolve KEY …` and `RESOLVE` statements on G append `ordinary` commits to G, each with one parent (tip G) and `Resolve`
-ops (§6.5); `resolve --all --policy P` appends one. Only `Resolve` ops and the companion ops §6.5 puts in the same commit
-may appear in commits on G after its staged commit (E305 otherwise, [LQ/errors]): the `Move`, `AddEdge` and
+ops (§6.5); `resolve --all --policy P` appends one. In these direct kind-0 resolution commits, only `Resolve` ops and the
+companion ops §6.5 puts in the same commit may appear (E305 otherwise, [LQ/errors]): the `Move`, `AddEdge` and
 `SetEdgeProps` of a live existence side's restore, the `AddEdge` of a `repoint`, and the `RemoveEdge` of a
 `SupersedeFork` resolution.
 
@@ -1090,10 +1090,14 @@ P₂ its second parent (kinds 1, 2) or its origin (kinds 3, 4), and D₁ = the c
    destination, this pre-overlay calculation repeats, including the comparison disposition. When D₁ = D₀ and s is still
    the initial staged commit, step 1 reproduces the initial staged candidate values. When s is a re-stage, it holds the
    final overlaid and validated candidate from step 4, which can differ from the pre-overlay candidate even when D₁ = D₀.
-2. **Overlay.** The **resolved keys** are every key that a `Resolve` op of G's commits names, `new` equal to `old`
-   included ([F06 §7.8] NF-3), and every key of a companion op in the same commit (§9.3: `Move`, `AddEdge`, `RemoveEdge`,
-   `SetEdgeProps`). For each resolved key k, select the newest resolving commit in G's `ref_seq` order. Let D_k be the
-   first parent of the newest staged commit of G that precedes the selected commit. The resolution applies when the
+2. **Overlay.** The **resolved keys** are every key named by an eligible `Resolve` op of G's commits, `new` equal to
+   `old` included ([F06 §7.8] NF-3), and every key of an admitted §9.3 companion op in the same direct kind-0 resolution
+   commit (`Move`, `AddEdge`, `RemoveEdge`, `SetEdgeProps`). A carried `Resolve` in G's first staged commit (kind 1, 2, 3
+   or 4) is excluded from both the resolved keys and the newest-resolver selection. It remains in that commit's
+   semantic changeset and supplies no overlay or `stale_resolution` warning. A different eligible `Resolve` of the same
+   key can still participate. Direct §9.3 resolutions and carried `Resolve` ops in later staged commits are eligible.
+   For each resolved key k, select the newest eligible resolving commit in G's `ref_seq` order. Let D_k be the first
+   parent of the latest staged commit of G strictly preceding the selected commit. The resolution applies when the
    whole value of k in state(D₁) equals its value in state(D_k). Otherwise it is **stale**: k keeps the candidate's value
    and the command prints one `stale_resolution` warning of [F19 §10.4] per stale key. An older resolver cannot supply an
    overlay for that key.
@@ -1149,11 +1153,11 @@ P₂ its second parent (kinds 1, 2) or its origin (kinds 3, 4), and D₁ = the c
    - re-stage: one `Commit` on G with the same parents and fields, `ref_old` = `id16`(tip G), holding the final
      candidate's net changeset against D₁ and its `Violation` ops; G stays.
 
-   With unchanged operation inputs and no added resolutions, a later continuation reconstructs the same pre-overlay
-   comparison, applies the same overlays and yields the same comparison disposition in the scope above. The scoped
-   `Resolve.new` rule supplies the accepted direct resolution value even when the prior re-stage recorded a different
-   final value at `tip(G)`. A resolution can still be stale against its own D_k even when the destination stayed fixed
-   after the re-stage.
+   With unchanged operation inputs and no added eligible resolver (including a carried `Resolve` in a re-stage), a
+   later continuation reconstructs the same pre-overlay comparison, applies the same overlays and yields the same
+   comparison disposition in the scope above. The scoped `Resolve.new` rule supplies the accepted direct resolution
+   value even when the prior re-stage recorded a different final value at `tip(G)`. A resolution can still be stale
+   against its own D_k even when the destination stayed fixed after the re-stage.
 
 This is [RULES/merge-table] PR-014 ("re-runs steps 5–8 against the current dst tip with the staged resolutions as an
 overlay") made exact for a dst that moved after staging: no resolution silently overwrites a later dst change (open point 23).
