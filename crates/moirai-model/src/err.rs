@@ -145,6 +145,7 @@ pub const LQ_CODES: &[(&str, &str, u8)] = &[
     ("E116", "step_variable_out_of_scope", 2),
     ("E117", "store_local_in_definition", 2),
     ("E118", "null_comparison", 2),
+    ("E119", "duplicate_edge_display_name", 2),
     ("E201", "too_broad", 10),
     ("E202", "unbounded_sort", 10),
     ("E301", "unknown_revision", 3),

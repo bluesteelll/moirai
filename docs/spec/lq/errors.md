@@ -11,7 +11,7 @@
 
 ## 1. Scope
 
-1.1. This chapter owns every LQ diagnostic code: `E001`–`E009`, `E101`–`E118`, `E201`–`E202`, `E301`–`E308`, `E401`–`E411`,
+1.1. This chapter owns every LQ diagnostic code: `E001`–`E009`, `E101`–`E119`, `E201`–`E202`, `E301`–`E308`, `E401`–`E411`,
 `E501`–`E505`, `W01`–`W10` and `N01`–`N13`. For each it fixes the name, the severity, the exit code, the component that raises it,
 the frozen text and the JSON object. The texts freeze with the query surface at WP-72 (GT13); before that, WP-73 may change a text, a lint or a code's trigger,
 and after it a changed text is a new grammar version ([50 §7.4] item 6).
@@ -253,6 +253,7 @@ for a later milestone that names it (`reserved`: nothing raises it at M0, and no
 | E116 | `step_variable_out_of_scope` | error | 2 | binder | model | no |
 | E117 | `store_local_in_definition` | error | 2 | binder | model | no |
 | E118 | `null_comparison` | error | 2 | parser ([LQ/grammar-v1.ebnf §P.18]) | model | yes |
+| E119 | `duplicate_edge_display_name` | error | 2 | binder | model | no |
 | E201 | `too_broad` | error | 10 | planner | product | no |
 | E202 | `unbounded_sort` | error | 10 | planner | product | no |
 | E301 | `unknown_revision` | error | 3 | view resolution | model | no |
@@ -396,6 +397,20 @@ E114's bound is [LQ/lexical §8]'s (0 … 2^32 − 1).
 | E116 | `<var> is a step variable of a quantified group and is not visible outside it` | none | `bind the endpoints outside the group: (x)((a)-[...]->(b)){m,n}(y)` |
 | E117 | `a reflog position or anchor handle differs per store` (a reflog revision `REF@n`/`REF@<datetime>`, or an anchor handle `aN` compared in a definition; [50 §4.4] as amended for the A1 re-review's S-02) | none | `use a $param, a c<hex> commit id, a ref name or the anchor's fields` ([50 §4.4], verbatim) |
 | E118 | `a comparison with NULL is never true`; located at the comparison operator for `= NULL`, `<> NULL` and `!= NULL`, and at the property-map key for `{<p>: null}` (spec sync 2b) | `write <x> IS NULL` for `=`, `write <x> IS NOT NULL` for `<>` and `!=`, `write WHERE <v>.<p> IS NULL` for `{<p>: null}` | none |
+| E119 | `edge type <written-edge> has duplicate canonical display name <display>` | none | `write a definition that does not use the colliding edge declarations` |
+
+E119 covers both duplicate-display failures in [LQ/canonical-ast §7.2](canonical-ast.md#72-values). Render
+`<written-edge>` from the name token's identifier value in its written spelling and case, with source quoting removed.
+Render `<display>` as the ASCII-uppercase common canonical display. All matches of a written display fold to that
+same spelling. When lookup otherwise resolves unambiguously, fold the resolved declaration's canonical display.
+Use §2.2's prose back-quotes for both values. The code and message are independent of declaration traversal order.
+
+Locate E119 on the complete written edge-type name token, from its first byte to the first byte after it. Include any
+back-quote delimiters and exclude the pattern colon, alternative separators, bracket, quantifier and arrow. In a type
+list, use the offending member's token span. Use the definition's own text, including an authored alternative's recorded
+portable text when comparing. §3.2 and §4.1 give the line and Unicode-scalar column, BOM-adjusted byte offsets and
+exclusive end. There are no inline hints or candidates. The JSON object has `suggest: []`, `expected: []` and
+`detail: []`, with no code-specific additions.
 
 5.4. **Planner, view and executor errors (E2xx, E3xx, E5xx).**
 
@@ -590,7 +605,7 @@ WP-22's `lq/` fixtures assert these outcomes; the reading echo's text is [LQ/env
 ## 8. Numbering rules
 
 8.1. A code is never reused: E307 stays retired, E008 stays unassigned. A new code is appended after the last code of its range:
-the next free codes are `E010`, `E119`, `E203`, `E309`, `E412`, `E506`, `W11` and `N14`. A new code is a change to this chapter
+the next free codes are `E010`, `E120`, `E203`, `E309`, `E412`, `E506`, `W11` and `N14`. A new code is a change to this chapter
 before the freeze, and a new grammar version after it ([50 §7.4] item 6).
 
 8.2. Identifiers of the form `N13e`, `N14`, `N15` in [AR] and [50] (for example [50 §3.10] item 8's `(N13e)`, [50 §4.2]'s
