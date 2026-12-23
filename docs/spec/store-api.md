@@ -1306,6 +1306,26 @@ kind for `create.fields` and the target kind for `set.fields`, including the kin
 the data statements whose ordinary binder invokes the commit-reference resolver. Text values and text-set elements keep
 their decoded spelling as text.
 
+In keyed Migrate, extend this commit-reference projection to a supplied non-null `resolve.value` when ordinary Resolve
+key classification identifies a node field aspect and the applicable projection gives the field an active commit-ref
+declaration for the node's kind. A key suffix alone cannot establish the aspect. Use the prospective edited schema and
+ordered prefix bindings for fresh projection, or the applicable original entry and landed schemas and original-prefix
+bindings for comparison. Use the same classification whether the conflict is present, absent at entry or would be
+cleared by an earlier statement.
+
+Projection runs no statements. Conflict presence and statement effects remain ordinary ordered execution checks. Apply the
+first applicable refusal in projection order. A later projection refusal can precede a refusal that would arise from
+an earlier statement during execution. Apply ordinary normalization refusals, including a binding
+failure for a legal non-time selector, even if the conflict is absent or would be cleared. With admissible binding, a
+fresh miss continues through ordinary admission and ordinary ordered execution, including `not_found` for a missing
+conflict. Projected `resolve.value` arguments follow the same keyed selection, comparison and refusal order as other
+projected commit references.
+
+Text values, an unbound key and a field whose type cannot be established keep their ordinary paths. Status, hierarchy,
+body, existence, observation, edge and counter aspects keep their ordinary binders. Side-taking, `repoint`, `drop` and
+ordinary admitted null handling keep their existing paths. Flagged-edge, `SupersedeFork` and staging restrictions stay
+at their ordinary stages. Ordinary Tx and other Resolve entry points keep their own binders.
+
 For fresh projection use the prospective edited schema and ordered prefix bindings for new values. For a `null` removal
 in `set.fields`, use the edited definition when active. The active entry definition can bind the removal when the migration
 retired an ordinary stored field and thereby made the edited definition inactive. An absent entry remains absent. A new
@@ -1351,8 +1371,10 @@ coordinate as the field, `a full commit ID for a keyed time selection` as the sh
 supplied argument as the value. Visit `stmts` positions in input order, typed members within a statement in bytewise name
 order and set elements in input order. Report the first applicable refusal. A typing, syntax or structurally determinable
 applicability refusal encountered first keeps its ordinary diagnostic. Coordinates include `stmts[2].pinned` and
-`stmts[2].fields["evidence"][1]`, where `[1]` is the first supplied set element. All statement, item and element positions
-are 1-based. The coordinate appears only in `message`. Use the existing F19 common and code-specific keys.
+`stmts[2].fields["evidence"][1]`, where `[1]` is the first supplied set element. Use `stmts[i].value` for the projected
+Resolve value, for example `stmts[1].value expects a full commit ID for a keyed time selection; got HEAD@2026-01-02`.
+All statement, item and element positions are 1-based. The coordinate appears only in `message`. Use the existing F19
+common and code-specific keys.
 
 For a supplied `items[].default` value in an already admitted ordinary path invoking the commit-reference resolver, apply
 the same guard before `stmts`, visiting items and any set elements in input order. Use `items[i].default` or
