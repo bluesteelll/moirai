@@ -1112,11 +1112,13 @@ contains a query of S, makes one `QueryCycle` violation:
   the component in ascending name order.
 
 **12.5.5 Order.** Coalesce `QueryInvalid` findings from an initial ordinary named-query comparison
-([LQ/canonical-ast §7.2](../lq/canonical-ast.md#72-values)) with the candidate V10 findings. Emit one `QueryInvalid`
-violation per query key, ascending bytewise by the key's query name, which is the canonical key order of `QUERIES` items
-([F07], open point 17). Emit the full sequence at the VO-2 V10 slot ([F13 §5]), after V01–V09 and before V11–V13,
-including when §12.5.1 skips the candidate check. V11's `QueryCycle` violations follow in their own slot, in ascending
-bytewise order by the key's query name.
+([LQ/canonical-ast §7.2](../lq/canonical-ast.md#72-values)) and final comparison-origin findings from continuation
+([F12 §9.4](12-vcs.md#94-merge---continue) step 3) with the ordinary V10 findings for the final candidate. The continuation
+findings include refreshed failures and reconstructed failures that survive step 3. Emit one `QueryInvalid` violation
+per query key, ascending bytewise by the key's query name, which is the canonical key order of `QUERIES` items ([F07],
+open point 17). Emit the full sequence at the VO-2 V10 slot ([F13 §5]), after V01–V09 and before V11–V13, including when
+§12.5.1 skips the candidate check. V11's `QueryCycle` violations follow in their own slot, in ascending bytewise order by
+the key's query name.
 
 **12.5.6 Outcome.** §12.4. On a write the first violation refuses the block with E405: for `QueryCycle` the rule
 `named-query cycle (QueryCycle)` with the cycle as its detail line; for `QueryInvalid` the rule `named queries bind
