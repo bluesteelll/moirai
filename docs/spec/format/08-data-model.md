@@ -671,6 +671,17 @@ Cardinality (`card`):
 | 4 | `typical-1` | informative "≤ 1 typical"; not enforced |
 | 5 | `anchors-min-1` | every edge carries at least one anchor (I-F3) |
 
+For each project forest kind independently, an eligible edge's stored source is the child and its destination is its parent.
+A child has at most one distinct parent, and the graph has no directed cycle. A root has zero ancestors. The number of
+parent hops from any child to its root is at most `max_depth`. An admissible project forest declaration has `symmetric`
+clear and `max_depth` in the inclusive range `1..=255`. See §8.6 for eligible rows and declaration conformance.
+
+Apply `card` independently. `many` and `typical-1` add no limit, `max-1-per-src` repeats the outgoing limit for
+project forest edges, and `max-1-active-per-dst` adds its incoming limit for live sources whose status is not a side
+state. `chain-1` still requires that the destination have no out-edge of the kind. The other cardinality rules still
+apply. Siblings may share a parent subject to the independent cardinality rule. Core `parent` and other project
+acyclicity modes keep their own rules.
+
 Properties (`props`): 0 `none`; 1 `pinned` (an optional `pinned_commit`); 2 `flagged`; 3 `anchor` (§10.2).
 
 #### 8.4.7 `uid_derivation` (R-3)
@@ -788,7 +799,7 @@ The **lattice** of an enumeration field is the transitive closure of `covers`. I
 | 5 | `on_src` | `u8` | always | §8.4.6 |
 | 6 | `acyclic` | `u8` | always | §8.4.6 |
 | 7 | `card` | `u8` | always | §8.4.6 |
-| 8 | `max_depth` | `u8` | always | largest number of ancestors under a `forest` kind; 0 otherwise |
+| 8 | `max_depth` | `u8` | always | inclusive ancestor bound under a `forest` kind (§8.4.6); 0 otherwise |
 | 9 | `uid_derivation` | `u8` | always | `none`, or `anchor-key` (§8.4.7) |
 | 10 | `props` | `u8` | always | §8.4.6 |
 | 11 | `eflags` | `u8` | always | bit 0 `symmetric` (F1); bit 1 `same_kind` (source and destination must have the same kind); bits 2–7 reserved-zero |
@@ -800,7 +811,8 @@ The **lattice** of an enumeration field is the transitive closure of `covers`. I
 | 17 | `reading` | `vstr` | always | F1: the reading template: ASCII, one line, 1–200 bytes, containing `{a}` and `{b}` exactly once each ([LQ/envelope §4.4]) |
 
 Project edge kinds are `historical` with `on_dst` = `tombstone`, `on_src` = `retain`, `props` = `none` and
-`uid_derivation` = `none`; their `acyclic` and `card` are free.
+`uid_derivation` = `none`. Fresh admission of a project forest declaration requires the qualifiers in §8.4.6
+([API §§9.8–9.9]). Written-view conformance applies them as specified in §8.6. Their choice of `acyclic` and `card` is otherwise free.
 
 #### 8.5.5 Named query (F3)
 
@@ -847,8 +859,12 @@ A write is refused ([F19]) unless its result conforms to the effective schema of
 3. an artifact's `path`, `origin_path` and `aliases` have its `root` as their root (I-F8, review S-19); a root node's
    `path_moves` entries have its `root` as their root;
 4. a rule whose `authority` is `owner` has an `owner_quote` ([AR §3.2]);
-5. an edge satisfies its kind's endpoint kinds, `same_kind`, `props` and cardinality at write time (§10);
-6. schema items obey §8.2–§8.5; an item that retires or changes a core item is refused.
+5. an edge satisfies its kind's endpoint kinds, `same_kind`, `props` and cardinality at write time (§10).
+   Each project forest kind also satisfies §8.4.6 over the eligible rows defined below;
+6. schema items obey §8.2–§8.5; an item that retires or changes a core item is refused. The written result requires
+   admissible forest qualifiers for every active project forest declaration, even if empty or untouched, and for
+   every retired project forest declaration still governing eligible rows. An unused retired historical declaration
+   may keep its old qualifiers and allocation identity (§8.1).
 
 **Retained tombstone data.** The non-retired kind and header-value requirements in item 1 apply to live uses
 (§8.1). The kind and rendering-only header values retained by a tombstone remain historical under §3.5.
@@ -858,7 +874,19 @@ covers the active edge-kind requirement. The retained declaration still governs 
 `props` and cardinality checks in item 5. An edge from a live source requires a non-retired edge kind, including
 when its destination is a tombstone.
 
-[F13] lists these with their enforcement points (EP-W4 and the merge validator V09) and gates.
+**Project forest rows.** For each kind, use the whole final candidate, including untouched first-parent rows and
+candidate insertions, with one edge per logical key (§10.1). The same graph includes live-source edges of the active
+kind and eligible retained historical out-edges from tombstones under the declaration held for that kind, including
+a retired declaration. Apply the destination restrictions above. An invalid key, missing endpoint or retention-ineligible
+row remains subject to ordinary conformance and supplies no forest edge. Removed rows, reverse adjacency copies,
+rendering-only headers and rows outside the candidate supply no edges. An independent cardinality failure leaves an
+otherwise eligible edge in the forest graph. This eligibility filter applies to the graph and to whether a declaration
+governs eligible rows.
+
+Reading and decoding held historical definitions and rows use their held identity. Exact keyed replay still uses the
+recorded result without the fresh checks ([API §9.9]). Apply written-view conformance at the existing I11 enforcement
+points. [F13] lists these points (EP-W4 and the merge validator V09) and gates. At merge, V09 keeps its ordinary
+structural `SchemaConflict` outcome.
 
 ## 9. The core schema, version 1
 
