@@ -6400,16 +6400,18 @@ mod tests {
         for branching in [false, true] {
             let (mut s, ids) = held_forest(4, forest_item(2, false, Card::Many), |st, n| {
                 forest_row(st, n[0], n[1]);
-                forest_row(st, n[1], n[2]);
-                forest_row(st, n[2], n[1]);
+                forest_row(st, n[1], n[3]);
+                forest_row(st, n[3], n[1]);
                 if branching {
-                    forest_row(st, n[1], n[3]);
+                    // Stored key order puts this acyclic parent ahead of the cyclic parent.
+                    assert!(n[2] < n[3]);
+                    forest_row(st, n[1], n[2]);
                 }
             });
-            forest_i11(&mut s, vec![forest_rank_edit()], vec![], &ids[1..3]);
-            let mut repair = vec![association_unlink(ids[2], ids[1])];
+            forest_i11(&mut s, vec![forest_rank_edit()], vec![], &[ids[1], ids[3]]);
+            let mut repair = vec![association_unlink(ids[3], ids[1])];
             if branching {
-                repair.push(association_unlink(ids[1], ids[3]));
+                repair.push(association_unlink(ids[1], ids[2]));
             }
             s.ok(migration_cmd(vec![forest_rank_edit()], repair), orch());
         }
@@ -6741,31 +6743,44 @@ mod tests {
         );
 
         for in_use in [false, true] {
-            let Item::Edge(mut item) = forest_item(2, true, Card::Many) else {
-                unreachable!()
-            };
-            item.retired = true;
-            let (mut s, ids) = held_forest(2, Item::Edge(item), |st, n| {
+            let item = forest_item(2, true, Card::Many);
+            let key = item.key();
+            let (mut s, ids) = held_forest(2, item, |st, n| {
                 if in_use {
-                    forest_row(st, n[0], n[1]);
-                    st.nodes.get_mut(&n[0]).unwrap().tomb = Some(Default::default());
-                    if st.nodes[&n[1]].uid < st.nodes[&n[0]].uid {
-                        let row = st.nodes.remove(&n[0]).unwrap();
-                        let mut other = st.nodes.remove(&n[1]).unwrap();
-                        let mut row = row;
-                        other.tomb = row.tomb.take();
-                        row.out.clear();
-                        other.out.insert(forest_key(n[0]), Default::default());
-                        st.nodes.insert(n[0], row);
-                        st.nodes.insert(n[1], other);
-                    }
+                    let (src, dst) = if st.nodes[&n[0]].uid < st.nodes[&n[1]].uid {
+                        (n[0], n[1])
+                    } else {
+                        (n[1], n[0])
+                    };
+                    forest_row(st, src, dst);
+                    st.nodes.get_mut(&src).unwrap().tomb = Some(Default::default());
                 }
             });
+            let before = repoint_state(&s.st);
+            let Item::Edge(mut retired) = before.schema.items[&key].clone() else {
+                unreachable!()
+            };
+            retired.retired = true;
+            let retired = Item::Edge(retired);
+            let retire = ItemEdit::Edge("association".into(), Patch::Retire);
             if in_use {
-                let st = repoint_state(&s.st);
-                let tomb = *ids.iter().find(|n| !st.nodes[n].live()).unwrap();
+                let tomb = *ids.iter().find(|n| !before.nodes[n].live()).unwrap();
+                forest_i11(&mut s, vec![retire], vec![], &[tomb]);
+
+                let mut held = (*before).clone();
+                held.schema.items.insert(key, retired);
+                append_held_forest(&mut s, held);
                 forest_i11(&mut s, vec![forest_rank_edit()], vec![], &[tomb]);
             } else {
+                let landed = s.ok(migration_cmd(vec![retire], vec![]), orch());
+                assert_eq!(
+                    landed.data,
+                    migration_result(&["schema:edge:association"], &[])
+                );
+                let after = repoint_state(&s.st);
+                assert!(after.schema.edge("association").is_none());
+                assert_eq!(after.schema.items[&key], retired);
+                assert_eq!(after.nodes, before.nodes);
                 s.ok(migration_cmd(vec![forest_rank_edit()], vec![]), orch());
             }
         }
