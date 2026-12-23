@@ -468,7 +468,7 @@ its error texts to stderr instead of the footer ([LQ/errors §3.1]). Each text i
 |---|---|---|
 | 0 | none; `W01`–`W10`, `N01`–`N13` and hints never set a code | — |
 | 1 | none | `internal` |
-| 2 | E001–E007, E009, E101–E118, E302, E306, E308 | `usage`, `bad_path`, `nonportable_name`, `ambiguous_path`, `anchor_spec`, `bad_value`, `config_key`, `config_value`, `bad_ref_name`, `ref_exists`, `ref_prefix` |
+| 2 | E001–E007, E009, E101–E119, E302, E306, E308 | `usage`, `bad_path`, `nonportable_name`, `ambiguous_path`, `anchor_spec`, `bad_value`, `config_key`, `config_value`, `bad_ref_name`, `ref_exists`, `ref_prefix` |
 | 3 | E301; the `detail` shape's missing ids (N01, N06, N12, [LQ/envelope §5.6]) | `not_found` (a write to a node that is not live included), `commit_pruned` |
 | 4 | E401, E402 | — |
 | 5 | E407 | `not_writer_tree`, `tree_mismatch`, `binding_conflict` |
@@ -1101,6 +1101,13 @@ C's schema and C's other named queries as [50 §4.4] binds a definition, with th
 version ([LQ/canonical-ast]). A parse or bind error makes one `QueryInvalid` violation keyed by Q's `QUERIES` item. Its
 **first diagnostic** is the reported error with the least span start, ties broken by the smaller code.
 
+Apply the duplicate-display rule in [LQ/canonical-ast §7.2](../lq/canonical-ast.md#72-values), with
+E119 ([LQ/errors §5.3](../lq/errors.md)), only when C is an ordinary merge's selected candidate or that ordinary
+merge's final overlaid continuation candidate under [F12 §9.4](12-vcs.md#94-merge---continue). Within that boundary,
+§§12.5.1–12.5.2 govern when V10 runs and which queries are in S. The rule applies to each Q in S even if it did not
+qualify for authored comparison or its comparison was not refreshed. A query outside S produces no candidate V10
+finding.
+
 **12.5.4 V11: `QueryCycle`.** G is the directed graph whose vertices are the named queries of C and which has an edge
 Q → P for every `CALL P(<args>)` in Q's parsed text whose name resolves to the project query P (name lookup is `std`
 first, then the project, [50 §4.4] "Invocation"). A Q that does not parse contributes no edge. `std.*` and `tx.*`
@@ -1130,13 +1137,20 @@ For `QueryInvalid`, use candidate V10's first diagnostic when it reports the que
 diagnostic of the first failing authored alternative in destination, source order. Within a definition, use §12.5.3's
 order of least span start, with ties broken by the smaller code. The probe supplies the suggestion only.
 
+For a `QueryInvalid` suggestion, probe each side's original whole definition in the order below, skipping an absent
+definition. Substitute it for Q in the final candidate C and use C's effective schema and other named queries. Apply
+the duplicate-display rule in [LQ/canonical-ast §7.2](../lq/canonical-ast.md#72-values), with
+E119 ([LQ/errors §5.3](../lq/errors.md)), only when C is an ordinary merge's selected candidate or that ordinary
+merge's final overlaid continuation candidate under [F12 §9.4](12-vcs.md#94-merge---continue). Within that boundary,
+use the rule even when candidate V10 skipped Q and a surviving comparison finding needs a suggestion.
+
 The `Violation{class, description, suggested}` op ([AR §4.3], [F06 §7.7]) carries, for the two classes of F18:
 
 | Field | `QueryInvalid` (70) | `QueryCycle` (71) |
 |---|---|---|
 | `class` | 70 | 71 |
 | `description` | `named query <name> no longer parses: <code> <message>` or `named query <name> no longer binds: <code> <message>`, from the first diagnostic ([LQ/errors] texts), the message cut to 160 bytes | `named queries call each other in a cycle: <w> -> <q2> -> ... -> <w>`, at most 8 names, then `-> ...` |
-| `suggested` | the first of: `moirai resolve <skey> --take <s>` for the first s of (`ours`, `theirs`, `base`) whose definition of Q, substituted for Q in the final candidate C, parses and binds there; otherwise `moirai resolve <skey> --value - with a definition of <name> that binds against this schema` | the first of: `moirai resolve <skey> --take <s>` for the first s of (`ours`, `theirs`, `base`) whose definition of w, or its absence, leaves w on no cycle of C's graph; otherwise `moirai resolve <skey> --value - with a definition of <w> that does not call <q2>` |
+| `suggested` | the first of: `moirai resolve <skey> --take <s>` for the first s of (`ours`, `theirs`, `base`) whose substituted definition parses and binds in the probe above; otherwise `moirai resolve <skey> --value - with a definition of <name> that binds against this schema` | the first of: `moirai resolve <skey> --take <s>` for the first s of (`ours`, `theirs`, `base`) whose definition of w, or its absence, leaves w on no cycle of C's graph; otherwise `moirai resolve <skey> --value - with a definition of <w> that does not call <q2>` |
 
 - `<skey>` is the `QUERIES` item's key in [F12]'s text form, single-quoted (proposed form `query:<name>`, open point 17);
   the sides are those of the operation ([RULES/merge-table]: ours = dst, theirs = src, base = the base state).
