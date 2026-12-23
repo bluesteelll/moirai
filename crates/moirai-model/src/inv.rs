@@ -8,9 +8,9 @@ use crate::derived::Index;
 use crate::idem::{self, Lookup};
 use crate::lq::cast::{BindingId, CEdgeP, CNode, CPath, CStep};
 use crate::lq::eval::{V, expr::Row, val::EdgeV, view::Ev};
-use crate::schema::{Card, EdgeClass, Elem, Props, Ty};
-use crate::state::{EdgeKey, State};
-use crate::value::{Nid, Value};
+use crate::schema::{Card, EdgeClass, EdgeItem, Elem, FieldItem, Props, Ty};
+use crate::state::{EdgeKey, EdgeProps, Node, State};
+use crate::value::{Nid, Uid, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
@@ -421,14 +421,46 @@ pub fn cardinalities(st: &State) -> Result<(), String> {
 
 pub(crate) fn check_cardinalities(st: &State) -> Result<(), CardinalityFailure> {
     check_duplicate_canonical(st)?;
-    let mut per_dst: BTreeMap<(String, Nid), usize> = BTreeMap::new();
+    declared_cardinality(st, CardinalityScope::Live, |n, edge, inbound| {
+        let detail = if inbound {
+            format!("{n} has more than one active {} in-edge", edge.name)
+        } else {
+            format!("{n} has more than one {} edge", edge.name)
+        };
+        Err(CardinalityFailure::Other(detail))
+    })
+}
+
+pub(crate) fn check_migration_duplicates(st: &State) -> Result<(), CardinalityFailure> {
+    check_duplicate_canonical(st)
+}
+
+#[derive(Clone, Copy)]
+enum CardinalityScope<'a> {
+    Live,
+    Migration,
+    ProjectForest(&'a BTreeSet<&'a str>),
+}
+
+// The same V07 observation supplies the ordinary first error and the migration's node witnesses.
+fn declared_cardinality<E>(
+    st: &State,
+    scope: CardinalityScope<'_>,
+    mut observe: impl FnMut(Nid, &EdgeItem, bool) -> Result<(), E>,
+) -> Result<(), E> {
+    let mut per_dst: BTreeMap<(&str, Nid), usize> = BTreeMap::new();
     for (n, x) in &st.nodes {
-        if !x.live() {
+        if matches!(scope, CardinalityScope::Live) && !x.live() {
             continue;
         }
         let mut per_src: BTreeMap<&str, usize> = BTreeMap::new();
-        for k in x.out.keys() {
-            let Some(e) = st.schema.edge(&k.kind) else {
+        for (k, p) in &x.out {
+            if let CardinalityScope::ProjectForest(names) = scope
+                && !names.contains(k.kind.as_str())
+            {
+                continue;
+            }
+            let Some(e) = conforming_edge(st, x, k, p) else {
                 continue;
             };
             match e.card {
@@ -436,21 +468,34 @@ pub(crate) fn check_cardinalities(st: &State) -> Result<(), CardinalityFailure> 
                     let c = per_src.entry(&k.kind).or_default();
                     *c += 1;
                     if *c > 1 {
-                        return Err(CardinalityFailure::Other(format!(
-                            "{n} has more than one {} edge",
-                            k.kind
-                        )));
+                        observe(*n, e, false)?;
+                    }
+                }
+                Card::Chain1
+                    if !matches!(scope, CardinalityScope::Live) && k.kind != "duplicate_of" =>
+                {
+                    let c = per_src.entry(&k.kind).or_default();
+                    *c += 1;
+                    let continuing = st
+                        .nodes
+                        .get(&k.dst)
+                        .is_some_and(|d| d.out.keys().any(|out| out.kind == k.kind));
+                    if *c > 1 || continuing {
+                        observe(*n, e, false)?;
                     }
                 }
                 Card::Max1ActivePerDst if k.kind != "supersedes" && active(st, *n) => {
-                    let c = per_dst.entry((k.kind.clone(), k.dst)).or_default();
+                    let c = per_dst.entry((&k.kind, k.dst)).or_default();
                     *c += 1;
                     if *c > 1 {
-                        return Err(CardinalityFailure::Other(format!(
-                            "{} has more than one active {} in-edge",
-                            k.dst, k.kind
-                        )));
+                        observe(k.dst, e, true)?;
                     }
+                }
+                Card::AnchorsMin1
+                    if matches!(scope, CardinalityScope::ProjectForest(_))
+                        && (k.disc.is_none() || p.anchor.is_none()) =>
+                {
+                    observe(*n, e, false)?;
                 }
                 _ => {}
             }
@@ -504,17 +549,344 @@ pub(crate) fn int_range_violation(range: Option<(i64, i64)>, value: &Value) -> O
 /// every edge meets its kind's endpoint kinds, `same_kind` and properties.
 // spec: [F13 §3.3] I11
 pub fn i11_schema_conformance(st: &State) -> Result<(), String> {
-    let s = &st.schema;
-    let mut required: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+    let mut required = BTreeMap::new();
     for (n, x) in &st.nodes {
+        check_node(st, *n, x, &mut required, None)?;
+    }
+    Ok(())
+}
+
+/// Finds at most ten distinct owners of deferred I11 violations of the edited view.
+pub(crate) fn migration_offenders(st: &State, uid: &dyn Fn(Nid) -> Option<Uid>) -> BTreeSet<Nid> {
+    let mut offenders = BTreeSet::new();
+    let _ = declared_cardinality(st, CardinalityScope::Migration, |n, _, _| {
+        offenders.insert(n);
+        if offenders.len() >= 10 {
+            Err(())
+        } else {
+            Ok(())
+        }
+    });
+    let mut required = BTreeMap::new();
+    for (n, x) in &st.nodes {
+        if offenders.len() >= 10 {
+            break;
+        }
+        if check_node(st, *n, x, &mut required, Some(uid)).is_err() {
+            offenders.insert(*n);
+        }
+    }
+    offenders
+}
+
+// F08 §3.5 retains historical rows under the source policy, or flagged structural rows.
+fn conforming_edge<'a>(
+    st: &'a State,
+    source: &Node,
+    k: &EdgeKey,
+    p: &EdgeProps,
+) -> Option<&'a EdgeItem> {
+    let active = st.schema.edge(&k.kind);
+    if active.is_some() || source.live() {
+        return active;
+    }
+    st.schema
+        .retained_edge(&k.kind)
+        .filter(|e| retains_source_edge(st, k, p, e))
+}
+
+fn retains_source_edge(st: &State, k: &EdgeKey, p: &EdgeProps, e: &EdgeItem) -> bool {
+    (e.class == EdgeClass::Structural && p.flagged && e.on_src == "repoint-or-flag")
+        || (e.class == EdgeClass::Historical
+            && (matches!(e.on_src, "retain" | "retain-warn" | "retain-anchors")
+                || st.nodes.get(&k.dst).is_some_and(|d| !d.live())))
+}
+
+/// A forward project-forest row kept for ordinary diagnostics or graph witnesses.
+pub(crate) type ForestRow<'a> = (Nid, &'a EdgeKey);
+
+#[derive(Default)]
+pub(crate) struct ProjectForestIssues<'a> {
+    /// Malformed forward rows, excluded from declaration use and the graph.
+    pub(crate) ordinary: Vec<(ForestRow<'a>, &'static str)>,
+    /// Failures of the declaration or its graph, independent of ordinary conformance.
+    pub(crate) forest: Vec<ForestFailure<'a>>,
+}
+
+pub(crate) struct ForestFailure<'a> {
+    pub(crate) declaration: &'a EdgeItem,
+    detail: &'static str,
+    /// The supporting forward rows. An empty set attributes the failure to the declaration.
+    pub(crate) rows: Vec<ForestRow<'a>>,
+}
+
+impl ProjectForestIssues<'_> {
+    pub(crate) fn ordinary_issue(&self) -> Option<String> {
+        self.ordinary
+            .first()
+            .map(|&((src, key), detail)| format!("edge:{src}:{}:{} {detail}", key.kind, key.dst))
+    }
+
+    pub(crate) fn has_forest_failure(&self) -> bool {
+        !self.forest.is_empty()
+    }
+
+    pub(crate) fn witnesses(&self) -> impl Iterator<Item = Nid> + '_ {
+        self.forest
+            .iter()
+            .flat_map(|failure| failure.rows.iter().map(|(src, _)| *src))
+    }
+
+    fn forest_detail(&self) -> Option<String> {
+        let failure = self.forest.first()?;
+        let name = &failure.declaration.name;
+        let detail = failure.detail;
+        Some(match failure.rows.first() {
+            Some((src, key)) => format!("edge:{src}:{name}:{} {detail}", key.dst),
+            None => format!("project forest {name} {detail}"),
+        })
+    }
+}
+
+/// Observes only forward rows under held project forest declarations ([F08 §§8.4.6, 8.6]).
+pub(crate) fn project_forest_issues(st: &State) -> ProjectForestIssues<'_> {
+    let mut issues = ProjectForestIssues::default();
+    let mut kinds: BTreeMap<_, _> = st
+        .schema
+        .project_forests()
+        .map(|edge| (edge.name.as_str(), (edge, Vec::new())))
+        .collect();
+    if kinds.is_empty() {
+        return issues;
+    }
+    for (&src, node) in &st.nodes {
+        for (key, props) in &node.out {
+            if let Some((kind, rows)) = kinds.get_mut(key.kind.as_str()) {
+                let row = (src, key);
+                if let Some(detail) = project_forest_row_issue(st, node, row, props, kind) {
+                    issues.ordinary.push((row, detail));
+                } else {
+                    rows.push(row);
+                }
+            }
+        }
+    }
+    for (_, (kind, rows)) in kinds {
+        if !kind.valid_forest_qualifiers() {
+            if !kind.retired || !rows.is_empty() {
+                issues.forest.push(ForestFailure {
+                    declaration: kind,
+                    detail: "requires directed edges and a positive depth bound",
+                    rows,
+                });
+            }
+        } else if !rows.is_empty() {
+            check_forest_graph(kind, rows, &mut issues.forest);
+        }
+    }
+    issues
+}
+
+fn project_forest_row_issue(
+    st: &State,
+    source: &Node,
+    (src, key): ForestRow<'_>,
+    props: &EdgeProps,
+    kind: &EdgeItem,
+) -> Option<&'static str> {
+    let Some(dst) = st.nodes.get(&key.dst) else {
+        return Some("has no destination in the written view");
+    };
+    if conforming_edge(st, source, key, props).is_none()
+        || !source.live() && !retains_source_edge(st, key, props, kind)
+        || !dst.live() && (kind.class != EdgeClass::Historical || kind.on_dst != "tombstone")
+    {
+        return Some("is ineligible for retention");
+    }
+    if key.dst == src || key.disc.is_some() || kind.symmetric && dst.uid < source.uid {
+        return Some("has an invalid project edge key");
+    }
+    if (props.flagged && kind.props != Props::Flagged)
+        || (props.pinned.is_some() && kind.props != Props::Pinned)
+        || props.anchor.is_some()
+    {
+        return Some("carries a property its kind does not admit");
+    }
+    if !kind.src.allows(&source.kind)
+        || !kind.dst.allows(&dst.kind)
+        || kind.same_kind && source.kind != dst.kind
+    {
+        return Some("does not join permitted endpoint kinds");
+    }
+    None
+}
+
+fn check_forest_graph<'a>(
+    declaration: &'a EdgeItem,
+    rows: Vec<ForestRow<'a>>,
+    failures: &mut Vec<ForestFailure<'a>>,
+) {
+    // Eligibility admitted one key per child/parent pair. The reverse map is only for traversal.
+    let mut outgoing: BTreeMap<Nid, Vec<&EdgeKey>> = BTreeMap::new();
+    let mut incoming: BTreeMap<Nid, Vec<Nid>> = BTreeMap::new();
+    for (child, key) in rows {
+        outgoing.entry(child).or_default().push(key);
+        incoming.entry(key.dst).or_default().push(child);
+    }
+    let mut report = |detail, rows: Vec<_>| {
+        if !rows.is_empty() {
+            failures.push(ForestFailure {
+                declaration,
+                detail,
+                rows,
+            });
+        }
+    };
+
+    report(
+        "gives its child more than one parent",
+        outgoing
+            .iter()
+            .filter(|(_, parents)| parents.len() > 1)
+            .flat_map(|(&child, parents)| parents.iter().map(move |&key| (child, key)))
+            .collect(),
+    );
+
+    // A reverse walk from each root reaches only children with a unique, rooted parent walk.
+    // It stops at branching children and never enters a cycle.
+    let mut rooted: Vec<_> = incoming
+        .keys()
+        .filter(|n| !outgoing.contains_key(n))
+        .map(|&n| (n, 0_usize))
+        .collect();
+    let mut deep = Vec::new();
+    let mut rooted_children = 0;
+    while let Some((parent, depth)) = rooted.pop() {
+        if let Some(children) = incoming.get(&parent) {
+            for &child in children {
+                if let [key] = outgoing[&child].as_slice() {
+                    let hops = depth + 1;
+                    if hops > usize::from(declaration.max_depth) {
+                        deep.push((child, *key));
+                    }
+                    rooted_children += 1;
+                    rooted.push((child, hops));
+                }
+            }
+        }
+    }
+    report("gives its child more ancestors than the forest bound", deep);
+    if rooted_children == outgoing.len() {
+        return;
+    }
+
+    // Every edge within a nontrivial strongly connected component lies on a cycle.
+    // A branching child can participate, so follow all eligible parents in both passes.
+    report(
+        "lies on a directed cycle",
+        cyclic_forest_rows(&outgoing, &incoming),
+    );
+}
+
+fn cyclic_forest_rows<'a>(
+    outgoing: &BTreeMap<Nid, Vec<&'a EdgeKey>>,
+    incoming: &BTreeMap<Nid, Vec<Nid>>,
+) -> Vec<ForestRow<'a>> {
+    let mut order = Vec::new();
+    let mut seen = BTreeSet::new();
+    for &start in outgoing.keys() {
+        let mut walk = vec![(start, false)];
+        while let Some((node, finished)) = walk.pop() {
+            if finished {
+                order.push(node);
+            } else if seen.insert(node) {
+                walk.push((node, true));
+                if let Some(parents) = outgoing.get(&node) {
+                    walk.extend(parents.iter().map(|key| (key.dst, false)));
+                }
+            }
+        }
+    }
+
+    let mut cycles = Vec::new();
+    seen.clear();
+    for start in order.into_iter().rev() {
+        let mut walk = vec![start];
+        let mut component = BTreeSet::new();
+        while let Some(node) = walk.pop() {
+            if seen.insert(node) {
+                component.insert(node);
+                if let Some(children) = incoming.get(&node) {
+                    walk.extend(children);
+                }
+            }
+        }
+        if component.len() > 1 {
+            for &child in &component {
+                cycles.extend(
+                    outgoing[&child]
+                        .iter()
+                        .filter(|key| component.contains(&key.dst))
+                        .map(|&key| (child, key)),
+                );
+            }
+        }
+    }
+    cycles
+}
+
+/// The scoped ordinary I11 check used by the direct Schema and non-staged data paths.
+pub(crate) fn project_forest_conformance(st: &State) -> Result<(), String> {
+    let issues = project_forest_issues(st);
+    if let Some(detail) = issues.ordinary_issue() {
+        return Err(detail);
+    }
+    let names = st
+        .schema
+        .project_forests()
+        .map(|edge| edge.name.as_str())
+        .collect::<BTreeSet<_>>();
+    if !names.is_empty() {
+        declared_cardinality(st, CardinalityScope::ProjectForest(&names), |n, edge, _| {
+            Err(format!(
+                "{n}: {} violates its declared cardinality",
+                edge.name
+            ))
+        })?;
+    }
+    if let Some(detail) = issues.forest_detail() {
+        return Err(detail);
+    }
+    Ok(())
+}
+
+pub(crate) fn text_constraint(f: &FieldItem, value: &Value) -> Option<String> {
+    crate::tx::stored_text_constraint(f, value)
+        .err()
+        .map(|e| e.detail)
+}
+
+fn check_node<'a>(
+    st: &'a State,
+    n: Nid,
+    x: &'a Node,
+    required: &mut BTreeMap<&'a str, Vec<String>>,
+    migration_uids: Option<&dyn Fn(Nid) -> Option<Uid>>,
+) -> Result<(), String> {
+    let migration = migration_uids.is_some();
+    let s = &st.schema;
+    if x.live() {
         let Some(k) = s.kind(&x.kind) else {
             return Err(format!("{n}: kind {} is not in the schema", x.kind));
         };
         if s.value(&x.kind, "status", &x.status).is_none() {
             return Err(format!("{n}: {} is not a status of {}", x.status, x.kind));
         }
-        if !x.live() {
-            continue;
+        if migration && s.value(&x.kind, "resolution", &x.resolution).is_none() {
+            return Err(format!(
+                "{n}: {} is not a resolution of {}",
+                x.resolution, x.kind
+            ));
         }
         for (f, v) in &x.fields {
             let Some(fi) = s.field(&x.kind, f) else {
@@ -530,6 +902,14 @@ pub fn i11_schema_conformance(st: &State) -> Result<(), String> {
                 && s.value(&x.kind, f, name).is_none_or(|e| e.retired)
             {
                 return Err(format!("{n}: {name} is not a value of {}.{f}", x.kind));
+            }
+            if migration {
+                if fi.default.as_ref() == Some(v) {
+                    return Err(format!("{n}: {}.{f} stores its default", x.kind));
+                }
+                if let Some(detail) = text_constraint(fi, v) {
+                    return Err(format!("{n}: {detail}"));
+                }
             }
         }
         let req = required.entry(x.kind.as_str()).or_insert_with(|| {
@@ -556,32 +936,44 @@ pub fn i11_schema_conformance(st: &State) -> Result<(), String> {
                 "{n}: a rule with authority owner needs owner_quote"
             ));
         }
-        for (k, p) in &x.out {
-            let Some(e) = s.edge(&k.kind) else {
-                return Err(format!("{n}: edge kind {} is not in the schema", k.kind));
-            };
-            if let Some(d) = st.nodes.get(&k.dst) {
-                let dead_ok = e.class == EdgeClass::Historical;
-                if d.live() || !dead_ok {
-                    if !e.dst.allows(&d.kind) || !e.src.allows(&x.kind) {
-                        return Err(format!(
-                            "edge:{n}:{}:{} joins {} to {}",
-                            k.kind, k.dst, x.kind, d.kind
-                        ));
-                    }
-                    if e.same_kind && x.kind != d.kind {
-                        return Err(format!("edge:{n}:{}:{} joins two kinds", k.kind, k.dst));
-                    }
-                }
-            }
-            if (p.flagged && e.props != Props::Flagged)
-                || (p.pinned.is_some() && e.props != Props::Pinned)
-            {
+    }
+    for (k, p) in &x.out {
+        let Some(e) = conforming_edge(st, x, k, p) else {
+            return Err(format!("{n}: edge kind {} is not in the schema", k.kind));
+        };
+        if let Some(d) = st.nodes.get(&k.dst)
+            && (migration || !x.live() || d.live() || e.class != EdgeClass::Historical)
+        {
+            if !e.dst.allows(&d.kind) || !e.src.allows(&x.kind) {
                 return Err(format!(
-                    "edge:{n}:{}:{} carries a property its kind does not admit",
-                    k.kind, k.dst
+                    "edge:{n}:{}:{} joins {} to {}",
+                    k.kind, k.dst, x.kind, d.kind
                 ));
             }
+            if e.same_kind && x.kind != d.kind {
+                return Err(format!("edge:{n}:{}:{} joins two kinds", k.kind, k.dst));
+            }
+        }
+        if e.symmetric
+            && migration_uids
+                .and_then(|uid| uid(k.dst))
+                .is_some_and(|dst| dst < x.uid)
+        {
+            return Err(format!(
+                "edge:{n}:{}:{} has noncanonical orientation",
+                k.kind, k.dst
+            ));
+        }
+        if (p.flagged && e.props != Props::Flagged)
+            || (p.pinned.is_some() && e.props != Props::Pinned)
+            || (migration
+                && ((k.disc.is_some() || p.anchor.is_some()) && e.props != Props::Anchor
+                    || e.card == Card::AnchorsMin1 && (k.disc.is_none() || p.anchor.is_none())))
+        {
+            return Err(format!(
+                "edge:{n}:{}:{} carries a property its kind does not admit",
+                k.kind, k.dst
+            ));
         }
     }
     Ok(())

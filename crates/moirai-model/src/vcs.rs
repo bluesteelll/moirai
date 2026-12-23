@@ -435,6 +435,15 @@ impl Dag {
     // spec: [F12 §3.4]
     // spec: [F12 §3.5]
     pub fn resolve_rev(&self, text: &str, cx: &RevCtx) -> Res<Resolved> {
+        self.resolve_rev_with(text, cx, None)
+    }
+
+    fn resolve_rev_with(
+        &self,
+        text: &str,
+        cx: &RevCtx,
+        keyed_coordinate: Option<&str>,
+    ) -> Res<Resolved> {
         use crate::lq::ast::{Rev, RevKind, Suffix};
         let lx = crate::lq::lexer::Lexer::new(text);
         let mut toks = Vec::new();
@@ -452,6 +461,27 @@ impl Dag {
             cur = b;
         }
         sufs.reverse();
+        if let Some(coordinate) = keyed_coordinate
+            && !matches!(cur.kind, RevKind::Param(_))
+        {
+            let ref_base = matches!(cur.kind, RevKind::Head | RevKind::Ref(_));
+            if sufs.iter().enumerate().any(|(i, suffix)| {
+                matches!(suffix, Suffix::At(_) | Suffix::AtTime(_)) && (i != 0 || !ref_base)
+            }) {
+                return Err(e301(
+                    text,
+                    "a reflog suffix follows only a ref name or HEAD",
+                ));
+            }
+            if matches!(sufs.first(), Some(Suffix::AtTime(_))) {
+                return Err(Refusal::bad_value(
+                    "shape",
+                    format!(
+                        "{coordinate} expects a full commit ID for a keyed time selection; got {text}"
+                    ),
+                ));
+            }
+        }
         let tip = |r: &Ref| Resolved::Commit(r.tip);
         let mut value = match &cur.kind {
             RevKind::Head => match &cx.head {
@@ -591,7 +621,16 @@ impl Dag {
 
     /// A revision as the commit it stands for: a ref's tip, a commit, or ε.
     pub fn rev_commit(&self, text: &str, cx: &RevCtx) -> Res<Option<u64>> {
-        Ok(match self.resolve_rev(text, cx)? {
+        self.rev_commit_with(text, cx, None)
+    }
+
+    pub(crate) fn rev_commit_with(
+        &self,
+        text: &str,
+        cx: &RevCtx,
+        keyed_coordinate: Option<&str>,
+    ) -> Res<Option<u64>> {
+        Ok(match self.resolve_rev_with(text, cx, keyed_coordinate)? {
             Resolved::Ref(id) => self.refs[&id].tip,
             Resolved::Commit(c) => c,
         })

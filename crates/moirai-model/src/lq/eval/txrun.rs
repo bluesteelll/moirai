@@ -19,6 +19,48 @@ use crate::value::{Nid, hex, lp};
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
+// V10/V11 validate the candidate's resulting catalog after the ordered data block.
+pub(crate) fn define_query(
+    cand: &mut Cand<'_>,
+    i: usize,
+    d: &crate::lq::cast::CDefine,
+    portable: &[(String, String)],
+) -> Res<()> {
+    let text = portable
+        .iter()
+        .find(|(n, _)| *n == d.name)
+        .map(|(_, t)| t.clone())
+        .ok_or_else(|| {
+            Refusal::lq(
+                "E405",
+                format!("statement {i}: named queries bind (QueryInvalid)"),
+            )
+        })?;
+    let open = text.find('(').unwrap_or(0);
+    let close = text[open..].find(')').map_or(open, |c| open + c);
+    let item = crate::schema::QueryItem {
+        name: d.name.clone(),
+        lq_version: 1,
+        params: text.get(open + 1..close).unwrap_or("").to_string(),
+        shape: d.shape.clone().unwrap_or_else(|| "table".into()),
+        budget: d.budget.clone().unwrap_or_else(|| "medium".into()),
+        text,
+    };
+    cand.st.schema.items.insert(
+        crate::schema::ItemKey::Query(d.name.clone()),
+        crate::schema::Item::Query(item),
+    );
+    Ok(())
+}
+
+pub(crate) fn drop_query(cand: &mut Cand<'_>, name: &str) -> Res<()> {
+    let key = crate::schema::ItemKey::Query(name.to_owned());
+    if cand.st.schema.items.remove(&key).is_none() {
+        return Err(Refusal::not_found("query", name));
+    }
+    Ok(())
+}
+
 /// An LQ block of a `Tx` command ([API §9.1] `lq`): its text with any command-supplied `IF TARGETS` and `MESSAGE`,
 /// its parameters, each statement's source text, and the parsed `IF TARGETS`.
 #[derive(Clone, Debug)]
@@ -776,48 +818,9 @@ impl<'s> Runner<'s, '_, '_> {
                 }
                 Ok(())
             }
-            CStmt::Define(d) => self.define(i, d),
-            CStmt::Drop(name) => {
-                let k = crate::schema::ItemKey::Query(name.clone());
-                if self.cand.st.schema.items.remove(&k).is_none() {
-                    return Err(Refusal::not_found("query", name.clone()));
-                }
-                Ok(())
-            }
+            CStmt::Define(d) => define_query(self.cand, i, d, self.portable),
+            CStmt::Drop(name) => drop_query(self.cand, name),
         }
-    }
-
-    /// `DEFINE QUERY` ([50 §4.4]; [F08 §8.5.5]): the item `query:<name>` with its stored portable text. Whether the
-    /// candidate's named queries still bind and call no cycle is V10 and V11, which the block's deferred validators
-    /// check on the parsed texts ([F19 §12.5.6]; [`crate::tx::Cand::deferred`]).
-    // spec: [50 §4.4]
-    fn define(&mut self, i: usize, d: &crate::lq::cast::CDefine) -> Res<()> {
-        let text = self
-            .portable
-            .iter()
-            .find(|(n, _)| *n == d.name)
-            .map(|(_, t)| t.clone())
-            .ok_or_else(|| {
-                Refusal::lq(
-                    "E405",
-                    format!("statement {i}: named queries bind (QueryInvalid)"),
-                )
-            })?;
-        let open = text.find('(').unwrap_or(0);
-        let close = text[open..].find(')').map_or(open, |c| open + c);
-        let item = crate::schema::QueryItem {
-            name: d.name.clone(),
-            lq_version: 1,
-            params: text.get(open + 1..close).unwrap_or("").to_string(),
-            shape: d.shape.clone().unwrap_or_else(|| "table".into()),
-            budget: d.budget.clone().unwrap_or_else(|| "medium".into()),
-            text,
-        };
-        self.cand.st.schema.items.insert(
-            crate::schema::ItemKey::Query(d.name.clone()),
-            crate::schema::Item::Query(item),
-        );
-        Ok(())
     }
 
     /// Each REOPEN clause uses all its bindings at once. Between those clauses, ordinary mutations keep their

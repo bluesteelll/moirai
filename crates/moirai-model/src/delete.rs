@@ -94,6 +94,7 @@ pub struct Effects {
     pub notified: BTreeSet<Nid>,
     /// Questions whose status moved `answered → open` by the door `delete-policy`.
     pub reopened: Vec<Nid>,
+    pub(crate) inserted_edges: Vec<(Nid, EdgeKey)>,
 }
 
 /// DS-002: the target, plus every live descendant under `--cascade`.
@@ -312,6 +313,13 @@ pub(crate) fn plan_with_statement(
     let mut edges = Vec::new();
     let mut restricted = Vec::new();
     for (m, end) in cross {
+        // Project edge kinds keep their rows at either endpoint under F08 §8.5.4.
+        if matches!(st.schema.items.get(&crate::schema::ItemKey::Edge(m.kind.clone())),
+            Some(crate::schema::Item::Edge(e)) if e.class == EdgeClass::Historical
+                && e.on_dst == "tombstone" && e.on_src == "retain")
+        {
+            continue;
+        }
         let r = edge_policy(&ix, &m, end, opts, pol, &set);
         if r.tok("action") == "refuse" {
             restricted.push(format!("{} {} {}", m.src, m.kind, m.dst));
@@ -396,7 +404,7 @@ pub fn apply(st: &mut State, p: &Plan, opts: &DeleteOpts) -> Effects {
             continue;
         }
         let historical = schema
-            .edge(&m.kind)
+            .retained_edge(&m.kind)
             .is_some_and(|e| e.class == EdgeClass::Historical);
         if !historical && let Some(x) = st.nodes.get_mut(&m.src) {
             x.out.remove(&EdgeKey {
@@ -452,14 +460,13 @@ pub fn apply(st: &mut State, p: &Plan, opts: &DeleteOpts) -> Effects {
                 if (s != d || matches!(m.kind.as_str(), "blocks" | "duplicate_of"))
                     && let Some(x) = st.nodes.get_mut(&s)
                 {
-                    x.out.insert(
-                        EdgeKey {
-                            kind: m.kind.clone(),
-                            dst: d,
-                            disc: m.disc,
-                        },
-                        props,
-                    );
+                    let added = EdgeKey {
+                        kind: m.kind.clone(),
+                        dst: d,
+                        disc: m.disc,
+                    };
+                    x.out.insert(added.clone(), props);
+                    fx.inserted_edges.push((s, added));
                 }
             }
             "flag" => {
@@ -507,7 +514,7 @@ pub fn apply(st: &mut State, p: &Plan, opts: &DeleteOpts) -> Effects {
             .filter(|(k, props)| {
                 props.flagged
                     || schema
-                        .edge(&k.kind)
+                        .retained_edge(&k.kind)
                         .is_some_and(|e| e.class == EdgeClass::Historical)
             })
             .map(|(k, v)| (k.clone(), v.clone()))
