@@ -3648,10 +3648,39 @@ impl Store {
         }
         cand.deferred()?;
         cand.renew_by_use();
-        let cs = diff(&base, &cand.st);
+        let cs = if migration.is_some() {
+            crate::state::migration_diff(&base, &cand.st)
+        } else {
+            diff(&base, &cand.st)
+        };
         // [F12 §9.3]: on a staging ref, `Resolve` ops and their companions only.
         cand.staging_ops(&cs)
             .map_err(|e| e.finish(Some(cand.last_lq_stmt())))?;
+        if migration.is_some() {
+            use crate::{state::Aspect, value::Value};
+
+            let total = |row: &KState| match row {
+                KState::Plain(Some(KVal::Value(Value::Counter(total)))) => Some(i128::from(*total)),
+                KState::Plain(None) => Some(0),
+                _ => None,
+            };
+            for (key, (before, after)) in &cs {
+                let Key::Node(n, Aspect::Counter(field)) = key else {
+                    continue;
+                };
+                if base.live(*n).is_some()
+                    && cand.st.live(*n).is_some()
+                    && !cs.contains_key(&Key::Node(*n, Aspect::Existence))
+                    && let (Some(before), Some(after)) = (total(before), total(after))
+                    && i64::try_from(after - before).is_err()
+                {
+                    return Err(Refusal::bad_value(
+                        "shape",
+                        format!("{field} expects a counter delta in i64; got an overflow"),
+                    ));
+                }
+            }
+        }
         // `tx.max-ops` ([CFG §10.5]): one op per changed key of the net changeset.
         crate::budget::check_caps(
             self.cfg.max_statements,
@@ -6939,6 +6968,1018 @@ mod tests {
         assert_eq!(replay.outcome, Outcome::Replayed);
         assert_eq!(replay.data, landed.data);
         assert_eq!(replay.commit, landed.commit);
+    }
+
+    fn assert_migration_untouched(before: &Store, after: &Store) {
+        assert_eq!(repoint_tip(before), repoint_tip(after));
+        assert_eq!(repoint_state(before), repoint_state(after));
+        assert_eq!(before.dag.commits, after.dag.commits);
+        assert_eq!(before.commit_seq, after.commit_seq);
+        assert_eq!(before.alloc.rows, after.alloc.rows);
+        assert_eq!(before.next_id, after.next_id);
+        assert_eq!(before.next_anchor, after.next_anchor);
+        assert_eq!(before.fence, after.fence);
+        assert_eq!(before.leases, after.leases);
+        assert_eq!(before.idem.entries, after.idem.entries);
+        assert_eq!(before.runtime(), after.runtime());
+        assert_eq!(before.feed.rows, after.feed.rows);
+    }
+
+    fn assert_cold_migration(s: &mut crate::suite::S, rev: u64, warm: Rc<State>) -> Rc<State> {
+        use crate::suite::{node, orch, set, t, tx};
+
+        let ticker = s
+            .ok(
+                tx(vec![node("ticker", "note", &[("title", t("Ticker"))])]),
+                orch(),
+            )
+            .statements[0]
+            .targets[0];
+        for i in 0..crate::dag::RECENT {
+            s.ok(
+                tx(vec![set(ticker.0, &[("title", t(&format!("Tick {i}")))])]),
+                orch(),
+            );
+        }
+        let cold = s.st.dag.state_at(Some(rev), &s.st.alloc);
+        assert!(
+            !Rc::ptr_eq(&warm, &cold),
+            "historical lookup must miss the cache"
+        );
+        assert_eq!(*warm, *cold, "cache-miss migration fold");
+        assert_eq!(
+            *warm,
+            s.st.dag.state_from_scratch(Some(rev), &s.st.alloc),
+            "cache-free migration fold"
+        );
+        cold
+    }
+
+    fn status_pair(status: &str) -> KState {
+        KState::Plain(Some(KVal::Status {
+            status: status.into(),
+            resolution: "none".into(),
+        }))
+    }
+
+    #[test]
+    fn migrate_refolds_explicit_initial_status_transition() {
+        use crate::schema::{EnumItem, EnumPatch, KindItem, Patch, UidDerivation};
+        use crate::state::Aspect;
+        use crate::suite::{S, node, orch, set, t, tx};
+
+        let mut s = S::base();
+        let kind = Item::Kind(KindItem {
+            name: "entry".into(),
+            id: 64,
+            uid: UidDerivation::Random,
+            root_variant: false,
+            existence_policy: "resurrect",
+            title_derived: false,
+            immutable_fields: false,
+            has_done: false,
+            done_derived: false,
+            retired: false,
+        });
+        let status = |name: &str, rank| {
+            Item::Enum(EnumItem {
+                kind: Some("entry".into()),
+                field: "status".into(),
+                name: name.into(),
+                rank,
+                side: false,
+                done: false,
+                covers: vec![],
+                retired: false,
+            })
+        };
+        migration_schema(
+            &mut s,
+            vec![
+                kind,
+                status("new", 0),
+                status("ready", 1),
+                status("other", 2),
+            ],
+        );
+        let ids = s
+            .ok(
+                tx(["acquires", "physical", "loses", "stable"]
+                    .into_iter()
+                    .map(|name| node(name, "entry", &[("title", t(name))]))
+                    .collect()),
+                orch(),
+            )
+            .statements
+            .into_iter()
+            .map(|r| r.targets[0])
+            .collect::<Vec<_>>();
+        let [acquires, physical, loses, stable] = ids[..] else {
+            unreachable!()
+        };
+        let status_key = |n| Key::Node(n, Aspect::Status);
+        let ordinary = s.ok(tx(vec![set(loses.0, &[("status", t("ready"))])]), orch());
+        assert_eq!(
+            ordinary.diff[&status_key(loses)],
+            (KState::ABSENT, status_pair("ready"))
+        );
+        s.ok(tx(vec![set(stable.0, &[("status", t("other"))])]), orch());
+
+        let edit = |name: &str, rank| {
+            ItemEdit::Enum(
+                "entry".into(),
+                "status".into(),
+                name.into(),
+                Patch::Edit(EnumPatch {
+                    rank: Some(rank),
+                    ..Default::default()
+                }),
+            )
+        };
+        let cmd = migration_cmd(
+            vec![edit("new", 1), edit("ready", 0)],
+            vec![set(physical.0, &[("status", t("ready"))])],
+        );
+        let ctx = repoint_ctx("initial status");
+        let before = s.st.clone();
+        let result = migration_result(
+            &[
+                "schema:enum:entry.status.new",
+                "schema:enum:entry.status.ready",
+            ],
+            &[acquires, loses],
+        );
+        let held = BTreeMap::from([(
+            status_key(physical),
+            (status_pair("new"), status_pair("ready")),
+        )]);
+        let status_rows = |reply: &Reply| {
+            reply
+                .diff
+                .iter()
+                .filter(|(k, _)| matches!(k, Key::Node(_, Aspect::Status)))
+                .map(|(k, row)| (k.clone(), row.clone()))
+                .collect::<BTreeMap<_, _>>()
+        };
+
+        let dry = s.run(
+            cmd.clone(),
+            Ctx {
+                dry: true,
+                ..ctx.clone()
+            },
+        );
+        assert_eq!(dry.outcome, Outcome::Dry, "{dry:?}");
+        assert_migration_untouched(&before, &s.st);
+        assert_eq!(dry.data, result);
+        assert_eq!(
+            status_rows(&dry),
+            held,
+            "full physical initial-to-initial row"
+        );
+
+        let fresh = s.ok(cmd.clone(), ctx.clone());
+        assert_eq!(fresh.data, result);
+        assert_eq!(status_rows(&fresh), held);
+        let rev = fresh.commit.unwrap();
+        let id = s.st.dag.commits[&rev].id;
+        assert_eq!(s.st.dag.commits[&rev].changeset, fresh.diff);
+        let parent = repoint_state(&before);
+        let warm = repoint_state(&s.st);
+        assert_eq!(parent.kstate(&status_key(physical)), KState::ABSENT);
+        assert_eq!(warm.kstate(&status_key(physical)), KState::ABSENT);
+        assert_eq!(parent.kstate(&status_key(acquires)), KState::ABSENT);
+        assert_eq!(warm.kstate(&status_key(acquires)), status_pair("new"));
+        assert_eq!(parent.kstate(&status_key(loses)), status_pair("ready"));
+        assert_eq!(warm.kstate(&status_key(loses)), KState::ABSENT);
+        for (n, status) in [
+            (acquires, "new"),
+            (physical, "ready"),
+            (loses, "ready"),
+            (stable, "other"),
+        ] {
+            assert_eq!(warm.nodes[&n].status, status);
+            assert_eq!(warm.nodes[&n].resolution, "none");
+        }
+        let mut legacy = (*parent).clone();
+        let mut legacy_rows = fresh.diff.clone();
+        legacy_rows.insert(status_key(physical), (status_pair("new"), KState::ABSENT));
+        legacy.apply(&legacy_rows, &s.st.alloc);
+        assert_eq!(
+            legacy, *warm,
+            "a legacy absent-after status uses the newly applied initial"
+        );
+
+        assert_cold_migration(&mut s, rev, warm);
+        s.st.dag.verify_ids(&s.st.alloc).unwrap();
+        let after = s.st.clone();
+        let replay = s.run(cmd, ctx);
+        assert_eq!(replay.outcome, Outcome::Replayed, "{replay:?}");
+        assert_eq!(replay.rev, repoint_tip(&s.st));
+        assert_eq!(replay.commit, Some(rev));
+        assert_eq!(replay.rev_new, Some(rev));
+        assert_eq!(s.st.dag.commits[&replay.rev_new.unwrap()].id, id);
+        assert_eq!(replay.data, result);
+        assert_migration_untouched(&after, &s.st);
+    }
+
+    fn migration_incr(n: Nid, field: &str, delta: i64) -> Stmt {
+        Stmt::Set {
+            target: Target::Id(n),
+            fields: vec![],
+            incr: vec![(field.into(), delta)],
+            body: None,
+            guard: None,
+        }
+    }
+
+    fn field_state(value: Option<crate::value::Value>) -> KState {
+        KState::Plain(value.map(KVal::Value))
+    }
+
+    fn migration_field_rows(
+        reply: &Reply,
+        n: Nid,
+        name: &str,
+        field: Option<(Option<crate::value::Value>, Option<crate::value::Value>)>,
+        counter: Option<(Option<i64>, Option<i64>)>,
+    ) {
+        use crate::{state::Aspect, value::Value};
+
+        let field = field.map(|(before, after)| (field_state(before), field_state(after)));
+        let counter = counter.map(|(before, after)| {
+            (
+                field_state(before.map(Value::Counter)),
+                field_state(after.map(Value::Counter)),
+            )
+        });
+        assert_eq!(
+            reply.diff.get(&Key::Node(n, Aspect::Field(name.into()))),
+            field.as_ref(),
+            "{n}.{name} field row"
+        );
+        assert_eq!(
+            reply.diff.get(&Key::Node(n, Aspect::Counter(name.into()))),
+            counter.as_ref(),
+            "{n}.{name} counter row"
+        );
+    }
+
+    #[test]
+    fn migrate_refolds_counter_as_scalar_with_typed_rows() {
+        use crate::schema::{FieldPatch, FieldType, Ty};
+        use crate::suite::{S, node, orch, set, t, tx};
+        use crate::value::Value;
+
+        let mut s = S::base();
+        migration_schema(
+            &mut s,
+            vec![
+                migration_field("score", Ty::Counter),
+                migration_field("flagged", Ty::Counter),
+            ],
+        );
+        let ids = migration_notes(&mut s, 5);
+        let task = s
+            .ok(
+                tx(vec![node("task", "task", &[("title", t("Task"))])]),
+                orch(),
+            )
+            .statements[0]
+            .targets[0];
+        s.ok(
+            tx(vec![
+                migration_incr(ids[0], "score", 7),
+                migration_incr(ids[1], "score", 9),
+                migration_incr(ids[4], "flagged", 5),
+                migration_incr(task, "reopen_count", 1),
+            ]),
+            orch(),
+        );
+        let ordinary = s.ok(
+            tx(vec![
+                migration_incr(task, "reopen_count", 1),
+                set(ids[0].0, &[("title", t("Ordinary"))]),
+            ]),
+            orch(),
+        );
+        migration_field_rows(
+            &ordinary,
+            task,
+            "reopen_count",
+            None,
+            Some((Some(1), Some(2))),
+        );
+        migration_field_rows(
+            &ordinary,
+            ids[0],
+            "title",
+            Some((
+                Some(Value::Text("Note 0".into())),
+                Some(Value::Text("Ordinary".into())),
+            )),
+            None,
+        );
+        let cmd = migration_cmd(
+            vec![
+                field_edit(
+                    "score",
+                    FieldPatch {
+                        ty: Some(FieldType::Scalar(Ty::Int)),
+                        optional: Some(false),
+                        default: Some(Some(Value::Int(0))),
+                        ..Default::default()
+                    },
+                ),
+                field_edit(
+                    "flagged",
+                    FieldPatch {
+                        ty: Some(FieldType::Scalar(Ty::Bool)),
+                        ..Default::default()
+                    },
+                ),
+            ],
+            vec![
+                set(ids[0].0, &[("score", P::Int(7))]),
+                set(ids[1].0, &[("score", P::Int(0))]),
+                set(ids[2].0, &[("score", P::Int(11))]),
+                set(ids[4].0, &[("flagged", P::Bool(true))]),
+            ],
+        );
+        let landed = s.ok(cmd, orch());
+        migration_field_rows(
+            &landed,
+            ids[0],
+            "score",
+            Some((None, Some(Value::Int(7)))),
+            Some((Some(7), None)),
+        );
+        migration_field_rows(
+            &landed,
+            ids[4],
+            "flagged",
+            Some((None, Some(Value::Bool(true)))),
+            Some((Some(5), None)),
+        );
+        migration_field_rows(&landed, ids[1], "score", None, Some((Some(9), None)));
+        migration_field_rows(
+            &landed,
+            ids[2],
+            "score",
+            Some((None, Some(Value::Int(11)))),
+            None,
+        );
+        migration_field_rows(&landed, ids[3], "score", None, None);
+        let warm = repoint_state(&s.st);
+        let folded = assert_cold_migration(&mut s, landed.commit.unwrap(), warm);
+        for (n, field, value) in [
+            (ids[0], "score", Some(Value::Int(7))),
+            (ids[1], "score", None),
+            (ids[2], "score", Some(Value::Int(11))),
+            (ids[3], "score", None),
+            (ids[4], "flagged", Some(Value::Bool(true))),
+            (task, "reopen_count", Some(Value::Counter(2))),
+        ] {
+            assert_eq!(folded.nodes[&n].fields.get(field), value.as_ref());
+        }
+    }
+
+    #[test]
+    fn migrate_refolds_scalar_as_counter_with_typed_rows() {
+        use crate::schema::{FieldPatch, FieldType, Ty};
+        use crate::suite::{S, orch, set, t, tx};
+        use crate::value::Value;
+
+        let mut s = S::base();
+        let mut item = migration_field("score", Ty::Int);
+        let Item::Field(f) = &mut item else {
+            unreachable!()
+        };
+        f.optional = false;
+        f.default = Some(Value::Int(2));
+        migration_schema(&mut s, vec![item]);
+        let ids = migration_notes(&mut s, 4);
+        s.ok(
+            tx(vec![
+                set(ids[0].0, &[("score", P::Int(7))]),
+                set(ids[2].0, &[("score", P::Int(9))]),
+            ]),
+            orch(),
+        );
+        let landed = s.ok(
+            migration_cmd(
+                vec![field_edit(
+                    "score",
+                    FieldPatch {
+                        ty: Some(FieldType::Scalar(Ty::Counter)),
+                        class: Some("counter"),
+                        default: Some(Some(Value::Counter(0))),
+                        ..Default::default()
+                    },
+                )],
+                vec![
+                    migration_incr(ids[0], "score", 7),
+                    migration_incr(ids[1], "score", 11),
+                    migration_incr(ids[2], "score", 0),
+                    set(ids[0].0, &[("title", t("Ordinary field"))]),
+                ],
+            ),
+            orch(),
+        );
+        migration_field_rows(
+            &landed,
+            ids[0],
+            "score",
+            Some((Some(Value::Int(7)), None)),
+            Some((None, Some(7))),
+        );
+        migration_field_rows(&landed, ids[1], "score", None, Some((None, Some(11))));
+        migration_field_rows(
+            &landed,
+            ids[2],
+            "score",
+            Some((Some(Value::Int(9)), None)),
+            None,
+        );
+        migration_field_rows(&landed, ids[3], "score", None, None);
+        migration_field_rows(
+            &landed,
+            ids[0],
+            "title",
+            Some((
+                Some(Value::Text("Note 0".into())),
+                Some(Value::Text("Ordinary field".into())),
+            )),
+            None,
+        );
+        let warm = repoint_state(&s.st);
+        let folded = assert_cold_migration(&mut s, landed.commit.unwrap(), warm);
+        for (n, expected) in [
+            (ids[0], Some(Value::Counter(7))),
+            (ids[1], Some(Value::Counter(11))),
+            (ids[2], None),
+            (ids[3], None),
+        ] {
+            assert_eq!(folded.nodes[&n].fields.get("score"), expected.as_ref());
+        }
+    }
+
+    #[test]
+    fn migrate_refuses_unrepresentable_counter_retype_delta() {
+        use crate::schema::{FieldPatch, FieldType, Patch, Ty};
+        use crate::state::Aspect;
+        use crate::suite::{S, node, orch, set, t, tx};
+        use crate::value::Value;
+
+        let mut refusals = Vec::new();
+        let mut successes = Vec::new();
+        for route in ["retype", "retirement", "accumulation"] {
+            for total in [i64::MIN + 1, i64::MIN] {
+                let mut s = S::base();
+                migration_schema(
+                    &mut s,
+                    vec![migration_field("score", Ty::Counter), migration_edge()],
+                );
+                let n = migration_notes(&mut s, 1)[0];
+                s.ok(tx(vec![migration_incr(n, "score", total)]), orch());
+                let (edit, mut stmts) = match route {
+                    "retype" => (
+                        field_edit(
+                            "score",
+                            FieldPatch {
+                                ty: Some(FieldType::Scalar(Ty::Int)),
+                                ..Default::default()
+                            },
+                        ),
+                        vec![set(n.0, &[("score", P::Int(7))])],
+                    ),
+                    "retirement" => (
+                        ItemEdit::Field("note".into(), "score".into(), Patch::Retire),
+                        vec![set(n.0, &[("score", P::Null)])],
+                    ),
+                    _ => (
+                        edge_alias("ASSOC"),
+                        vec![
+                            migration_incr(n, "score", i64::MAX),
+                            migration_incr(n, "score", 1),
+                        ],
+                    ),
+                };
+                if route == "accumulation" && total == i64::MIN + 1 {
+                    stmts.pop();
+                }
+                stmts.push(node("draft", "note", &[("title", t("Allocation witness"))]));
+                let cmd = migration_cmd(vec![edit], stmts);
+                let before = s.st.clone();
+                let reply = s.run(cmd, repoint_ctx(route));
+                if total == i64::MIN {
+                    if reply.outcome == Outcome::Refused {
+                        let e = migration_refusal(&before, &s.st, &reply, "bad_value", 2);
+                        assert_eq!(e.get("case"), Some(&Kv::Str("shape".into())));
+                        assert!(
+                            e.detail.contains("score") && e.detail.contains("overflow"),
+                            "{e:?}"
+                        );
+                        assert_migration_untouched(&before, &s.st);
+                    }
+                    refusals.push((route, reply.outcome));
+                } else {
+                    successes.push((route, n, s, before, reply));
+                }
+            }
+        }
+        assert_eq!(
+            refusals,
+            [
+                ("retype", Outcome::Refused),
+                ("retirement", Outcome::Refused),
+                ("accumulation", Outcome::Refused)
+            ]
+        );
+
+        for (route, n, s, before, reply) in successes {
+            assert_eq!(reply.outcome, Outcome::Ok, "{route}: {reply:?}");
+            let field = (route == "retype").then_some(Value::Int(7));
+            let expected_row = field.clone().map(|v| (None, Some(v)));
+            migration_field_rows(
+                &reply,
+                n,
+                "score",
+                expected_row,
+                Some((Some(i64::MIN + 1), None)),
+            );
+            let folded = s.st.dag.state_from_scratch(reply.commit, &s.st.alloc);
+            assert_eq!(*repoint_state(&s.st), folded);
+            assert_eq!(folded.nodes[&n].fields.get("score"), field.as_ref());
+            let draft = Nid(before.next_id);
+            assert!(
+                reply
+                    .diff
+                    .contains_key(&Key::Node(draft, Aspect::Existence))
+            );
+        }
+
+        // A newly created node carries its counter in the existence image.
+        let mut s = S::base();
+        migration_schema(
+            &mut s,
+            vec![migration_field("score", Ty::Counter), migration_edge()],
+        );
+        let n = Nid(s.st.next_id);
+        let landed = s.ok(
+            migration_cmd(
+                vec![edge_alias("ASSOC")],
+                vec![
+                    node(
+                        "created",
+                        "note",
+                        &[("title", t("Created with a minimum counter"))],
+                    ),
+                    migration_incr(n, "score", i64::MIN),
+                ],
+            ),
+            orch(),
+        );
+        assert!(landed.diff.contains_key(&Key::Node(n, Aspect::Existence)));
+        assert_eq!(
+            s.st.dag
+                .state_from_scratch(landed.commit, &s.st.alloc)
+                .nodes[&n]
+                .fields
+                .get("score"),
+            Some(&Value::Counter(i64::MIN))
+        );
+
+        let removed = s.ok(
+            migration_cmd(vec![edge_alias("ASSOC_NEXT")], vec![migration_delete(n)]),
+            orch(),
+        );
+        assert!(matches!(
+            removed.diff[&Key::Node(n, Aspect::Existence)].1,
+            KState::Plain(Some(KVal::Deleted { .. }))
+        ));
+        migration_field_rows(&removed, n, "score", None, Some((Some(i64::MIN), None)));
+        assert_eq!(
+            *repoint_state(&s.st),
+            s.st.dag.state_from_scratch(removed.commit, &s.st.alloc)
+        );
+    }
+
+    fn migration_failing_guard(n: Nid) -> Stmt {
+        Stmt::Set {
+            target: Target::Id(n),
+            fields: vec![("title".into(), P::Text("Guarded change".into()))],
+            incr: vec![],
+            body: None,
+            guard: Some(crate::tx::Guard {
+                if_rev: Some(0),
+                ..Default::default()
+            }),
+        }
+    }
+
+    #[test]
+    fn migrate_refuses_zero_commit_reference_default() {
+        use crate::schema::{FieldPatch, Patch, Ty};
+        use crate::suite::{S, node, orch, t};
+        use crate::value::Value;
+
+        let mut s = S::base();
+        let mut field = migration_field("revision", Ty::Commit);
+        let Item::Field(f) = &mut field else {
+            unreachable!()
+        };
+        f.optional = false;
+        f.default = Some(Value::Commit([2; 32]));
+        migration_schema(&mut s, vec![field.clone(), migration_edge()]);
+        let n = migration_notes(&mut s, 1)[0];
+        let before = s.st.clone();
+        let ctx = repoint_ctx("default key");
+        let edit = |id| {
+            field_edit(
+                "revision",
+                FieldPatch {
+                    default: Some(Some(Value::Commit(id))),
+                    ..Default::default()
+                },
+            )
+        };
+        let side_effect = || node("draft", "note", &[("title", t("Candidate allocation"))]);
+        let assert_default = |reply, before: &Store, after: &Store| {
+            let e = migration_refusal(before, after, reply, "E103", 2);
+            assert_eq!(
+                e.detail,
+                "the default of note.revision does not conform to its declaration"
+            );
+            assert_eq!(e.get("statement"), None);
+            assert_migration_untouched(before, after);
+        };
+        let invalid = migration_cmd(
+            vec![edge_alias("ASSOC"), edit([0; 32])],
+            vec![side_effect()],
+        );
+        let admission = s.run(invalid, ctx.clone());
+        assert_default(&admission, &before, &s.st);
+
+        let guarded = vec![side_effect(), migration_failing_guard(n)];
+        let r = s.run(
+            migration_cmd(vec![edge_alias("ASSOC"), edit([0; 32])], guarded.clone()),
+            ctx.clone(),
+        );
+        assert_default(&r, &before, &s.st);
+        let id = [1; 32];
+        assert!(!s.st.dag.commits.values().any(|c| c.id == id));
+        let r = s.run(
+            migration_cmd(vec![edge_alias("ASSOC"), edit(id)], guarded),
+            ctx.clone(),
+        );
+        let e = migration_refusal(&before, &s.st, &r, "E401", 4);
+        assert_eq!(e.get("statement"), Some(&Kv::Int(2)));
+        assert_migration_untouched(&before, &s.st);
+        s.ok(
+            migration_cmd(vec![edge_alias("ASSOC"), edit(id)], vec![side_effect()]),
+            ctx,
+        );
+        assert_eq!(
+            repoint_state(&s.st).schema.default_of("note", "revision"),
+            Some(Value::Commit(id))
+        );
+
+        let legacy = |retired| {
+            let mut s = S::base();
+            let mut field = field.clone();
+            let Item::Field(f) = &mut field else {
+                unreachable!()
+            };
+            f.default = Some(Value::Commit([0; 32]));
+            f.retired = retired;
+            migration_schema(&mut s, vec![field, migration_edge()]);
+            s
+        };
+        let mut s = legacy(false);
+        let before = s.st.clone();
+        let inherited = s.run(
+            migration_cmd(vec![edge_alias("ASSOC")], vec![side_effect()]),
+            orch(),
+        );
+        assert_default(&inherited, &before, &s.st);
+        s.ok(
+            migration_cmd(vec![edge_alias("ASSOC"), edit(id)], vec![side_effect()]),
+            orch(),
+        );
+        assert_eq!(
+            repoint_state(&s.st).schema.default_of("note", "revision"),
+            Some(Value::Commit(id))
+        );
+
+        for already_retired in [false, true] {
+            let mut s = legacy(already_retired);
+            let k = ItemKey::Field("note".into(), "revision".into());
+            let mut wanted = repoint_state(&s.st).schema.items[&k].clone();
+            let Item::Field(f) = &mut wanted else {
+                unreachable!()
+            };
+            f.retired = true;
+            let mut edits = vec![edge_alias("ASSOC")];
+            if !already_retired {
+                edits.push(ItemEdit::Field(
+                    "note".into(),
+                    "revision".into(),
+                    Patch::Retire,
+                ));
+            }
+            s.ok(migration_cmd(edits, vec![]), orch());
+            assert_eq!(repoint_state(&s.st).schema.items[&k], wanted);
+        }
+    }
+
+    #[test]
+    fn migrate_completes_and_settles_links_atomically() {
+        use crate::links::{EnvGitCommit, EnvHead, file_node, git_hex};
+        use crate::r4::{cascade::EpochKind, tree::TreeOp};
+        use crate::state::Aspect;
+        use crate::suite::{S, node, orch, t, tx};
+        use crate::value::Algo;
+
+        const TREE: &str = "C:/work/migration";
+        const OLD: &str = "docs/api.md";
+        const NEW: &str = "docs/moved.md";
+        const HEAD: &str = "sha1:3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c";
+        const NEXT: &str = "sha1:7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a";
+        const BLOB: &str = "sha1:4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d";
+        let tree = |ops| Cmd::EnvTree {
+            tree: TREE.into(),
+            volume: Some("C".into()),
+            caps: None,
+            ops,
+        };
+        let observe = |commit: &str, path: &str, parents| Cmd::EnvGit {
+            repo: "moirai".into(),
+            algo: Some(Algo::Sha1),
+            commits: vec![EnvGitCommit {
+                id: commit.into(),
+                parents,
+                committer_time: 1_789_999_000,
+                author_time: 1_789_999_000,
+                tree: vec![(path.into(), BLOB.into())],
+            }],
+            refs: vec![("refs/heads/main".into(), Some(commit.into()))],
+            heads: vec![(TREE.into(), EnvHead::Ref("refs/heads/main".into()))],
+        };
+        let mut s = S::base();
+        migration_schema(&mut s, vec![migration_edge()]);
+        let task = s
+            .ok(
+                tx(vec![node("task", "task", &[("title", t("Ship API"))])]),
+                orch(),
+            )
+            .statements[0]
+            .targets[0];
+        let r = s.ok(
+            tree(vec![
+                TreeOp::Mkdir {
+                    path: "docs".into(),
+                    case_sensitive: None,
+                },
+                TreeOp::Write {
+                    path: OLD.into(),
+                    bytes: b"# API\n\n## Commands\n\nTx, Mutation and Apply.\n".to_vec(),
+                    btime_ns: None,
+                },
+            ]),
+            Ctx::default(),
+        );
+        let Data::Tree(tree_data) = r.data else {
+            panic!("{:?}", r.data)
+        };
+        assert_eq!((tree_data.tree.as_str(), tree_data.files), (TREE, 1));
+        assert_eq!(
+            s.ok(observe(HEAD, OLD, vec![]), Ctx::default()).data,
+            Data::Git("moirai".into(), 1)
+        );
+        let bound = s.ok(
+            Cmd::WorktreeBind {
+                dir: TREE.into(),
+                ref_: "main".into(),
+                replace: false,
+            },
+            orch(),
+        );
+        let Data::Bind(binding) = bound.data else {
+            panic!("{:?}", bound.data)
+        };
+        assert!(binding.designated);
+        assert_eq!(binding.base.as_deref(), Some(HEAD));
+
+        let link_ctx = Ctx {
+            tree: Some(TREE.into()),
+            ..orch()
+        };
+        let granted = s.ok(
+            Cmd::Claim {
+                ids: vec![Target::Id(task)],
+                next: false,
+                scope: None,
+                role: Some("orchestrator".into()),
+                agent: Some("orch".into()),
+                ttl: None,
+                start: true,
+                run: None,
+                session: false,
+            },
+            orch(),
+        );
+        let lease = granted.yields[0].rows[0][0].1.clone();
+        let lease_id =
+            s.st.leases
+                .values()
+                .find(|l| l.task == Some(task) && l.ended.is_none())
+                .unwrap()
+                .id;
+        let ctx = Ctx {
+            lease: Some(lease),
+            key: Some("complete with settlement".into()),
+            ..link_ctx.clone()
+        };
+        s.ok(
+            Cmd::LinkFile {
+                node: Target::Id(task),
+                specs: vec![format!("{OLD}:3")],
+                watch: None,
+                planned: false,
+                quote: None,
+                end: None,
+            },
+            link_ctx,
+        );
+        let original = repoint_state(&s.st);
+        let (at, anchor) = original.nodes[&task]
+            .out
+            .iter()
+            .find(|(k, _)| k.kind == "at")
+            .map(|(k, p)| (k.clone(), p.clone()))
+            .unwrap();
+        let artifact = at.dst;
+        let uid = original.nodes[&artifact].uid;
+        let old_file = file_node(artifact, &original.nodes[&artifact], 0);
+        let blob = Some(git_hex(BLOB));
+        assert_eq!(old_file.path, OLD);
+        assert_eq!(old_file.observed_git, Some(git_hex(HEAD)));
+        assert_eq!(old_file.observed_blob, blob);
+        assert!(at.disc.is_some() && anchor.anchor.is_some());
+
+        s.ok(
+            tree(vec![TreeOp::Mv {
+                from: OLD.into(),
+                to: NEW.into(),
+            }]),
+            Ctx::default(),
+        );
+        assert_eq!(
+            s.ok(observe(NEXT, NEW, vec![HEAD.into()]), Ctx::default())
+                .data,
+            Data::Git("moirai".into(), 2)
+        );
+        let before = s.st.clone();
+        let obs_key = (artifact.0, TREE.into());
+        let assert_unchanged = |before: &Store, after: &Store| {
+            assert_migration_untouched(before, after);
+            assert_eq!(
+                before.files.rt.fileobs[&obs_key],
+                after.files.rt.fileobs[&obs_key]
+            );
+            assert_eq!(
+                before
+                    .files
+                    .rt
+                    .trees
+                    .get(TREE)
+                    .map(|t| (&t.epochs, t.last_settle_hlc)),
+                after
+                    .files
+                    .rt
+                    .trees
+                    .get(TREE)
+                    .map(|t| (&t.epochs, t.last_settle_hlc)),
+            );
+        };
+
+        let complete = Stmt::Call {
+            proc: "tx.complete".into(),
+            args: vec![
+                ("id".into(), t(&task.to_string())),
+                ("outcome".into(), t("done")),
+                ("summary".into(), t("Written")),
+            ],
+        };
+        let cmd = migration_cmd(vec![edge_alias("ASSOC")], vec![complete.clone()]);
+        let expected = migration_result(&["schema:edge:association"], &[task]);
+        let dry = s.run(
+            cmd.clone(),
+            Ctx {
+                dry: true,
+                ..ctx.clone()
+            },
+        );
+        assert_eq!(dry.outcome, Outcome::Dry, "{dry:?}");
+        assert_eq!(dry.data, expected);
+        assert_unchanged(&before, &s.st);
+
+        let mut rollback = S::base();
+        rollback.st = before.clone();
+        let refused = rollback.run(
+            migration_cmd(
+                vec![edge_alias("ASSOC")],
+                vec![complete, migration_failing_guard(task)],
+            ),
+            ctx.clone(),
+        );
+        let err = migration_refusal(&before, &rollback.st, &refused, "E401", 4);
+        assert_eq!(err.get("statement"), Some(&Kv::Int(2)));
+        assert_unchanged(&before, &rollback.st);
+
+        let r = s.ok(cmd.clone(), ctx.clone());
+        let primary = r.commit.unwrap();
+        assert_eq!(r.rev, repoint_tip(&before));
+        assert_eq!(r.rev_new, Some(primary));
+        let settle = repoint_tip(&s.st).unwrap();
+        assert_eq!(
+            s.st.dag.commits.len(),
+            before.dag.commits.len() + 2,
+            "completion must append a separate settlement"
+        );
+        assert_eq!(
+            s.st.dag.commits[&primary].parents,
+            [repoint_tip(&before).unwrap()]
+        );
+        assert_eq!(s.st.dag.commits[&settle].parents, [primary]);
+        assert_eq!(r.data, expected);
+        assert_eq!(r.diff, dry.diff);
+        assert_eq!(r.diff, s.st.dag.commits[&primary].changeset);
+        assert!(r.diff.contains_key(&Key::Node(task, Aspect::Status)));
+        assert!(
+            !r.diff
+                .keys()
+                .any(|k| matches!(k, Key::Node(n, _) if *n == artifact))
+        );
+        assert!(r.yields.is_empty());
+
+        let landed = s.st.dag.state_from_scratch(Some(primary), &s.st.alloc);
+        let settled = s.st.dag.state_from_scratch(Some(settle), &s.st.alloc);
+        assert_eq!(*s.st.dag.state_at(Some(primary), &s.st.alloc), landed);
+        assert_eq!(*repoint_state(&s.st), settled);
+        let item = ItemKey::Edge("association".into());
+        assert_eq!(
+            landed.kstate(&Key::Schema(item.clone())),
+            r.diff[&Key::Schema(item)].1
+        );
+        assert_eq!(landed.schema.edge("association").unwrap().lq_name, "ASSOC");
+        assert_eq!(landed.schema, settled.schema);
+        assert_eq!(
+            (
+                &landed.nodes[&task].status[..],
+                &landed.nodes[&task].resolution[..]
+            ),
+            ("done", "completed")
+        );
+        assert_eq!(settled.nodes[&task], landed.nodes[&task]);
+        assert_eq!(landed.nodes[&task].out[&at], anchor);
+        assert_eq!(landed.nodes[&artifact], original.nodes[&artifact]);
+        assert_eq!(settled.nodes[&artifact].uid, uid);
+        let rebound = file_node(artifact, &settled.nodes[&artifact], 0);
+        assert_eq!(rebound.path, NEW);
+        assert_eq!(rebound.observed_git, Some(git_hex(NEXT)));
+        assert_eq!(rebound.observed_blob, blob);
+        assert_eq!(
+            s.st.leases[&lease_id].ended,
+            Some(lease::EndReason::Complete)
+        );
+        let epochs = &s.st.files.rt.trees[TREE];
+        let prior_epoch = before
+            .files
+            .rt
+            .trees
+            .get(TREE)
+            .map_or(0, |row| row.last_settle_hlc);
+        assert!(epochs.last_settle_hlc > prior_epoch);
+        assert!(
+            epochs
+                .epochs
+                .contains(&(EpochKind::Partial, epochs.last_settle_hlc))
+        );
+        assert_ne!(
+            s.st.files.rt.fileobs[&obs_key],
+            before.files.rt.fileobs[&obs_key]
+        );
+
+        let after = s.st.clone();
+        let replay = s.run(cmd, ctx);
+        assert_eq!(replay.outcome, Outcome::Replayed, "{replay:?}");
+        assert_eq!(replay.rev, Some(settle));
+        assert_eq!(replay.commit, Some(primary));
+        assert_eq!(replay.rev_new, Some(primary));
+        assert_eq!(replay.data, expected);
+        assert_unchanged(&after, &s.st);
     }
 
     const DUPLICATE: &str = "duplicate_of";

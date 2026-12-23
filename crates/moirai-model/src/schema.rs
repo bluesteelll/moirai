@@ -2851,6 +2851,7 @@ impl Schema {
                     if let Some(v) = &f.default
                         && (f.optional
                             || !crate::inv::value_fits(f.ty, v)
+                            || matches!(v, Value::Commit(id) if *id == [0; 32])
                             || crate::inv::int_range_violation(f.range, v).is_some()
                             || matches!(v, Value::Enum(name) if self.value(k, &f.name, name).is_none())
                             || crate::inv::text_constraint(f, v).is_some())
