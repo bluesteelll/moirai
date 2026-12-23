@@ -286,22 +286,33 @@ different algorithms is "content unknown" and never equal ([F20 §2.3], review S
 ### 2.14 I-F14 — no resurrection
 
 **Statement.** A derived uid that is `removed` or engine-deleted on a view never becomes live again on that view through
-registration or merge. Only explicit, recorded doors bring it back: `links fix --restore`, `Undelete`, and a `revert`,
-`undo`, `cherry-pick` or `op restore` of the commit that removed or deleted it, which re-apply history through the ordinary
-rules.
+registration. The same holds for merge outside the ordinary LM-010 case below.
+
+The same plain file-derived `artifact` uid must be live at the selected base, engine-deleted on one side, and live with an
+actual change to another key it owns on the other. The `removed` status alone does not count as engine deletion for this
+exception.
+
+Under [F08 §9.1], the uid can become live again on the materialised destination view through a lawful whole-state selection
+of the live side, or through the provisional modifying side of a retained `DeleteVsModify` under effective stored
+`resurrect` or explicit `--policy resurrect`. In the provisional case the conflict remains available for explicit
+resolution and keeps the derived `conflicted` flag set ([F12 §§6.3, 6.5]). Normal contextual validation and staging rules
+apply under the recorded strictness ([AR §5a.7]). A staged candidate that leaves the destination ref unmoved leaves the
+destination view unchanged.
+
+Explicit, recorded restoration doors are `links fix --restore`, `Undelete`, and a `revert`, `undo`,
+`cherry-pick` or `op restore` of the commit that removed or deleted it, which re-apply history through the ordinary rules.
 
 **Precision.**
 - *Live again* means status `present` or `planned` without a tombstone.
-- Registration derives a new uid (the dead-uid rule, [F08], R-3); a merge re-keys the node created on one side since the LCA
+- Registration derives a new uid (the dead-uid rule, [F08], R-3).
+- In the separate absent-base creation-against-deletion case, the merge re-keys the node created on one side since the LCA
   to `uid′ = uid(root, origin_path, U)` and re-points every edge that side added ([40 §5.5], [RULES/link-merge-rules]).
 
 ### 2.15 Cross-listing in [F13]
 
-[F13 §3.9] states each I-F row with its enforcement point, model function and gates. Its statements were written before this
-chapter and differ from §2.1–§2.14 in four places: I-F2 omits the anchor's `pred` input, I-F7 omits `links fix --split`, I-F8
-omits the root clause of review S-19, and I-F14 omits the history-verb doors of review S-14. §2.1–§2.14 are the statements
-of record; [F13 §3.9] cites them for each statement, lists the four differences and keeps only its own columns (open
-point 21; pass 1, A1-44).
+§2.1–§2.14 are the statements of record (open point 21, pass 1 A1-44). [F13 §3.9] cross-lists each I-F row with a summary,
+its enforcement point, model function and gates. I-F14's ordinary LM-010 exception and explicit restoration doors are
+defined in §2.14.
 
 ## 3. R-15: tree bindings
 
