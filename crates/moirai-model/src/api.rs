@@ -8337,6 +8337,124 @@ mod tests {
             );
         }
 
+        let mut replacement = S {
+            st: fixture.st.clone(),
+        };
+        let precursor = repoint_tip(&replacement.st).unwrap();
+        let create_lane = |name: &str, from| Cmd::BranchCreate {
+            name: name.into(),
+            from: Some(format!("s{from}")),
+            kind: Some(RefKind::Work),
+        };
+        let setup = Ctx {
+            no_dedupe: true,
+            ..crate::suite::orch()
+        };
+        let name = "lane/replacement";
+        let ctx = crate::suite::orch_on(name);
+        replacement.ok(create_lane("replacement", precursor), setup.clone());
+        let old_id = replacement.st.dag.live(name).unwrap().id;
+        let request = command(&full);
+        let Cmd::Migrate {
+            items,
+            stmts,
+            message,
+        } = &request
+        else {
+            unreachable!("the fixture submits Migrate");
+        };
+        let project_request = |store: &Store| {
+            let caller = store.resolve_keyed(&ctx, false, None).unwrap();
+            assert_eq!(caller.branch, name);
+            let base = store
+                .dag
+                .state_at(store.dag.live(name).unwrap().tip, &store.alloc);
+            let shape = base.schema.migration_shape(items);
+            let payload = store
+                .migration_payload((items, stmts, message), &base, &shape, name, None)
+                .unwrap();
+            let (key, is_default) = store.key_of(&ctx, &caller, name, &payload).unwrap();
+            assert!(is_default);
+            (key, payload, caller.session, caller.actor)
+        };
+        let projected = project_request(&replacement.st);
+        let original = replacement.ok(request.clone(), ctx.clone());
+        assert_eq!(original.outcome, Outcome::Ok);
+        let seq = original.commit.unwrap();
+        let ref_seq = replacement.st.dag.commits[&seq].ref_seq;
+        let entry = replacement
+            .st
+            .idempotency_entry(&projected.0)
+            .unwrap()
+            .clone();
+        assert_eq!(entry.commit, Some((seq, ref_seq)));
+        assert_eq!((entry.ref_id, entry.branch.as_str()), (old_id, name));
+        assert_eq!(entry.payload, projected.1);
+        assert!(entry.default_key);
+        assert_eq!(entry.key_text, None);
+        assert_eq!(entry.result.cmd, "Migrate");
+
+        let before_replay = replacement.st.clone();
+        let replay = replacement.run(request.clone(), ctx.clone());
+        assert_eq!(replay.outcome, Outcome::Replayed, "{replay:?}");
+        assert_eq!(
+            (replay.commit, replay.rev_new, replay.rev),
+            (Some(seq), original.rev_new, Some(seq))
+        );
+        assert_eq!(replay.data, original.data);
+        assert_migration_untouched(&before_replay, &replacement.st);
+
+        replacement.ok(create_lane("replacement-keeper", seq), setup.clone());
+        replacement.ok(
+            Cmd::BranchDelete {
+                name: name.into(),
+                force: true,
+            },
+            setup.clone(),
+        );
+        assert!(replacement.st.dag.live(name).is_none());
+        assert!(replacement.st.dag.refs[&old_id].deleted);
+        replacement.ok(create_lane("replacement", precursor), setup);
+        assert_eq!(
+            replacement
+                .st
+                .dag
+                .live("lane/replacement-keeper")
+                .unwrap()
+                .tip,
+            Some(seq)
+        );
+        let new_ref = replacement.st.dag.live(name).unwrap();
+        assert_ne!(new_ref.id, old_id);
+        assert_eq!(new_ref.tip, Some(precursor));
+        assert!(
+            replacement
+                .st
+                .dag
+                .absorbed(new_ref.tip)
+                .get(&old_id)
+                .is_none_or(|v| *v < ref_seq),
+            "replacement unexpectedly absorbed the prior Migrate"
+        );
+        assert_eq!(project_request(&replacement.st), projected);
+        assert_eq!(replacement.st.idempotency_entry(&projected.0), Some(&entry));
+
+        let before_mismatch = replacement.st.clone();
+        let mismatch = replacement.run(request, ctx);
+        let error = migration_refusal(&before_mismatch, &replacement.st, &mismatch, "E408", 9);
+        assert_eq!(error.detail, "the key was used on another branch");
+        assert_eq!(error.get("key"), Some(&Kv::Null));
+        assert_eq!(
+            error.get("original"),
+            Some(&Kv::Obj(vec![
+                ("rev".into(), Kv::Int(seq as i64)),
+                ("commit".into(), Kv::Commit(seq)),
+                ("ref".into(), Kv::Str(name.into())),
+            ]))
+        );
+        assert_migration_untouched(&before_mismatch, &replacement.st);
+        assert_eq!(replacement.st.dag.refs, before_mismatch.dag.refs);
+
         let observed: Vec<_> = date_rows
             .iter()
             .map(|(_, r, ctx)| {
@@ -8784,6 +8902,8 @@ mod tests {
 
     #[test]
     fn migrate_preserves_time_selector_syntax_and_refusal_order() {
+        use crate::schema::{Acyclic, Card, EdgePatch};
+        use crate::state::{Aspect, Conflict, KState, KVal};
         use crate::suite::{S, orch, set, t};
 
         let (fixture, nodes, seq, id) = migration_time_fixture();
@@ -8882,6 +9002,112 @@ mod tests {
                 expected
             );
         }
+        let mut hierarchy = S {
+            st: fixture.st.clone(),
+        };
+        let tasks = hierarchy.ok(
+            crate::suite::tx(vec![
+                crate::suite::task("parent", "Temporal parent"),
+                crate::suite::task("child", "Temporal child"),
+            ]),
+            orch(),
+        );
+        let parent = tasks.statements[0].targets[0];
+        let child = tasks.statements[1].targets[0];
+        let before = repoint_state(&hierarchy.st);
+        assert_eq!(before.nodes[&child].parent, None);
+        assert_eq!(before.nodes[&parent].parent, None);
+        for pin in [None, Some(MIGRATION_DATE)] {
+            let mut s = S {
+                st: hierarchy.st.clone(),
+            };
+            let placed = s.run(
+                migration_cmd(
+                    vec![edge_alias("ASSOC")],
+                    vec![Stmt::Link {
+                        src: Target::Id(child),
+                        kind: "parent".into(),
+                        dst: Target::Id(parent),
+                        pinned: pin.map(str::to_owned),
+                    }],
+                ),
+                orch(),
+            );
+            assert_eq!(
+                placed.outcome,
+                Outcome::Ok,
+                "parent placement with pin {pin:?}: {placed:?}"
+            );
+            let after = repoint_state(&s.st);
+            assert_eq!(after.nodes[&child].parent, Some(parent));
+            assert_eq!(after.nodes[&parent].parent, None);
+        }
+
+        let (mut edge_conflict, mut ids) =
+            held_forest(2, forest_item(1, true, Card::Many), |st, ids| {
+                let mut order = ids.to_vec();
+                order.sort_by_key(|n| st.nodes[n].uid);
+                let key = Key::Node(order[0], Aspect::Edge(forest_key(order[1])));
+                st.apply(
+                    &BTreeMap::from([(
+                        key,
+                        (
+                            KState::ABSENT,
+                            KState::Conflict(Box::new(Conflict {
+                                class: "Edge".into(),
+                                base: None,
+                                ours: Some(KVal::Edge(Default::default())),
+                                theirs: None,
+                                prov: None,
+                                images: [None, None, None],
+                            })),
+                        ),
+                    )]),
+                    &AllocTable::default(),
+                );
+            });
+        let held = repoint_state(&edge_conflict.st);
+        ids.sort_by_key(|n| held.nodes[n].uid);
+        let src = ids[0];
+        let dst = ids[1];
+        let edge = forest_key(dst);
+        let aspect = Aspect::Edge(edge.clone());
+        let node = &held.nodes[&src];
+        assert_eq!(node.conflicts[&aspect].class, "Edge");
+        assert!(!node.out[&edge].flagged);
+        let key = format!("edge:{src}:association:{dst}");
+        let edge_resolution = |take| {
+            migration_cmd(
+                vec![edge_edit(EdgePatch {
+                    acyclic: Some(Acyclic::None),
+                    max_depth: Some(0),
+                    ..Default::default()
+                })],
+                vec![Stmt::Resolve {
+                    key: key.clone(),
+                    take,
+                }],
+            )
+        };
+        let mut control = S {
+            st: edge_conflict.st.clone(),
+        };
+        control.ok(edge_resolution(tx::Take::Ours), orch());
+        let settled = repoint_state(&control.st);
+        assert_eq!(settled.nodes[&src].out, node.out);
+        assert!(!settled.nodes[&src].conflicts.contains_key(&aspect));
+
+        let before = edge_conflict.st.clone();
+        let excluded =
+            edge_conflict.run(edge_resolution(tx::Take::Value(t(MIGRATION_DATE))), orch());
+        let actual = migration_refusal(&before, &edge_conflict.st, &excluded, "usage", 2);
+        assert_eq!(
+            actual,
+            &Refusal::usage(format!("{key} takes a side, not a value"))
+        );
+        assert_migration_untouched(&before, &edge_conflict.st);
+        assert_eq!(edge_conflict.st.dag.refs, before.dag.refs);
+
         let mut pinned = S {
             st: fixture.st.clone(),
         };
