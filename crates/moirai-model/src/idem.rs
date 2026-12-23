@@ -271,12 +271,31 @@ impl Table {
         w: Windows,
         absorbed: &dyn Fn(u32, u64) -> bool,
     ) -> Lookup {
-        let Some(e) = self.entries.get(key) else {
+        let Some(e) = self.in_window(key, wall_ms, hlc, w) else {
             return Lookup::Execute;
         };
-        if !hlc.within(wall_ms, e.append_hlc, w.of(e)) {
-            return Lookup::Execute;
-        }
+        Self::compare(e, payload, ref_id, absorbed)
+    }
+
+    /// The entry eligible for comparison under the ordinary retention and default windows.
+    pub(crate) fn in_window(
+        &self,
+        key: &[u8; 16],
+        wall_ms: i64,
+        hlc: &Hlc,
+        w: Windows,
+    ) -> Option<&Entry> {
+        self.entries
+            .get(key)
+            .filter(|e| hlc.within(wall_ms, e.append_hlc, w.of(e)))
+    }
+
+    fn compare(
+        e: &Entry,
+        payload: &[u8; 16],
+        ref_id: Option<u32>,
+        absorbed: &dyn Fn(u32, u64) -> bool,
+    ) -> Lookup {
         let original = match e.commit {
             Some((seq, _)) => Kv::Obj(vec![
                 ("rev".into(), Kv::Int(seq as i64)),

@@ -341,6 +341,161 @@ pub enum Item {
     Policy(PolicyItem),
 }
 
+/// A typed edit or a key-only retirement of an existing project declaration ([API §9.9]).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Patch<T> {
+    /// Replace the supplied members.
+    Edit(T),
+    /// Preserve the declaration's values and identity and set its retirement flag.
+    Retire,
+}
+
+/// A partial edit of a project schema declaration, keyed independently of the changed members.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ItemEdit {
+    /// Project kind by name.
+    Kind(String, Patch<KindPatch>),
+    /// Project field by kind and name.
+    Field(String, String, Patch<FieldPatch>),
+    /// Project enumeration value by kind, field and name.
+    Enum(String, String, String, Patch<EnumPatch>),
+    /// Project edge kind by stored name.
+    Edge(String, Patch<EdgePatch>),
+}
+
+/// The `type` member of a field edit, separate from the independently supplied `elem` member.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FieldType {
+    /// A non-set field type.
+    Scalar(Ty),
+    /// A set whose element type is supplied separately or retained.
+    Set,
+}
+
+/// The replacement flag set for a kind declaration.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct KindFlags {
+    /// `title_derived`.
+    pub title_derived: bool,
+    /// `immutable_fields`.
+    pub immutable_fields: bool,
+    /// `has_done`.
+    pub has_done: bool,
+    /// `done_derived`.
+    pub done_derived: bool,
+}
+
+/// The replacement flag set for a field declaration.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FieldFlags {
+    /// `one_line`.
+    pub one_line: bool,
+    /// `ascii`.
+    pub ascii: bool,
+}
+
+/// The replacement flag set for a enum declaration.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EnumFlags {
+    /// `side`.
+    pub side: bool,
+    /// `done`.
+    pub done: bool,
+}
+
+/// The replacement flag set for a edge declaration.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EdgeFlags {
+    /// `symmetric`.
+    pub symmetric: bool,
+    /// `same_kind`.
+    pub same_kind: bool,
+}
+
+/// Editable members of a kind declaration. `None` preserves the old member.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct KindPatch {
+    /// `uid_derivation`.
+    pub uid: Option<UidDerivation>,
+    /// `root_variant`.
+    pub root_variant: Option<bool>,
+    /// `existence_policy`.
+    pub existence_policy: Option<&'static str>,
+    /// `kflags`.
+    pub flags: Option<KindFlags>,
+}
+
+/// Editable members of a field declaration. `None` preserves the old member.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FieldPatch {
+    /// `type`.
+    pub ty: Option<FieldType>,
+    /// `elem` (a supplied `None` is null).
+    pub elem: Option<Option<Elem>>,
+    /// `class`.
+    pub class: Option<&'static str>,
+    /// `storage`.
+    pub storage: Option<Storage>,
+    /// `optional`.
+    pub optional: Option<bool>,
+    /// `index`.
+    pub index: Option<&'static str>,
+    /// `coerce`.
+    pub coerce: Option<&'static str>,
+    /// `cflags`.
+    pub flags: Option<FieldFlags>,
+    /// `default` (a supplied `None` is null).
+    pub default: Option<Option<Value>>,
+    /// `range_min` (a supplied `None` is null).
+    pub range_min: Option<Option<i64>>,
+    /// `range_max` (a supplied `None` is null).
+    pub range_max: Option<Option<i64>>,
+}
+
+/// Editable members of a enum declaration. `None` preserves the old member.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct EnumPatch {
+    /// `sort_rank`.
+    pub rank: Option<u16>,
+    /// `eflags`.
+    pub flags: Option<EnumFlags>,
+    /// `covers`.
+    pub covers: Option<Vec<String>>,
+}
+
+/// Editable members of a edge declaration. `None` preserves the old member.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct EdgePatch {
+    /// `eclass`.
+    pub class: Option<EdgeClass>,
+    /// `on_dst`.
+    pub on_dst: Option<&'static str>,
+    /// `on_src`.
+    pub on_src: Option<&'static str>,
+    /// `acyclic`.
+    pub acyclic: Option<Acyclic>,
+    /// `card`.
+    pub card: Option<Card>,
+    /// `max_depth`.
+    pub max_depth: Option<u8>,
+    /// `uid_derivation`.
+    pub uid_derivation: Option<&'static str>,
+    /// `props`.
+    pub props: Option<Props>,
+    /// `eflags`.
+    pub flags: Option<EdgeFlags>,
+    /// `lq_name`.
+    pub lq_name: Option<String>,
+    /// `src_kinds`.
+    pub src: Option<Ends>,
+    /// `dst_kinds`.
+    pub dst: Option<Ends>,
+    /// `reverse_names`.
+    pub reverse: Option<Vec<String>>,
+    /// `reading`.
+    pub reading: Option<String>,
+}
+
 /// The key of a schema item ([F08 §8.5] "Item key order"): class, then its name components; `*` for "every kind".
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug, Hash)]
 pub enum ItemKey {
@@ -385,6 +540,403 @@ impl Item {
             Item::Query(q) => ItemKey::Query(q.name.clone()),
             Item::Policy(p) => ItemKey::Policy(p.name.clone()),
         }
+    }
+}
+
+impl ItemEdit {
+    /// The canonical declaration key.
+    pub fn key(&self) -> ItemKey {
+        match self {
+            Self::Kind(n, _) => ItemKey::Kind(n.clone()),
+            Self::Field(k, n, _) => ItemKey::Field(k.clone(), n.clone()),
+            Self::Enum(k, f, n, _) => ItemKey::Enum(k.clone(), f.clone(), n.clone()),
+            Self::Edge(n, _) => ItemKey::Edge(n.clone()),
+        }
+    }
+
+    /// The supplied patch with member presence retained in canonical arguments.
+    pub(crate) fn cj(&self, uid: &dyn Fn(Nid) -> String) -> Cj {
+        let s = |v: &str| Cj::Str(v.into());
+        let seq = |v: &[String]| Cj::Arr(v.iter().map(|n| s(n)).collect());
+        let flag_set = |v: &[(&str, bool)]| {
+            Cj::Arr(
+                v.iter()
+                    .filter(|(_, bit)| *bit)
+                    .map(|(n, _)| s(n))
+                    .collect(),
+            )
+        };
+        let ends = |e: &Ends| match e {
+            Ends::Any => Cj::Obj(vec![
+                ("any".into(), Cj::Bool(true)),
+                ("kinds".into(), Cj::Arr(vec![])),
+            ]),
+            Ends::Kinds(ks) => Cj::Obj(vec![
+                ("any".into(), Cj::Bool(false)),
+                ("kinds".into(), seq(ks)),
+            ]),
+        };
+        let mut members = Vec::new();
+        let mut add = |name: &str, value| members.push((name.to_owned(), value));
+        match self {
+            Self::Kind(name, patch) => {
+                add("item", s("kind"));
+                add("name", s(name));
+                match patch {
+                    Patch::Retire => add("retire", Cj::Bool(true)),
+                    Patch::Edit(p) => {
+                        if let Some(v) = &p.uid {
+                            add(
+                                "uid_derivation",
+                                s(match v {
+                                    UidDerivation::Random => "random",
+                                    UidDerivation::FileKey => "file-key",
+                                }),
+                            );
+                        }
+                        if let Some(v) = &p.root_variant {
+                            add("root_variant", s(if *v { "root-key" } else { "none" }));
+                        }
+                        if let Some(v) = &p.existence_policy {
+                            add("existence_policy", s(v));
+                        }
+                        if let Some(v) = &p.flags {
+                            add(
+                                "kflags",
+                                flag_set(&[
+                                    ("title_derived", v.title_derived),
+                                    ("immutable_fields", v.immutable_fields),
+                                    ("has_done", v.has_done),
+                                    ("done_derived", v.done_derived),
+                                ]),
+                            );
+                        }
+                    }
+                }
+            }
+            Self::Field(kind, name, patch) => {
+                add("item", s("field"));
+                add("kind", s(kind));
+                add("name", s(name));
+                match patch {
+                    Patch::Retire => add("retire", Cj::Bool(true)),
+                    Patch::Edit(p) => {
+                        if let Some(v) = &p.ty {
+                            add(
+                                "type",
+                                s(match v {
+                                    FieldType::Scalar(t) => type_names(*t).0,
+                                    FieldType::Set => "set",
+                                }),
+                            );
+                        }
+                        if let Some(v) = &p.elem {
+                            add(
+                                "elem",
+                                v.map_or(Cj::Null, |e| {
+                                    s(type_names(Ty::Set(e)).1.expect("set element"))
+                                }),
+                            );
+                        }
+                        if let Some(v) = &p.class {
+                            add("class", s(v));
+                        }
+                        if let Some(v) = &p.storage {
+                            add(
+                                "storage",
+                                s(match v {
+                                    Storage::Header => "header",
+                                    Storage::Flag => "flag",
+                                    Storage::Cold => "cold",
+                                    Storage::Field => "field",
+                                    Storage::Title => "title",
+                                    Storage::Body => "body",
+                                }),
+                            );
+                        }
+                        if let Some(v) = &p.optional {
+                            add("optional", Cj::Bool(*v));
+                        }
+                        if let Some(v) = &p.index {
+                            add("index", s(v));
+                        }
+                        if let Some(v) = &p.coerce {
+                            add("coerce", s(v));
+                        }
+                        if let Some(v) = &p.flags {
+                            add(
+                                "cflags",
+                                flag_set(&[("one_line", v.one_line), ("ascii", v.ascii)]),
+                            );
+                        }
+                        if let Some(v) = &p.default {
+                            add("default", v.as_ref().map_or(Cj::Null, |v| value_cj(v, uid)));
+                        }
+                        if let Some(v) = &p.range_min {
+                            add("range_min", v.map_or(Cj::Null, Cj::Int));
+                        }
+                        if let Some(v) = &p.range_max {
+                            add("range_max", v.map_or(Cj::Null, Cj::Int));
+                        }
+                    }
+                }
+            }
+            Self::Enum(kind, field, name, patch) => {
+                add("item", s("enum"));
+                add("kind", s(kind));
+                add("field", s(field));
+                add("name", s(name));
+                match patch {
+                    Patch::Retire => add("retire", Cj::Bool(true)),
+                    Patch::Edit(p) => {
+                        if let Some(v) = &p.rank {
+                            add("sort_rank", Cj::Int(i64::from(*v)));
+                        }
+                        if let Some(v) = &p.flags {
+                            add("eflags", flag_set(&[("side", v.side), ("done", v.done)]));
+                        }
+                        if let Some(v) = &p.covers {
+                            add("covers", seq(v));
+                        }
+                    }
+                }
+            }
+            Self::Edge(name, patch) => {
+                add("item", s("edge"));
+                add("name", s(name));
+                match patch {
+                    Patch::Retire => add("retire", Cj::Bool(true)),
+                    Patch::Edit(p) => {
+                        if let Some(v) = &p.class {
+                            add(
+                                "eclass",
+                                s(match v {
+                                    EdgeClass::Structural => "structural",
+                                    EdgeClass::Historical => "historical",
+                                }),
+                            );
+                        }
+                        if let Some(v) = &p.on_dst {
+                            add("on_dst", s(v));
+                        }
+                        if let Some(v) = &p.on_src {
+                            add("on_src", s(v));
+                        }
+                        if let Some(v) = &p.acyclic {
+                            add(
+                                "acyclic",
+                                s(match v {
+                                    Acyclic::None => "none",
+                                    Acyclic::Forest => "forest",
+                                    Acyclic::Precedence => "precedence",
+                                    Acyclic::Dag => "dag",
+                                    Acyclic::ByConstruction => "by-construction",
+                                }),
+                            );
+                        }
+                        if let Some(v) = &p.card {
+                            add(
+                                "card",
+                                s(match v {
+                                    Card::Many => "many",
+                                    Card::Max1PerSrc => "max-1-per-src",
+                                    Card::Max1ActivePerDst => "max-1-active-per-dst",
+                                    Card::Chain1 => "chain-1",
+                                    Card::Typical1 => "typical-1",
+                                    Card::AnchorsMin1 => "anchors-min-1",
+                                }),
+                            );
+                        }
+                        if let Some(v) = &p.max_depth {
+                            add("max_depth", Cj::Int(i64::from(*v)));
+                        }
+                        if let Some(v) = &p.uid_derivation {
+                            add("uid_derivation", s(v));
+                        }
+                        if let Some(v) = &p.props {
+                            add(
+                                "props",
+                                s(match v {
+                                    Props::None => "none",
+                                    Props::Pinned => "pinned",
+                                    Props::Flagged => "flagged",
+                                    Props::Anchor => "anchor",
+                                }),
+                            );
+                        }
+                        if let Some(v) = &p.flags {
+                            add(
+                                "eflags",
+                                flag_set(&[("symmetric", v.symmetric), ("same_kind", v.same_kind)]),
+                            );
+                        }
+                        if let Some(v) = &p.lq_name {
+                            add("lq_name", s(v));
+                        }
+                        if let Some(v) = &p.src {
+                            add("src_kinds", ends(v));
+                        }
+                        if let Some(v) = &p.dst {
+                            add("dst_kinds", ends(v));
+                        }
+                        if let Some(v) = &p.reverse {
+                            add("reverse_names", seq(v));
+                        }
+                        if let Some(v) = &p.reading {
+                            add("reading", s(v));
+                        }
+                    }
+                }
+            }
+        }
+        Cj::Obj(members)
+    }
+
+    fn apply(&self, item: &mut Item) -> Result<(), Refusal> {
+        match (self, item) {
+            (Self::Kind(_, patch), Item::Kind(row)) => match patch {
+                Patch::Retire => row.retired = true,
+                Patch::Edit(p) => {
+                    if let Some(v) = p.uid {
+                        row.uid = v;
+                    }
+                    if let Some(v) = p.root_variant {
+                        row.root_variant = v;
+                    }
+                    if let Some(v) = p.existence_policy {
+                        row.existence_policy = v;
+                    }
+                    if let Some(flags) = p.flags {
+                        row.title_derived = flags.title_derived;
+                        row.immutable_fields = flags.immutable_fields;
+                        row.has_done = flags.has_done;
+                        row.done_derived = flags.done_derived;
+                    }
+                }
+            },
+            (Self::Field(_, _, patch), Item::Field(row)) => match patch {
+                Patch::Retire => row.retired = true,
+                Patch::Edit(p) => {
+                    if let Some(v) = p.class {
+                        row.class = v;
+                    }
+                    if let Some(v) = p.storage {
+                        row.storage = v;
+                    }
+                    if let Some(v) = p.optional {
+                        row.optional = v;
+                    }
+                    if let Some(v) = p.index {
+                        row.index = v;
+                    }
+                    if let Some(v) = p.coerce {
+                        row.coerce = v;
+                    }
+                    if let Some(flags) = p.flags {
+                        row.one_line = flags.one_line;
+                        row.ascii = flags.ascii;
+                    }
+                    if let Some(v) = &p.default {
+                        row.default = v.clone();
+                    }
+
+                    let (old_type, old_elem) = match row.ty {
+                        Ty::Set(e) => (FieldType::Set, Some(e)),
+                        ty => (FieldType::Scalar(ty), None),
+                    };
+                    row.ty = match (p.ty.unwrap_or(old_type), p.elem.unwrap_or(old_elem)) {
+                        (FieldType::Set, Some(elem)) => Ty::Set(elem),
+                        (FieldType::Scalar(ty), None) if !matches!(ty, Ty::Set(_)) => ty,
+                        _ => {
+                            return Err(Refusal::bad_value(
+                                "shape",
+                                "items: type and elem must agree",
+                            ));
+                        }
+                    };
+                    match (p.range_min, p.range_max) {
+                        (None, None) => {}
+                        (Some(None), Some(None)) => row.range = None,
+                        (Some(Some(lo)), Some(Some(hi))) => row.range = Some((lo, hi)),
+                        _ => {
+                            return Err(Refusal::bad_value(
+                                "shape",
+                                "items: range_min and range_max must both be integers or both null",
+                            ));
+                        }
+                    }
+                }
+            },
+            (Self::Enum(_, _, _, patch), Item::Enum(row)) => match patch {
+                Patch::Retire => row.retired = true,
+                Patch::Edit(p) => {
+                    if let Some(v) = p.rank {
+                        row.rank = v;
+                    }
+                    if let Some(flags) = p.flags {
+                        row.side = flags.side;
+                        row.done = flags.done;
+                    }
+                    if let Some(v) = &p.covers {
+                        row.covers = v.clone();
+                    }
+                }
+            },
+            (Self::Edge(_, patch), Item::Edge(row)) => match patch {
+                Patch::Retire => row.retired = true,
+                Patch::Edit(p) => {
+                    if let Some(v) = p.class {
+                        row.class = v;
+                    }
+                    if let Some(v) = p.on_dst {
+                        row.on_dst = v;
+                    }
+                    if let Some(v) = p.on_src {
+                        row.on_src = v;
+                    }
+                    if let Some(v) = p.acyclic {
+                        row.acyclic = v;
+                    }
+                    if let Some(v) = p.card {
+                        row.card = v;
+                    }
+                    if let Some(v) = p.max_depth {
+                        row.max_depth = v;
+                    }
+                    if let Some(v) = p.props {
+                        row.props = v;
+                    }
+                    if let Some(flags) = p.flags {
+                        row.symmetric = flags.symmetric;
+                        row.same_kind = flags.same_kind;
+                    }
+                    if let Some(v) = &p.lq_name {
+                        row.lq_name = v.clone();
+                    }
+                    if let Some(v) = &p.src {
+                        row.src = v.clone();
+                    }
+                    if let Some(v) = &p.dst {
+                        row.dst = v.clone();
+                    }
+                    if let Some(v) = &p.reverse {
+                        row.reverse = v.clone();
+                    }
+                    if let Some(v) = &p.reading {
+                        row.reading = v.clone();
+                    }
+
+                    if p.uid_derivation.is_some_and(|v| v != "none") {
+                        return Err(Refusal::lq(
+                            "E405",
+                            "schema strengthening: project edges have no uid derivation",
+                        ));
+                    }
+                }
+            },
+            _ => unreachable!("an edit and its existing key have the same item class"),
+        }
+        Ok(())
     }
 }
 
@@ -2073,6 +2625,89 @@ impl Schema {
         })
     }
 
+    /// The stored edge declaration even if retired. Callers must establish retained-row eligibility.
+    pub(crate) fn retained_edge(&self, name: &str) -> Option<&EdgeItem> {
+        self.edge(name)
+            .or_else(|| match self.items.get(&ItemKey::Edge(name.to_string())) {
+                Some(Item::Edge(e)) => Some(e),
+                _ => None,
+            })
+    }
+
+    /// The tentative catalog used to interpret identity-valued arguments before a fresh admission.
+    pub(crate) fn migration_shape(&self, edits: &[ItemEdit]) -> Self {
+        let mut schema = self.clone();
+        for edit in edits {
+            if let Some(item) = schema.items.get_mut(&edit.key()) {
+                // Invalid edits still take part in the payload as supplied. Admission reports their errors.
+                let mut next = item.clone();
+                if edit.apply(&mut next).is_ok() {
+                    *item = next;
+                }
+            }
+        }
+        schema
+    }
+
+    /// Applies edits as one catalog, after replay lookup and before running the data block.
+    pub(crate) fn migration(&self, edits: &[ItemEdit]) -> Result<Self, Refusal> {
+        let bad_items = |detail| Refusal::bad_value("shape", format!("items: {detail}"));
+        let mut positions = BTreeMap::new();
+        for (i, edit) in edits.iter().enumerate() {
+            if positions.insert(edit.key(), i + 1).is_some() {
+                return Err(bad_items("a declaration was specified more than once"));
+            }
+        }
+        let mut schema = self.clone();
+        for (i, edit) in edits.iter().enumerate() {
+            let at = Some(i + 1);
+            let key = edit.key();
+            if Self::is_core(&key) {
+                return Err(Refusal::lq(
+                    "E405",
+                    format!(
+                        "statement {}: schema conformance (I11) would be violated",
+                        i + 1
+                    ),
+                )
+                .line(format!("{} is a core item", key.text()))
+                .line("nothing was written")
+                .finish(at));
+            }
+            let item = schema
+                .items
+                .get_mut(&key)
+                .ok_or_else(|| Refusal::not_found("schema item", key.text()))?;
+            edit.apply(item).map_err(|e| e.finish(at))?;
+        }
+        for (key, item) in &schema.items {
+            let checked = match item {
+                Item::Kind(k) if !k.retired => schema.check_item_impl(item, true).and_then(|()| {
+                    if schema.values(&k.name, "status").is_empty() {
+                        Err(Refusal::lq(
+                            "E405",
+                            format!(
+                                "schema strengthening: project kind {} declares no status",
+                                k.name
+                            ),
+                        ))
+                    } else {
+                        Ok(())
+                    }
+                }),
+                Item::Field(f) if !f.retired => schema.check_item_impl(item, true),
+                Item::Enum(e) if !e.retired => schema.check_item_impl(item, true),
+                Item::Edge(e) if !e.retired => schema.check_item_impl(item, true),
+                _ => Ok(()),
+            };
+            checked.map_err(|e| e.finish(positions.get(key).copied()))?;
+        }
+        if *self == schema {
+            return Err(bad_items("at least one effective schema edit is required"));
+        }
+        Ok(schema)
+    }
+
     /// Every edge kind.
     pub fn edges(&self) -> Vec<&EdgeItem> {
         let mut v: Vec<&EdgeItem> = core().edges.iter().collect();
@@ -2123,8 +2758,17 @@ impl Schema {
     // spec: [F08 §8.2]
     // spec: [F08 §8.5]
     pub fn check_item(&self, it: &Item) -> Result<(), Refusal> {
+        self.check_item_impl(it, false)
+    }
+
+    fn check_item_impl(&self, it: &Item, editing: bool) -> Result<(), Refusal> {
         let bad = |what: String| Refusal::bad_value("shape", what);
-        let weak = |what: String| Refusal::lq("E405", format!("schema weakening: {what}"));
+        let mode = if editing {
+            "strengthening"
+        } else {
+            "weakening"
+        };
+        let weak = |what: String| Refusal::lq("E405", format!("schema {mode}: {what}"));
         let kind_exists = |k: &str| k == "*" || self.kind(k).is_some();
         match it {
             Item::Kind(k) => {
@@ -2172,6 +2816,54 @@ impl Schema {
                         format!("the default of {}.{} does not match its type", k, f.name),
                     ));
                 }
+                if editing {
+                    if f.kind.is_none() {
+                        return Err(weak(format!("project field {} must name its kind", f.name)));
+                    }
+                    if ![
+                        "scalar",
+                        "owner",
+                        "authority",
+                        "status",
+                        "counter",
+                        "set",
+                        "text",
+                        "section-text",
+                        "hierarchy",
+                        "identity",
+                        "observation",
+                        "alias-set",
+                        "glob-set",
+                        "pathmove-set",
+                        "derived",
+                        "none",
+                    ]
+                    .contains(&f.class)
+                        || !["none", "column", "bitmap"].contains(&f.index)
+                        || !["none", "priority", "revision-integer", "timestamp"]
+                            .contains(&f.coerce)
+                    {
+                        return Err(bad(format!(
+                            "{k}.{} has an unknown class, index or coercion",
+                            f.name
+                        )));
+                    }
+                    if let Some(v) = &f.default
+                        && (f.optional
+                            || !crate::inv::value_fits(f.ty, v)
+                            || crate::inv::int_range_violation(f.range, v).is_some()
+                            || matches!(v, Value::Enum(name) if self.value(k, &f.name, name).is_none())
+                            || crate::inv::text_constraint(f, v).is_some())
+                    {
+                        return Err(Refusal::lq(
+                            "E103",
+                            format!(
+                                "the default of {k}.{} does not conform to its declaration",
+                                f.name
+                            ),
+                        ));
+                    }
+                }
                 if names::LQ_BUILTINS.contains(&f.name.as_str()) {
                     return Err(weak(format!(
                         "{} is a built-in node property of LQ",
@@ -2183,7 +2875,7 @@ impl Schema {
                         || self
                             .items
                             .values()
-                            .any(|i| matches!(i, Item::Field(x) if x.name == f.name && !x.retired))
+                            .any(|i| matches!(i, Item::Field(x) if x.name == f.name && !x.retired && !(editing && x.kind == f.kind)))
                 } else {
                     core().field(k, &f.name).is_some()
                         || self
@@ -2242,7 +2934,8 @@ impl Schema {
                         .iter()
                         .any(|v| v.field == e.field && v.name == e.name)
                 } else {
-                    self.value(k, &e.field, &e.name).is_some()
+                    self.value(k, &e.field, &e.name)
+                        .is_some_and(|v| !editing || v.kind != e.kind)
                 };
                 if taken {
                     return Err(weak(format!(
@@ -2258,6 +2951,29 @@ impl Schema {
                         )));
                     }
                 }
+                if editing && !e.covers.is_empty() {
+                    if e.side || target.is_some_and(|f| f.class != "status") {
+                        return Err(weak(format!(
+                            "{} cannot cover values of {k}.{}",
+                            e.name, e.field
+                        )));
+                    }
+                    let mut seen = std::collections::BTreeSet::new();
+                    let mut pending = e.covers.iter().map(String::as_str).collect::<Vec<_>>();
+                    while let Some(lower) = pending.pop() {
+                        if lower == e.name {
+                            return Err(weak(format!(
+                                "{} is in a covers cycle of {k}.{}",
+                                e.name, e.field
+                            )));
+                        }
+                        if seen.insert(lower)
+                            && let Some(v) = self.value(k, &e.field, lower)
+                        {
+                            pending.extend(v.covers.iter().map(String::as_str));
+                        }
+                    }
+                }
             }
             Item::Edge(e) => {
                 if !names::lower_ok(&e.name) {
@@ -2266,7 +2982,7 @@ impl Schema {
                         e.name
                     )));
                 }
-                if self.edge(&e.name).is_some() {
+                if !editing && self.edge(&e.name).is_some() {
                     return Err(weak(format!("the edge kind {} is taken", e.name)));
                 }
                 let mut upper: Vec<String> = vec![e.lq_name.clone()];
@@ -2279,17 +2995,26 @@ impl Schema {
                     }
                 }
                 let mut taken: Vec<String> = Vec::new();
-                for x in self.edges() {
+                for x in self
+                    .edges()
+                    .into_iter()
+                    .filter(|x| !editing || x.name != e.name)
+                {
                     taken.push(x.lq_name.to_ascii_uppercase());
                     taken.extend(x.reverse.iter().map(|r| r.to_ascii_uppercase()));
                     taken.push(x.name.to_ascii_uppercase());
                 }
-                taken.push(e.name.to_ascii_uppercase());
+                if !editing {
+                    taken.push(e.name.to_ascii_uppercase());
+                }
                 for (i, n) in upper.iter().enumerate() {
                     let u = n.to_ascii_uppercase();
                     let dup_self = upper[..i].iter().any(|p| p.eq_ignore_ascii_case(n));
                     let own_stored = i == 0 && u == e.name.to_ascii_uppercase();
-                    if dup_self || (taken.contains(&u) && !own_stored) {
+                    if dup_self
+                        || (taken.contains(&u) && (!own_stored || editing))
+                        || (editing && i != 0 && u == e.name.to_ascii_uppercase())
+                    {
                         return Err(weak(format!("the LQ name {n} is taken")));
                     }
                 }
@@ -2311,6 +3036,12 @@ impl Schema {
                 {
                     return Err(weak(format!(
                         "project edge kind {} must be historical, tombstone/retain, without properties",
+                        e.name
+                    )));
+                }
+                if editing && ((e.acyclic == Acyclic::Forest) != (e.max_depth > 0)) {
+                    return Err(weak(format!(
+                        "{} has an invalid max_depth for its acyclicity",
                         e.name
                     )));
                 }

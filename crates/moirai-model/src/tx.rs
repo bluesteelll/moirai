@@ -202,6 +202,23 @@ pub enum Stmt {
     },
 }
 
+/// A data-level migration statement ([API §9.2]).
+#[derive(Clone, Debug, PartialEq)]
+pub enum MigrationStmt {
+    /// An ordinary typed graph statement.
+    Graph(Stmt),
+    /// A single `DEFINE QUERY` statement in LQ text.
+    DefineQuery(String),
+    /// Drop the named query.
+    DropQuery(String),
+}
+
+impl From<Stmt> for MigrationStmt {
+    fn from(stmt: Stmt) -> Self {
+        Self::Graph(stmt)
+    }
+}
+
 /// The LQ equivalent of a data-level block ([API §9.3]): its text, one entry per LQ statement, and its parameters.
 #[derive(Clone, Debug, Default)]
 pub struct Equivalent {
@@ -642,6 +659,27 @@ impl DerefMut for CandState {
     }
 }
 
+pub(crate) fn draft_uid(
+    seed: u64,
+    command: u64,
+    index: u32,
+    mut used: impl FnMut(Uid) -> bool,
+) -> Uid {
+    for attempt in 0u32.. {
+        let u = Uid(blake3_128(&[
+            b"klotho-api-uid-v1",
+            &seed.to_le_bytes(),
+            &command.to_le_bytes(),
+            &index.to_le_bytes(),
+            &attempt.to_le_bytes(),
+        ]));
+        if u != Uid::ZERO && !used(u) {
+            return u;
+        }
+    }
+    unreachable!("the uid space is not exhausted")
+}
+
 /// The commit a write names ([F08 §5.1] `commitref`, [F08 §10] `pinned_commit`): `c` and 64 lower-case hexadecimal
 /// digits is that id, whether or not the store holds it (a cited commit need not be one it holds); any other text is
 /// a revision of this store ([F12 §3]), resolved for the branch written. An all-zero id is `bad_value`; a revision
@@ -781,6 +819,13 @@ pub struct Cand<'a> {
     /// The keys of the companion ops [F12 §6.5] puts in a `Resolve`'s commit: a live restore's `Move`, `AddEdge` and
     /// `SetEdgeProps`, a `repoint`'s `AddEdge`, a `SupersedeFork`'s `RemoveEdge` ([F12 §9.3]).
     pub companions: BTreeSet<Key>,
+    migration: Option<MigrationRows<'a>>,
+}
+
+struct MigrationRows<'a> {
+    uids: &'a BTreeMap<Nid, Uid>,
+    // A replacement at an entry key is an edited row.
+    inserted_edges: BTreeSet<(Nid, EdgeKey)>,
 }
 
 fn e405(what: impl Into<String>) -> Refusal {
@@ -969,6 +1014,112 @@ fn glob_ok(g: &str) -> bool {
     })
 }
 
+pub(crate) fn node_ref_value(
+    v: &P,
+    field: &str,
+    uidx: &BTreeMap<Uid, Nid>,
+    next_id: u32,
+) -> Res<Value> {
+    match v {
+        P::Text(s) => match parse_node(s) {
+            Some(Target::Id(n)) if n.0 >= 1 && n.0 < next_id => Ok(Value::Ref(n)),
+            Some(Target::Uid(u)) => uidx
+                .get(&u)
+                .map(|n| Value::Ref(*n))
+                .ok_or_else(|| Refusal::lq("E111", format!("{s} is not a node of this store"))),
+            _ => Err(Refusal::lq("E111", format!("{s} names no node"))),
+        },
+        o => Err(Refusal::lq(
+            "E103",
+            format!("{field} takes a node; got {o:?}"),
+        )),
+    }
+}
+
+fn validate_text(f: &crate::schema::FieldItem, ty: Ty, s: &str) -> Res<()> {
+    let field = f.name.as_str();
+    if s.contains('\0') {
+        return Err(bad(field, "text without U+0000", "U+0000"));
+    }
+    if (f.one_line || ty == Ty::Sym) && s.contains('\n') {
+        return Err(bad(field, "one line", s));
+    }
+    if f.ascii && !s.bytes().all(|b| (0x20..=0x7E).contains(&b)) {
+        return Err(bad(field, "ASCII", s));
+    }
+    let max = if field == "title" {
+        200
+    } else if ty == Ty::Sym {
+        4096
+    } else {
+        65_536
+    };
+    if s.len() > max {
+        return Err(bad(
+            field,
+            &format!("at most {max} bytes"),
+            &format!("{} bytes", s.len()),
+        ));
+    }
+    match f.shape {
+        Shape::Records(members) => {
+            for rec in s.split('\n') {
+                let parts: Vec<&str> = rec.split('\t').collect();
+                if parts.len() != members.len()
+                    || members
+                        .iter()
+                        .zip(&parts)
+                        .any(|((_, req), p)| *req && p.is_empty())
+                {
+                    return Err(bad(field, "its record list shape", rec));
+                }
+            }
+        }
+        Shape::OrderKey if !s.bytes().all(|b| b.is_ascii_alphanumeric()) || s.ends_with('0') => {
+            return Err(bad(field, "an order key", s));
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+pub(crate) fn stored_text_constraint(f: &crate::schema::FieldItem, value: &Value) -> Res<()> {
+    match (f.ty, value) {
+        (ty @ (Ty::Text | Ty::Sym), Value::Text(s)) => validate_text(f, ty, s),
+        (Ty::Set(Elem::Sym), Value::Set(values)) => values.iter().try_for_each(|v| {
+            if let Value::Text(s) = v {
+                validate_text(f, Ty::Sym, s)?;
+            }
+            validate_set_element(f, v)
+        }),
+        _ => Ok(()),
+    }
+}
+
+fn validate_set_element(f: &crate::schema::FieldItem, x: &Value) -> Res<()> {
+    let field = f.name.as_str();
+    if let (Shape::Globs, Value::Text(g)) = (f.shape, x)
+        && !glob_ok(g)
+    {
+        return Err(bad(field, "a glob", g));
+    }
+    if let (Shape::Tagged, Value::Text(g)) = (f.shape, x) {
+        let ok = ["role:", "phase:", "lane:"].iter().any(|p| {
+            g.strip_prefix(p).is_some_and(|r| {
+                !r.is_empty()
+                    && r.len() <= 64
+                    && r.bytes().all(|b| {
+                        b.is_ascii_lowercase() || b.is_ascii_digit() || b"_./-".contains(&b)
+                    })
+            })
+        }) || g.strip_prefix("path:").is_some_and(glob_ok);
+        if !ok {
+            return Err(bad(field, "a tagged scope element", g));
+        }
+    }
+    Ok(())
+}
+
 /// Converts an argument value to a stored value of the field's type ([API §5.2]; [F08 §5.3], §5.4), or refuses.
 pub fn convert(
     schema: &Schema,
@@ -1099,65 +1250,10 @@ pub fn convert(
             }
             Ty::Text | Ty::Sym => {
                 let s = text_of(v)?;
-                if s.contains('\0') {
-                    return Err(bad(field, "text without U+0000", "U+0000"));
-                }
-                if (f.one_line || ty == Ty::Sym) && s.contains('\n') {
-                    return Err(bad(field, "one line", &s));
-                }
-                if f.ascii && !s.bytes().all(|b| (0x20..=0x7E).contains(&b)) {
-                    return Err(bad(field, "ASCII", &s));
-                }
-                let max = if field == "title" {
-                    200
-                } else if ty == Ty::Sym {
-                    4096
-                } else {
-                    65_536
-                };
-                if s.len() > max {
-                    return Err(bad(
-                        field,
-                        &format!("at most {max} bytes"),
-                        &format!("{} bytes", s.len()),
-                    ));
-                }
-                match f.shape {
-                    Shape::Records(members) => {
-                        for rec in s.split('\n') {
-                            let parts: Vec<&str> = rec.split('\t').collect();
-                            if parts.len() != members.len()
-                                || members
-                                    .iter()
-                                    .zip(&parts)
-                                    .any(|((_, req), p)| *req && p.is_empty())
-                            {
-                                return Err(bad(field, "its record list shape", rec));
-                            }
-                        }
-                    }
-                    Shape::OrderKey
-                        if !s.bytes().all(|b| b.is_ascii_alphanumeric()) || s.ends_with('0') =>
-                    {
-                        return Err(bad(field, "an order key", &s));
-                    }
-                    _ => {}
-                }
+                validate_text(f, ty, &s)?;
                 Ok(Value::Text(s))
             }
-            Ty::Ref => match v {
-                P::Text(s) => match parse_node(s) {
-                    Some(Target::Id(n)) if n.0 >= 1 && n.0 < next_id => Ok(Value::Ref(n)),
-                    Some(Target::Uid(u)) => uidx.get(&u).map(|n| Value::Ref(*n)).ok_or_else(|| {
-                        Refusal::lq("E111", format!("{s} is not a node of this store"))
-                    }),
-                    _ => Err(Refusal::lq("E111", format!("{s} names no node"))),
-                },
-                o => Err(Refusal::lq(
-                    "E103",
-                    format!("{field} takes a node; got {o:?}"),
-                )),
-            },
+            Ty::Ref => node_ref_value(v, field, uidx, next_id),
             Ty::Commit => {
                 let s = text_of(v)?;
                 commit(&s).map(Value::Commit)
@@ -1223,27 +1319,7 @@ pub fn convert(
                         format!("{field} lists {x:?} twice"),
                     ));
                 }
-                if let (Shape::Globs, Value::Text(g)) = (f.shape, &x)
-                    && !glob_ok(g)
-                {
-                    return Err(bad(field, "a glob", g));
-                }
-                if let (Shape::Tagged, Value::Text(g)) = (f.shape, &x) {
-                    let ok = ["role:", "phase:", "lane:"].iter().any(|p| {
-                        g.strip_prefix(p).is_some_and(|r| {
-                            !r.is_empty()
-                                && r.len() <= 64
-                                && r.bytes().all(|b| {
-                                    b.is_ascii_lowercase()
-                                        || b.is_ascii_digit()
-                                        || b"_./-".contains(&b)
-                                })
-                        })
-                    }) || g.strip_prefix("path:").is_some_and(glob_ok);
-                    if !ok {
-                        return Err(bad(field, "a tagged scope element", g));
-                    }
-                }
+                validate_set_element(f, &x)?;
                 out.push(x);
             }
             Ok(Value::set(out))
@@ -1310,7 +1386,16 @@ impl<'a> Cand<'a> {
             created_at: BTreeMap::new(),
             resolves: BTreeMap::new(),
             companions: BTreeSet::new(),
+            migration: None,
         }
+    }
+
+    pub(crate) fn begin_migration(&mut self, schema: &Schema, uids: &'a BTreeMap<Nid, Uid>) {
+        self.st.schema = schema.clone();
+        self.migration = Some(MigrationRows {
+            uids,
+            inserted_edges: BTreeSet::new(),
+        });
     }
 
     /// Sets the LQ form's statement map: the kernel statement index each LQ statement renders, in order.
@@ -1327,6 +1412,9 @@ impl<'a> Cand<'a> {
     /// The 1-based index of the LQ statement running now ([LQ/errors §5.5]); the kernel statement's own index when the
     /// block's LQ form was not given.
     pub fn lq_stmt(&self) -> usize {
+        if self.migration.is_some() {
+            return self.stmt;
+        }
         self.lq_first
             .get(self.stmt.wrapping_sub(1))
             .map_or(self.stmt, |f| f + self.sub)
@@ -1335,7 +1423,7 @@ impl<'a> Cand<'a> {
     /// The index of the block's last LQ statement: the statement a deferred validator names, since the deferred
     /// validators run at the end of the block ([API §9.1]).
     pub fn last_lq_stmt(&self) -> usize {
-        if self.lq_total > 0 {
+        if self.lq_total > 0 && self.migration.is_none() {
             self.lq_total
         } else {
             self.stmt
@@ -1400,9 +1488,13 @@ impl<'a> Cand<'a> {
 
     /// E401 for a `MATCH … EXPECT 1` that matched nothing, with `expect`, `matched` and `current` ([LQ/errors §5.7]).
     fn e401(&self, detail: String, literal: &[Nid]) -> Refusal {
+        self.expect_one(detail, literal, 0)
+    }
+
+    fn expect_one(&self, detail: String, literal: &[Nid], matched: usize) -> Refusal {
         Refusal::lq("E401", detail)
             .key("expect", "1")
-            .key("matched", 0i64)
+            .key("matched", matched as i64)
             .key(
                 "current",
                 Kv::List(literal.iter().take(10).map(|n| self.current(*n)).collect()),
@@ -1463,24 +1555,11 @@ impl<'a> Cand<'a> {
     /// The uid of a new node: [API §17.4] under the injected entropy, drawn again while zero or known.
     // spec: [API §17.4]
     fn random_uid(&mut self) -> Uid {
-        let mut t: u32 = 0;
-        loop {
-            let u = Uid(blake3_128(&[
-                b"klotho-api-uid-v1",
-                &self.cx.seed.to_le_bytes(),
-                &self.cx.n.to_le_bytes(),
-                &self.random_i.to_le_bytes(),
-                &t.to_le_bytes(),
-            ]));
-            if u != Uid::ZERO
-                && !self.cx.uidx.contains_key(&u)
-                && !self.new_alloc.values().any(|(x, _)| *x == u)
-            {
-                self.random_i += 1;
-                return u;
-            }
-            t += 1;
-        }
+        let uid = draft_uid(self.cx.seed, self.cx.n, self.random_i, |u| {
+            self.cx.uidx.contains_key(&u) || self.new_alloc.values().any(|(x, _)| *x == u)
+        });
+        self.random_i += 1;
+        uid
     }
 
     /// I4 for one node: its parent chain ends within 12 steps and never returns to it; at most 13 steps are walked.
@@ -1669,7 +1748,7 @@ impl<'a> Cand<'a> {
 
     /// Sets one field of a node with its role checks ([RULES/role-write-policy] WR-009).
     // rule: GR-013
-    fn set_one(&mut self, n: Nid, field: &str, v: &P) -> Res<()> {
+    fn set_one(&mut self, n: Nid, field: &str, v: &P, removing: bool) -> Res<()> {
         let kind = self.st.nodes[&n].kind.clone();
         // GR-013: derived and runtime properties are never written.
         if [
@@ -1705,29 +1784,70 @@ impl<'a> Cand<'a> {
             }
             _ => {}
         }
+        let edited = self.st.schema.field(&kind, field);
+        let field_item = if self.migration.is_some() && *v == P::Null {
+            let entry = self.base.schema.field(&kind, field);
+            edited
+                .or_else(|| {
+                    entry.filter(|f| {
+                        removing
+                            && f.storage == crate::schema::Storage::Field
+                            && matches!(self.st.schema.items.get(&crate::schema::ItemKey::Field(
+                        f.kind.clone().unwrap_or_else(|| "*".into()), field.to_string())),
+                        Some(crate::schema::Item::Field(retired)) if retired.retired)
+                    })
+                })
+                .ok_or_else(|| Refusal::lq("E101", format!("{kind} has no field {field}")))?
+                .into()
+        } else {
+            edited
+        };
         // [API §9.1]: "a counter assigned" is E103 (a counter moves only by `incr`), before any policy check.
-        if self
-            .st
-            .schema
-            .field(&kind, field)
-            .is_some_and(|f| f.ty == Ty::Counter)
-        {
+        if field_item.is_some_and(|f| {
+            f.ty == Ty::Counter && !(self.migration.is_some() && edited.is_none() && *v == P::Null)
+        }) {
             return Err(Refusal::lq(
                 "E103",
                 format!("{kind}.{field} is a counter: write it with incr"),
             ));
         }
         crate::policy::i33p_plan_mask(self.cx.view.token(), field)?;
-        let value = convert(
-            &self.st.schema,
-            &kind,
-            field,
-            v,
-            self.cx.uidx,
-            self.next_id,
-            &|t| self.commit_id(field, t),
-        )?;
-        if let Some(fi) = self.st.schema.field(&kind, field)
+        let value = if let Some(migration) = &self.migration
+            && edited.is_some_and(|f| f.ty == Ty::Ref)
+            && *v != P::Null
+        {
+            let from_draft = match v {
+                P::Text(s) => parse_node(s).and_then(|t| match t {
+                    Target::Uid(u) => self
+                        .new_alloc
+                        .iter()
+                        .find(|(_, (uid, _))| *uid == u)
+                        .map(|(n, _)| Value::Ref(*n)),
+                    _ => None,
+                }),
+                _ => None,
+            };
+            let id = from_draft
+                .map_or_else(|| node_ref_value(v, field, self.cx.uidx, self.next_id), Ok)?;
+            if let Value::Ref(n) = id
+                && !migration.uids.contains_key(&n)
+                && !self.new_alloc.contains_key(&n)
+            {
+                return Err(Refusal::lq("E111", format!("{n} was never allocated")));
+            }
+            Some(id)
+        } else {
+            convert(
+                &self.st.schema,
+                &kind,
+                field,
+                v,
+                self.cx.uidx,
+                self.next_id,
+                &|t| self.commit_id(field, t),
+            )?
+        };
+        if let Some(fi) = field_item
             && matches!(fi.class, "identity" | "observation")
         {
             return Err(Refusal::lq(
@@ -1756,7 +1876,24 @@ impl<'a> Cand<'a> {
                 self.cx.rights.value(self.stmt, &self.st, n, field, v)?;
             }
         } else {
-            self.cx.rights.field(self.stmt, &self.scopes(), n, field)?;
+            if let Some(decl) = field_item.filter(|_| edited.is_none()) {
+                // A retired field is absent from the edited schema's field grant lookup.
+                // Check the ordinary grant with precisely the declaration binding this removal.
+                let mut scope = self.st.clone();
+                let item = crate::schema::Item::Field(decl.clone());
+                scope.schema.items.insert(item.key(), item);
+                self.cx.rights.field(
+                    self.stmt,
+                    &Scopes {
+                        st: &scope,
+                        created: &self.created_ids,
+                    },
+                    n,
+                    field,
+                )?;
+            } else {
+                self.cx.rights.field(self.stmt, &self.scopes(), n, field)?;
+            }
             if let Some(v) = &value {
                 self.cx.rights.value(self.stmt, &self.st, n, field, v)?;
             }
@@ -1844,7 +1981,7 @@ impl<'a> Cand<'a> {
                 ("status" | "resolution" | "done", _) => {
                     return Err(Refusal::lq("E103", format!("{f} takes a name or a bool")));
                 }
-                _ => self.set_one(n, f, v)?,
+                _ => self.set_one(n, f, v, false)?,
             }
         }
         let parent = match under {
@@ -2074,7 +2211,7 @@ impl<'a> Cand<'a> {
                 }
                 _ => {}
             }
-            self.set_one(n, f, v)?;
+            self.set_one(n, f, v, true)?;
             if f == "files_owned"
                 && let Some(l) = self.cx.rights.lease.as_ref().filter(|l| l.task == Some(n))
                 && let Some(row) = self.leases.get_mut(&l.id)
@@ -2287,26 +2424,33 @@ impl<'a> Cand<'a> {
         self.cx
             .rights
             .edge(self.stmt, &self.scopes(), kind, "create", src, dst)?;
-        let (s, d) = if e.symmetric && self.st.nodes[&dst].uid < self.st.nodes[&src].uid {
-            (dst, src)
-        } else {
-            (src, dst)
-        };
+        let (s, d) = self.edge_ends(src, dst, e.symmetric);
         let key = EdgeKey {
             kind: kind.to_string(),
             dst: d,
             disc: None,
         };
-        let props = self
+        let entry = self
             .st
             .nodes
             .get_mut(&s)
             .expect("src")
             .out
-            .entry(key)
-            .or_default();
-        if pin.is_some() {
-            props.pinned = pin;
+            .entry(key.clone());
+        match entry {
+            std::collections::btree_map::Entry::Vacant(slot) => {
+                slot.insert(EdgeProps {
+                    pinned: pin,
+                    ..EdgeProps::default()
+                });
+                self.inserted_edge(s, key);
+            }
+            std::collections::btree_map::Entry::Occupied(mut slot) => {
+                if pin.is_some() && slot.get().pinned != pin {
+                    slot.get_mut().pinned = pin;
+                    self.inserted_edge(s, key);
+                }
+            }
         }
         self.edges_from
             .entry(src)
@@ -2328,23 +2472,22 @@ impl<'a> Cand<'a> {
             _ => self.resolve(src)?,
         };
         let d = self.resolve(dst)?;
-        let symmetric = self.st.schema.edge(kind).is_some_and(|e| e.symmetric);
-        let (s, d) = if symmetric && self.st.nodes[&d].uid < self.st.nodes[&s].uid {
-            (d, s)
-        } else {
-            (s, d)
-        };
-        let key = EdgeKey {
-            kind: kind.to_string(),
-            dst: d,
-            disc: None,
-        };
         if kind == "parent" {
             return Err(Refusal::lq(
                 "E115",
                 "parent is detached with MOVE or SET parent = NULL",
             ));
         }
+        if self.migration.is_some() {
+            return self.migration_unlink(s, kind, d);
+        }
+        let symmetric = self.st.schema.edge(kind).is_some_and(|e| e.symmetric);
+        let (s, d) = self.edge_ends(s, d, symmetric);
+        let key = EdgeKey {
+            kind: kind.to_string(),
+            dst: d,
+            disc: None,
+        };
         if !self.st.nodes[&s].out.contains_key(&key) {
             return Err(self.e401(
                 format!("no {kind} edge {s} -> {d} (EXPECT 1 matched 0)"),
@@ -2358,6 +2501,61 @@ impl<'a> Cand<'a> {
         self.touch(s);
         self.touch(d);
         Ok(())
+    }
+
+    fn migration_unlink(&mut self, src: Nid, kind: &str, dst: Nid) -> Res<()> {
+        let entry = self.base.schema.edge(kind);
+        let edited = self.st.schema.edge(kind);
+        if entry.is_none() && edited.is_none() {
+            return Err(Refusal::lq("E104", format!("unknown edge kind {kind}")));
+        }
+        let inserted = &self.migration.as_ref().expect("migration").inserted_edges;
+        let matches: BTreeSet<_> = [(entry, false), (edited, true)]
+            .into_iter()
+            .filter_map(|(edge, edited)| edge.map(|edge| (edge, edited)))
+            .filter_map(|(edge, edited)| {
+                let (s, d) = self.edge_ends(src, dst, edge.symmetric);
+                let key = EdgeKey {
+                    kind: kind.to_owned(),
+                    dst: d,
+                    disc: None,
+                };
+                let identity = (s, key);
+                let carried = !inserted.contains(&identity)
+                    && self
+                        .base
+                        .nodes
+                        .get(&s)
+                        .is_some_and(|x| x.out.contains_key(&identity.1));
+                (carried != edited && self.st.nodes[&s].out.contains_key(&identity.1))
+                    .then_some(identity)
+            })
+            .collect();
+        match matches.len() {
+            1 => {
+                let (source, key) = matches.first().expect("one row");
+                self.unlink_key(*source, key)
+            }
+            n => Err(self.expect_one(
+                format!("{kind} edge {src} -> {dst} (EXPECT 1 matched {n})"),
+                &[src, dst],
+                n,
+            )),
+        }
+    }
+
+    fn edge_ends(&self, src: Nid, dst: Nid, symmetric: bool) -> (Nid, Nid) {
+        if symmetric && self.st.nodes[&dst].uid < self.st.nodes[&src].uid {
+            (dst, src)
+        } else {
+            (src, dst)
+        }
+    }
+
+    fn inserted_edge(&mut self, src: Nid, key: EdgeKey) {
+        if let Some(migration) = &mut self.migration {
+            migration.inserted_edges.insert((src, key));
+        }
     }
 
     /// Removes one edge by its full key, an `at` edge's anchor included ([50 §3.10]: `DELETE a` of an `AT` edge variable
@@ -2581,6 +2779,9 @@ impl<'a> Cand<'a> {
         }
         let fx = delete::apply(&mut self.st, &plan, &opts);
         self.notified.extend(fx.notified);
+        if let Some(migration) = &mut self.migration {
+            migration.inserted_edges.extend(fx.inserted_edges);
+        }
         for n in &plan.set {
             self.touch(*n);
         }
@@ -2712,6 +2913,7 @@ impl<'a> Cand<'a> {
         self.resolves
             .insert(Key::Node(s, Aspect::Edge(ek.clone())), take.choice());
         if let Some(y) = repoint {
+            self.inserted_edge(y, ek.clone());
             self.companions
                 .insert(Key::Node(y, Aspect::Edge(ek.clone())));
         }
@@ -2853,6 +3055,9 @@ impl<'a> Cand<'a> {
         for (ek, props) in out {
             if x.out.get(&ek) != Some(&props) {
                 x.out.insert(ek.clone(), props);
+                if let Some(migration) = &mut self.migration {
+                    migration.inserted_edges.insert((n, ek.clone()));
+                }
                 self.companions
                     .insert(Key::Node(n, Aspect::Edge(ek.clone())));
                 self.notified.insert(ek.dst);
@@ -2956,6 +3161,10 @@ impl<'a> Cand<'a> {
         let want = KState::Plain(v);
         if now == want {
             return;
+        }
+        if let (Key::Node(src, Aspect::Edge(edge)), KState::Plain(Some(KVal::Edge(_)))) = (k, &want)
+        {
+            self.inserted_edge(*src, edge.clone());
         }
         let mut cs = BTreeMap::new();
         cs.insert(k.clone(), (now, want));
@@ -3127,6 +3336,9 @@ impl<'a> Cand<'a> {
                     ..props
                 },
             );
+        }
+        if self.st.nodes.contains_key(&from) {
+            self.inserted_edge(from, added.clone());
         }
         self.companions.insert(Key::Node(from, Aspect::Edge(added)));
         // `repoint` is choice 4 ([F06 §7.7]).
@@ -3993,7 +4205,13 @@ impl<'a> Cand<'a> {
         {
             return Err(e405(format!("SupersedeFork: {w} (I6)")));
         }
-        if let Err(failure) = crate::inv::check_cardinalities(&self.st)
+        let migration = self.migration.is_some();
+        let card = if migration {
+            crate::inv::check_migration_duplicates(&self.st)
+        } else {
+            crate::inv::check_cardinalities(&self.st)
+        };
+        if let Err(failure) = card
             && !had(&|st| crate::inv::check_cardinalities(st).is_err())
         {
             if let Some((source, target)) = failure.duplicate_witness() {
@@ -4006,7 +4224,31 @@ impl<'a> Cand<'a> {
             }
             return Err(e405(format!("Cardinality: {failure}")));
         }
-        if let Err(w) = crate::inv::i11_schema_conformance(&self.st)
+        if let Some(migration) = &self.migration {
+            let uid = |n: Nid| {
+                self.new_alloc
+                    .get(&n)
+                    .map(|(u, _)| *u)
+                    .or_else(|| migration.uids.get(&n).copied())
+            };
+            let offenders = crate::inv::migration_offenders(&self.st, &uid);
+            if !offenders.is_empty() {
+                let prefix = if self.stmt == 0 {
+                    "Migrate".into()
+                } else {
+                    format!("statement {}", self.stmt)
+                };
+                let mut refusal = e405(format!(
+                    "{prefix}: schema conformance (I11) would be violated"
+                ));
+                for n in offenders {
+                    refusal = refusal.line(n.to_string());
+                }
+                return Err(refusal
+                    .line("nothing was written")
+                    .finish((self.stmt != 0).then_some(self.stmt)));
+            }
+        } else if let Err(w) = crate::inv::i11_schema_conformance(&self.st)
             && !had(&|st| crate::inv::i11_schema_conformance(st).is_err())
         {
             return Err(e405(format!("SchemaConflict: {w} (I11)")));
