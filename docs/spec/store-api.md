@@ -291,7 +291,7 @@ Notes:
 and 3 replay it and rows 4 and 5 refuse it with E408, whatever the rows below would say, so a retry converges (§6.7,
 I14′) even after its presented lease ended (a `Complete` whose applied candidate settled the lease). For this lookup the
 branch (CX-2) takes an ended lease's recorded branch. Only a command whose key has no such entry goes on to the rows
-below.
+below. Migrate also reaches these rows if it finds an eligible entry but cannot form a comparable payload (§9.9).
 
 Checked before anything else of the command, in this order; each refuses with nothing written:
 
@@ -713,8 +713,10 @@ tree gate of [40 §5.2].
 ### 7.4 Lookup
 
 One lookup per keyed command, against the store after every earlier command ([AR §4.5] steps 2 and 6 collapse into one in a
-sequential stream), before the refusals of §4.3 (§4.3). Entries older than `idempotency.retention` (P28), or, for a default key, `idempotency.default-window`
-(P29), are ignored ([F17 §11.1], CK-6). An orphaned commit never satisfies a lookup (I27′). The first matching row decides:
+sequential stream), before the refusals of §4.3 (§4.3). For Migrate, §9.9 governs when a key is available for lookup
+and when a reached entry can be compared. Entries older than `idempotency.retention` (P28), or, for a default key,
+`idempotency.default-window` (P29), are ignored ([F17 §11.1], CK-6). An orphaned commit never satisfies a lookup (I27′).
+The first matching row decides:
 
 | # | The entry for `idem_key` | Outcome |
 |---|---|---|
@@ -1257,8 +1259,16 @@ key the view already holds (a change, which needs `Migrate`), or that changes or
 value does not parse as the row's type: `bad_value`, exit 2; an item whose target the view lacks (spec sync 2b) — a field or
 enumeration value of an unknown kind, an edge kind whose `src_kinds` or `dst_kinds` name an unknown kind: E105; an
 enumeration value of a field the kind does not have: E101; an enumeration value of a field that is not an enumeration, or
-a `default` that does not match the field's `type`: E103 — each exit 2, as §9.1's codes for the same names. **The commit.** `stmt_origin` `verb`, `stmt_sym` `schema`, no
-`stmt_hash`; the payload is §7.3's `payload(c)` (open point 18). **Result.** Family W; `data` =
+a `default` that does not match the field's `type`: E103 — each exit 2, as §9.1's codes for the same names.
+
+In fresh admission, after malformed-argument and duplicate-key checks, apply the existing-key restrictions, core
+protections and ordinary item binding, target and type refusals in their existing order. Then check the project forest
+qualifiers in [F08 §8.4.6] for each requested resulting active declaration. A symmetric project forest or one with a zero
+bound is refused with `bad_value`, `case: shape`, exit 2 ([F19 §§10.2–10.3]). Use the existing envelope with no E405
+item or statement coordinate. Existing item E405 coordinates still apply to their own refusals.
+
+**The commit.** `stmt_origin` `verb`, `stmt_sym` `schema`, no `stmt_hash`; the payload is §7.3's `payload(c)`
+(open point 18). **Result.** Family W; `data` =
 `{"items":[<key text>…]}`.
 
 ### 9.9 `Migrate`
@@ -1284,13 +1294,122 @@ and policy paths follow [F08 §8.1].
 In canonical arguments and `payload(c)`, preserve omitted nested item members as absent and explicit nested nulls as
 present. Command argument defaults, reference normalization and array order follow §§3.1, 5.6 and 7.3.
 
-**Admission.** For a fresh execution after the ordinary keyed lookup (§7.4), each canonical schema item key (§5.3,
+**Key selection.** An admitted explicit `ctx.key` takes precedence with either value of `ctx.no_dedupe`. With no explicit
+key, use the default key unless `ctx.no_dedupe` is true (§§4.1, 7.1). `ctx.dry` keeps this selection. Unkeyed live and dry
+execution binds time-qualified references with the ordinary live resolver. A keyed dry request with a comparable payload
+and an eligible entry uses §7.4 rows 2–5, including replay or E408. A keyed dry miss with admissible arguments uses the
+ordinary fresh dry path and reports the would-be diff on success. Dry writes no records.
+
+**Type projection.** Establish the argument type before inspecting revision syntax (§§5.2, 9.1–9.2). Use the declared
+kind for `create.fields` and the target kind for `set.fields`, including the kind of the relevant earlier `create` for a
+`$name` target. An admitted `link.pinned` uses its position-defined commit-ref type. Check each scalar or set element in
+the data statements whose ordinary binder invokes the commit-reference resolver. Text values and text-set elements keep
+their decoded spelling as text.
+
+In keyed Migrate, extend this commit-reference projection to a supplied non-null `resolve.value` when ordinary Resolve
+key classification identifies a node field aspect and the applicable projection gives the field an active commit-ref
+declaration for the node's kind. A key suffix alone cannot establish the aspect. Use the prospective edited schema and
+ordered prefix bindings for fresh projection, or the applicable original entry and landed schemas and original-prefix
+bindings for comparison. Use the same classification whether the conflict is present, absent at entry or would be
+cleared by an earlier statement.
+
+Projection runs no statements. Conflict presence and statement effects remain ordinary ordered execution checks. Apply the
+first applicable refusal in projection order. A later projection refusal can precede a refusal that would arise from
+an earlier statement during execution. Apply ordinary normalization refusals, including a binding
+failure for a legal non-time selector, even if the conflict is absent or would be cleared. With admissible binding, a
+fresh miss continues through ordinary admission and ordinary ordered execution, including `not_found` for a missing
+conflict. Projected `resolve.value` arguments follow the same keyed selection, comparison and refusal order as other
+projected commit references.
+
+Text values, an unbound key and a field whose type cannot be established keep their ordinary paths. Status, hierarchy,
+body, existence, observation, edge and counter aspects keep their ordinary binders. Side-taking, `repoint`, `drop` and
+ordinary admitted null handling keep their existing paths. Flagged-edge, `SupersedeFork` and staging restrictions stay
+at their ordinary stages. Ordinary Tx and other Resolve entry points keep their own binders.
+
+For fresh projection use the prospective edited schema and ordered prefix bindings for new values. For a `null` removal
+in `set.fields`, use the edited definition when active. The active entry definition can bind the removal when the migration
+retired an ordinary stored field and thereby made the edited definition inactive. An absent entry remains absent. A new
+non-null value requires an active edited definition. Projection establishes the argument structure and types needed for
+normalization. Duplicate-item, strengthening, authorization, statement, conformance and effect checks remain at their
+ordinary stages.
+
+- With an explicit key, identify the otherwise eligible original candidate by that key. For comparison, use the original
+  entry and landed schemas and the relevant original-prefix bindings for the submitted arguments. A supported historical
+  type context governs even if a current field is absent or retyped, or the current branch can no longer admit the edits.
+  Use fresh projection if there is no eligible candidate. An incomparable original projection ends comparison without
+  trying fresh types.
+- In default key mode, project prospectively before fresh admission and use admissible normalized input (§7.3) for the
+  one ordinary key derivation and lookup. A refused projection supplies no canonical input or derived key and makes no lookup.
+  If that lookup reaches an eligible entry, compare in that entry's original context as for an explicit candidate. The
+  lookup is scoped to the ordinary branch-name key (§§7.2, 7.4). There is no search across other entries or second
+  derivation to recover an entry the normal derivation did not reach.
+
+**Comparison and refusal order.** Apply the ordinary envelope checks and caller resolution. Candidate lookup and forming
+a comparison are distinct. A comparable payload for an eligible entry uses §7.4 rows 2–5 before the writing-context
+refusals of §4.3 and before fresh admission, including in keyed dry mode. Ordinary retention, the default window and
+orphan exclusion determine eligibility. The comparison rows determine the same-branch, absorbed-branch and mismatch
+outcomes. On a miss, or when typing, parsing or the guard below prevents comparison, apply the §4.3 refusal rows first. If
+those pass, return the applicable ordinary normalization refusal or the shape refusal below. An incomparable explicit
+candidate yields neither replay nor E408. A miss with admissible arguments continues through ordinary fresh admission.
+
+**Time selectors.** Use the complete decoded argument and the ordinary revision syntax ([F12 §§3.1–3.5],
+[LQ/lexical §§7.3, 7.5–7.6]). Typing, complete syntax and structurally determined suffix applicability take priority for
+the argument being checked. Invalid dates, trailing junk, counts outside the grammar and other malformed revisions retain
+their ordinary parse or binder refusal. A reflog suffix after a commit or sequence literal, a time suffix after `~` or
+`^`, and a second reflog suffix retain E301. For example, `main~1@2026-01-02` and `main@0@2026-01-02` retain E301.
+Legal numeric-only selectors such as `main@0` keep their ordinary binding, normalization and refusals.
+
+In a typed commit-reference argument of keyed Migrate, a complete ref-name or `HEAD` base whose first suffix is `@T`
+and whose remaining suffixes, if any, are valid parent or ancestor suffixes requires a full commit ID in place of that
+time selection. Apply this guard before checking live ref existence, attachment, wall cutoff, held moves or parent
+availability. For example, `HEAD@2026-01-02^1` meets the guard, as does `HEAD@2026-01-02` when `HEAD` is detached, subject
+to the writing-context refusal order above. Unkeyed binding of a detached `HEAD@T` retains ordinary E301.
+
+For this guard, use the Family W error envelope (§3.2, [F19 §8.6]) and exit 2. The error has `code` and `name` both `bad_value`.
+The `case` is `shape` ([F19 §§10.2–10.3]). Use the message `<field> expects <shape>; got <value>`, with the argument
+coordinate as the field, `a full commit ID for a keyed time selection` as the shape, and ordinary F19 rendering of the
+supplied argument as the value. Visit `stmts` positions in input order, typed members within a statement in bytewise name
+order and set elements in input order. Report the first applicable refusal. A typing, syntax or structurally determinable
+applicability refusal encountered first keeps its ordinary diagnostic. Coordinates include `stmts[2].pinned` and
+`stmts[2].fields["evidence"][1]`, where `[1]` is the first supplied set element. Use `stmts[i].value` for the projected
+Resolve value, for example `stmts[1].value expects a full commit ID for a keyed time selection; got HEAD@2026-01-02`.
+All statement, item and element positions are 1-based. The coordinate appears only in `message`. Use the existing F19
+common and code-specific keys.
+
+For a supplied `items[].default` value in an already admitted ordinary path invoking the commit-reference resolver, apply
+the same guard before `stmts`, visiting items and any set elements in input order. Use `items[i].default` or
+`items[i].default[j]` with 1-based positions. A full-ID-only schema default path keeps its ordinary binding
+([F08 §§5.1, 8.5.2]). The canonical-argument and validation rules above and in §§5.2, 5.5–5.6 and 7.3 still apply.
+
+**Previously recorded entries.** Apply the same guard and refusal order after adoption, including retries of earlier entries.
+The guard applies to a submitted time spelling under the reached entry's original type context, even if that spelling
+originally landed and the entry is still in-window. A full-ID retry can replay when the entire canonical payload matches
+and the ordinary §7.4 branch, window and orphan conditions hold. A default-key retry must first reach the entry through
+the applicable branch-name key. Recovering the earlier spelling from the recorded pair is unnecessary. An eligible replay
+returns the original `commit` and `rev_new` under §7.5 and reconstructs the original result lists as below. Replay skips
+fresh admission and application and appends no records.
+
+**Admission.** For a request proceeding to fresh admission, each canonical schema item key (§5.3,
 [F08 §8.5]) may occur at most once in `items`. A repeated key is refused with `bad_value`, `case: shape`, exit 2
-([F19 §§10.2–10.3]), before executing data statements or writing records. Validate the edits and require at least one
-valid strengthening change in the net schema diff against the entry tip before executing data statements. A valid
-`items` array that is empty or leaves the schema unchanged is refused with `bad_value`, `case: shape`, exit 2
-([F19 §§10.2–10.3]), regardless of `stmts`. This refusal writes no records. Malformed arguments and invalid schema items
-retain their ordinary refusals. An exact keyed replay returns the original result under §7.5 before fresh admission.
+([F19 §§10.2–10.3]), before executing data statements or writing records. Malformed arguments, core-item protections,
+existing-key restrictions and ordinary item binding, target and type refusals keep their existing order and precede the
+forest qualifier check. After merging omitted and supplied members, check the project forest qualifiers of [F08 §8.4.6]
+for every requested resulting active project declaration, including an equal declaration reasserted alongside a valid
+edit to a different key. Use §9.8's shape refusal for an inadmissible pair or bound. A valid retirement object reaches
+final conformance with its old declaration and allocation identity. Surviving eligible rows still follow that
+declaration's rules under [F08 §8.6].
+
+Only after these checks require at least one valid strengthening change in the net schema diff against the entry tip
+before executing data statements. A valid `items` array that is empty or leaves the schema unchanged is refused with
+`bad_value`, `case: shape`, exit 2 ([F19 §§10.2–10.3]), regardless of `stmts`. This refusal writes no records.
+Projection, comparison and writing-context refusals follow the order above before fresh admission. An exact keyed replay
+returns the original result under §7.5 before fresh admission.
+
+An active legacy symmetric forest can be strengthened to `acyclic = none` and `max_depth = 0` with its symmetry and
+`card` preserved. An active directed zero-bound forest can be strengthened to a positive bound with ordinary data edits
+as needed. To retire an inadmissible active declaration with retained rows, first correct the declaration in a successful
+migration, then retire it in a separate successful migration. An already-retired inadmissible declaration still in use has
+no guaranteed ordinary repair. The ordinary active-definition and literal-target restrictions apply to attempted repairs.
 
 **Data block.** Execute §9.2 statements in order on the candidate. Bind new values and new relationships against the edited
 schema. For `unlink`, bind the stored kind name before matching rows, including when a match set is empty. Use the active
@@ -1300,17 +1419,51 @@ If neither definition binds, use the ordinary binder refusal (§9.1). If the ent
 removed the only matching row, a second consecutive `unlink` with valid targets fails `EXPECT 1` with E401. In
 `set.fields`, a `null` removes an entry. Use the edited definition when active. The active entry definition can bind a
 removal of an ordinary stored field retired by this migration. An absent entry remains absent; new non-null values require
-an active edited definition. The ordinary target, authorization, guard and statement checks apply.
+an active edited definition. The ordinary target, authorization, guard and statement checks apply, including the
+tombstone literal-target refusal on either endpoint.
+
+Track first-parent row identity across the ordered statements. An authorized `unlink` under the active entry identity
+removes the carried row. Removal alone passes the transition check below when it leaves zero carried rows of the kind.
+An authorized `link` under the active edited definition is also allowed. Its surviving insertion is new even if it has
+the same stored logical key and the final data-key diff is empty. The resulting candidate must still satisfy ordinary
+conformance and the applicable forest graph checks.
 
 **Effect.** Check I11 across the whole candidate, including untouched data, under the edited schema and [F08 §8.6]'s
-retained-tombstone qualification. A successful write publishes one atomic commit (bulk class, §9.10) with `Schema` ops
+retained-tombstone qualification after all ordered statements succeed. Apply this check also when `stmts` is omitted or
+empty and include project forest kinds unrelated to the requested edits.
+
+When an edit changes a symmetric project edge kind at entry to an active directed project forest of that kind, deferred
+I11 requires zero surviving carried first-parent rows of the kind. The same rule applies to a legacy symmetric forest
+and to entry from another symmetric mode. It applies even when the old UID order fits the edited direction. The
+transition check is independent of graph eligibility and fails for every surviving carried row of the changing kind,
+including a graph-ineligible survivor.
+
+A successful write publishes one atomic commit (bulk class, §9.10) with `Schema` ops
 of mode `strengthen` for the edits and the ordinary ops of `stmts`. This includes a schema-only change or one with
 cancelling data changes. Dry execution and refusal leave the branch unchanged.
 
-**Refusals.** Deferred I11 failure is E405, exit 6, with the rule `schema conformance (I11)` ([F19] open point 16) and at
-most ten diagnostic node IDs. For omitted or empty `stmts`, `statement` is `null`; for a nonempty block, it is the last
-statement's 1-based position. An E405 refusing an edit to a core item uses the offending 1-based position in `items`
-([LQ/errors §§5.5, 5.7]). Actual statement refusals use their ordinary code-specific keys.
+**Refusals.** Deferred I11 failure is E405, exit 6, with the rule `schema conformance (I11)` ([F19] open point 16),
+`written: false` and at most ten diagnostic node IDs. For omitted or empty `stmts`, `statement` is `null`. For a nonempty
+block, use the last statement's 1-based position. An E405 refusing an edit to a core item uses the offending 1-based position in `items`
+([LQ/errors §§5.5, 5.7]). Actual statement refusals use their ordinary code-specific keys and coordinates. An earlier
+statement refusal precludes deferred validation. A deferred failure publishes neither schema nor data.
+
+| Forest failure in deferred I11 | Node IDs supplied |
+|---|---|
+| Multiple distinct parents | Every source child with multiple distinct parents of that kind |
+| Cycle | Every node lying on a directed cycle of that kind, excluding nodes that merely lead into a cycle |
+| Depth | Every child whose unique parent walk reaches a root in more than the bound. Cyclic and multiple-parent walks use their applicable witness rows. |
+| Prohibited carried row | The stored source of each surviving carried first-parent row of the changing kind, independent of graph eligibility |
+| Inadmissible declaration governing eligible rows | Every eligible surviving stored source governed by that declaration, including eligible tombstone IDs. Apply ordinary row checks independently. Forest orientation is undefined for the inadmissible declaration. |
+| Inadmissible declaration without eligible rows | No ID. The active declaration still fails. An unused retired declaration passes this check. |
+
+With no forest-related failure, use the ordinary deferred I11 path in full, including its precedence, witness selection,
+order and limit. With a forest-related failure, collect all applicable forest witnesses. If ordinary deferred I11 also
+contributes, obtain exactly the IDs the ordinary path would select for the same final candidate considering only ordinary
+violations. A key can independently supply both ordinary and forest witnesses. Form the union of the selected ordinary
+IDs and all forest witnesses, deduplicate by numeric `#N`, sort numerically and take the first ten. The combined cap
+follows ordinary selection and complete forest witness determination. An empty union yields zero reported IDs. Keep the
+existing diagnostic detail and JSON keys.
 
 **The commit.** `stmt_origin` `verb`, `stmt_sym` `migrate`, no `stmt_hash` ([F06 §3.4]); payload `payload(c)`.
 

@@ -1086,29 +1086,74 @@ P₂ its second parent (kinds 1, 2) or its origin (kinds 3, 4), and D₁ = the c
 1. **Candidate.** The operation s stands for is computed afresh against D₁ with s's own arguments ([F06 §4.4.16] `stage`:
    its `--base`, its policy override and its `strict`; without the group, none, none and false), never the continue's
    configuration: for kinds 1 and 2, the merge of P₂ into D₁ over the recorded `--base`, else over the base of §4.3 for
-   (D₁, P₂); for kinds 3 and 4, the revert or cherry-pick of the origin onto D₁. When D₁ = D₀ this equals s's candidate.
+   (D₁, P₂); for kinds 3 and 4, the revert or cherry-pick of the origin onto D₁. With the same recorded inputs and
+   destination, this pre-overlay calculation repeats, including the comparison disposition. When D₁ = D₀ and s is still
+   the initial staged commit, step 1 reproduces the initial staged candidate values. When s is a re-stage, it holds the
+   final overlaid and validated candidate from step 4, which can differ from the pre-overlay candidate even when D₁ = D₀.
 2. **Overlay.** The **resolved keys** are every key that a `Resolve` op of G's commits names, `new` equal to `old`
    included ([F06 §7.8] NF-3), and every key of a companion op in the same commit (§9.3: `Move`, `AddEdge`, `RemoveEdge`,
-   `SetEdgeProps`). For each resolved key k, take the newest commit of G that resolved it, and let D_k be the first parent
-   of the newest staged commit of G that precedes that commit. The resolution applies — k takes its value at tip(G) — when
-   k's value in state(D₁) equals its value in state(D_k); otherwise it is **stale**: k keeps the candidate's value and the
-   command prints one `stale_resolution` warning of [F19 §10.4] per stale key.
-3. **Validate** the overlaid candidate in I37′ order ([F13 §5]) over the merge's own states: step 1's base, state(D₁) as
-   dst and state(P₂) as src (for kinds 3 and 4, the DM row's base and source). On a key the overlay set (an applying
-   resolution), these are dropped: step 1's conflict value, the typed rules' violations, V01's key (a key RS-007's
-   cycle repair reset or, under strict, skipped: MR-039) and the key's `MoveSkipped` hint ([F19 §12.3] code 132;
-   HT-004). Every step-1 structural violation whose key the overlay did not set is kept: `IdCollision`,
-   `TombstoneRemoved`, `SchemaConflict`, the `stage-take-o` rows, DM-012's `NotFound`, and V01's keys (V01 reports
-   step 1's reset and skipped keys less the keys the overlay set). V01 to V13 then check the overlaid candidate as
-   usual. This is [RULES/merge-table] PR-014's list.
-4. **Land or re-stage** by [RULES/merge-table] `land-or-stage`:
+   `SetEdgeProps`). For each resolved key k, select the newest resolving commit in G's `ref_seq` order. Let D_k be the
+   first parent of the newest staged commit of G that precedes the selected commit. The resolution applies when the
+   whole value of k in state(D₁) equals its value in state(D_k). Otherwise it is **stale**: k keeps the candidate's value
+   and the command prints one `stale_resolution` warning of [F19 §10.4] per stale key. An older resolver cannot supply an
+   overlay for that key.
+
+   An applying key ordinarily takes its value from `tip(G)`. For an applying named-query key Q, use the recorded
+   `Resolve.new` when all of the following hold:
+   - Q is eligible for the ordinary comparison in step 1 ([LQ/canonical-ast §7.2](../lq/canonical-ast.md#72-values)).
+   - A different applying non-query schema resolution changes Q's comparison schema inputs, and Q's other named-query
+     binding inputs stay fixed, including query dependencies used by the binder.
+   - The selected resolver is a direct same-key §9.3 `Resolve`, and a later staged commit exists on G in `ref_seq` order.
+
+   Side choices, typed values and admitted same-value confirmations use this same field, a plain `kval` including an
+   admitted absence ([F06 §7.7]). A selected merge-carried `Resolve` uses the ordinary tip value.
+3. **Refresh and validate.** On each call, reconstruct the provenance of the comparison disposition from the complete
+   operation states in step 1. On a key the overlay set (an applying resolution), these are dropped: step 1's conflict
+   value, the typed rules' violations, V01's key (a key RS-007's cycle repair reset or, under strict, skipped: MR-039) and
+   the key's `MoveSkipped` hint ([F19 §12.3] code 132; HT-004). Every step-1 structural violation whose key the overlay
+   did not set is kept: `IdCollision`, `TombstoneRemoved`, `SchemaConflict`, the `stage-take-o` rows, DM-012's `NotFound`,
+   and V01's keys (V01 reports step 1's reset and skipped keys less the keys the overlay set). This is [RULES/merge-table]
+   PR-014's list.
+
+   An applying explicit query resolution, including an admitted confirmation, takes precedence. For Q, use its step-2
+   payload for final validation, discard its step-1 comparison disposition and skip its refresh. A stale query resolver
+   leaves the query unresolved for this check.
+
+   Refresh an unresolved Q only when it is eligible for the ordinary comparison on step 1's whole base, destination and
+   source items, a different applying non-query schema resolution changes the schema inputs to that comparison, and Q's
+   other named-query binding inputs, including query dependencies used by the binder, stay fixed. A stale or irrelevant
+   schema resolution does not trigger refresh. Keep the step-1 comparison disposition of each unresolved query outside
+   this case. Equal whole items, one-sided changes and drop-versus-modify cases follow
+   [LQ/canonical-ast §7.2](../lq/canonical-ast.md#72-values).
+
+   Compare the same two authored alternatives from step 1, each in its recorded grammar version, against the same
+   overlaid schema using the canonical comparison in [LQ/canonical-ast §7.2](../lq/canonical-ast.md#72-values). The refresh
+   replaces the provisional query result, any comparison-created `FieldEdit` and any comparison-origin `QueryInvalid`
+   together. Equal successful bindings give the plain whole destination item and neither record. Unequal successful
+   bindings produce the ordinary atomic `FieldEdit` without a comparison violation. A failed comparison produces the
+   same `FieldEdit` and a fresh comparison-origin `QueryInvalid`. In either `FieldEdit`, the original whole base,
+   destination and source items are the alternatives and destination is effective. Unrelated conflicts and findings are
+   unaffected by refresh.
+
+   Run V01–V13 on the resulting candidate in I37′ order ([F13 §5]), with step 1's base, state(D₁) as dst and state(P₂) as
+   src (for kinds 3 and 4, the DM row's base and source). An explicitly selected query can fail this ordinary validation.
+   At V10, coalesce the final candidate's ordinary V10 findings and the surviving comparison findings, including refresh
+   results, under [F19] §§12.5.5 and 12.6.
+4. **Land or re-stage** the final overlaid, refreshed and validated candidate by [RULES/merge-table] `land-or-stage`, with
+   the operation's strictness from step 1:
    - land: one `Commit` on DST with parents (D₁, P₂) for kinds 1 and 2, or (D₁) with `origin` for kinds 3 and 4, its net
      changeset against D₁, its markers and absorbed vector; then `RefUpdate` reason 2 and a `RefTable` entry deleting G.
      No staged resolution's `choice` reaches it: its ops are §7.8's, so a hierarchy key lands as a `Move` and a
      `Resolve` it holds has `choice` 3. RS-007's origin (§7.4) of each hierarchy value it lands follows that value by
      state (§6.5);
-   - re-stage: one `Commit` on G with the same parents and fields, `ref_old` = `id16`(tip G), holding the overlaid
+   - re-stage: one `Commit` on G with the same parents and fields, `ref_old` = `id16`(tip G), holding the final
      candidate's net changeset against D₁ and its `Violation` ops; G stays.
+
+   With unchanged operation inputs and no added resolutions, a later continuation reconstructs the same pre-overlay
+   comparison, applies the same overlays and yields the same comparison disposition in the scope above. The scoped
+   `Resolve.new` rule supplies the accepted direct resolution value even when the prior re-stage recorded a different
+   final value at `tip(G)`. A resolution can still be stale against its own D_k even when the destination stayed fixed
+   after the re-stage.
 
 This is [RULES/merge-table] PR-014 ("re-runs steps 5–8 against the current dst tip with the staged resolutions as an
 overlay") made exact for a dst that moved after staging: no resolution silently overwrites a later dst change (open point 23).

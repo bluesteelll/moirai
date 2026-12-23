@@ -784,7 +784,25 @@ leading `lp("klotho-lq-ast-v1")` separates this hash from every other BLAKE3 der
 | cursor query hash | `H[0..8]` as a u64, little-endian, of the `QUERY` root ([50 §3.5]) |
 | EXPLAIN id | the ASCII text `q:` followed by the lower-case hex of `H[0..4]` (8 digits) |
 | F3 canonical-AST hash | `H` of the `DEFINE` root over the portable form (R6), bound against the schema of the commit that stores the item; stored unhashed in the `QUERIES` item and recomputed on import and by `doctor --verify` ([50 §4.4]) |
-| F3 hash in a merge | when both sides changed a definition, each side's `DEFINE` is bound against the **merge result's schema** — the schema the post-merge validator binds every touched definition against ([50 §4.4]) — and the two `H` values are compared; equal is not a conflict and dst's text lands, different is a `FieldEdit`, a side that does not bind is `QueryInvalid` ([50 §4.4] as amended, S-10; the merge row is [RULES/merge-table]'s; Open point C-17) |
+| F3 hash in a merge | the initial ordinary comparison below ([RULES/merge-table], Open point C-17) |
+
+For the initial ordinary comparison, destination and source each contain a definition and their whole `QUERIES` items
+each differ from the base item and from each other (CS-004). The base item may be absent. Equal whole items take
+CS-001/MR-057, including when both branches made the same change. The effective definition then follows the ordinary
+candidate V10 scope. The one-sided and drop-versus-modify cases follow MR-058–060.
+
+Bind both authored portable `DEFINE` forms using their recorded versions against the same schema selected by the merge
+([50 §4.4] as amended, S-10). If both bind, compare their canonical AST hashes `H`. Equal hashes select the whole
+destination item (MR-061). Unequal hashes produce the ordinary atomic `FieldEdit` (MR-062). If either binding fails, the
+comparison yields no equality result and produces the same `FieldEdit` plus one structural `QueryInvalid` keyed by
+`query:<name>`. In either `FieldEdit`, the original whole base, destination and source items are the alternatives and the
+destination is effective. [F19](../format/19-errors-and-output.md) §§12.5.5 and 12.6 govern coalescing with candidate V10.
+A surviving structural violation stages with exit 6 under either strictness and leaves the destination ref untouched.
+
+On continuation, [F12 §9.4](../format/12-vcs.md#94-merge---continue) reconstructs the ordinary comparison with the schema
+selected by step 1. A comparison refreshed under F12 uses the same post-overlay schema for both reconstructed authored
+alternatives. F12 §9.4 governs applying-query precedence and the fixed-input guard. The comparison outcomes above and
+F19's V10 reporting rules apply to the refreshed comparison.
 
 The `IF TARGETS` target-set digest is not a query hash; Open point C-11 proposes its encoding.
 
