@@ -1259,8 +1259,16 @@ key the view already holds (a change, which needs `Migrate`), or that changes or
 value does not parse as the row's type: `bad_value`, exit 2; an item whose target the view lacks (spec sync 2b) — a field or
 enumeration value of an unknown kind, an edge kind whose `src_kinds` or `dst_kinds` name an unknown kind: E105; an
 enumeration value of a field the kind does not have: E101; an enumeration value of a field that is not an enumeration, or
-a `default` that does not match the field's `type`: E103 — each exit 2, as §9.1's codes for the same names. **The commit.** `stmt_origin` `verb`, `stmt_sym` `schema`, no
-`stmt_hash`; the payload is §7.3's `payload(c)` (open point 18). **Result.** Family W; `data` =
+a `default` that does not match the field's `type`: E103 — each exit 2, as §9.1's codes for the same names.
+
+In fresh admission, after malformed-argument and duplicate-key checks, apply the existing-key restrictions, core
+protections and ordinary item binding, target and type refusals in their existing order. Then check the project forest
+qualifiers in [F08 §8.4.6] for each requested resulting active declaration. A symmetric project forest or one with a zero
+bound is refused with `bad_value`, `case: shape`, exit 2 ([F19 §§10.2–10.3]). Use the existing envelope with no E405
+item or statement coordinate. Existing item E405 coordinates still apply to their own refusals.
+
+**The commit.** `stmt_origin` `verb`, `stmt_sym` `schema`, no `stmt_hash`; the payload is §7.3's `payload(c)`
+(open point 18). **Result.** Family W; `data` =
 `{"items":[<key text>…]}`.
 
 ### 9.9 `Migrate`
@@ -1361,11 +1369,25 @@ fresh admission and application and appends no records.
 
 **Admission.** For a request proceeding to fresh admission, each canonical schema item key (§5.3,
 [F08 §8.5]) may occur at most once in `items`. A repeated key is refused with `bad_value`, `case: shape`, exit 2
-([F19 §§10.2–10.3]), before executing data statements or writing records. Validate the edits and require at least one
-valid strengthening change in the net schema diff against the entry tip before executing data statements. A valid
-`items` array that is empty or leaves the schema unchanged is refused with `bad_value`, `case: shape`, exit 2
-([F19 §§10.2–10.3]), regardless of `stmts`. This refusal writes no records. Malformed arguments and invalid schema items
-retain their ordinary refusals. An exact keyed replay returns the original result under §7.5 before fresh admission.
+([F19 §§10.2–10.3]), before executing data statements or writing records. Malformed arguments, core-item protections,
+existing-key restrictions and ordinary item binding, target and type refusals keep their existing order and precede the
+forest qualifier check. After merging omitted and supplied members, check the project forest qualifiers of [F08 §8.4.6]
+for every requested resulting active project declaration, including an equal declaration reasserted alongside a valid
+edit to a different key. Use §9.8's shape refusal for an inadmissible pair or bound. A valid retirement object reaches
+final conformance with its old declaration and allocation identity. Surviving eligible rows still follow that
+declaration's rules under [F08 §8.6].
+
+Only after these checks require at least one valid strengthening change in the net schema diff against the entry tip
+before executing data statements. A valid `items` array that is empty or leaves the schema unchanged is refused with
+`bad_value`, `case: shape`, exit 2 ([F19 §§10.2–10.3]), regardless of `stmts`. This refusal writes no records.
+Projection, comparison and writing-context refusals follow the order above before fresh admission. An exact keyed replay
+returns the original result under §7.5 before fresh admission.
+
+An active legacy symmetric forest can be strengthened to `acyclic = none` and `max_depth = 0` with its symmetry and
+`card` preserved. An active directed zero-bound forest can be strengthened to a positive bound with ordinary data edits
+as needed. To retire an inadmissible active declaration with retained rows, first correct the declaration in a successful
+migration, then retire it in a separate successful migration. An already-retired inadmissible declaration still in use has
+no guaranteed ordinary repair. The ordinary active-definition and literal-target restrictions apply to attempted repairs.
 
 **Data block.** Execute §9.2 statements in order on the candidate. Bind new values and new relationships against the edited
 schema. For `unlink`, bind the stored kind name before matching rows, including when a match set is empty. Use the active
@@ -1375,17 +1397,51 @@ If neither definition binds, use the ordinary binder refusal (§9.1). If the ent
 removed the only matching row, a second consecutive `unlink` with valid targets fails `EXPECT 1` with E401. In
 `set.fields`, a `null` removes an entry. Use the edited definition when active. The active entry definition can bind a
 removal of an ordinary stored field retired by this migration. An absent entry remains absent; new non-null values require
-an active edited definition. The ordinary target, authorization, guard and statement checks apply.
+an active edited definition. The ordinary target, authorization, guard and statement checks apply, including the
+tombstone literal-target refusal on either endpoint.
+
+Track first-parent row identity across the ordered statements. An authorized `unlink` under the active entry identity
+removes the carried row. Removal alone passes the transition check below when it leaves zero carried rows of the kind.
+An authorized `link` under the active edited definition is also allowed. Its surviving insertion is new even if it has
+the same stored logical key and the final data-key diff is empty. The resulting candidate must still satisfy ordinary
+conformance and the applicable forest graph checks.
 
 **Effect.** Check I11 across the whole candidate, including untouched data, under the edited schema and [F08 §8.6]'s
-retained-tombstone qualification. A successful write publishes one atomic commit (bulk class, §9.10) with `Schema` ops
+retained-tombstone qualification after all ordered statements succeed. Apply this check also when `stmts` is omitted or
+empty and include project forest kinds unrelated to the requested edits.
+
+When an edit changes a symmetric project edge kind at entry to an active directed project forest of that kind, deferred
+I11 requires zero surviving carried first-parent rows of the kind. The same rule applies to a legacy symmetric forest
+and to entry from another symmetric mode. It applies even when the old UID order fits the edited direction. The
+transition check is independent of graph eligibility and fails for every surviving carried row of the changing kind,
+including a graph-ineligible survivor.
+
+A successful write publishes one atomic commit (bulk class, §9.10) with `Schema` ops
 of mode `strengthen` for the edits and the ordinary ops of `stmts`. This includes a schema-only change or one with
 cancelling data changes. Dry execution and refusal leave the branch unchanged.
 
-**Refusals.** Deferred I11 failure is E405, exit 6, with the rule `schema conformance (I11)` ([F19] open point 16) and at
-most ten diagnostic node IDs. For omitted or empty `stmts`, `statement` is `null`; for a nonempty block, it is the last
-statement's 1-based position. An E405 refusing an edit to a core item uses the offending 1-based position in `items`
-([LQ/errors §§5.5, 5.7]). Actual statement refusals use their ordinary code-specific keys.
+**Refusals.** Deferred I11 failure is E405, exit 6, with the rule `schema conformance (I11)` ([F19] open point 16),
+`written: false` and at most ten diagnostic node IDs. For omitted or empty `stmts`, `statement` is `null`. For a nonempty
+block, use the last statement's 1-based position. An E405 refusing an edit to a core item uses the offending 1-based position in `items`
+([LQ/errors §§5.5, 5.7]). Actual statement refusals use their ordinary code-specific keys and coordinates. An earlier
+statement refusal precludes deferred validation. A deferred failure publishes neither schema nor data.
+
+| Forest failure in deferred I11 | Node IDs supplied |
+|---|---|
+| Multiple distinct parents | Every source child with multiple distinct parents of that kind |
+| Cycle | Every node lying on a directed cycle of that kind, excluding nodes that merely lead into a cycle |
+| Depth | Every child whose unique parent walk reaches a root in more than the bound. Cyclic and multiple-parent walks use their applicable witness rows. |
+| Prohibited carried row | The stored source of each surviving carried first-parent row of the changing kind, independent of graph eligibility |
+| Inadmissible declaration governing eligible rows | Every eligible surviving stored source governed by that declaration, including eligible tombstone IDs. Apply ordinary row checks independently. Forest orientation is undefined for the inadmissible declaration. |
+| Inadmissible declaration without eligible rows | No ID. The active declaration still fails. An unused retired declaration passes this check. |
+
+With no forest-related failure, use the ordinary deferred I11 path in full, including its precedence, witness selection,
+order and limit. With a forest-related failure, collect all applicable forest witnesses. If ordinary deferred I11 also
+contributes, obtain exactly the IDs the ordinary path would select for the same final candidate considering only ordinary
+violations. A key can independently supply both ordinary and forest witnesses. Form the union of the selected ordinary
+IDs and all forest witnesses, deduplicate by numeric `#N`, sort numerically and take the first ten. The combined cap
+follows ordinary selection and complete forest witness determination. An empty union yields zero reported IDs. Keep the
+existing diagnostic detail and JSON keys.
 
 **The commit.** `stmt_origin` `verb`, `stmt_sym` `migrate`, no `stmt_hash` ([F06 §3.4]); payload `payload(c)`.
 
