@@ -1267,6 +1267,18 @@ qualifiers in [F08 §8.4.6] for each requested resulting active declaration. A s
 bound is refused with `bad_value`, `case: shape`, exit 2 ([F19 §§10.2–10.3]). Use the existing envelope with no E405
 item or statement coordinate. Existing item E405 coordinates still apply to their own refusals.
 
+After the ordinary fresh context and writability checks, item and post-item schema-weakening checks, and commit-message
+validation succeed, check the entire effective edited view for schema conformance ([F08 §8.6]). This check precedes a
+successful dry reply or publication and applies whether `items` is empty or nonempty. The candidate includes untouched held
+declarations and rows. Readable historical definitions and rows retain their held identity, and row eligibility and ordinary
+row conformance follow [F08 §8.6].
+
+A whole-view failure refuses the same candidate in dry and live execution. Use the Family W refusal envelope (§3.2) with
+E405 `invariant`, exit 6, and the rule `schema conformance (I11)`. The message is
+`Schema: schema conformance (I11) would be violated`, the sole detail line is `nothing was written`, and the code-specific
+keys are `"statement":null` followed by `"written":false` ([LQ/errors §§5.5, 5.7]). The refusal publishes neither schema nor
+data. An eligible exact keyed replay returns the held result under §7 without running the fresh checks.
+
 **The commit.** `stmt_origin` `verb`, `stmt_sym` `schema`, no `stmt_hash`; the payload is §7.3's `payload(c)`
 (open point 18). **Result.** Family W; `data` =
 `{"items":[<key text>…]}`.
