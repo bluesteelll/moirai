@@ -1086,7 +1086,10 @@ P₂ its second parent (kinds 1, 2) or its origin (kinds 3, 4), and D₁ = the c
 1. **Candidate.** The operation s stands for is computed afresh against D₁ with s's own arguments ([F06 §4.4.16] `stage`:
    its `--base`, its policy override and its `strict`; without the group, none, none and false), never the continue's
    configuration: for kinds 1 and 2, the merge of P₂ into D₁ over the recorded `--base`, else over the base of §4.3 for
-   (D₁, P₂); for kinds 3 and 4, the revert or cherry-pick of the origin onto D₁. When D₁ = D₀ this equals s's candidate.
+   (D₁, P₂); for kinds 3 and 4, the revert or cherry-pick of the origin onto D₁. With the same recorded inputs and
+   destination, this pre-overlay calculation repeats, including the comparison disposition. When D₁ = D₀ and s is still
+   the initial staged commit, step 1 reproduces the initial staged candidate values. When s is a re-stage, it holds the
+   final overlaid and validated candidate from step 4, which can differ from the pre-overlay candidate even when D₁ = D₀.
 2. **Overlay.** The **resolved keys** are every key that a `Resolve` op of G's commits names, `new` equal to `old`
    included ([F06 §7.8] NF-3), and every key of a companion op in the same commit (§9.3: `Move`, `AddEdge`, `RemoveEdge`,
    `SetEdgeProps`). For each resolved key k, take the newest commit of G that resolved it, and let D_k be the first parent
