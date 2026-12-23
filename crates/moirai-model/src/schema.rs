@@ -2488,6 +2488,26 @@ fn default_fits(ty: Ty, v: &Value) -> bool {
     )
 }
 
+impl EdgeItem {
+    pub(crate) fn valid_forest_qualifiers(&self) -> bool {
+        !self.symmetric && self.max_depth > 0
+    }
+
+    /// Fresh request admission. Held items are checked at written I11.
+    pub(crate) fn check_requested_forest(&self) -> Result<(), Refusal> {
+        if self.acyclic == Acyclic::Forest && !self.retired && !self.valid_forest_qualifiers() {
+            return Err(Refusal::bad_value(
+                "shape",
+                format!(
+                    "items: project forest {} requires directed edges and a positive max_depth",
+                    self.name
+                ),
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// The effective schema of a view: the core and the view's items ([F08 §8.1]).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Schema {
@@ -2625,6 +2645,14 @@ impl Schema {
         })
     }
 
+    /// The project forest declarations in this view, including retired items.
+    pub(crate) fn project_forests(&self) -> impl Iterator<Item = &EdgeItem> {
+        self.items.values().filter_map(|item| match item {
+            Item::Edge(edge) if edge.acyclic == Acyclic::Forest => Some(edge),
+            _ => None,
+        })
+    }
+
     /// The stored edge declaration even if retired. Callers must establish retained-row eligibility.
     pub(crate) fn retained_edge(&self, name: &str) -> Option<&EdgeItem> {
         self.edge(name)
@@ -2649,7 +2677,8 @@ impl Schema {
         schema
     }
 
-    /// Applies edits as one catalog, after replay lookup and before running the data block.
+    /// Applies ordinary item admission after replay lookup. The fresh caller checks requested
+    /// Forest qualifiers and effective strengthening after this and its allocation checks.
     pub(crate) fn migration(&self, edits: &[ItemEdit]) -> Result<Self, Refusal> {
         let bad_items = |detail| Refusal::bad_value("shape", format!("items: {detail}"));
         let mut positions = BTreeMap::new();
@@ -2701,9 +2730,6 @@ impl Schema {
                 _ => Ok(()),
             };
             checked.map_err(|e| e.finish(positions.get(key).copied()))?;
-        }
-        if *self == schema {
-            return Err(bad_items("at least one effective schema edit is required"));
         }
         Ok(schema)
     }
@@ -3040,7 +3066,7 @@ impl Schema {
                         e.name
                     )));
                 }
-                if editing && ((e.acyclic == Acyclic::Forest) != (e.max_depth > 0)) {
+                if editing && e.acyclic != Acyclic::Forest && e.max_depth > 0 {
                     return Err(weak(format!(
                         "{} has an invalid max_depth for its acyclicity",
                         e.name

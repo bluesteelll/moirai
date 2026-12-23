@@ -826,6 +826,25 @@ struct MigrationRows<'a> {
     uids: &'a BTreeMap<Nid, Uid>,
     // A replacement at an entry key is an edited row.
     inserted_edges: BTreeSet<(Nid, EdgeKey)>,
+    directed_transitions: BTreeSet<String>,
+}
+
+impl MigrationRows<'_> {
+    fn carried(&self, base: &State, identity: &(Nid, EdgeKey)) -> bool {
+        !self.inserted_edges.contains(identity)
+            && base
+                .nodes
+                .get(&identity.0)
+                .is_some_and(|node| node.out.contains_key(&identity.1))
+    }
+
+    fn record_write(&mut self, src: Nid, key: EdgeKey, occupied: bool) {
+        // For a forest transition only a vacancy starts a new row lifetime. The existing
+        // edited-row classification still applies to other kinds.
+        if !occupied || !self.directed_transitions.contains(&key.kind) {
+            self.inserted_edges.insert((src, key));
+        }
+    }
 }
 
 fn e405(what: impl Into<String>) -> Refusal {
@@ -1391,11 +1410,48 @@ impl<'a> Cand<'a> {
     }
 
     pub(crate) fn begin_migration(&mut self, schema: &Schema, uids: &'a BTreeMap<Nid, Uid>) {
+        let directed_transitions = schema
+            .project_forests()
+            .filter(|edge| {
+                !edge.retired
+                    && !edge.symmetric
+                    && self
+                        .base
+                        .schema
+                        .edge(&edge.name)
+                        .is_some_and(|entry| entry.symmetric)
+            })
+            .map(|edge| edge.name.clone())
+            .collect();
         self.st.schema = schema.clone();
         self.migration = Some(MigrationRows {
             uids,
             inserted_edges: BTreeSet::new(),
+            directed_transitions,
         });
+    }
+
+    /// Sources of surviving first-parent rows under a kind changing to directed Forest.
+    pub(crate) fn carried_forest_sources(&self) -> BTreeSet<Nid> {
+        let Some(rows) = &self.migration else {
+            return BTreeSet::new();
+        };
+        if rows.directed_transitions.is_empty() {
+            return BTreeSet::new();
+        }
+        self.st
+            .nodes
+            .iter()
+            .filter_map(|(&src, node)| {
+                node.out
+                    .keys()
+                    .any(|key| {
+                        rows.directed_transitions.contains(&key.kind)
+                            && rows.carried(&self.base, &(src, key.clone()))
+                    })
+                    .then_some(src)
+            })
+            .collect()
     }
 
     /// Sets the LQ form's statement map: the kernel statement index each LQ statement renders, in order.
@@ -2443,12 +2499,12 @@ impl<'a> Cand<'a> {
                     pinned: pin,
                     ..EdgeProps::default()
                 });
-                self.inserted_edge(s, key);
+                self.record_edge_write(s, key, false);
             }
             std::collections::btree_map::Entry::Occupied(mut slot) => {
                 if pin.is_some() && slot.get().pinned != pin {
                     slot.get_mut().pinned = pin;
-                    self.inserted_edge(s, key);
+                    self.record_edge_write(s, key, true);
                 }
             }
         }
@@ -2468,7 +2524,11 @@ impl<'a> Cand<'a> {
     /// flagged edge is FL-006's drop.
     pub fn unlink(&mut self, src: &Target, kind: &str, dst: &Target) -> Res<()> {
         let s = match src {
-            Target::Id(n) if self.st.nodes.get(n).is_some_and(|x| !x.live()) => *n,
+            Target::Id(n)
+                if self.migration.is_none() && self.st.nodes.get(n).is_some_and(|x| !x.live()) =>
+            {
+                *n
+            }
             _ => self.resolve(src)?,
         };
         let d = self.resolve(dst)?;
@@ -2509,7 +2569,7 @@ impl<'a> Cand<'a> {
         if entry.is_none() && edited.is_none() {
             return Err(Refusal::lq("E104", format!("unknown edge kind {kind}")));
         }
-        let inserted = &self.migration.as_ref().expect("migration").inserted_edges;
+        let rows = self.migration.as_ref().expect("migration");
         let matches: BTreeSet<_> = [(entry, false), (edited, true)]
             .into_iter()
             .filter_map(|(edge, edited)| edge.map(|edge| (edge, edited)))
@@ -2521,12 +2581,7 @@ impl<'a> Cand<'a> {
                     disc: None,
                 };
                 let identity = (s, key);
-                let carried = !inserted.contains(&identity)
-                    && self
-                        .base
-                        .nodes
-                        .get(&s)
-                        .is_some_and(|x| x.out.contains_key(&identity.1));
+                let carried = rows.carried(&self.base, &identity);
                 (carried != edited && self.st.nodes[&s].out.contains_key(&identity.1))
                     .then_some(identity)
             })
@@ -2552,9 +2607,9 @@ impl<'a> Cand<'a> {
         }
     }
 
-    fn inserted_edge(&mut self, src: Nid, key: EdgeKey) {
+    fn record_edge_write(&mut self, src: Nid, key: EdgeKey, occupied: bool) {
         if let Some(migration) = &mut self.migration {
-            migration.inserted_edges.insert((src, key));
+            migration.record_write(src, key, occupied);
         }
     }
 
@@ -2909,11 +2964,12 @@ impl<'a> Cand<'a> {
                 .rights
                 .edge(self.stmt, &self.scopes(), &ek.kind, "create", y, ek.dst)?;
         }
+        let occupied = repoint.is_some_and(|y| y != s && self.st.nodes[&y].out.contains_key(ek));
         delete::resolve_flagged(&mut self.st, s, ek, repoint)?;
         self.resolves
             .insert(Key::Node(s, Aspect::Edge(ek.clone())), take.choice());
         if let Some(y) = repoint {
-            self.inserted_edge(y, ek.clone());
+            self.record_edge_write(y, ek.clone(), occupied);
             self.companions
                 .insert(Key::Node(y, Aspect::Edge(ek.clone())));
         }
@@ -3054,9 +3110,9 @@ impl<'a> Cand<'a> {
         }
         for (ek, props) in out {
             if x.out.get(&ek) != Some(&props) {
-                x.out.insert(ek.clone(), props);
+                let occupied = x.out.insert(ek.clone(), props).is_some();
                 if let Some(migration) = &mut self.migration {
-                    migration.inserted_edges.insert((n, ek.clone()));
+                    migration.record_write(n, ek.clone(), occupied);
                 }
                 self.companions
                     .insert(Key::Node(n, Aspect::Edge(ek.clone())));
@@ -3164,7 +3220,12 @@ impl<'a> Cand<'a> {
         }
         if let (Key::Node(src, Aspect::Edge(edge)), KState::Plain(Some(KVal::Edge(_)))) = (k, &want)
         {
-            self.inserted_edge(*src, edge.clone());
+            let occupied = self
+                .st
+                .nodes
+                .get(src)
+                .is_some_and(|node| node.out.contains_key(edge));
+            self.record_edge_write(*src, edge.clone(), occupied);
         }
         let mut cs = BTreeMap::new();
         cs.insert(k.clone(), (now, want));
@@ -3329,16 +3390,17 @@ impl<'a> Cand<'a> {
             disc: ek.disc,
         };
         if let Some(x) = self.st.nodes.get_mut(&from) {
-            x.out.insert(
-                added.clone(),
-                EdgeProps {
-                    flagged: false,
-                    ..props
-                },
-            );
-        }
-        if self.st.nodes.contains_key(&from) {
-            self.inserted_edge(from, added.clone());
+            let occupied = x
+                .out
+                .insert(
+                    added.clone(),
+                    EdgeProps {
+                        flagged: false,
+                        ..props
+                    },
+                )
+                .is_some();
+            self.record_edge_write(from, added.clone(), occupied);
         }
         self.companions.insert(Key::Node(from, Aspect::Edge(added)));
         // `repoint` is choice 4 ([F06 §7.7]).
@@ -4231,8 +4293,18 @@ impl<'a> Cand<'a> {
                     .map(|(u, _)| *u)
                     .or_else(|| migration.uids.get(&n).copied())
             };
-            let offenders = crate::inv::migration_offenders(&self.st, &uid);
-            if !offenders.is_empty() {
+            let mut offenders = crate::inv::migration_offenders(&self.st, &uid);
+            let forest = crate::inv::project_forest_issues(&self.st);
+            let carried = self.carried_forest_sources();
+            if forest.has_forest_failure() || !carried.is_empty() {
+                offenders.extend(forest.witnesses());
+                offenders.extend(carried);
+            }
+            // An ordinary row can fail conformance without supplying an ordinary diagnostic ID.
+            if !offenders.is_empty()
+                || forest.has_forest_failure()
+                || forest.ordinary_issue().is_some()
+            {
                 let prefix = if self.stmt == 0 {
                     "Migrate".into()
                 } else {
@@ -4241,7 +4313,7 @@ impl<'a> Cand<'a> {
                 let mut refusal = e405(format!(
                     "{prefix}: schema conformance (I11) would be violated"
                 ));
-                for n in offenders {
+                for n in offenders.into_iter().take(10) {
                     refusal = refusal.line(n.to_string());
                 }
                 return Err(refusal
@@ -4251,6 +4323,8 @@ impl<'a> Cand<'a> {
         } else if let Err(w) = crate::inv::i11_schema_conformance(&self.st)
             && !had(&|st| crate::inv::i11_schema_conformance(st).is_err())
         {
+            return Err(e405(format!("SchemaConflict: {w} (I11)")));
+        } else if !staged && let Err(w) = crate::inv::project_forest_conformance(&self.st) {
             return Err(e405(format!("SchemaConflict: {w} (I11)")));
         }
         // V10 and V11 ([F19 §12.5.6]; [50 §3.10] item 5): the named queries the block touched, or whose callees or

@@ -4324,7 +4324,17 @@ impl Store {
                 .finish(Some(items.len())));
             }
         }
+        for item in items {
+            if let Item::Edge(edge) = item {
+                edge.check_requested_forest()?;
+            }
+        }
         let msg = normalize_message(message)?;
+        crate::inv::project_forest_conformance(&st).map_err(|_| {
+            Refusal::lq("E405", "Schema: schema conformance (I11) would be violated")
+                .line("nothing was written")
+                .finish(None)
+        })?;
         keys.sort();
         let cs = diff(&base, &st);
         let mut reply = Reply::ok(Data::Schema(keys));
@@ -4422,6 +4432,24 @@ impl Store {
             .statement(1, "schema-change")
             .map_err(|e| e.finish(Some(1)))?;
         let edited = base.schema.migration(items)?;
+        let requested_forest =
+            items
+                .iter()
+                .try_for_each(|edit| match edited.items.get(&edit.key()) {
+                    Some(Item::Edge(edge)) => edge.check_requested_forest(),
+                    _ => Ok(()),
+                });
+        let no_edit = || {
+            Refusal::bad_value(
+                "shape",
+                "items: at least one effective schema edit is required",
+            )
+        };
+        // Preserve the raw no-op path ahead of the held default scan.
+        if edited == base.schema {
+            requested_forest?;
+            return Err(no_edit());
+        }
         for item in edited.items.values() {
             if let Item::Field(f) = item
                 && let Some(crate::value::Value::Ref(n)) = &f.default
@@ -4433,6 +4461,7 @@ impl Store {
                 ));
             }
         }
+        requested_forest?;
         let mut a = crate::canon::Cs::new();
         let mut b = crate::canon::Cs::new();
         let edited_state = State {
@@ -4444,10 +4473,7 @@ impl Store {
         crate::canon::schema_keys(&base, &uid, &mut a);
         crate::canon::schema_keys(&edited_state, &uid, &mut b);
         if crate::canon::changed_keys(&a, &b).next().is_none() {
-            return Err(Refusal::bad_value(
-                "shape",
-                "items: at least one effective schema edit is required",
-            ));
+            return Err(no_edit());
         }
         let run = |store: &mut Self| {
             store.tx_block(
@@ -5949,6 +5975,1164 @@ mod tests {
         assert_eq!(before.runtime(), after.runtime());
         assert_eq!(before.feed.rows, after.feed.rows);
         e
+    }
+
+    fn forest_item(depth: u8, symmetric: bool, card: crate::schema::Card) -> Item {
+        let Item::Edge(mut edge) = migration_edge() else {
+            unreachable!()
+        };
+        edge.acyclic = crate::schema::Acyclic::Forest;
+        edge.max_depth = depth;
+        edge.symmetric = symmetric;
+        edge.card = card;
+        Item::Edge(edge)
+    }
+
+    fn forest_edit(depth: u8) -> ItemEdit {
+        edge_edit(crate::schema::EdgePatch {
+            acyclic: Some(crate::schema::Acyclic::Forest),
+            max_depth: Some(depth),
+            flags: Some(crate::schema::EdgeFlags {
+                symmetric: false,
+                same_kind: false,
+            }),
+            ..Default::default()
+        })
+    }
+
+    fn held_forest(
+        count: usize,
+        item: Item,
+        alter: impl FnOnce(&mut State, &[Nid]),
+    ) -> (crate::suite::S, Vec<Nid>) {
+        use crate::suite::S;
+
+        let mut s = S::base();
+        migration_schema(
+            &mut s,
+            vec![
+                migration_edge(),
+                migration_field("rank", crate::schema::Ty::Int),
+            ],
+        );
+        let ids = if count == 0 {
+            Vec::new()
+        } else {
+            migration_notes(&mut s, count)
+        };
+        let before = repoint_state(&s.st);
+        let mut held = (*before).clone();
+        held.schema.items.insert(item.key(), item);
+        alter(&mut held, &ids);
+        append_held_forest(&mut s, held);
+        (s, ids)
+    }
+
+    fn append_held_forest(s: &mut crate::suite::S, held: State) {
+        let before = repoint_state(&s.st);
+        let caller =
+            s.st.resolve_keyed(&crate::suite::orch(), false, None)
+                .unwrap();
+        let held = Rc::new(held);
+        let seq = s.st.append_commit(
+            &caller,
+            held.clone(),
+            diff(&before, &held),
+            "synthetic held view".into(),
+            "verb",
+            None,
+            None,
+            None,
+            vec![],
+            true,
+        );
+        assert_eq!(held, s.st.dag.state_at(Some(seq), &s.st.alloc));
+        assert_eq!(*held, s.st.dag.state_from_scratch(Some(seq), &s.st.alloc));
+    }
+
+    fn forest_candidate(store: &Store, edit: ItemEdit) -> Cand<'_> {
+        let ctx = crate::suite::orch();
+        let caller = store.resolve_keyed(&ctx, false, None).unwrap();
+        let cx = tx::Ctx {
+            dag: &store.dag,
+            alloc: &store.alloc,
+            uidx: &store.alloc.uidx,
+            env: &store.env,
+            branch: caller.branch.clone(),
+            view: RefKind::Work,
+            rights: store.rights(&caller, &ctx),
+            actor: caller.actor,
+            session: caller.session,
+            seed: 42,
+            n: store.n,
+            next_id: store.next_id,
+            fence: store.fence,
+            cfg: &store.cfg,
+            thread_hash: None,
+            root_session: None,
+            subagent_or_worker: false,
+            dropped: &store.dropped,
+            drop_reasons: &store.drop_reasons,
+        };
+        let base = repoint_state(store);
+        let schema = base.schema.migration(&[edit]).unwrap();
+        let mut cand = Cand::new(cx, base, store.leases.clone());
+        cand.begin_migration(&schema, &store.alloc.uids);
+        cand
+    }
+
+    fn forest_key(dst: Nid) -> crate::state::EdgeKey {
+        crate::state::EdgeKey {
+            kind: "association".into(),
+            dst,
+            disc: None,
+        }
+    }
+
+    fn forest_row(st: &mut State, src: Nid, dst: Nid) {
+        st.nodes
+            .get_mut(&src)
+            .unwrap()
+            .out
+            .insert(forest_key(dst), Default::default());
+    }
+
+    fn forest_schema_cmd(item: Item) -> Cmd {
+        Cmd::Schema {
+            items: vec![item],
+            message: String::new(),
+        }
+    }
+
+    fn forest_title(n: Nid) -> Stmt {
+        crate::suite::set(n.0, &[("title", crate::suite::t("Changed"))])
+    }
+
+    fn forest_rank_edit() -> ItemEdit {
+        field_edit(
+            "rank",
+            crate::schema::FieldPatch {
+                range_min: Some(Some(0)),
+                range_max: Some(Some(50)),
+                ..Default::default()
+            },
+        )
+    }
+
+    fn forest_i11(
+        s: &mut crate::suite::S,
+        items: Vec<ItemEdit>,
+        stmts: Vec<Stmt>,
+        witnesses: &[Nid],
+    ) {
+        let before = s.st.clone();
+        let last = stmts.len();
+        let r = s.run(migration_cmd(items, stmts), crate::suite::orch());
+        let e = migration_refusal(&before, &s.st, &r, "E405", 6);
+        assert_eq!(
+            e.get("statement"),
+            Some(&if last == 0 {
+                Kv::Null
+            } else {
+                Kv::Int(last as i64)
+            })
+        );
+        assert_eq!(e.get("written"), Some(&Kv::Bool(false)));
+        let prefix = if last == 0 {
+            "Migrate".into()
+        } else {
+            format!("statement {last}")
+        };
+        assert_eq!(
+            e.detail,
+            format!("{prefix}: schema conformance (I11) would be violated")
+        );
+        let lines: Vec<_> = witnesses
+            .iter()
+            .map(ToString::to_string)
+            .chain(std::iter::once("nothing was written".into()))
+            .collect();
+        assert_eq!(e.lines(), lines);
+        assert_migration_untouched(&before, &s.st);
+    }
+
+    fn assert_schema_forest_i11(error: &Refusal) {
+        assert_eq!(error.code, "E405");
+        assert_eq!(error.exit, 6);
+        assert!(crate::err::LQ_CODES.contains(&("E405", "invariant", 6)));
+        assert_eq!(
+            error.detail,
+            "Schema: schema conformance (I11) would be violated"
+        );
+        assert_eq!(error.lines(), ["nothing was written"]);
+        assert_eq!(
+            error.keys,
+            [
+                ("statement".into(), Kv::Null),
+                ("written".into(), Kv::Bool(false)),
+            ]
+        );
+        assert_eq!(error.help_text(), None);
+    }
+
+    fn assert_forest_shape(before: &Store, s: &crate::suite::S, r: &Reply) {
+        let e = migration_refusal(before, &s.st, r, "bad_value", 2);
+        assert_eq!(e.get("case"), Some(&Kv::Str("shape".into())));
+        assert_eq!(e.get("statement"), None);
+        assert_eq!(e.get("written"), None);
+        assert!(e.detail.contains("forest"), "{e:?}");
+    }
+
+    #[test]
+    fn schema_project_forest_qualifiers_follow_ordinary_item_errors() {
+        use crate::schema::{Card, Ends};
+        use crate::suite::{S, orch};
+        for (depth, symmetric) in [(1, true), (0, false)] {
+            let mut s = S::base();
+            let before = s.st.clone();
+            let item = forest_item(depth, symmetric, Card::Many);
+            let mut unbound = item.clone();
+            let Item::Edge(edge) = &mut unbound else {
+                unreachable!()
+            };
+            edge.dst = Ends::Kinds(vec!["unknown_kind".into()]);
+            let bad_target = s.run(forest_schema_cmd(unbound), orch());
+            migration_refusal(&before, &s.st, &bad_target, "E105", 2);
+            let Item::Edge(mut shadow) = item.clone() else {
+                unreachable!()
+            };
+            shadow.name = "parent".into();
+            let core = s.run(forest_schema_cmd(Item::Edge(shadow)), orch());
+            assert_eq!(
+                migration_refusal(&before, &s.st, &core, "E405", 6).get("statement"),
+                Some(&Kv::Int(1))
+            );
+            let r = s.run(forest_schema_cmd(item.clone()), orch());
+            assert_forest_shape(&before, &s, &r);
+            migration_schema(&mut s, vec![migration_edge()]);
+            let before = s.st.clone();
+            let existing = s.run(forest_schema_cmd(item), orch());
+            assert_eq!(
+                migration_refusal(&before, &s.st, &existing, "E405", 6).get("statement"),
+                Some(&Kv::Int(1))
+            );
+        }
+        for depth in [1, 255] {
+            migration_schema(&mut S::base(), vec![forest_item(depth, false, Card::Many)]);
+        }
+    }
+
+    #[test]
+    fn migrate_project_forest_checks_requested_qualifiers() {
+        use crate::schema::{Card, EdgePatch};
+        use crate::suite::orch;
+        for (depth, symmetric) in [(1, true), (0, false)] {
+            let (mut s, ids) = held_forest(1, forest_item(depth, symmetric, Card::Many), |_, _| {});
+            let before = s.st.clone();
+            let equal = edge_edit(EdgePatch::default());
+            let duplicate = s.run(
+                migration_cmd(vec![equal.clone(), equal.clone()], vec![]),
+                orch(),
+            );
+            let error = migration_refusal(&before, &s.st, &duplicate, "bad_value", 2);
+            assert!(error.detail.contains("more than once"));
+            let core = ItemEdit::Edge(
+                "parent".into(),
+                crate::schema::Patch::Edit(EdgePatch::default()),
+            );
+            let denied = s.run(migration_cmd(vec![equal.clone(), core], vec![]), orch());
+            assert_eq!(
+                migration_refusal(&before, &s.st, &denied, "E405", 6).get("statement"),
+                Some(&Kv::Int(2))
+            );
+            let r = s.run(
+                migration_cmd(
+                    vec![equal, forest_rank_edit()],
+                    vec![migration_failing_guard(ids[0])],
+                ),
+                orch(),
+            );
+            assert_forest_shape(&before, &s, &r);
+            forest_i11(&mut s, vec![forest_rank_edit()], vec![], &[]);
+        }
+    }
+
+    #[test]
+    fn migrate_project_forest_checks_direction_and_cards() {
+        use crate::schema::{Card, EdgePatch};
+        use crate::suite::orch;
+        for card in [Card::Many, Card::Typical1] {
+            let (mut s, ids) = held_forest(3, forest_item(2, false, card), |st, n| {
+                forest_row(st, n[0], n[1]);
+                forest_row(st, n[0], n[2]);
+            });
+            forest_i11(&mut s, vec![forest_rank_edit()], vec![], &ids[..1]);
+        }
+        let (mut s, ids) = held_forest(3, forest_item(2, false, Card::Many), |st, n| {
+            forest_row(st, n[0], n[2]);
+            forest_row(st, n[1], n[2]);
+        });
+        let incoming = edge_edit(EdgePatch {
+            card: Some(Card::Max1ActivePerDst),
+            ..Default::default()
+        });
+        forest_i11(&mut s, vec![incoming.clone()], vec![], &ids[2..]);
+        s.ok(
+            migration_cmd(vec![incoming], vec![migration_delete(ids[0])]),
+            orch(),
+        );
+        let (mut chain, ids) = held_forest(3, forest_item(2, false, Card::Many), |st, n| {
+            forest_row(st, n[0], n[1]);
+            forest_row(st, n[1], n[2]);
+            let Item::Edge(mut other) = forest_item(2, false, Card::Many) else {
+                unreachable!()
+            };
+            other.name = "other_tree".into();
+            other.lq_name = "OTHER_TREE".into();
+            other.id = 65;
+            let item = Item::Edge(other);
+            st.schema.items.insert(item.key(), item);
+            st.nodes.get_mut(&n[2]).unwrap().out.insert(
+                crate::state::EdgeKey {
+                    kind: "other_tree".into(),
+                    ..forest_key(n[0])
+                },
+                Default::default(),
+            );
+        });
+        s.ok(migration_cmd(vec![forest_rank_edit()], vec![]), orch());
+        let chain_card = edge_edit(EdgePatch {
+            card: Some(Card::Chain1),
+            ..Default::default()
+        });
+        forest_i11(&mut chain, vec![chain_card], vec![], &ids[..1]);
+        chain.ok(migration_cmd(vec![forest_rank_edit()], vec![]), orch());
+    }
+
+    #[test]
+    fn migrate_project_forest_preserves_fresh_runtime_precedence() {
+        use crate::schema::{Card, EdgePatch, FieldPatch, Ty};
+        use crate::suite::orch;
+        let (mut s, _) = held_forest(1, forest_item(2, true, Card::Many), |_, _| {});
+        // Add the reference declaration in a historical fixture so the overlap reaches Migrate admission.
+        let (mut ref_store, ids) = held_forest(1, forest_item(2, true, Card::Many), |st, _| {
+            let item = migration_field("relation", Ty::Ref);
+            st.schema.items.insert(item.key(), item);
+        });
+        let command = |items| Cmd::Migrate {
+            items,
+            stmts: vec![],
+            message: "bad\0message".into(),
+        };
+        let stale = |s: &crate::suite::S| Ctx {
+            if_tip: Some(repoint_tip(&s.st).unwrap() + 1),
+            ..orch()
+        };
+        let before = ref_store.st.clone();
+        let change_default = |n| {
+            field_edit(
+                "relation",
+                FieldPatch {
+                    default: Some(Some(crate::value::Value::Ref(n))),
+                    optional: Some(false),
+                    ..Default::default()
+                },
+            )
+        };
+        let equal = edge_edit(EdgePatch::default());
+        let r = ref_store.run(
+            command(vec![change_default(Nid(99)), equal.clone()]),
+            stale(&ref_store),
+        );
+        migration_refusal(&before, &ref_store.st, &r, "E111", 2);
+        let r = ref_store.run(
+            command(vec![change_default(ids[0]), equal.clone()]),
+            stale(&ref_store),
+        );
+        assert_forest_shape(&before, &ref_store, &r);
+        let before = s.st.clone();
+        let r = s.run(command(vec![equal]), stale(&s));
+        assert_forest_shape(&before, &s, &r);
+        let r = s.run(
+            command(vec![field_edit("rank", FieldPatch::default())]),
+            stale(&s),
+        );
+        let e = migration_refusal(&before, &s.st, &r, "bad_value", 2);
+        assert!(e.detail.contains("effective schema edit"));
+        let r = s.run(command(vec![forest_edit(2)]), stale(&s));
+        let e = migration_refusal(&before, &s.st, &r, "E402", 4);
+        let tip = repoint_tip(&s.st).unwrap();
+        assert_eq!(
+            e.keys,
+            [
+                ("statement".into(), Kv::Null),
+                ("tip".into(), Kv::Commit(tip)),
+                ("expected_tip".into(), Kv::Commit(tip + 1)),
+                ("targets".into(), Kv::Null),
+                ("written".into(), Kv::Bool(false)),
+            ]
+        );
+        let actual = crate::value::hex(&s.st.dag.commits[&tip].id);
+        assert_eq!(
+            e.detail,
+            format!(
+                "main moved: IF TIP -, the tip is {} (rev {tip})",
+                &actual[..8]
+            )
+        );
+        let r = s.run(
+            command(vec![forest_edit(2)]),
+            Ctx {
+                if_tip: repoint_tip(&s.st),
+                ..orch()
+            },
+        );
+        let e = migration_refusal(&before, &s.st, &r, "bad_value", 2);
+        assert_eq!(e.get("case"), Some(&Kv::Str("message".into())));
+        assert_eq!(e.get("statement"), None);
+        assert_eq!(e.get("written"), None);
+    }
+
+    #[test]
+    fn migrate_project_forest_reports_only_cycle_members() {
+        use crate::schema::Card;
+        use crate::suite::orch;
+        for branching in [false, true] {
+            let (mut s, ids) = held_forest(4, forest_item(2, false, Card::Many), |st, n| {
+                forest_row(st, n[0], n[1]);
+                forest_row(st, n[1], n[2]);
+                forest_row(st, n[2], n[1]);
+                if branching {
+                    forest_row(st, n[1], n[3]);
+                }
+            });
+            forest_i11(&mut s, vec![forest_rank_edit()], vec![], &ids[1..3]);
+            let mut repair = vec![association_unlink(ids[2], ids[1])];
+            if branching {
+                repair.push(association_unlink(ids[1], ids[3]));
+            }
+            s.ok(migration_cmd(vec![forest_rank_edit()], repair), orch());
+        }
+    }
+
+    #[test]
+    fn migrate_project_forest_counts_retained_hops_in_final_view() {
+        use crate::schema::Card;
+        use crate::suite::orch;
+        for (depth, count) in [(1, 3), (255, 257)] {
+            let (mut s, ids) =
+                held_forest(count, forest_item(depth, false, Card::Many), |st, n| {
+                    for pair in n.windows(2) {
+                        forest_row(st, pair[0], pair[1]);
+                    }
+                    st.nodes.get_mut(&n[1]).unwrap().tomb = Some(Default::default());
+                });
+            forest_i11(&mut s, vec![forest_rank_edit()], vec![], &ids[..1]);
+            let mut repair = Vec::new();
+            let mut edits = vec![forest_rank_edit()];
+            if depth == 1 {
+                edits.push(forest_edit(2));
+            } else {
+                // Remove the root end, where both supplied endpoints are live.
+                repair.push(association_unlink(ids[count - 2], ids[count - 1]));
+            }
+            s.ok(migration_cmd(edits, repair), orch());
+        }
+        for depth in [1, 2] {
+            let Item::Edge(mut edge) = forest_item(depth, false, Card::Many) else {
+                unreachable!()
+            };
+            edge.retired = true;
+            let (mut s, ids) = held_forest(3, Item::Edge(edge), |st, n| {
+                forest_row(st, n[0], n[1]);
+                forest_row(st, n[1], n[2]);
+                st.nodes.get_mut(&n[0]).unwrap().tomb = Some(Default::default());
+                st.nodes.get_mut(&n[1]).unwrap().tomb = Some(Default::default());
+            });
+            if depth == 1 {
+                forest_i11(&mut s, vec![forest_rank_edit()], vec![], &ids[..1]);
+            } else {
+                s.ok(migration_cmd(vec![forest_rank_edit()], vec![]), orch());
+            }
+        }
+    }
+
+    fn carried_forest(
+        symmetric_forest: bool,
+        tomb_src: bool,
+        tomb_dst: bool,
+    ) -> (crate::suite::S, [Nid; 2]) {
+        use crate::schema::Card;
+        let mut item = forest_item(1, true, Card::Many);
+        if !symmetric_forest {
+            let Item::Edge(edge) = &mut item else {
+                unreachable!()
+            };
+            edge.acyclic = crate::schema::Acyclic::None;
+            edge.max_depth = 0;
+        }
+        let (s, mut ids) = held_forest(2, item, |st, n| {
+            let (a, b) = if st.nodes[&n[0]].uid < st.nodes[&n[1]].uid {
+                (n[0], n[1])
+            } else {
+                (n[1], n[0])
+            };
+            forest_row(st, a, b);
+            if tomb_src {
+                st.nodes.get_mut(&a).unwrap().tomb = Some(Default::default());
+            }
+            if tomb_dst {
+                st.nodes.get_mut(&b).unwrap().tomb = Some(Default::default());
+            }
+        });
+        let st = repoint_state(&s.st);
+        ids.sort_by_key(|n| st.nodes[n].uid);
+        (s, ids.try_into().unwrap())
+    }
+
+    #[test]
+    fn migrate_project_forest_tracks_surviving_carried_rows() {
+        use crate::suite::{S, link, orch};
+        for legacy in [true, false] {
+            let (mut s, [a, b]) = carried_forest(legacy, false, false);
+            forest_i11(&mut s, vec![forest_edit(1)], vec![], &[a]);
+            forest_i11(
+                &mut s,
+                vec![forest_edit(1)],
+                vec![link(a.0, "association", b.0)],
+                &[a],
+            );
+            let before = s.st.clone();
+            let repeated = s.run(
+                migration_cmd(
+                    vec![forest_edit(1)],
+                    vec![association_unlink(b, a), association_unlink(b, a)],
+                ),
+                orch(),
+            );
+            let e = migration_refusal(&before, &s.st, &repeated, "E401", 4);
+            assert_eq!(e.get("statement"), Some(&Kv::Int(2)));
+            assert!(e.detail.contains("matched 0"), "{e:?}");
+            let clean = s.ok(
+                migration_cmd(
+                    vec![forest_edit(1)],
+                    vec![association_unlink(b, a), link(a.0, "association", b.0)],
+                ),
+                orch(),
+            );
+            assert_eq!(
+                clean.data,
+                migration_result(&["schema:edge:association"], &[])
+            );
+            let mut only_remove = S { st: before };
+            only_remove.ok(
+                migration_cmd(vec![forest_edit(1)], vec![association_unlink(b, a)]),
+                orch(),
+            );
+        }
+    }
+
+    #[test]
+    fn migrate_project_forest_keeps_occupied_resolved_rows_carried() {
+        use crate::schema::Card;
+        use crate::state::{Aspect, Conflict, KState, KVal};
+        use crate::suite::{S, orch};
+        use crate::tx::Take;
+        let (mut s, mut ids) = held_forest(2, forest_item(1, true, Card::Many), |st, ids| {
+            let mut order = ids.to_vec();
+            order.sort_by_key(|n| st.nodes[n].uid);
+            let key = Key::Node(order[0], Aspect::Edge(forest_key(order[1])));
+            let edge = KVal::Edge(Default::default());
+            st.apply(
+                &BTreeMap::from([(
+                    key,
+                    (
+                        KState::ABSENT,
+                        KState::Conflict(Box::new(Conflict {
+                            class: "Edge".into(),
+                            base: None,
+                            ours: Some(edge),
+                            theirs: None,
+                            prov: None,
+                            images: [None, None, None],
+                        })),
+                    ),
+                )]),
+                &AllocTable::default(),
+            );
+        });
+        let before = repoint_state(&s.st);
+        ids.sort_by_key(|n| before.nodes[n].uid);
+        let a = ids[0];
+        let b = ids[1];
+        let aspect = Aspect::Edge(forest_key(b));
+        let resolve = Stmt::Resolve {
+            key: format!("edge:{a}:association:{b}"),
+            take: Take::Ours,
+        };
+        assert!(before.nodes[&a].conflicts.contains_key(&aspect));
+        let mut control = S { st: s.st.clone() };
+        control.ok(
+            migration_cmd(
+                vec![edge_edit(crate::schema::EdgePatch {
+                    acyclic: Some(crate::schema::Acyclic::None),
+                    max_depth: Some(0),
+                    ..Default::default()
+                })],
+                vec![resolve.clone()],
+            ),
+            orch(),
+        );
+        let after = repoint_state(&control.st);
+        assert_eq!(before.nodes[&a].out, after.nodes[&a].out);
+        assert!(!after.nodes[&a].conflicts.contains_key(&aspect));
+        let mut cand = forest_candidate(&s.st, forest_edit(1));
+        cand.run(1, &resolve, &s.st.hlc).unwrap();
+        assert_eq!(cand.st.nodes[&a].out, before.nodes[&a].out);
+        assert!(!cand.st.nodes[&a].conflicts.contains_key(&aspect));
+        assert_eq!(cand.carried_forest_sources(), BTreeSet::from([a]));
+        forest_i11(&mut s, vec![forest_edit(1)], vec![resolve], &[a]);
+
+        for occupied in [false, true] {
+            let (mut s, [a, b]) = carried_forest(true, false, false);
+            let prior = repoint_state(&s.st);
+            let mut held = (*prior).clone();
+            let row = held.nodes.get_mut(&a).unwrap();
+            let key = forest_key(b);
+            if occupied {
+                row.out.get_mut(&key).unwrap().flagged = true;
+            } else {
+                row.out.remove(&key);
+            }
+            row.conflicts.insert(
+                Aspect::Existence,
+                Conflict {
+                    class: "DeleteVsModify".into(),
+                    base: None,
+                    ours: Some(KVal::Live("note".into())),
+                    theirs: Some(KVal::Deleted {
+                        kind: "note".into(),
+                        reason: None,
+                        replaced_by: None,
+                    }),
+                    prov: Some(crate::state::Side::Ours),
+                    images: [None, None, None],
+                },
+            );
+            append_held_forest(&mut s, held);
+            let restore = Stmt::Resolve {
+                key: format!("{a}.existence"),
+                take: Take::Ours,
+            };
+            let mut cand = forest_candidate(&s.st, forest_edit(1));
+            cand.run(1, &restore, &s.st.hlc).unwrap();
+            assert_eq!(cand.st.nodes[&a].out[&key], prior.nodes[&a].out[&key]);
+            assert!(!cand.st.nodes[&a].conflicts.contains_key(&Aspect::Existence));
+            if occupied {
+                assert_eq!(cand.carried_forest_sources(), BTreeSet::from([a]));
+                forest_i11(&mut s, vec![forest_edit(1)], vec![restore], &[a]);
+            } else {
+                assert!(cand.carried_forest_sources().is_empty());
+                s.ok(migration_cmd(vec![forest_edit(1)], vec![restore]), orch());
+            }
+        }
+    }
+
+    #[test]
+    fn migrate_project_forest_keeps_tombstoned_carried_rows() {
+        use crate::suite::orch;
+        let (mut s, [a, b]) = carried_forest(true, false, false);
+        let mut cand = forest_candidate(&s.st, forest_edit(1));
+        cand.run(1, &migration_delete(a), &s.st.hlc).unwrap();
+        assert!(!cand.st.nodes[&a].live());
+        assert_eq!(cand.st.nodes[&a].out, cand.base.nodes[&a].out);
+        assert_eq!(cand.carried_forest_sources(), BTreeSet::from([a]));
+        let issues = crate::inv::project_forest_issues(&cand.st);
+        assert!(!issues.has_forest_failure());
+        assert!(issues.ordinary_issue().is_none());
+        forest_i11(
+            &mut s,
+            vec![forest_edit(1)],
+            vec![migration_delete(a)],
+            &[a],
+        );
+        s.ok(
+            migration_cmd(
+                vec![forest_edit(1)],
+                vec![association_unlink(b, a), migration_delete(a)],
+            ),
+            orch(),
+        );
+        let st = repoint_state(&s.st);
+        assert!(!st.nodes[&a].live());
+        assert!(!st.nodes[&a].out.contains_key(&forest_key(b)));
+    }
+
+    #[test]
+    fn migrate_project_forest_keeps_ordinary_statement_precedence() {
+        use crate::suite::orch;
+        for tomb_src in [true, false] {
+            let (mut s, [a, b]) = carried_forest(true, tomb_src, !tomb_src);
+            let before = s.st.clone();
+            let r = s.run(
+                migration_cmd(vec![forest_edit(1)], vec![association_unlink(a, b)]),
+                orch(),
+            );
+            let e = migration_refusal(&before, &s.st, &r, "not_found", 3);
+            let tomb = if tomb_src { a } else { b };
+            assert_eq!(
+                e.keys,
+                [
+                    ("what".into(), Kv::Str("node".into())),
+                    ("value".into(), Kv::Str(tomb.to_string()))
+                ]
+            );
+            assert_eq!(e.detail, format!("node {tomb} is not live on main"));
+        }
+        let (mut s, [a, b]) = carried_forest(true, false, false);
+        let before = s.st.clone();
+        let r = s.run(
+            migration_cmd(
+                vec![forest_edit(1)],
+                vec![forest_title(b), migration_failing_guard(b)],
+            ),
+            orch(),
+        );
+        let e = migration_refusal(&before, &s.st, &r, "E401", 4);
+        assert_eq!(e.get("statement"), Some(&Kv::Int(2)));
+        forest_i11(
+            &mut s,
+            vec![forest_edit(1)],
+            vec![forest_title(a), forest_title(b)],
+            &[a],
+        );
+    }
+
+    #[test]
+    fn migrate_project_forest_keeps_legacy_views_readable() {
+        use crate::schema::{Acyclic, Card, EdgePatch, Patch};
+        use crate::suite::orch;
+        let (mut s, _) = held_forest(0, forest_item(0, false, Card::Many), |_, _| {});
+        assert_eq!(
+            repoint_state(&s.st)
+                .schema
+                .edge("association")
+                .unwrap()
+                .max_depth,
+            0
+        );
+        forest_i11(&mut s, vec![forest_rank_edit()], vec![], &[]);
+        s.ok(migration_cmd(vec![forest_edit(1)], vec![]), orch());
+
+        let (mut s, [a, _]) = carried_forest(true, true, false);
+        forest_i11(&mut s, vec![forest_rank_edit()], vec![], &[a]);
+        let repair = edge_edit(EdgePatch {
+            acyclic: Some(Acyclic::None),
+            max_depth: Some(0),
+            ..Default::default()
+        });
+        s.ok(migration_cmd(vec![repair], vec![]), orch());
+        s.ok(
+            migration_cmd(
+                vec![ItemEdit::Edge("association".into(), Patch::Retire)],
+                vec![],
+            ),
+            orch(),
+        );
+
+        for in_use in [false, true] {
+            let Item::Edge(mut item) = forest_item(2, true, Card::Many) else {
+                unreachable!()
+            };
+            item.retired = true;
+            let (mut s, ids) = held_forest(2, Item::Edge(item), |st, n| {
+                if in_use {
+                    forest_row(st, n[0], n[1]);
+                    st.nodes.get_mut(&n[0]).unwrap().tomb = Some(Default::default());
+                    if st.nodes[&n[1]].uid < st.nodes[&n[0]].uid {
+                        let row = st.nodes.remove(&n[0]).unwrap();
+                        let mut other = st.nodes.remove(&n[1]).unwrap();
+                        let mut row = row;
+                        other.tomb = row.tomb.take();
+                        row.out.clear();
+                        other.out.insert(forest_key(n[0]), Default::default());
+                        st.nodes.insert(n[0], row);
+                        st.nodes.insert(n[1], other);
+                    }
+                }
+            });
+            if in_use {
+                let st = repoint_state(&s.st);
+                let tomb = *ids.iter().find(|n| !st.nodes[n].live()).unwrap();
+                forest_i11(&mut s, vec![forest_rank_edit()], vec![], &[tomb]);
+            } else {
+                s.ok(migration_cmd(vec![forest_rank_edit()], vec![]), orch());
+            }
+        }
+    }
+
+    #[test]
+    fn migrate_project_forest_preserves_deferred_witness_selection() {
+        use crate::schema::Card;
+        for existing in [false, true] {
+            let (mut s, ids) = held_forest(12, forest_item(1, false, Card::Many), |st, n| {
+                forest_row(st, n[0], n[1]);
+                forest_row(st, n[1], n[2]);
+                forest_row(st, n[10], n[11]);
+                st.nodes.remove(&n[11]);
+                if existing {
+                    let mut key = forest_key(n[2]);
+                    key.disc = Some(st.nodes[&n[2]].uid);
+                    st.nodes
+                        .get_mut(&n[9])
+                        .unwrap()
+                        .out
+                        .insert(key, Default::default());
+                }
+            });
+            let expected = if existing {
+                vec![ids[0], ids[9]]
+            } else {
+                vec![ids[0]]
+            };
+            forest_i11(&mut s, vec![forest_rank_edit()], vec![], &expected);
+        }
+        for bound in [1, 2] {
+            let (mut s, ids) = held_forest(24, forest_item(bound, false, Card::Many), |st, n| {
+                let Item::Edge(mut aux) = migration_edge() else {
+                    unreachable!()
+                };
+                aux.name = "auxiliary".into();
+                aux.lq_name = "AUXILIARY".into();
+                aux.id = 65;
+                aux.card = Card::Max1PerSrc;
+                let item = Item::Edge(aux);
+                st.schema.items.insert(item.key(), item);
+                for source in &n[2..13] {
+                    let node = st.nodes.get_mut(source).unwrap();
+                    for &target in &n[20..22] {
+                        let key = crate::state::EdgeKey {
+                            kind: "auxiliary".into(),
+                            ..forest_key(target)
+                        };
+                        node.out.insert(key, Default::default());
+                    }
+                }
+                let mut bad = forest_key(n[20]);
+                bad.disc = Some(st.nodes[&n[20]].uid);
+                st.nodes
+                    .get_mut(&n[0])
+                    .unwrap()
+                    .out
+                    .insert(bad, Default::default());
+                for &child in &[n[1], n[2], n[12]] {
+                    forest_row(st, child, n[19]);
+                }
+                forest_row(st, n[19], n[20]);
+            });
+            let expected = if bound == 1 { &ids[1..11] } else { &ids[2..12] };
+            forest_i11(&mut s, vec![forest_rank_edit()], vec![], expected);
+        }
+        let (mut s, ids) = held_forest(24, forest_item(1, false, Card::Many), |st, n| {
+            for child in &n[..12] {
+                forest_row(st, *child, n[23]);
+                forest_row(st, *child, n[22]);
+            }
+            let mut key = forest_key(n[23]);
+            key.disc = Some(st.nodes[&n[23]].uid);
+            st.nodes
+                .get_mut(&n[1])
+                .unwrap()
+                .out
+                .insert(key, Default::default());
+        });
+        forest_i11(
+            &mut s,
+            vec![forest_rank_edit()],
+            vec![forest_title(ids[1])],
+            &ids[..10],
+        );
+    }
+
+    #[test]
+    fn ordinary_project_forest_refuses_graph_excluded_rows() {
+        use crate::schema::{Card, Ty};
+        use crate::suite::{S, orch, tx};
+        for missing in [false, true] {
+            let (mut s, ids) = held_forest(12, forest_item(1, false, Card::Many), |st, n| {
+                let mut key = forest_key(n[11]);
+                if missing {
+                    st.nodes.remove(&n[11]);
+                } else {
+                    key.disc = Some(st.nodes[&n[11]].uid);
+                    forest_row(st, n[11], n[10]);
+                }
+                st.nodes
+                    .get_mut(&n[10])
+                    .unwrap()
+                    .out
+                    .insert(key, Default::default());
+            });
+            let before = s.st.clone();
+            let held = repoint_state(&s.st);
+            let issues = crate::inv::project_forest_issues(&held);
+            assert!(!issues.has_forest_failure());
+            assert!(issues.witnesses().next().is_none());
+            let expected_issue = if missing {
+                "no destination"
+            } else {
+                "invalid project edge key"
+            };
+            assert!(issues.ordinary_issue().unwrap().contains(expected_issue));
+            let old = crate::inv::migration_offenders(&held, &|n| s.st.alloc.uids.get(&n).copied());
+            let witnesses = if missing { &ids[0..0] } else { &ids[10..11] };
+            assert_eq!(old.into_iter().collect::<Vec<_>>(), witnesses);
+            forest_i11(&mut s, vec![forest_rank_edit()], vec![], witnesses);
+            forest_i11(
+                &mut s,
+                vec![forest_rank_edit()],
+                vec![forest_title(ids[0])],
+                witnesses,
+            );
+            for cmd in [
+                forest_schema_cmd(migration_field("scope", Ty::Text)),
+                tx(vec![forest_title(ids[0])]),
+            ] {
+                let r = s.run(cmd.clone(), orch());
+                let e = migration_refusal(&before, &s.st, &r, "E405", 6);
+                if matches!(&cmd, Cmd::Schema { .. }) {
+                    assert_schema_forest_i11(e);
+                } else {
+                    assert!(e.detail.contains("I11"), "{e:?}");
+                }
+                let (valid, _) = held_forest(12, forest_item(1, false, Card::Many), |st, n| {
+                    forest_row(st, n[11], n[10]);
+                });
+                let mut valid = S { st: valid.st };
+                assert!(valid.ok(cmd, orch()).commit.is_some());
+            }
+        }
+
+        // A bad discriminator earns the same ordinary ID as the independent carried row.
+        // Inspect both contributions so the mixed E405 union cannot hide either one.
+        let (mut s, ids) = held_forest(2, forest_item(1, true, Card::Many), |st, n| {
+            let (a, b) = if st.nodes[&n[0]].uid < st.nodes[&n[1]].uid {
+                (n[0], n[1])
+            } else {
+                (n[1], n[0])
+            };
+            let mut key = forest_key(b);
+            key.disc = Some(st.nodes[&b].uid);
+            st.nodes
+                .get_mut(&a)
+                .unwrap()
+                .out
+                .insert(key, Default::default());
+        });
+        let cand = forest_candidate(&s.st, forest_edit(1));
+        let id = *ids
+            .iter()
+            .find(|n| !cand.st.nodes[n].out.is_empty())
+            .unwrap();
+        assert_eq!(cand.carried_forest_sources(), BTreeSet::from([id]));
+        let issues = crate::inv::project_forest_issues(&cand.st);
+        assert!(issues.ordinary_issue().is_some());
+        assert!(!issues.has_forest_failure());
+        assert_eq!(
+            crate::inv::migration_offenders(&cand.st, &|n| s.st.alloc.uids.get(&n).copied()),
+            BTreeSet::from([id])
+        );
+        forest_i11(&mut s, vec![forest_edit(1)], vec![], &[id]);
+    }
+
+    #[test]
+    fn ordinary_project_forest_blocks_fresh_publication() {
+        use crate::schema::{Card, Ty};
+        use crate::suite::{orch, tx};
+        for card in [Card::Many, Card::Chain1, Card::AnchorsMin1] {
+            let (mut s, ids) = held_forest(3, forest_item(2, card == Card::Many, card), |st, n| {
+                if card != Card::Many {
+                    forest_row(st, n[0], n[1]);
+                    forest_row(st, n[1], n[2]);
+                }
+            });
+            let before = s.st.clone();
+            let commands = [
+                forest_schema_cmd(migration_field("scope", Ty::Text)),
+                tx(vec![forest_title(ids[0])]),
+                Cmd::TxLq {
+                    lq: format!(
+                        "TX {{ MATCH (n {{id: {}}}) EXPECT 1 SET n.title = 'Changed' }}",
+                        ids[0]
+                    ),
+                    params: Params::default(),
+                    message: String::new(),
+                    if_targets: None,
+                },
+            ];
+            for cmd in commands {
+                for dry in [false, true] {
+                    let r = s.run(cmd.clone(), Ctx { dry, ..orch() });
+                    let e = migration_refusal(&before, &s.st, &r, "E405", 6);
+                    if matches!(&cmd, Cmd::Schema { .. }) {
+                        assert_schema_forest_i11(e);
+                    } else {
+                        assert!(e.detail.contains("I11"), "{e:?}");
+                    }
+                }
+            }
+            if card == Card::Many {
+                let left = migration_field("left_item", Ty::Text);
+                let right = migration_field("right_item", Ty::Text);
+                for items in [
+                    vec![],
+                    vec![left.clone(), right.clone()],
+                    vec![right, left.clone()],
+                ] {
+                    for dry in [false, true] {
+                        let cmd = Cmd::Schema {
+                            items: items.clone(),
+                            message: String::new(),
+                        };
+                        let r = s.run(cmd, Ctx { dry, ..orch() });
+                        let e = migration_refusal(&before, &s.st, &r, "E405", 6);
+                        assert_schema_forest_i11(e);
+                    }
+                }
+                let cmd = Cmd::Schema {
+                    items: vec![left.clone(), migration_edge()],
+                    message: String::new(),
+                };
+                let r = s.run(cmd, orch());
+                let e = migration_refusal(&before, &s.st, &r, "E405", 6);
+                assert_eq!(e.get("statement"), Some(&Kv::Int(2)));
+                assert!(e.detail.contains("schema weakening"));
+                let cmd = Cmd::Schema {
+                    items: vec![left],
+                    message: "bad\0message".into(),
+                };
+                let r = s.run(cmd, orch());
+                let e = migration_refusal(&before, &s.st, &r, "bad_value", 2);
+                assert_eq!(e.get("case"), Some(&Kv::Str("message".into())));
+            } else {
+                let mut same_rows = (*repoint_state(&s.st)).clone();
+                let item = forest_item(1, false, card);
+                same_rows.schema.items.insert(item.key(), item);
+                let issues = crate::inv::project_forest_issues(&same_rows);
+                assert!(issues.ordinary_issue().is_none());
+                assert_eq!(issues.witnesses().collect::<Vec<_>>(), ids[..1]);
+            }
+        }
+    }
+
+    #[test]
+    fn project_forest_exact_replay_precedes_fresh_checks() {
+        use crate::schema::{Card, Ty};
+        use crate::suite::{S, orch};
+        let mut s = S::base();
+        migration_schema(
+            &mut s,
+            vec![migration_edge(), migration_field("rank", Ty::Int)],
+        );
+        let ids = migration_notes(&mut s, 2);
+        let cmd = migration_cmd(vec![edge_alias("ASSOC_NEXT")], vec![forest_title(ids[0])]);
+        let ctx = Ctx {
+            key: Some("forest-replay".into()),
+            ..orch()
+        };
+        let original = s.ok(cmd.clone(), ctx.clone());
+        let schema_cmd = forest_schema_cmd(migration_field("scope", Ty::Text));
+        let schema_ctx = Ctx {
+            key: Some("forest-schema-replay".into()),
+            ..orch()
+        };
+        let schema_original = s.ok(schema_cmd.clone(), schema_ctx.clone());
+        let first = repoint_state(&s.st);
+        let mut invalid = (*first).clone();
+        let item = forest_item(1, true, Card::Many);
+        invalid.schema.items.insert(item.key(), item);
+        let caller = s.st.resolve_keyed(&orch(), false, None).unwrap();
+        let cs = diff(&first, &invalid);
+        s.st.append_commit(
+            &caller,
+            Rc::new(invalid),
+            cs,
+            String::new(),
+            "verb",
+            None,
+            None,
+            None,
+            vec![],
+            true,
+        );
+        let before = s.st.clone();
+        let replay = s.ok(cmd, ctx);
+        assert_eq!(replay.outcome, Outcome::Replayed);
+        assert_eq!(
+            (original.commit, original.rev_new, original.data),
+            (replay.commit, replay.rev_new, replay.data)
+        );
+        assert_migration_untouched(&before, &s.st);
+        let replay = s.ok(schema_cmd, schema_ctx);
+        assert_eq!(replay.outcome, Outcome::Replayed);
+        assert_eq!(
+            (replay.commit, replay.rev_new, replay.data),
+            (
+                schema_original.commit,
+                schema_original.rev_new,
+                schema_original.data
+            )
+        );
+        assert_migration_untouched(&before, &s.st);
+        let r = s.run(
+            forest_schema_cmd(migration_field("another_item", Ty::Text)),
+            orch(),
+        );
+        assert_schema_forest_i11(migration_refusal(&before, &s.st, &r, "E405", 6));
+        forest_i11(&mut s, vec![forest_rank_edit()], vec![], &[]);
+    }
+
+    #[test]
+    fn project_forest_preserves_ordinary_controls() {
+        use crate::schema::{Card, EdgePatch, Ty};
+        use crate::suite::{orch, tx};
+        let (mut s, ids) = held_forest(3, forest_item(2, false, Card::Many), |st, n| {
+            forest_row(st, n[0], n[2]);
+            forest_row(st, n[1], n[2]);
+        });
+        forest_i11(
+            &mut s,
+            vec![edge_edit(EdgePatch {
+                card: Some(Card::Max1ActivePerDst),
+                ..Default::default()
+            })],
+            vec![],
+            &ids[2..],
+        );
+        for items in [vec![], vec![migration_field("scope", Ty::Text)]] {
+            let cmd = Cmd::Schema {
+                items: items.clone(),
+                message: String::new(),
+            };
+            let before = s.st.clone();
+            let dry = s.ok(
+                cmd.clone(),
+                Ctx {
+                    dry: true,
+                    ..orch()
+                },
+            );
+            assert_eq!(dry.outcome, Outcome::Dry);
+            assert!(dry.commit.is_none());
+            assert_migration_untouched(&before, &s.st);
+            let live = s.ok(cmd, orch());
+            assert_eq!(live.outcome, Outcome::Ok);
+            assert_eq!(live.data, dry.data);
+            assert!(live.commit.is_some());
+            let commit = &s.st.dag.commits[&live.commit.unwrap()];
+            assert_eq!(commit.changeset.is_empty(), items.is_empty());
+        }
+        s.ok(tx(vec![forest_title(ids[0])]), orch());
     }
 
     #[test]
