@@ -791,18 +791,25 @@ each differ from the base item and from each other (CS-004). The base item may b
 CS-001/MR-057, including when both branches made the same change. The effective definition then follows the ordinary
 candidate V10 scope. The one-sided and drop-versus-modify cases follow MR-058–060.
 
-Bind both authored portable `DEFINE` forms using their recorded versions against the same schema selected by the merge
-([50 §4.4] as amended, S-10). If both bind, compare their canonical AST hashes `H`. Equal hashes select the whole
-destination item (MR-061). Unequal hashes produce the ordinary atomic `FieldEdit` (MR-062). If either binding fails, the
-comparison yields no equality result and produces the same `FieldEdit` plus one structural `QueryInvalid` keyed by
+Bind both authored portable `DEFINE` forms using their recorded grammar versions against the same schema selected by the
+merge ([50 §4.4] as amended, S-10). Use §5.4's reserved `parent` handling, spelling-category priority and direction.
+In these binds, compare display names ASCII-case-insensitively. A written edge type fails to bind if display lookup
+matches more than one distinct active declaration, or if lookup otherwise resolves unambiguously to an active
+declaration whose canonical `lq_name` is shared by another distinct active declaration. This second case includes
+otherwise unique stored and reverse names. Both failures raise E119 ([LQ/errors §5.3](errors.md)).
+
+If both bind, compare their canonical AST hashes `H`. Equal hashes select the whole destination item (MR-061).
+Unequal hashes produce the ordinary atomic `FieldEdit` (MR-062). If either binding fails, the comparison yields no
+equality result and produces the same `FieldEdit` plus one comparison-origin structural `QueryInvalid` keyed by
 `query:<name>`. In either `FieldEdit`, the original whole base, destination and source items are the alternatives and the
 destination is effective. [F19](../format/19-errors-and-output.md) §§12.5.5 and 12.6 govern coalescing with candidate V10.
 A surviving structural violation stages with exit 6 under either strictness and leaves the destination ref untouched.
 
 On continuation, [F12 §9.4](../format/12-vcs.md#94-merge---continue) reconstructs the ordinary comparison with the schema
 selected by step 1. A comparison refreshed under F12 uses the same post-overlay schema for both reconstructed authored
-alternatives. F12 §9.4 governs applying-query precedence and the fixed-input guard. The comparison outcomes above and
-F19's V10 reporting rules apply to the refreshed comparison.
+alternatives. F12 §9.4 governs applying-query precedence and the fixed-input guard. An applying explicit query resolution
+skips refresh and goes through final candidate validation. The comparison outcomes above and F19's V10 reporting rules
+apply to the refreshed comparison.
 
 The `IF TARGETS` target-set digest is not a query hash; Open point C-11 proposes its encoding.
 
