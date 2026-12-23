@@ -1111,8 +1111,12 @@ contains a query of S, makes one `QueryCycle` violation:
 - its **cycle** is the first path back to w that a depth-first search from w finds when it visits the successors inside
   the component in ascending name order.
 
-**12.5.5 Order.** V10's violations precede V11's ([F13 §5] VO-2); within each, ascending bytewise by the key's query name,
-which is the canonical key order of `QUERIES` items ([F07]; open point 17).
+**12.5.5 Order.** Coalesce `QueryInvalid` findings from an initial ordinary named-query comparison
+([LQ/canonical-ast §7.2](../lq/canonical-ast.md#72-values)) with the candidate V10 findings. Emit one `QueryInvalid`
+violation per query key, ascending bytewise by the key's query name, which is the canonical key order of `QUERIES` items
+([F07], open point 17). Emit the full sequence at the VO-2 V10 slot ([F13 §5]), after V01–V09 and before V11–V13,
+including when §12.5.1 skips the candidate check. V11's `QueryCycle` violations follow in their own slot, in ascending
+bytewise order by the key's query name.
 
 **12.5.6 Outcome.** §12.4. On a write the first violation refuses the block with E405: for `QueryCycle` the rule
 `named-query cycle (QueryCycle)` with the cycle as its detail line; for `QueryInvalid` the rule `named queries bind
@@ -1120,13 +1124,17 @@ which is the canonical key order of `QUERIES` items ([F07]; open point 17).
 
 ### 12.6 `Violation` op contents for F18's classes
 
+For `QueryInvalid`, use candidate V10's first diagnostic when it reports the query key. Otherwise use the first
+diagnostic of the first failing authored alternative in destination, source order. Within a definition, use §12.5.3's
+order of least span start, with ties broken by the smaller code. The probe supplies the suggestion only.
+
 The `Violation{class, description, suggested}` op ([AR §4.3], [F06 §7.7]) carries, for the two classes of F18:
 
 | Field | `QueryInvalid` (70) | `QueryCycle` (71) |
 |---|---|---|
 | `class` | 70 | 71 |
 | `description` | `named query <name> no longer parses: <code> <message>` or `named query <name> no longer binds: <code> <message>`, from the first diagnostic ([LQ/errors] texts), the message cut to 160 bytes | `named queries call each other in a cycle: <w> -> <q2> -> ... -> <w>`, at most 8 names, then `-> ...` |
-| `suggested` | the first of: `moirai resolve <skey> --take <s>` for the first s of (`ours`, `theirs`, `base`) whose definition of Q, put in C in place of Q's, parses and binds; otherwise `moirai resolve <skey> --value - with a definition of <name> that binds against this schema` | the first of: `moirai resolve <skey> --take <s>` for the first s of (`ours`, `theirs`, `base`) whose definition of w, or its absence, leaves w on no cycle of C's graph; otherwise `moirai resolve <skey> --value - with a definition of <w> that does not call <q2>` |
+| `suggested` | the first of: `moirai resolve <skey> --take <s>` for the first s of (`ours`, `theirs`, `base`) whose definition of Q, substituted for Q in the final candidate C, parses and binds there; otherwise `moirai resolve <skey> --value - with a definition of <name> that binds against this schema` | the first of: `moirai resolve <skey> --take <s>` for the first s of (`ours`, `theirs`, `base`) whose definition of w, or its absence, leaves w on no cycle of C's graph; otherwise `moirai resolve <skey> --value - with a definition of <w> that does not call <q2>` |
 
 - `<skey>` is the `QUERIES` item's key in [F12]'s text form, single-quoted (proposed form `query:<name>`, open point 17);
   the sides are those of the operation ([RULES/merge-table]: ours = dst, theirs = src, base = the base state).
