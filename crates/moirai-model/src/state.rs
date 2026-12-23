@@ -6,7 +6,7 @@
 //! default are absent. So two states are equal exactly when their key values are, and `diff(a, b)` applied to `a` gives
 //! `b` ([`diff`], [`State::apply`]).
 
-use crate::schema::{Item, ItemKey, Schema};
+use crate::schema::{Item, ItemKey, Schema, Ty};
 use crate::value::{Nid, Uid, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -617,12 +617,12 @@ impl State {
                 Some(other) => panic!("key value {other:?} does not fit an existence key"),
             }
         }
-        for (k, (_, after)) in cs {
+        for (k, (before, after)) in cs {
             match k {
-                Key::Node(n, Aspect::Existence) => {
-                    let _ = n;
-                }
+                Key::Node(_, Aspect::Existence) => {}
                 Key::Node(n, _) if removed.contains(n) => {}
+                Key::Node(n, aspect)
+                    if self.retyped_slot_remains(cs, *n, aspect, before, after) => {}
                 Key::Node(..) => self.set(k, after.clone()),
                 Key::Schema(_) => {}
             }
@@ -631,6 +631,36 @@ impl State {
             self.nodes.remove(&n);
         }
     }
+
+    fn retyped_slot_remains(
+        &self,
+        cs: &Changeset,
+        n: Nid,
+        aspect: &Aspect,
+        before: &KState,
+        after: &KState,
+    ) -> bool {
+        let (KState::Plain(Some(KVal::Value(old))), KState::Plain(None)) = (before, after) else {
+            return false;
+        };
+        let removes_counter = matches!(old, Value::Counter(_));
+        let (name, companion) = match aspect {
+            Aspect::Counter(name) if removes_counter => (name, Aspect::Field(name.clone())),
+            Aspect::Field(name) if !removes_counter => (name, Aspect::Counter(name.clone())),
+            _ => return false,
+        };
+        let Some((KState::Plain(None), KState::Plain(Some(KVal::Value(new))))) =
+            cs.get(&Key::Node(n, companion))
+        else {
+            return false;
+        };
+        // Field sorts before Counter. A typed insertion can already own the shared slot.
+        matches!(new, Value::Counter(_)) != removes_counter
+            && !cs.contains_key(&Key::Node(n, Aspect::Existence))
+            && self.live(n).is_some_and(|node| {
+                !node.conflicts.contains_key(aspect) && node.fields.get(name) == Some(new)
+            })
+    }
 }
 
 /// The net changeset from `a` to `b`: every key whose state differs ([AR §4.6] "Net changeset = state diff").
@@ -638,13 +668,81 @@ impl State {
 /// When the two schemas are equal only the nodes that differ are visited (a node's key values are a function of the
 /// node and the schema); otherwise every key of both states is compared.
 pub fn diff(a: &State, b: &State) -> Changeset {
+    diff_with(a, b, |k| (a.kstate(k), b.kstate(k)))
+}
+
+/// The net changeset of a schema and data migration, including changes to held initial statuses
+/// and independent images for fields that change between the Field and Counter key classes.
+pub(crate) fn migration_diff(a: &State, b: &State) -> Changeset {
+    diff_with(a, b, |k| {
+        migration_images(a, b, k).unwrap_or_else(|| (a.kstate(k), b.kstate(k)))
+    })
+}
+
+fn migration_images(a: &State, b: &State, key: &Key) -> Option<(KState, KState)> {
+    let Key::Node(n, aspect) = key else {
+        return None;
+    };
+    let (old, new) = (a.live(*n)?, b.live(*n)?);
+    let kind = &old.kind;
+    if kind != &new.kind
+        || [old, new]
+            .iter()
+            .any(|node| node.conflicts.contains_key(&Aspect::Existence))
+    {
+        return None;
+    }
+    match aspect {
+        Aspect::Status
+            if a.schema.items.contains_key(&ItemKey::Kind(kind.clone()))
+                && a.schema.initial_status(kind) != b.schema.initial_status(kind)
+                && [old, new]
+                    .iter()
+                    .all(|node| !node.conflicts.contains_key(aspect)) =>
+        {
+            let held = |node: &Node| {
+                KState::Plain(Some(KVal::Status {
+                    status: node.status.clone(),
+                    resolution: node.resolution.clone(),
+                }))
+            };
+            Some((held(old), held(new)))
+        }
+        Aspect::Field(name) | Aspect::Counter(name) => {
+            let (from, to) = (
+                a.schema.field(kind, name)?.ty,
+                b.schema.field(kind, name)?.ty,
+            );
+            if (from == Ty::Counter) == (to == Ty::Counter) {
+                return None;
+            }
+            let field = Aspect::Field(name.clone());
+            let counter = Aspect::Counter(name.clone());
+            if [old, new].iter().any(|node| {
+                node.conflicts.contains_key(&field) || node.conflicts.contains_key(&counter)
+            }) {
+                return None;
+            }
+            let image = |node: &Node, ty| {
+                let v = node.fields.get(name).filter(|v| {
+                    (ty == Ty::Counter) == matches!(aspect, Aspect::Counter(_))
+                        && crate::inv::value_fits(ty, v)
+                });
+                KState::Plain(v.cloned().map(KVal::Value))
+            };
+            Some((image(old, from), image(new, to)))
+        }
+        _ => None,
+    }
+}
+
+fn diff_with(a: &State, b: &State, images: impl Fn(&Key) -> (KState, KState)) -> Changeset {
     let mut cs = Changeset::new();
     if a.schema != b.schema || a.schema_conflicts != b.schema_conflicts {
         let mut keys = a.keys();
         keys.extend(b.keys());
         for k in keys {
-            let before = a.kstate(&k);
-            let after = b.kstate(&k);
+            let (before, after) = images(&k);
             if before != after {
                 cs.insert(k, (before, after));
             }

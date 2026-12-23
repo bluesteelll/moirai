@@ -836,7 +836,14 @@ pub fn node_image(schema: &Schema, node: &Node) -> Image {
 pub fn node_keys(st: &State, node: &Node, uid: &dyn Fn(Nid) -> Uid, out: &mut Cs) {
     let schema = &st.schema;
     let u = node.uid;
-    let symmetric = |kind: &str| schema.edge(kind).is_some_and(|e| e.symmetric);
+    let symmetric = |kind: &str| {
+        let edge = if node.live() {
+            schema.edge(kind)
+        } else {
+            schema.retained_edge(kind)
+        };
+        edge.is_some_and(|e| e.symmetric)
+    };
     let mut put = |a: &Aspect, v: Option<CVal>| {
         let sym = matches!(a, Aspect::Edge(k) if symmetric(&k.kind));
         let k = node_ckey(u, a, uid, sym);
@@ -1018,14 +1025,16 @@ fn differs(p: Option<&CVal>, q: Option<&CVal>) -> bool {
 // spec: [F07 §10.1]
 // spec: [F07 §10.3]
 pub fn entries(p: &Cs, q: &Cs) -> Vec<Vec<u8>> {
+    changed_keys(p, q)
+        .map(|k| entry(k, p.get(k), q.get(k)))
+        .collect()
+}
+
+/// The keys whose canonical values differ, in canonical order.
+pub(crate) fn changed_keys<'a>(p: &'a Cs, q: &'a Cs) -> impl Iterator<Item = &'a CKey> {
     let mut keys: BTreeSet<&CKey> = p.keys().collect();
     keys.extend(q.keys());
-    keys.into_iter()
-        .filter_map(|k| {
-            let (a, b) = (p.get(k), q.get(k));
-            differs(a, b).then(|| entry(k, a, b))
-        })
-        .collect()
+    keys.into_iter().filter(|k| differs(p.get(*k), q.get(*k)))
 }
 
 /// `changeset_digest` over entries already in the order of §10.3 ([F07 §10.4]).
