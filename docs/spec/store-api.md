@@ -1267,15 +1267,67 @@ Strengthening schema changes and the data migration they need ([AR §2.12], [F08
 
 | Argument | Type | Default | Meaning |
 |---|---|---|---|
-| `items` | array | required | item objects as §9.8, each with `"retire":true` to retire the item, or with the changed members |
-| `stmts` | array of data-level statements | `[]` | data changes made in the same commit |
+| `items` | array of item objects | required | edits or retirements of existing project declarations |
+| `stmts` | array of data-level statements | `[]` | data changes made in the same commit (§9.2) |
 | `message` | string | `""` | the commit message |
 
-**Effect.** One commit (bulk class, §9.10) with the `Schema` ops of mode `strengthen` and the ops of `stmts`. After it, every node
-on the branch must conform to the new effective schema (I11). **Refusals.** A non-conforming node: E405 with the rule
-`schema conformance (I11)` ([F19] open point 16), listing at most 10 ids; a change to a core item: E405. **The commit.**
-`stmt_origin` `verb`, `stmt_sym` `migrate`, no `stmt_hash` ([F06 §3.4]); payload `payload(c)`. **Result.** Family W; `data` =
-`{"items":[<key text>…],"migrated":["#N"…]}`.
+**Items.** Use §9.8's item names and member encoding for existing project kinds, fields, enumeration values and edge kinds
+([F08 §8.1], §8.5). An edit carries `item`, the full item key and the changed members. Omission retains a member's value and
+presence. A supplied value replaces it. An explicit `null` clears an independently optional member, such as `default`.
+Treat `range_min` and `range_max` as one optional group ([F08 §8.5.2]): omit both to keep the range, supply both integers to
+replace it, or supply both `null` to clear it. A single bound or a mixed integer/null pair is refused. `elem: null` keeps
+its §9.8 meaning. The resulting declaration must satisfy schema validation. A retirement object carries only `item`, the
+full existing item key and `retire: true`. It keeps the old declaration and its allocation identity and sets its retirement
+flag. Other `retire` values and retirement objects with edit members are refused. Core protections and the separate query
+and policy paths follow [F08 §8.1].
+
+In canonical arguments and `payload(c)`, preserve omitted nested item members as absent and explicit nested nulls as
+present. Command argument defaults, reference normalization and array order follow §§3.1, 5.6 and 7.3.
+
+**Admission.** For a fresh execution after the ordinary keyed lookup (§7.4), each canonical schema item key (§5.3,
+[F08 §8.5]) may occur at most once in `items`. A repeated key is refused with `bad_value`, `case: shape`, exit 2
+([F19 §§10.2–10.3]), before executing data statements or writing records. Validate the edits and require at least one
+valid strengthening change in the net schema diff against the entry tip before executing data statements. A valid
+`items` array that is empty or leaves the schema unchanged is refused with `bad_value`, `case: shape`, exit 2
+([F19 §§10.2–10.3]), regardless of `stmts`. This refusal writes no records. Malformed arguments and invalid schema items
+retain their ordinary refusals. An exact keyed replay returns the original result under §7.5 before fresh admission.
+
+**Data block.** Execute §9.2 statements in order on the candidate. Bind new values and new relationships against the edited
+schema. For `unlink`, bind the stored kind name before matching rows, including when a match set is empty. Use the active
+entry definition and its identity rules for eligible rows carried from the first parent, and the active edited definition
+and its rules for rows inserted in the block. Match the current candidate and apply `EXPECT 1` to distinct matching rows.
+If neither definition binds, use the ordinary binder refusal (§9.1). If the entry definition binds and an earlier `unlink`
+removed the only matching row, a second consecutive `unlink` with valid targets fails `EXPECT 1` with E401. In
+`set.fields`, a `null` removes an entry. Use the edited definition when active. The active entry definition can bind a
+removal of an ordinary stored field retired by this migration. An absent entry remains absent; new non-null values require
+an active edited definition. The ordinary target, authorization, guard and statement checks apply.
+
+**Effect.** Check I11 across the whole candidate, including untouched data, under the edited schema and [F08 §8.6]'s
+retained-tombstone qualification. A successful write publishes one atomic commit (bulk class, §9.10) with `Schema` ops
+of mode `strengthen` for the edits and the ordinary ops of `stmts`. This includes a schema-only change or one with
+cancelling data changes. Dry execution and refusal leave the branch unchanged.
+
+**Refusals.** Deferred I11 failure is E405, exit 6, with the rule `schema conformance (I11)` ([F19] open point 16) and at
+most ten diagnostic node IDs. For omitted or empty `stmts`, `statement` is `null`; for a nonempty block, it is the last
+statement's 1-based position. An E405 refusing an edit to a core item uses the offending 1-based position in `items`
+([LQ/errors §§5.5, 5.7]). Actual statement refusals use their ordinary code-specific keys.
+
+**The commit.** `stmt_origin` `verb`, `stmt_sym` `migrate`, no `stmt_hash` ([F06 §3.4]); payload `payload(c)`.
+
+**Result.** Family W; `data` = `{"items":[<key text>…],"migrated":["#N"…]}`.
+
+- `items` contains the distinct canonical keys of the requested project declarations changed in the net strengthening diff,
+  in bytewise text order (§§5.3, 5.5).
+- `migrated` contains the distinct IDs owning changes to canonical data keys in the net diff against the first parent
+  (§5.7), in numeric order (§5.5). Evaluate each side in its own schema. Count the owner of a changed node data key, the
+  child of a changed hierarchy key, and the canonical stored source of a changed edge key. Include implicit policy
+  effects that change these keys. Schema keys, derived bookkeeping and mere statement participation contribute no IDs.
+  For example, changing a default from 0 to 7 contributes no ID for a node whose entry was absent. An explicit stored 7
+  must be removed by an admitted data statement, such as setting it to its new default ([F08 §6.2]); this removal
+  contributes the owner. A stale redundant entry fails conformance.
+
+A dry success uses the would-be diff. A keyed replay rebuilds both lists from the original commit and its first parent
+under §7.5, even after the branch has advanced.
 
 ### 9.10 The bulk class
 
