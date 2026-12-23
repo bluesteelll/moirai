@@ -799,6 +799,11 @@ comparison yields no equality result and produces the same `FieldEdit` plus one 
 destination is effective. [F19](../format/19-errors-and-output.md) §§12.5.5 and 12.6 govern coalescing with candidate V10.
 A surviving structural violation stages with exit 6 under either strictness and leaves the destination ref untouched.
 
+On continuation, [F12 §9.4](../format/12-vcs.md#94-merge---continue) reconstructs the ordinary comparison with the schema
+selected by step 1. A comparison refreshed under F12 uses the same post-overlay schema for both reconstructed authored
+alternatives. F12 §9.4 governs applying-query precedence and the fixed-input guard. The comparison outcomes above and
+F19's V10 reporting rules apply to the refreshed comparison.
+
 The `IF TARGETS` target-set digest is not a query hash; Open point C-11 proposes its encoding.
 
 ## 8. Portable form of definitions (F3)
