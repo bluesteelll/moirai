@@ -44,7 +44,7 @@
 | `F17-ckpt-ops` | [F17 §3] P06, [F17 §5]; [CFG §10.2] | production value of `store.checkpoint.ops` | measurement 10 (WP-53d; R-40's later run sets the final value, with the fill due before M1's open gate); checked by measurement 14 (WP-53e) | 4,096; 2,048; 1,024 |
 | `F17-ckpt-bytes` | [F17 §3] P07, [F17 §5]; [CFG §10.2] | production value of `store.checkpoint.bytes` | measurement 10 (WP-53d) | 4 MiB; 2 MiB; 1 MiB |
 | `F17-ckpt-body` | [F17 §3] P08, [F17 §5]; [CFG §10.2] | production value of `store.checkpoint.body-bytes` | measurements 6 (WP-54) and 10 (WP-53d) | 32 MiB; 16 MiB; 8 MiB |
-| `F17-tail-overlay` | [F17 §3] P09, [F17 §5]; [CFG §10.2] | production value of `store.tail.max-overlay-bytes` | measurement 10 (WP-53d), with measurement 11 (WP-52) | 1 MiB; 512 KiB |
+| `F17-tail-overlay` | [F17 §3] P09, [F17 §5]; [CFG §10.2] | production value of `store.tail.max-overlay-bytes` | measurement 10 (WP-53d), with measurement 11 (WP-52, evidence due at M1 exit) | 1 MiB; 512 KiB |
 | `F17-tail-overlay-quiet` | [F17 §3] P10, [F17 §5.3]; [CFG §10.2] | production value of `store.tail.max-overlay-bytes.quiet` | measurement 10 (WP-53d) | 2 MiB; 1.5 MiB |
 | `F17-quiet-mult` | [F17 §3] P11, [F17 §5.3]; [CFG §10.2] | production value of `quiet.tail-cap-multiplier` | measurement 10 (WP-53d) | 8; 4 |
 | `F17-promo-ops` | [F17 §3] P19, [F17 §7]; [CFG §10.2] | production value of `store.promotion.overlay-ops` | measurement 3 (WP-53a), on the product before M1's exit ([PLAN §5]) | 3,000; 4,000; 5,000 |
