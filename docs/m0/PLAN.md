@@ -720,10 +720,33 @@ probe bodies and `moirai-projfs-sim`.
   measurement 12 before M1's GT3 and GT4 runs; measurements 3 and 5, on the product, before M1's exit; measurements
   11 and 13 at M1's exit; measurement 4 before M3; GT18 long before M2; measurement 6's token half before M9;
   R-40's later measurement 10 run, which does not block the freeze (R-40), before M1's open gate; and the loaded
-  rows of measurements 1, 2, 6 (the codec half), 10, 12 and 14 before M1's exit, T1's before M1 builds segments
-  (above). Measurement 21 sets the lane build cap and is met at the tag, with E10. WP-81a fills each hole these
+  rows of measurements 1, 2, 6 (the codec half), 10, 12 and 14 before M1's exit. T1 retains its earlier build gate
+  (above), and the targeted loaded measurement 10 case for P07 has the earlier open-gate deadline below (R-1057).
+  Measurement 21 sets the lane build cap and is met at the tag, with E10. WP-81a fills each hole these
   runs decide by the run's deadline (R-23, R-45), and each such later fill takes its WP-20b fixtures, WP-95b's E3
   re-run and WP-81a's owner review by the same deadline ([F01 §2.5]; [authors.md](authors.md) §2).
+- **Checkpoint and overlay production timing (R-1057).** Idle measurement 10 supplies candidate evidence for P07,
+  P09, P10 and P11 at the tag. Before M1's open gate, complete the targeted ordinary loaded measurement 10
+  record-byte full-tail case and fill P07, compatible with final P06. The open gate uses final P06/P07 and can
+  use F17's pending P09 bracket. R-40 still selects final P06 separately.
+
+  At M1 exit, select P09 using the ordinary loaded measurement 10 normal-overlay allocator count and measurement
+  11 heap-only high-water and associated CLI baseline. The measurement 11 evidence is due at M1 exit. Before
+  accepting final P09 and confirming eligibility for the quiet pair, establish the product open criteria with the
+  final P06/P07/P09 full tail, including P07's record-byte case and F17's exclusions. The P06 full-tail overlay
+  charge must stay within P09. Show that the CLI read on `main` meets its private-memory criterion with the tail at
+  final P09.
+
+  After final P09 establishes F17's C-2 floor, use ordinary loaded measurement 10 quiet evidence to select a
+  supported P10/P11 pair. Use final P06/P07, the applicable C1 thresholds and the effective first binding condition
+  of the selected quiet rule. Record P10 before P11 within that pair. Before M1 exit, establish the quiet full-tail
+  product open criterion for that first binding case and the CLI private-memory criterion with the tail at selected
+  P10.
+
+  Earlier product observations count for an obligation when their configuration, workload, test kind and effective
+  limiting cap establish that obligation for the selected normal or quiet policy. Include the applicable product
+  check for any outstanding obligation before M1 exit. Until WP-81a records this schedule in [60], F17 and HOLES,
+  the R-1057 deadlines and evidence requirements in this block take precedence where those texts differ.
 - **What R-23 revisits**: the owner-review items A6 (GT13's timing; it still runs on LQ-3) and A7 (the five replay
   targets gate M2's entry, not M0's exit); E2's measurement-22 clause; E6–E8 (§7); and M1's "Depends on. M0."
   ([60 §3.2]), which stays true, because M0 ends at the tag, where M1 starts (R-23, R-54). WP-81a records R-23 and
