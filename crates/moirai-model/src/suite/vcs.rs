@@ -2352,13 +2352,12 @@ mod clean_named_query_merge {
         authored
     }
 
-    fn check_merge(
+    fn prepare_merge(
         case: &str,
         base: Option<&QueryItem>,
         ours: Option<&QueryItem>,
         theirs: Option<&QueryItem>,
-        expected: Option<&QueryItem>,
-    ) {
+    ) -> (S, [u64; 3]) {
         let mut s = S::base();
         let base_tip = prepare(&mut s, "main", None, base, case);
         for lane in ["ours", "theirs"] {
@@ -2376,6 +2375,10 @@ mod clean_named_query_merge {
             );
         }
 
+        (s, [base_tip, ours_tip, theirs_tip])
+    }
+
+    fn land_merge(s: &mut S, [base_tip, ours_tip, theirs_tip]: [u64; 3], case: &str) -> u64 {
         let r = s.run(ordinary_merge(SRC, DST), fresh_on(DST));
         assert_eq!(
             (r.outcome, r.exit),
@@ -2404,12 +2407,89 @@ mod clean_named_query_merge {
             [ours_tip, theirs_tip],
             "{case}: merge parents"
         );
-        assert_eq!(tip(&s, DST), Some(merged), "{case}: destination tip");
-        assert_eq!(tip(&s, SRC), Some(theirs_tip), "{case}: source tip");
-        assert_eq!(tip(&s, "main"), Some(base_tip), "{case}: base tip");
-        assert_eq!(tip(&s, STAGE), None, "{case}: unexpected stage tip");
+        assert_eq!(tip(s, DST), Some(merged), "{case}: destination tip");
+        assert_eq!(tip(s, SRC), Some(theirs_tip), "{case}: source tip");
+        assert_eq!(tip(s, "main"), Some(base_tip), "{case}: base tip");
+        assert_eq!(tip(s, STAGE), None, "{case}: unexpected stage tip");
+        merged
+    }
+
+    fn check_merge(
+        case: &str,
+        base: Option<&QueryItem>,
+        ours: Option<&QueryItem>,
+        theirs: Option<&QueryItem>,
+        expected: Option<&QueryItem>,
+    ) {
+        let (mut s, tips) = prepare_merge(case, base, ours, theirs);
+        land_merge(&mut s, tips, case);
         assert_query(&s, SRC, theirs, case);
         assert_query(&s, DST, expected, case);
+    }
+
+    fn assert_named_result(s: &mut S, branch: &str, rev: u64, marker: i64, case: &str) {
+        use crate::api::QueryInput;
+        use crate::lq::catalog::Ty;
+        use crate::lq::eval::{Mode, val::V};
+
+        let r = s.run(
+            Cmd::Query {
+                input: QueryInput::Named(NAME.into()),
+                params: Default::default(),
+                at: None,
+                mode: Mode::Run,
+                strict_gql: false,
+                ablations: Default::default(),
+            },
+            fresh_on(branch),
+        );
+        assert_eq!(
+            (r.outcome, r.exit),
+            (Outcome::Ok, 0),
+            "{case}: {:?}",
+            r.error
+        );
+        assert_eq!(
+            (r.branch.as_deref(), r.rev),
+            (Some(branch), Some(rev)),
+            "{case}: named query view"
+        );
+        let Data::Query(out) = r.data else {
+            panic!("{case}: expected typed query result at {branch}");
+        };
+        assert_eq!(
+            out.cols,
+            ["marker"],
+            "{case}: named query column at {branch}"
+        );
+        assert_eq!(out.types, [Ty::Int], "{case}: named query type at {branch}");
+        assert_eq!(
+            out.rows,
+            [[V::Int(marker)]],
+            "{case}: named query row at {branch}"
+        );
+    }
+
+    pub(super) fn check_destination_spelling(case: &str, ours: &str, theirs: &str) {
+        let base = definition(
+            "",
+            "light",
+            "DEFINE QUERY task_summary() SHAPE table BUDGET light AS { RETURN 1 AS marker }",
+        );
+        let ours = definition("", "light", ours);
+        let theirs = definition("", "light", theirs);
+        let (mut s, tips) = prepare_merge(case, Some(&base), Some(&ours), Some(&theirs));
+        let [base_tip, ours_tip, theirs_tip] = tips;
+        assert_named_result(&mut s, "main", base_tip, 1, case);
+        assert_named_result(&mut s, DST, ours_tip, 2, case);
+        assert_named_result(&mut s, SRC, theirs_tip, 2, case);
+
+        let merged = land_merge(&mut s, tips, case);
+        assert!(!tips.contains(&merged), "{case}: fresh merge commit");
+        assert_query(&s, "main", Some(&base), case);
+        assert_query(&s, SRC, Some(&theirs), case);
+        assert_query(&s, DST, Some(&ours), case);
+        assert_named_result(&mut s, DST, merged, 2, case);
     }
 
     #[test]
@@ -2452,6 +2532,16 @@ mod clean_named_query_merge {
         );
         check_merge("theirs-only deletion", original, original, None, None);
     }
+}
+
+#[test]
+fn mr061_same_named_query_ast_keeps_destination_spelling() {
+    const UPPER: &str =
+        "DEFINE QUERY task_summary() SHAPE table BUDGET light AS { RETURN 2 AS marker }";
+    const LOWER: &str =
+        "DEFINE QUERY task_summary() SHAPE table BUDGET light AS { return  2 AS marker }";
+    clean_named_query_merge::check_destination_spelling("uppercase destination", UPPER, LOWER);
+    clean_named_query_merge::check_destination_spelling("lowercase destination", LOWER, UPPER);
 }
 
 /// MR-062 treats a named query definition as one value, even when the edits affect different parts.
