@@ -1092,8 +1092,12 @@ candidate they report nothing.
 3. C changes a schema item other than a `QUERIES` item; then every named query of C is in S.
 
 *(Informative)* Rule 3 over-approximates "whose referenced schema it touched" ([50 §4.4]). Every branch head holds only
-queries that parse and bind and has an acyclic call graph (I12), so a query outside [50]'s set passes V10 and lies on no
-cycle: S yields exactly [50]'s violations, and an engine may restrict the work to [50]'s set.
+queries that parse and bind and has an acyclic call graph (I12). A query outside [50]'s set passes V10 under [50]'s
+binding rules and lies on no cycle. An engine may restrict V11 work to [50]'s set. A touched-schema analysis may restrict
+V10 work if it preserves the V10 results of checking all of S. Where §12.5.3 applies E119, that analysis must also retain
+an otherwise unchanged Q if an edit to another edge declaration can change either duplicate-display condition for a name
+Q uses. This includes adding an edge declaration that shares the canonical display of the declaration the written name
+otherwise resolves to.
 
 **12.5.3 V10: `QueryInvalid`.** For each Q in S, in ascending bytewise order of its name: parse Q's stored text with the
 grammar of its recorded LQ grammar version, start symbol `define_stmt` ([LQ/grammar-v1.ebnf §P.1]), then bind it against
@@ -1272,7 +1276,8 @@ and [AR §13], not here. The display spelling inside LQ replacement texts is `HO
     **Closed** (pass 1, round 1, P1-21, P1-11): [LQ/errors §5.5] takes the three rule texts and the root-node case of
     E409, and [LQ/errors §5.4]'s E501 names the inline bound beside `wmem`; §10.5 and §12.4 cite them.
 17. **The named-query validator** (§12.5–§12.6).
-    - The scope rule 3 over-approximates [50 §4.4]'s set; I12 makes the results equal (§12.5.2).
+    - Rule 3 over-approximates [50 §4.4]'s set. A restricted V10 check preserves the full S results, including the
+      duplicate-display binding dependencies where E119 applies (§12.5.2).
     - The key text form `query:<name>` is a proposal for [F12]; [F07] must order `QUERIES` items by name bytes for §12.5.5.
     - `resolve <key> --take` and `--value -` on a violation's key (not a conflict value) must be accepted on a staging ref;
       [F12] and M3's goldens confirm, or the suggested text changes.
