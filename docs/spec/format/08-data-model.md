@@ -850,6 +850,14 @@ A write is refused ([F19]) unless its result conforms to the effective schema of
 5. an edge satisfies its kind's endpoint kinds, `same_kind`, `props` and cardinality at write time (§10);
 6. schema items obey §8.2–§8.5; an item that retires or changes a core item is refused.
 
+**Retained tombstone data.** The non-retired kind and header-value requirements in item 1 apply to live uses
+(§8.1). The kind and rendering-only header values retained by a tombstone remain historical under §3.5.
+A retained flagged structural or historical out-edge from a tombstone source (§3.5) may use a retired edge-kind
+item, with a live or tombstone destination as permitted by the delete policy (§8.4.6 and §9). This exception
+covers the active edge-kind requirement. The retained declaration still governs the endpoint kinds, `same_kind`,
+`props` and cardinality checks in item 5. An edge from a live source requires a non-retired edge kind, including
+when its destination is a tombstone.
+
 [F13] lists these with their enforcement points (EP-W4 and the merge validator V09) and gates.
 
 ## 9. The core schema, version 1
