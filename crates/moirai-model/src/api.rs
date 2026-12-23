@@ -1195,6 +1195,8 @@ fn p_cj(v: &P) -> Cj {
     }
 }
 
+type ProjectCommit<'a> = dyn Fn(&str, &str, &str) -> Res<[u8; 32]> + 'a;
+
 struct MigrationProjection<'a> {
     base: &'a State,
     schema: &'a Schema,
@@ -1207,7 +1209,7 @@ struct MigrationProjection<'a> {
     seed: u64,
     command: u64,
     original_creates: Option<std::vec::IntoIter<(Nid, Uid)>>,
-    commit: &'a dyn Fn(&str) -> Res<[u8; 32]>,
+    commit: &'a ProjectCommit<'a>,
 }
 
 impl MigrationProjection<'_> {
@@ -1259,30 +1261,54 @@ impl MigrationProjection<'_> {
         }
     }
 
-    fn value(&self, ty: Option<crate::schema::Ty>, value: &P) -> Cj {
-        use crate::schema::{Ty, value_cj};
-        let identity = match (ty, value) {
-            (Some(Ty::Ref), _) => {
-                tx::node_ref_value(value, "reference", &self.by_uid, self.next_id).ok()
-            }
-            (Some(Ty::Commit), P::Text(text)) => (self.commit)(&crate::body::norm_text(text))
-                .ok()
-                .map(crate::value::Value::Commit),
-            _ => None,
-        };
-        identity.map_or_else(|| p_cj(value), |v| value_cj(&v, &|n| self.uid_text(n)))
+    fn commit_value(&self, field: &str, coordinate: &str, text: &str) -> Res<Cj> {
+        (self.commit)(field, coordinate, text).map(|id| {
+            crate::schema::value_cj(&crate::value::Value::Commit(id), &|n| self.uid_text(n))
+        })
     }
 
-    fn fields(&self, kind: Option<&str>, fields: &[(String, P)]) -> Cj {
-        Cj::Map(
-            fields
-                .iter()
-                .map(|(f, v)| {
-                    let ty = kind.and_then(|k| self.schema.field(k, f)).map(|d| d.ty);
-                    (f.clone(), self.value(ty, v))
-                })
-                .collect(),
-        )
+    fn fields(
+        &self,
+        kind: Option<&str>,
+        fields: &[(String, P)],
+        index: usize,
+        removing: bool,
+    ) -> Res<Cj> {
+        use crate::schema::{Ty, value_cj};
+        let mut ordered: Vec<_> = fields.iter().collect();
+        ordered.sort_by(|(a, _), (b, _)| a.cmp(b));
+        let mut projected = BTreeMap::new();
+        for (field, value) in ordered {
+            let transition = tx::transition_input(field, value)?;
+            let declaration = kind.and_then(|kind| {
+                if removing && *value == P::Null {
+                    tx::migration_removal_field(self.schema, &self.base.schema, kind, field, true)
+                } else {
+                    self.schema.field(kind, field)
+                }
+            });
+            let canonical = match declaration {
+                Some(decl) if *value != P::Null && transition.is_none() => match decl.ty {
+                    Ty::Commit => {
+                        let text = tx::commit_field_text(field, value)?;
+                        let name = Cj::Str(field.clone()).text();
+                        self.commit_value(field, &format!("stmts[{index}].fields[{name}]"), &text)?
+                    }
+                    Ty::Ref => {
+                        let bound = tx::node_ref_value(value, field, &self.by_uid, self.next_id)?;
+                        value_cj(&bound, &|n| self.uid_text(n))
+                    }
+                    Ty::Counter => p_cj(value),
+                    _ => {
+                        tx::check_field_input(decl, value)?;
+                        p_cj(value)
+                    }
+                },
+                _ => p_cj(value),
+            };
+            projected.insert(field.clone(), canonical);
+        }
+        Ok(Cj::Map(projected))
     }
 
     fn position(&self, pos: &tx::Position) -> Cj {
@@ -1313,7 +1339,21 @@ impl MigrationProjection<'_> {
         }
     }
 
-    fn resolution(&self, key: &str, take: &tx::Take) -> Vec<(String, Cj)> {
+    fn resolution(&self, key: &str, take: &tx::Take, index: usize) -> Res<Vec<(String, Cj)>> {
+        use crate::schema::{Ty, value_cj};
+
+        let typed_field =
+            match tx::parse_resolution_key(self.schema, key, |n| self.kind(&Target::Id(n))) {
+                Some(Key::Node(n, crate::state::Aspect::Field(field)))
+                    if self
+                        .kind(&Target::Id(n))
+                        .and_then(|kind| self.schema.field(kind, &field))
+                        .is_some_and(|decl| decl.ty == Ty::Commit) =>
+                {
+                    Some(field)
+                }
+                _ => None,
+            };
         let parse = |s: &str| s.strip_prefix('#').unwrap_or(s).parse().ok().map(Nid);
         let uid = |s: &str| {
             parse(s)
@@ -1339,14 +1379,27 @@ impl MigrationProjection<'_> {
             tx::Take::Ours => ("take", Cj::Str("ours".into())),
             tx::Take::Theirs => ("take", Cj::Str("theirs".into())),
             tx::Take::Base => ("take", Cj::Str("base".into())),
-            tx::Take::Value(v) => ("value", self.value(ty, v)),
+            tx::Take::Value(v) => {
+                let value = match typed_field {
+                    Some(field) if *v != P::Null => {
+                        let text = tx::commit_field_text(&field, v)?;
+                        self.commit_value(&field, &format!("stmts[{index}].value"), &text)?
+                    }
+                    _ if ty == Some(Ty::Ref) => {
+                        tx::node_ref_value(v, "reference", &self.by_uid, self.next_id)
+                            .map_or_else(|_| p_cj(v), |v| value_cj(&v, &|n| self.uid_text(n)))
+                    }
+                    _ => p_cj(v),
+                };
+                ("value", value)
+            }
             tx::Take::Repoint(t) => ("repoint", self.target(t)),
             tx::Take::Drop => ("drop", Cj::Bool(true)),
         };
-        vec![("key".into(), Cj::Str(key)), (member.into(), value)]
+        Ok(vec![("key".into(), Cj::Str(key)), (member.into(), value)])
     }
 
-    fn stmt(&mut self, stmt: &MigrationStmt) -> Cj {
+    fn stmt(&mut self, stmt: &MigrationStmt, index: usize) -> Res<Cj> {
         let mut out = Vec::new();
         let mut emit = |name: &str, v| out.push((name.to_owned(), v));
         let s = |t: &str| Cj::Str(t.into());
@@ -1376,7 +1429,7 @@ impl MigrationProjection<'_> {
                     }
                     emit("kind", s(kind));
                     if !fields.is_empty() {
-                        emit("fields", self.fields(Some(kind), fields));
+                        emit("fields", self.fields(Some(kind), fields, index, false)?);
                     }
                     if let Some(body) = body {
                         emit("body", s(body));
@@ -1418,7 +1471,10 @@ impl MigrationProjection<'_> {
                 } => {
                     emit("target", self.target(target));
                     if !fields.is_empty() {
-                        emit("fields", self.fields(self.kind(target), fields));
+                        emit(
+                            "fields",
+                            self.fields(self.kind(target), fields, index, true)?,
+                        );
                     }
                     if !incr.is_empty() {
                         emit(
@@ -1461,13 +1517,18 @@ impl MigrationProjection<'_> {
                     match stmt {
                         Stmt::Link { pinned, .. } => {
                             if let Some(pin) = pinned {
-                                emit(
-                                    "pinned",
-                                    self.value(
-                                        Some(crate::schema::Ty::Commit),
-                                        &P::Text(pin.clone()),
-                                    ),
-                                );
+                                let value = match tx::link_edge(self.schema, kind)? {
+                                    Some(edge) => {
+                                        tx::link_pin(edge, Some(pin))?;
+                                        self.commit_value(
+                                            "pinned",
+                                            &format!("stmts[{index}].pinned"),
+                                            pin,
+                                        )?
+                                    }
+                                    None => Cj::Str(pin.clone()),
+                                };
+                                emit("pinned", value);
                             }
                             "link"
                         }
@@ -1512,7 +1573,7 @@ impl MigrationProjection<'_> {
                     "delete"
                 }
                 Stmt::Resolve { key, take } => {
-                    out = self.resolution(key, take);
+                    out = self.resolution(key, take, index)?;
                     "resolve"
                 }
                 Stmt::Call { proc, args } => {
@@ -1530,7 +1591,7 @@ impl MigrationProjection<'_> {
             },
         };
         out.insert(0, ("op".into(), s(op)));
-        Cj::Obj(out)
+        Ok(Cj::Obj(out))
     }
 }
 
@@ -2703,27 +2764,26 @@ impl Store {
         })
     }
 
-    /// The lookup of [API §7.4] against the branch the command writes; row 3's absorbed vector is computed only when
-    /// it is needed.
-    fn lookup(&self, key: &[u8; 16], payload: &[u8; 16], branch: &str) -> Lookup {
+    fn idempotency_entry(&self, key: &[u8; 16]) -> Option<&idem::Entry> {
+        self.idem
+            .in_window(key, self.env.wall_ms, &self.hlc, self.windows())
+    }
+
+    /// The comparison of [API §7.4] against the branch the command writes. Row 3's absorbed vector is computed
+    /// only when it is needed.
+    fn compare_entry(&self, entry: &idem::Entry, payload: &[u8; 16], branch: &str) -> Lookup {
         let r = self.branch_ref(branch);
         let (ref_id, tip) = (r.map(|r| r.id), r.and_then(|r| r.tip));
-        let absorbed: OnceCell<BTreeMap<u32, u64>> = OnceCell::new();
-        let dag = &self.dag;
-        self.idem.lookup(
-            key,
-            payload,
-            ref_id,
-            self.env.wall_ms,
-            &self.hlc,
-            self.windows(),
-            &|rid, rs| {
-                absorbed
-                    .get_or_init(|| dag.absorbed(tip))
-                    .get(&rid)
-                    .is_some_and(|v| *v >= rs)
-            },
-        )
+        idem::Table::compare(entry, payload, ref_id, &|rid, rs| {
+            self.dag.absorbed(tip).get(&rid).is_some_and(|v| *v >= rs)
+        })
+    }
+
+    fn lookup(&self, key: &[u8; 16], payload: &[u8; 16], branch: &str) -> Lookup {
+        self.idempotency_entry(key)
+            .map_or(Lookup::Execute, |entry| {
+                self.compare_entry(entry, payload, branch)
+            })
     }
 
     /// Looks up a keyed command: `Ok(None)` to execute, `Ok(Some(reply))` for a replay, or E408.
@@ -2740,6 +2800,16 @@ impl Store {
             Some((k, _)) => self.lookup(k, payload, branch),
             None => Lookup::Execute,
         };
+        self.keyed_result(lookup, branch, ctx, caller)
+    }
+
+    fn keyed_result(
+        &self,
+        lookup: Lookup,
+        branch: &str,
+        ctx: &Ctx,
+        caller: &Caller,
+    ) -> Res<Option<Reply>> {
         match lookup {
             Lookup::Execute => match &caller.pending {
                 Some(e) => Err(e.clone()),
@@ -4389,45 +4459,68 @@ impl Store {
         ctx: &Ctx,
     ) -> Res<Reply> {
         let caller = self.resolve_keyed(ctx, false, None)?;
-        if let Some((key, is_default)) = Self::explicit_key(ctx)
-            && let Some(entry) =
-                self.idem
-                    .in_window(&key, self.env.wall_ms, &self.hlc, self.windows())
-            && entry.result.cmd == "Migrate"
-            && let Some((seq, _)) = entry.commit
-        {
-            let commit = &self.dag.commits[&seq];
+        let request = (items, stmts, message);
+        let live_state = OnceCell::new();
+        let base = || {
+            live_state.get_or_init(|| {
+                let tip = self.dag.live(&caller.branch).and_then(|r| r.tip);
+                self.dag.state_at(tip, &self.alloc)
+            })
+        };
+        let project_fresh = || {
+            let base = base();
+            let shape = base.schema.migration_shape(items);
+            self.migration_payload(request, base, &shape, &caller.branch, None)
+        };
+
+        let (key, prospective) = if let Some(key) = Self::explicit_key(ctx) {
+            (Some(key), None)
+        } else if ctx.no_dedupe {
+            // The payload is unused without a key. The execution binder handles these arguments.
+            (None, Some(Ok([0; 16])))
+        } else {
+            let payload = project_fresh();
+            let key = payload
+                .as_ref()
+                .ok()
+                .and_then(|payload| self.key_of(ctx, &caller, &caller.branch, payload));
+            (key, Some(payload))
+        };
+        let entry = key
+            .as_ref()
+            .and_then(|(key, _)| self.idempotency_entry(key));
+        let original = entry
+            .filter(|entry| entry.result.cmd == "Migrate")
+            .and_then(|entry| {
+                entry
+                    .commit
+                    .map(|(seq, _)| (entry, &self.dag.commits[&seq]))
+            });
+        let payload = if let Some((entry, commit)) = original {
             let parent = self
                 .dag
                 .state_at(commit.parents.first().copied(), &self.alloc);
-            let landed = self.dag.state_at(Some(seq), &self.alloc);
-            let payload = self.migration_payload(
-                (items, stmts, message),
+            let landed = self.dag.state_at(Some(commit.seq), &self.alloc);
+            self.migration_payload(
+                request,
                 &parent,
                 &landed.schema,
                 &entry.branch,
                 Some(commit),
-            );
-            if let Some(replay) = self.keyed(
-                &Some((key, is_default)),
-                &payload,
-                &caller.branch,
-                ctx,
-                &caller,
-            )? {
-                return Ok(replay);
-            }
-        }
-        let tip = self.dag.live(&caller.branch).and_then(|r| r.tip);
-        let base = self.dag.state_at(tip, &self.alloc);
-        let shape = base.schema.migration_shape(items);
-        let payload =
-            self.migration_payload((items, stmts, message), &base, &shape, &caller.branch, None);
-        let key = self.key_of(ctx, &caller, &caller.branch, &payload);
-        if let Some(replay) = self.keyed(&key, &payload, &caller.branch, ctx, &caller)? {
+            )
+        } else {
+            prospective.unwrap_or_else(project_fresh)
+        };
+        let lookup = match (entry, &payload) {
+            (Some(entry), Ok(payload)) => self.compare_entry(entry, payload, &caller.branch),
+            _ => Lookup::Execute,
+        };
+        if let Some(replay) = self.keyed_result(lookup, &caller.branch, ctx, &caller)? {
             return Ok(replay);
         }
         self.writable(&caller.branch, false)?;
+        let payload = payload?;
+        let base = base();
         self.rights(&caller, ctx)
             .statement(1, "schema-change")
             .map_err(|e| e.finish(Some(1)))?;
@@ -4470,7 +4563,7 @@ impl Store {
             ..State::default()
         };
         let uid = |n| self.alloc.uid(n);
-        crate::canon::schema_keys(&base, &uid, &mut a);
+        crate::canon::schema_keys(base, &uid, &mut a);
         crate::canon::schema_keys(&edited_state, &uid, &mut b);
         if crate::canon::changed_keys(&a, &b).next().is_none() {
             return Err(no_edit());
@@ -4515,24 +4608,21 @@ impl Store {
         schema: &Schema,
         branch: &str,
         original: Option<&Commit>,
-    ) -> [u8; 16] {
+    ) -> Res<[u8; 16]> {
         let historical = OnceCell::new();
-        let resolve_commit = |text: &str| {
-            let mut env = self.env.clone();
+        let resolve_commit = |field: &str, coordinate: &str, text: &str| {
             let dag = match original {
-                Some(commit) => {
-                    env.wall_ms = (commit.append_hlc >> 16) as i64;
-                    historical.get_or_init(|| self.migration_history(commit))
-                }
+                Some(commit) => historical.get_or_init(|| self.migration_history(commit)),
                 None => &self.dag,
             };
-            tx::commit_ref(
+            tx::bind_commit_ref(
                 dag,
                 branch,
-                &env,
+                &self.env,
                 self.cfg.reflog_expire_ms,
-                "commit reference",
+                field,
                 text,
+                Some(coordinate),
             )
         };
         let visible: BTreeMap<_, _> = self
@@ -4586,13 +4676,19 @@ impl Store {
         if !stmts.is_empty() {
             args.insert(
                 "stmts".into(),
-                Cj::Arr(stmts.iter().map(|s| projection.stmt(s)).collect()),
+                Cj::Arr(
+                    stmts
+                        .iter()
+                        .enumerate()
+                        .map(|(i, s)| projection.stmt(s, i + 1))
+                        .collect::<Res<_>>()?,
+                ),
             );
         }
         if !message.is_empty() {
             args.insert("message".into(), Cj::Str(message.into()));
         }
-        cmd_payload("Migrate", args)
+        Ok(cmd_payload("Migrate", args))
     }
 
     // Rev bindings use the commits and ref moves visible to the original attempt.
@@ -8047,6 +8143,1051 @@ mod tests {
             },
         );
         migration_refusal(&before, &s.st, &refused, "bad_value", 2);
+    }
+
+    const MIGRATION_DATE: &str = "HEAD@2026-09-22";
+    const MIGRATION_DATE_MS: i64 = 1_790_035_200_000;
+
+    fn migration_commit_text(id: [u8; 32]) -> String {
+        format!("c{}", crate::value::hex(&id))
+    }
+
+    fn migration_time_fixture() -> (crate::suite::S, Vec<Nid>, u64, [u8; 32]) {
+        use crate::schema::{Elem, Ty};
+        use crate::suite::{S, orch, set, t, tx};
+
+        let mut s = S::base();
+        // Keep the session lease on the same boot. Only the wall time separates the held moves.
+        s.st.env.wall_ms = MIGRATION_DATE_MS - 1_000;
+        migration_schema(
+            &mut s,
+            vec![
+                migration_edge(),
+                migration_field("memo", Ty::Text),
+                migration_field("pointer", Ty::Ref),
+                migration_field("symbols", Ty::Set(Elem::Sym)),
+                migration_field("revision", Ty::Commit),
+                migration_field("z_revision", Ty::Commit),
+            ],
+        );
+        let nodes = migration_notes(&mut s, 5);
+        let seq = repoint_tip(&s.st).unwrap();
+        let id = s.st.dag.commits[&seq].id;
+        s.st.env.wall_ms = MIGRATION_DATE_MS + 1_000;
+        s.ok(tx(vec![set(nodes[4].0, &[("title", t("later"))])]), orch());
+        assert_ne!(repoint_tip(&s.st), Some(seq));
+        assert!(
+            s.st.dag
+                .live("main")
+                .unwrap()
+                .moves
+                .iter()
+                .any(|m| { m.new == Some(seq) && (m.hlc >> 16) as i64 <= MIGRATION_DATE_MS })
+        );
+        (s, nodes, seq, id)
+    }
+
+    fn assert_migration_time_shape(
+        before: &Store,
+        after: &Store,
+        reply: &Reply,
+        coordinate: &str,
+        supplied: &str,
+    ) {
+        let error = migration_refusal(before, after, reply, "bad_value", 2);
+        let expected = Refusal::bad_value(
+            "shape",
+            format!(
+                "{coordinate} expects a full commit ID for a keyed time selection; got {supplied}"
+            ),
+        );
+        assert_eq!(error, &expected);
+    }
+
+    fn migration_key_contexts() -> [(Ctx, bool); 8] {
+        use crate::suite::orch;
+
+        [
+            (None, false),
+            (Some("temporal"), false),
+            (Some("temporal"), true),
+            (None, true),
+        ]
+        .into_iter()
+        .flat_map(|(key, no_dedupe)| {
+            [false, true].map(|dry| {
+                (
+                    Ctx {
+                        key: key.map(str::to_owned),
+                        no_dedupe,
+                        dry,
+                        ..orch()
+                    },
+                    key.is_some() || !no_dedupe,
+                )
+            })
+        })
+        .collect::<Vec<_>>()
+        .try_into()
+        .unwrap()
+    }
+
+    #[test]
+    fn migrate_uses_effective_key_in_dry_mode() {
+        use crate::suite::{S, set, t};
+
+        let (fixture, nodes, _, id) = migration_time_fixture();
+        let command = |value: &str| {
+            migration_cmd(
+                vec![edge_alias("ASSOC")],
+                vec![set(nodes[0].0, &[("revision", t(value))])],
+            )
+        };
+        let full = migration_commit_text(id);
+        let mut date_rows = Vec::new();
+        for (ctx, keyed) in migration_key_contexts() {
+            let mut s = S {
+                st: fixture.st.clone(),
+            };
+            let comparable = s.run(command(&full), ctx.clone());
+            assert_eq!(
+                comparable.outcome,
+                if ctx.dry { Outcome::Dry } else { Outcome::Ok },
+                "{comparable:?}"
+            );
+            assert_eq!(
+                comparable.data,
+                migration_result(&["schema:edge:association"], &nodes[..1])
+            );
+            if ctx.dry {
+                assert_eq!(s.st.idem.entries, fixture.st.idem.entries);
+                assert_eq!(s.st.dag.commits, fixture.st.dag.commits);
+            } else if keyed {
+                let dry = Ctx {
+                    dry: true,
+                    ..ctx.clone()
+                };
+                let before = s.st.clone();
+                let replay = s.run(command(&full), dry.clone());
+                assert_eq!(replay.outcome, Outcome::Replayed, "{replay:?}");
+                assert_eq!(replay.commit, comparable.commit);
+                assert_eq!(replay.rev_new, comparable.rev_new);
+                assert_eq!(replay.data, comparable.data);
+                assert_eq!(s.st.idem.entries, before.idem.entries);
+                assert_eq!(s.st.dag.commits, before.dag.commits);
+                if dry.key.is_some() {
+                    let other = migration_commit_text([1; 32]);
+                    let mismatch = s.run(command(&other), dry);
+                    migration_refusal(&before, &s.st, &mismatch, "E408", 9);
+                }
+            }
+            let mut s = S {
+                st: fixture.st.clone(),
+            };
+            let dated = s.run(command(MIGRATION_DATE), ctx.clone());
+            if keyed {
+                date_rows.push((s.st, dated, ctx));
+            } else {
+                assert_eq!(
+                    dated.outcome,
+                    if ctx.dry { Outcome::Dry } else { Outcome::Ok },
+                    "{dated:?}"
+                );
+                assert_eq!(dated.data, comparable.data);
+                assert_eq!(s.st.idem.entries, fixture.st.idem.entries);
+            }
+        }
+        for ctx in [crate::suite::orch(), repoint_ctx("retention")] {
+            let mut s = S {
+                st: fixture.st.clone(),
+            };
+            s.ok(
+                Cmd::BranchCreate {
+                    name: "sibling".into(),
+                    from: Some("main".into()),
+                    kind: None,
+                },
+                crate::suite::orch(),
+            );
+            let original = s.ok(command(&full), ctx.clone());
+            let before = s.st.clone();
+            let sibling = s.run(
+                command(&full),
+                Ctx {
+                    branch: Some("lane/sibling".into()),
+                    ..ctx.clone()
+                },
+            );
+            let window = if ctx.key.is_some() {
+                let error = migration_refusal(&before, &s.st, &sibling, "E408", 9);
+                assert_eq!(error.detail, "the key was used on another branch");
+                s.st.windows().retention_ms
+            } else {
+                assert_eq!(sibling.outcome, Outcome::Ok, "{sibling:?}");
+                assert_ne!(sibling.commit, original.commit);
+                s.st.windows().default_ms
+            };
+            s.st.env.wall_ms += window as i64 + 1;
+            let expired_before = s.st.clone();
+            let expired = s.run(command(&full), ctx);
+            let error = migration_refusal(&expired_before, &s.st, &expired, "bad_value", 2);
+            assert_eq!(
+                error.detail,
+                "items: at least one effective schema edit is required"
+            );
+        }
+
+        let observed: Vec<_> = date_rows
+            .iter()
+            .map(|(_, r, ctx)| {
+                (
+                    ctx.key.as_deref(),
+                    ctx.no_dedupe,
+                    ctx.dry,
+                    r.outcome,
+                    r.exit,
+                )
+            })
+            .collect();
+        assert!(
+            date_rows
+                .iter()
+                .all(|(_, r, _)| r.outcome == Outcome::Refused && r.exit == 2),
+            "effective keyed date outcomes: {observed:?}"
+        );
+        for (after, reply, _) in date_rows {
+            assert_migration_time_shape(
+                &fixture.st,
+                &after,
+                &reply,
+                r#"stmts[1].fields["revision"]"#,
+                MIGRATION_DATE,
+            );
+        }
+    }
+
+    #[test]
+    fn migrate_resolves_unkeyed_time_in_live_snapshot() {
+        use crate::suite::{S, orch, set, t, tx};
+        use crate::value::Value;
+
+        let (fixture, nodes, seq, id) = migration_time_fixture();
+        let ordinary = set(nodes[0].0, &[("revision", t(MIGRATION_DATE))]);
+        let mut s = S {
+            st: fixture.st.clone(),
+        };
+        s.ok(tx(vec![ordinary.clone()]), orch());
+        assert_eq!(
+            repoint_state(&s.st).nodes[&nodes[0]].fields["revision"],
+            Value::Commit(id)
+        );
+        let ctx = Ctx {
+            no_dedupe: true,
+            ..orch()
+        };
+        let dated_text = "literal HEAD@2026-01-02";
+        let statements = vec![
+            ordinary,
+            set(nodes[1].0, &[("revision", t(&format!("s{seq}")))]),
+            set(
+                nodes[2].0,
+                &[
+                    ("memo", t(dated_text)),
+                    ("symbols", P::List(vec![t(MIGRATION_DATE), t("beta")])),
+                ],
+            ),
+        ];
+        let command = migration_cmd(vec![edge_alias("ASSOC")], statements);
+        let mut s = S {
+            st: fixture.st.clone(),
+        };
+        let dry = s.ok(
+            command.clone(),
+            Ctx {
+                dry: true,
+                ..ctx.clone()
+            },
+        );
+        assert_eq!(dry.outcome, Outcome::Dry);
+        assert_eq!(s.st.dag.commits, fixture.st.dag.commits);
+        assert_eq!(s.st.idem.entries, fixture.st.idem.entries);
+        let landed = s.ok(command, ctx.clone());
+        assert_eq!(dry.data, landed.data);
+        assert_eq!(dry.diff, landed.diff);
+        let state = repoint_state(&s.st);
+        for n in &nodes[..2] {
+            assert_eq!(state.nodes[n].fields["revision"], Value::Commit(id));
+        }
+        assert_eq!(
+            state.nodes[&nodes[2]].fields["memo"],
+            Value::Text(dated_text.into())
+        );
+        assert_eq!(
+            state.nodes[&nodes[2]].fields["symbols"],
+            Value::set(vec![
+                Value::Text(MIGRATION_DATE.into()),
+                Value::Text("beta".into())
+            ])
+            .unwrap()
+        );
+        let before = s.st.clone();
+        let duplicate = s.run(
+            migration_cmd(
+                vec![edge_alias("ASSOC_NEXT")],
+                vec![set(
+                    nodes[2].0,
+                    &[("symbols", P::List(vec![t("alpha"), t("alpha")]))],
+                )],
+            ),
+            ctx,
+        );
+        let error = migration_refusal(&before, &s.st, &duplicate, "bad_value", 2);
+        assert!(error.detail.contains("twice"));
+    }
+
+    fn migration_field_conflict(
+        s: &mut crate::suite::S,
+        n: Nid,
+        field: &str,
+        [base, theirs, ours]: [P; 3],
+    ) {
+        use crate::suite::{orch, orch_on, set, tx};
+
+        let write = |v| tx(vec![set(n.0, &[(field, v)])]);
+        s.ok(write(base), orch());
+        s.ok(
+            Cmd::BranchCreate {
+                name: "source".into(),
+                from: Some("main".into()),
+                kind: None,
+            },
+            orch(),
+        );
+        let source = s.ok(write(theirs), orch_on("lane/source")).commit.unwrap();
+        s.ok(write(ours), orch());
+        let cherry = s.ok(
+            Cmd::CherryPick {
+                commit: format!("s{source}"),
+                onto: Some("main".into()),
+                message: String::new(),
+            },
+            orch(),
+        );
+        let Data::Merge(data) = cherry.data else {
+            panic!("expected cherry-pick data");
+        };
+        assert_eq!(data.outcome, "landed");
+        assert_eq!(data.staging_ref, None);
+        assert_eq!(
+            data.conflicts,
+            [(format!("{n}.{field}"), "FieldEdit".into())]
+        );
+        assert_eq!(
+            repoint_state(&s.st).nodes[&n].conflicts[&crate::state::Aspect::Field(field.into())]
+                .class,
+            "FieldEdit"
+        );
+    }
+
+    fn migration_resolve(n: Nid, field: &str, take: tx::Take) -> Stmt {
+        Stmt::Resolve {
+            key: format!("{n}.{field}"),
+            take,
+        }
+    }
+
+    fn assert_migration_replay(r: &Reply, original: &Reply, before: &Store, after: &Store) {
+        assert_eq!(r.outcome, Outcome::Replayed, "{r:?}");
+        assert_eq!(r.commit, original.commit);
+        assert_eq!(r.rev_new, original.rev_new);
+        assert_eq!(r.rev, repoint_tip(before));
+        assert_eq!(r.data, original.data);
+        assert_migration_untouched(before, after);
+    }
+
+    fn check_historical_resolve_contexts(fixture: &Store, subject: Nid, full: &str) {
+        use crate::suite::{orch, t};
+
+        let mut s = crate::suite::S {
+            st: fixture.clone(),
+        };
+        migration_field_conflict(
+            &mut s,
+            subject,
+            "revision",
+            [
+                t(&migration_commit_text([1; 32])),
+                t(&migration_commit_text([2; 32])),
+                t(&migration_commit_text([3; 32])),
+            ],
+        );
+        let request = |value: &str| {
+            migration_cmd(
+                vec![edge_alias("ASSOC")],
+                vec![migration_resolve(
+                    subject,
+                    "revision",
+                    tx::Take::Value(t(value)),
+                )],
+            )
+        };
+        let explicit = repoint_ctx("original resolve");
+        let landed = s.ok(request(full), explicit.clone());
+        let lost = Ctx {
+            lease: Some("L-999".into()),
+            marker: Some("moirai: branch=main".into()),
+            ..explicit.clone()
+        };
+        let caller = s.st.resolve_keyed(&lost, false, None).unwrap();
+        assert_eq!(caller.branch, "main");
+        assert_eq!(caller.pending.unwrap().code, "E407");
+        let before = s.st.clone();
+        let same = s.run(request(full), lost.clone());
+        assert_migration_replay(&same, &landed, &before, &s.st);
+        let different = s.run(request(&migration_commit_text([4; 32])), lost.clone());
+        migration_refusal(&before, &s.st, &different, "E408", 9);
+        let date = s.run(request(MIGRATION_DATE), lost);
+        migration_refusal(&before, &s.st, &date, "E407", 5);
+
+        s.ok(
+            Cmd::Checkout {
+                target: format!("s{}", landed.commit.unwrap()),
+                branch_new: None,
+            },
+            orch(),
+        );
+        let detached = s.st.resolve_keyed(&explicit, false, None).unwrap();
+        assert_eq!(detached.detached, landed.commit);
+        let before = s.st.clone();
+        let same = s.run(request(full), explicit.clone());
+        migration_refusal(&before, &s.st, &same, "E408", 9);
+        let date = s.run(request(MIGRATION_DATE), explicit);
+        migration_refusal(&before, &s.st, &date, "E305", 6);
+    }
+
+    #[test]
+    fn migrate_guards_keyed_time_in_original_projection() {
+        use crate::schema::{FieldPatch, FieldType, Ty};
+        use crate::suite::{S, orch, set, t};
+        use crate::value::Value;
+
+        let (fixture, nodes, seq, id) = migration_time_fixture();
+        let full = migration_commit_text(id);
+        let stored = |v: &str| {
+            migration_cmd(
+                vec![edge_alias("ASSOC")],
+                vec![set(nodes[0].0, &[("revision", t(v))])],
+            )
+        };
+        for ctx in [orch(), repoint_ctx("original typed projection")] {
+            let mut s = S {
+                st: fixture.st.clone(),
+            };
+            let landed = s.ok(stored(&full), ctx.clone());
+            let replay = s.run(stored(&format!("s{seq}")), ctx);
+            assert_eq!(replay.outcome, Outcome::Replayed, "{replay:?}");
+            assert_eq!(replay.commit, landed.commit);
+            assert_eq!(replay.rev_new, landed.rev_new);
+            assert_eq!(replay.data, landed.data);
+        }
+
+        // A current text field would allow the spelling. The reached explicit entry was commit-ref.
+        let mut s = S {
+            st: fixture.st.clone(),
+        };
+        let ctx = repoint_ctx("original typed projection");
+        let landed = s.ok(stored(&full), ctx.clone());
+        s.ok(
+            migration_cmd(
+                vec![field_edit(
+                    "revision",
+                    FieldPatch {
+                        ty: Some(FieldType::Scalar(Ty::Text)),
+                        ..Default::default()
+                    },
+                )],
+                vec![set(nodes[0].0, &[("revision", t(&full))])],
+            ),
+            orch(),
+        );
+        assert_eq!(
+            repoint_state(&s.st).nodes[&nodes[0]].fields["revision"],
+            Value::Text(full.clone())
+        );
+        let before = s.st.clone();
+        let replay = s.run(stored(&full), ctx.clone());
+        assert_eq!(replay.outcome, Outcome::Replayed, "{replay:?}");
+        assert_eq!(replay.commit, landed.commit);
+        let dated = s.run(stored(MIGRATION_DATE), ctx);
+
+        // Default derivation sees the same ID as the first text value. Comparison sees the original text type.
+        let mut default_store = S {
+            st: fixture.st.clone(),
+        };
+        let request = |v: &str| {
+            migration_cmd(
+                vec![edge_alias("ASSOC")],
+                vec![set(nodes[0].0, &[("memo", t(v))])],
+            )
+        };
+        let text_original = default_store.ok(request(&full), orch());
+        default_store.ok(
+            migration_cmd(
+                vec![field_edit(
+                    "memo",
+                    FieldPatch {
+                        ty: Some(FieldType::Scalar(Ty::Commit)),
+                        ..Default::default()
+                    },
+                )],
+                vec![set(nodes[0].0, &[("memo", t(&full))])],
+            ),
+            orch(),
+        );
+        let default_before = default_store.st.clone();
+        let alias = default_store.run(request(&format!("s{seq}")), orch());
+        let full_replay = default_store.run(request(&full), orch());
+        assert_migration_replay(
+            &full_replay,
+            &text_original,
+            &default_before,
+            &default_store.st,
+        );
+
+        // Non-commit Resolve bindings retain UID canonical equality after the conflict is cleared.
+        let mut conflict = S {
+            st: fixture.st.clone(),
+        };
+        migration_field_conflict(
+            &mut conflict,
+            nodes[0],
+            "pointer",
+            [
+                t(&nodes[1].to_string()),
+                t(&nodes[2].to_string()),
+                t(&nodes[3].to_string()),
+            ],
+        );
+        let resolve = |value| {
+            migration_cmd(
+                vec![edge_alias("ASSOC")],
+                vec![migration_resolve(
+                    nodes[0],
+                    "pointer",
+                    tx::Take::Value(value),
+                )],
+            )
+        };
+        let uid = format!("#u:{}", conflict.st.alloc.uid(nodes[4]).hex());
+        for ctx in [orch(), repoint_ctx("node reference resolution")] {
+            let mut s = S {
+                st: conflict.st.clone(),
+            };
+            let original = s.ok(resolve(t(&nodes[4].to_string())), ctx.clone());
+            assert_eq!(
+                repoint_state(&s.st).nodes[&nodes[0]].fields["pointer"],
+                Value::Ref(nodes[4])
+            );
+            let before = s.st.clone();
+            let replay = s.run(resolve(t(&uid)), ctx);
+            assert_migration_replay(&replay, &original, &before, &s.st);
+        }
+
+        let prefix_request = |value: &str| {
+            let prefix = crate::suite::node("draft", "note", &[("title", t("Earlier create"))]);
+            let later = Stmt::Set {
+                target: Target::Var("draft".into()),
+                fields: vec![
+                    ("memo".into(), t(MIGRATION_DATE)),
+                    ("revision".into(), t(value)),
+                ],
+                incr: vec![],
+                body: None,
+                guard: None,
+            };
+            migration_cmd(vec![edge_alias("ASSOC_PREFIX")], vec![prefix, later])
+        };
+        let mut prefix = S {
+            st: fixture.st.clone(),
+        };
+        let key = repoint_ctx("typed create prefix");
+        let created = Nid(prefix.st.next_id);
+        let landed_prefix = prefix.ok(prefix_request(&full), key.clone());
+        assert_eq!(
+            landed_prefix.data,
+            migration_result(&["schema:edge:association"], &[created])
+        );
+        let state = repoint_state(&prefix.st);
+        assert_eq!(
+            state.nodes[&created].fields["memo"],
+            Value::Text(MIGRATION_DATE.into())
+        );
+        assert_eq!(state.nodes[&created].fields["revision"], Value::Commit(id));
+        prefix.ok(
+            migration_cmd(
+                vec![field_edit(
+                    "revision",
+                    FieldPatch {
+                        ty: Some(FieldType::Scalar(Ty::Text)),
+                        ..Default::default()
+                    },
+                )],
+                vec![set(created.0, &[("revision", t(&full))])],
+            ),
+            orch(),
+        );
+        let prefix_before = prefix.st.clone();
+        let same = prefix.run(prefix_request(&full), key.clone());
+        assert_migration_replay(&same, &landed_prefix, &prefix_before, &prefix.st);
+        let date = prefix.run(prefix_request(MIGRATION_DATE), key);
+        assert_migration_time_shape(
+            &prefix_before,
+            &prefix.st,
+            &date,
+            r#"stmts[2].fields["revision"]"#,
+            MIGRATION_DATE,
+        );
+
+        check_historical_resolve_contexts(&fixture.st, nodes[0], &full);
+        let expected = format!(
+            r#"stmts[1].fields["revision"] expects a full commit ID for a keyed time selection; got {MIGRATION_DATE}"#
+        );
+        assert_eq!(
+            (
+                dated
+                    .error
+                    .as_ref()
+                    .map(|e| (e.code.as_str(), e.detail.as_str())),
+                alias.error.as_ref().map(|e| e.code.as_str())
+            ),
+            (Some(("bad_value", expected.as_str())), Some("E408")),
+            "original typed date: {dated:?}; reached default original text comparison: {alias:?}",
+        );
+        assert_migration_time_shape(
+            &before,
+            &s.st,
+            &dated,
+            r#"stmts[1].fields["revision"]"#,
+            MIGRATION_DATE,
+        );
+        let mismatch = migration_refusal(&default_before, &default_store.st, &alias, "E408", 9);
+        assert_eq!(mismatch.get("key"), Some(&Kv::Null));
+        assert_eq!(
+            mismatch.get("original"),
+            Some(&Kv::Obj(vec![
+                ("rev".into(), Kv::Int(text_original.commit.unwrap() as i64)),
+                ("commit".into(), Kv::Commit(text_original.commit.unwrap())),
+                ("ref".into(), Kv::Str("main".into())),
+            ]))
+        );
+    }
+
+    #[test]
+    fn migrate_preserves_time_selector_syntax_and_refusal_order() {
+        use crate::suite::{S, orch, set, t};
+
+        let (fixture, nodes, seq, id) = migration_time_fixture();
+        let command = |value: P| {
+            migration_cmd(
+                vec![edge_alias("ASSOC")],
+                vec![set(nodes[0].0, &[("revision", value)])],
+            )
+        };
+        let mut s = S {
+            st: fixture.st.clone(),
+        };
+        let unkeyed = Ctx {
+            no_dedupe: true,
+            ..orch()
+        };
+        for (value, code, exit) in [
+            (P::Int(3), "E103", 2),
+            (t("HEAD@2026-02-31"), "usage", 2),
+            (t("HEAD@2026-01-02junk"), "usage", 2),
+            (t("HEAD@2026-01-02~4294967296"), "usage", 2),
+            (t(&format!("s{seq}@2026-01-02")), "E301", 3),
+            (t("main~0@2026-01-02"), "E301", 3),
+            (t("main@0@2026-01-02"), "E301", 3),
+            (t("HEAD@999"), "E301", 3),
+        ] {
+            let ordinary = s.run(command(value.clone()), unkeyed.clone());
+            let expected = migration_refusal(&fixture.st, &s.st, &ordinary, code, exit);
+            let keyed = s.run(command(value), orch());
+            let actual = migration_refusal(&fixture.st, &s.st, &keyed, code, exit);
+            assert_eq!(actual, expected);
+        }
+        let full = migration_commit_text(id);
+        for value in [full.as_str(), "HEAD@0"] {
+            s.ok(
+                command(t(value)),
+                Ctx {
+                    dry: true,
+                    ..orch()
+                },
+            );
+        }
+
+        let reference_pin = |kind: &str, value: &str| Stmt::Link {
+            src: Target::Id(nodes[3]),
+            kind: kind.into(),
+            dst: Target::Id(nodes[4]),
+            pinned: Some(value.into()),
+        };
+        let pin_cmd = |kind: &str, value: &str| {
+            migration_cmd(
+                vec![edge_alias("ASSOC")],
+                vec![
+                    set(nodes[1].0, &[("title", t("Ordinary prefix"))]),
+                    reference_pin(kind, value),
+                ],
+            )
+        };
+        for (value, ctx) in [
+            (full.as_str(), orch()),
+            (
+                MIGRATION_DATE,
+                Ctx {
+                    no_dedupe: true,
+                    ..orch()
+                },
+            ),
+        ] {
+            let mut s = S {
+                st: fixture.st.clone(),
+            };
+            s.ok(pin_cmd("cites", value), ctx);
+            assert_eq!(
+                repoint_state(&s.st).nodes[&nodes[3]].out[&crate::state::EdgeKey {
+                    kind: "cites".into(),
+                    dst: nodes[4],
+                    disc: None,
+                }]
+                    .pinned,
+                Some(id)
+            );
+        }
+        let invalid_pin = format!("{MIGRATION_DATE} ");
+        for (kind, value, code) in [
+            ("cites", invalid_pin.as_str(), "usage"),
+            ("unknown", MIGRATION_DATE, "E104"),
+            ("at", MIGRATION_DATE, "E115"),
+            ("mentions", MIGRATION_DATE, "E115"),
+            ("association", MIGRATION_DATE, "E115"),
+        ] {
+            let baseline = s.run(pin_cmd(kind, value), unkeyed.clone());
+            let expected = migration_refusal(&fixture.st, &s.st, &baseline, code, 2);
+            let keyed = s.run(pin_cmd(kind, value), orch());
+            assert_eq!(
+                migration_refusal(&fixture.st, &s.st, &keyed, code, 2),
+                expected
+            );
+        }
+        let mut pinned = S {
+            st: fixture.st.clone(),
+        };
+        let date_pin = pinned.run(pin_cmd("cites", MIGRATION_DATE), orch());
+        let typed_guard = s.run(
+            migration_cmd(
+                vec![edge_alias("ASSOC")],
+                vec![
+                    migration_failing_guard(nodes[0]),
+                    set(nodes[1].0, &[("revision", t(MIGRATION_DATE))]),
+                ],
+            ),
+            orch(),
+        );
+        let mut fields = Vec::new();
+        for (field, wrong) in [
+            ("memo", P::Int(3)),
+            ("symbols", t("scalar")),
+            ("symbols", P::List(vec![t("first"), P::Int(3)])),
+        ] {
+            for create in [false, true] {
+                let stmt = |supplied: &[(&str, P)]| {
+                    if create {
+                        crate::suite::node("draft", "note", supplied)
+                    } else {
+                        set(nodes[0].0, supplied)
+                    }
+                };
+                let ordinary = s.run(
+                    migration_cmd(
+                        vec![edge_alias("ASSOC")],
+                        vec![stmt(&[(field, wrong.clone())])],
+                    ),
+                    unkeyed.clone(),
+                );
+                let expected = migration_refusal(&fixture.st, &s.st, &ordinary, "E103", 2);
+                // Supply the later field first. Bytewise order puts the type failure ahead of its date.
+                let later = s.run(
+                    migration_cmd(
+                        vec![edge_alias("ASSOC")],
+                        vec![stmt(&[
+                            ("z_revision", t(MIGRATION_DATE)),
+                            (field, wrong.clone()),
+                        ])],
+                    ),
+                    orch(),
+                );
+                assert_eq!(
+                    migration_refusal(&fixture.st, &s.st, &later, "E103", 2),
+                    expected
+                );
+                if field == "symbols" {
+                    let earlier = s.run(
+                        migration_cmd(
+                            vec![edge_alias("ASSOC")],
+                            vec![stmt(&[
+                                (field, wrong.clone()),
+                                ("revision", t(MIGRATION_DATE)),
+                            ])],
+                        ),
+                        orch(),
+                    );
+                    fields.push(earlier);
+                }
+            }
+        }
+        let duplicate_items = s.run(
+            migration_cmd(vec![edge_alias("ASSOC"), edge_alias("ASSOC_NEXT")], vec![]),
+            orch(),
+        );
+        let duplicate = migration_refusal(&fixture.st, &s.st, &duplicate_items, "bad_value", 2);
+        assert!(duplicate.detail.contains("more than once"));
+
+        let mut conflict = S {
+            st: fixture.st.clone(),
+        };
+        migration_field_conflict(
+            &mut conflict,
+            nodes[0],
+            "revision",
+            [
+                t(&migration_commit_text([1; 32])),
+                t(&migration_commit_text([2; 32])),
+                t(&migration_commit_text([3; 32])),
+            ],
+        );
+        let request = |take| {
+            migration_cmd(
+                vec![edge_alias("ASSOC")],
+                vec![migration_resolve(nodes[0], "revision", take)],
+            )
+        };
+        let mut resolved = S {
+            st: conflict.st.clone(),
+        };
+        resolved.ok(request(tx::Take::Value(t(&full))), orch());
+        let state = repoint_state(&resolved.st);
+        assert_eq!(
+            state.nodes[&nodes[0]].fields["revision"],
+            crate::value::Value::Commit(id)
+        );
+        assert!(state.nodes[&nodes[0]].conflicts.is_empty());
+        let mut resolved = S {
+            st: conflict.st.clone(),
+        };
+        resolved.ok(request(tx::Take::Ours), orch());
+        assert!(
+            repoint_state(&resolved.st).nodes[&nodes[0]]
+                .conflicts
+                .is_empty()
+        );
+
+        let mut node_refs = S {
+            st: fixture.st.clone(),
+        };
+        migration_field_conflict(
+            &mut node_refs,
+            nodes[0],
+            "pointer",
+            [
+                t(&nodes[1].to_string()),
+                t(&nodes[2].to_string()),
+                t(&nodes[3].to_string()),
+            ],
+        );
+        for (start, has_conflict) in [(&fixture.st, false), (&node_refs.st, true)] {
+            let mut s = S { st: start.clone() };
+            for (value, binder_code) in [
+                (t(&format!("#u:{}", "ab".repeat(16))), "E111"),
+                (P::Int(3), "E103"),
+            ] {
+                let cmd = migration_cmd(
+                    vec![edge_alias("ASSOC")],
+                    vec![migration_resolve(
+                        nodes[0],
+                        "pointer",
+                        tx::Take::Value(value),
+                    )],
+                );
+                let (code, exit) = if has_conflict {
+                    (binder_code, 2)
+                } else {
+                    ("not_found", 3)
+                };
+                let expected = s.run(cmd.clone(), unkeyed.clone());
+                let actual = s.run(cmd, orch());
+                assert_eq!(
+                    migration_refusal(start, &s.st, &actual, code, exit),
+                    migration_refusal(start, &s.st, &expected, code, exit),
+                );
+            }
+        }
+
+        let mut linked_forest = S {
+            st: conflict.st.clone(),
+        };
+        linked_forest.ok(
+            migration_cmd(
+                vec![forest_edit(2)],
+                vec![
+                    crate::suite::link(nodes[1].0, "association", nodes[2].0),
+                    crate::suite::link(nodes[2].0, "association", nodes[3].0),
+                ],
+            ),
+            orch(),
+        );
+        let mut forest_dates = Vec::new();
+        for ctx in [orch(), repoint_ctx("forest temporal comparison")] {
+            for depth in [0, 1] {
+                let mut s = S {
+                    st: linked_forest.st.clone(),
+                };
+                let paired = |v| {
+                    migration_cmd(
+                        vec![
+                            forest_edit(depth),
+                            field_edit(
+                                "memo",
+                                crate::schema::FieldPatch {
+                                    index: Some("column"),
+                                    ..Default::default()
+                                },
+                            ),
+                        ],
+                        vec![migration_resolve(nodes[0], "revision", tx::Take::Value(v))],
+                    )
+                };
+                let comparable = s.run(paired(t(&full)), ctx.clone());
+                if depth == 0 {
+                    assert_forest_shape(&linked_forest.st, &s, &comparable);
+                } else {
+                    let error = migration_refusal(&linked_forest.st, &s.st, &comparable, "E405", 6);
+                    assert_eq!(error.get("statement"), Some(&Kv::Int(1)));
+                    assert_eq!(error.get("written"), Some(&Kv::Bool(false)));
+                    assert_eq!(
+                        error.detail,
+                        "statement 1: schema conformance (I11) would be violated"
+                    );
+                    assert_eq!(
+                        error.lines(),
+                        [nodes[1].to_string(), "nothing was written".into()]
+                    );
+                }
+                let date = s.run(paired(t("HEAD@2026-01-02")), ctx.clone());
+                forest_dates.push((s.st, date));
+            }
+        }
+
+        let mut dates = Vec::new();
+        let mut absent_numeric = Vec::new();
+        for (start, cleared) in [(&fixture.st, false), (&conflict.st, true)] {
+            let request = |v: &str| {
+                let mut stmts = Vec::new();
+                if cleared {
+                    stmts.push(migration_resolve(nodes[0], "revision", tx::Take::Ours));
+                }
+                stmts.push(migration_resolve(
+                    nodes[0],
+                    "revision",
+                    tx::Take::Value(t(v)),
+                ));
+                migration_cmd(vec![edge_alias("ASSOC")], stmts)
+            };
+            for (ctx, keyed) in migration_key_contexts() {
+                let mut s = S { st: start.clone() };
+                let expected = Refusal::not_found("conflict key", format!("{}.revision", nodes[0]));
+                for value in [full.as_str(), "HEAD@{0}"] {
+                    let r = s.run(request(value), ctx.clone());
+                    let actual = migration_refusal(start, &s.st, &r, "not_found", 3);
+                    assert_eq!(actual, &expected);
+                }
+                let r = s.run(request(MIGRATION_DATE), ctx.clone());
+                if !keyed {
+                    assert_eq!(
+                        migration_refusal(start, &s.st, &r, "not_found", 3),
+                        &expected
+                    );
+                } else {
+                    dates.push((
+                        start,
+                        s.st.clone(),
+                        r,
+                        if cleared {
+                            "stmts[2].value"
+                        } else {
+                            "stmts[1].value"
+                        },
+                    ));
+                    let unavailable = s.run(request("HEAD@999"), ctx);
+                    absent_numeric.push((start, s.st, unavailable));
+                }
+            }
+        }
+        let date_codes: Vec<_> = dates
+            .iter()
+            .map(|(_, _, r, coord)| (*coord, r.error.as_ref().map(|e| e.code.as_str())))
+            .collect();
+        let numeric_codes: Vec<_> = absent_numeric
+            .iter()
+            .map(|(_, _, r)| r.error.as_ref().map(|e| e.code.as_str()))
+            .collect();
+        assert!(
+            date_codes
+                .iter()
+                .all(|(_, code)| *code == Some("bad_value"))
+                && numeric_codes.iter().all(|code| *code == Some("E301")),
+            "expected projected date shape and unavailable numeric selector: {date_codes:?}, {numeric_codes:?}"
+        );
+        for (before, after, r, coordinate) in dates {
+            assert_migration_time_shape(before, &after, &r, coordinate, MIGRATION_DATE);
+        }
+        for (before, after, r) in absent_numeric {
+            migration_refusal(before, &after, &r, "E301", 3);
+        }
+        for (after, r) in forest_dates {
+            assert_migration_time_shape(
+                &linked_forest.st,
+                &after,
+                &r,
+                "stmts[1].value",
+                "HEAD@2026-01-02",
+            );
+        }
+        assert_migration_time_shape(
+            &fixture.st,
+            &pinned.st,
+            &date_pin,
+            "stmts[2].pinned",
+            MIGRATION_DATE,
+        );
+        assert_migration_time_shape(
+            &fixture.st,
+            &s.st,
+            &typed_guard,
+            r#"stmts[2].fields["revision"]"#,
+            MIGRATION_DATE,
+        );
+        for r in fields {
+            assert_migration_time_shape(
+                &fixture.st,
+                &s.st,
+                &r,
+                r#"stmts[1].fields["revision"]"#,
+                MIGRATION_DATE,
+            );
+        }
     }
 
     #[test]

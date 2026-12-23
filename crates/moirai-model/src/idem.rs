@@ -290,7 +290,7 @@ impl Table {
             .filter(|e| hlc.within(wall_ms, e.append_hlc, w.of(e)))
     }
 
-    fn compare(
+    pub(crate) fn compare(
         e: &Entry,
         payload: &[u8; 16],
         ref_id: Option<u32>,
