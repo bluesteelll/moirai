@@ -756,7 +756,7 @@ default, which is [F10]'s (the orchestrator's rulings R-69 of 2026-10-14 and R-7
 | `store.promotion.overlay-ops` | P19; `int` | `HOLE(F17-promo-ops)` | hot | I | after a `sync`, at each delta checkpoint, after a rollup ([F17 §7]) | `moirai-store` promotion |
 | `store.promotion.overlay-bytes` | P20; `size` | `HOLE(F17-promo-bytes)` | hot | I | as P19 | `moirai-store` promotion |
 | `store.promotion.age-checkpoints` | P21; `int` | `HOLE(F17-promo-age)` | hot | I | as P19 | `moirai-store` promotion |
-| `store.kahn-fallback-edges` | P22; `int` | `1000` | hot | I | every validation of a candidate that adds precedence edges ([F17 §8.1]) | `moirai-graph` validator V03 |
+| `store.kahn-fallback-edges` | P22; `int` | `1000` | hot | I | each time V03 validates a candidate ([F17 §8.1]) | `moirai-graph` validator V03 |
 | `store.suspect-budget` | P23; `int` | `10000` | hot | V | phase 1 of every write ([F17 §8.2]) | `moirai-graph` derived state; model `derived::affected_with_budget` |
 | `store.image.loose-pack-threshold` | P24; `int` | `HOLE(F17-loose-pack)` | hot | I | each export run ([F17 §9.1]) | `moirai-image` export |
 | `store.pack-objects-max` | P25; `int` | `65536` | hot | I | each object appended to a pack ([F17 §9.2]) | `moirai-image` export |
