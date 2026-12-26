@@ -571,7 +571,7 @@ Removing a file on purpose (`deleted`) is therefore visible to the engine's deri
 | I-F11 | moirai opens project files only with `FILE_SHARE_READ\|WRITE\|DELETE`, never maps or locks them, closes each handle before touching the next file, and never opens the content of a cloud-only entry in an automatic path |
 | I-F12 | **Binding uniqueness.** Each moirai branch has at most one designated tree, and each tree is designated for at most one branch. Trees are identified by their exact git top-level; a binding of a directory never covers a nested worktree inside it |
 | I-F13 | **No content-only re-bind.** An automatic re-bind never rests on equal content alone. The ordered copy rule in [F20 §5.9] governs what corroborates an equal-`oid` candidate and rejects one that coexisted with the original under its line-3 test (§4.3). Its `copy` outcome is a proposal under either policy |
-| I-F14 | **No resurrection.** A derived uid that is removed or deleted on a branch view is never live again on that view through registration or merge; only explicit, recorded doors bring it back: `links fix --restore`, `Undelete`, and a `revert`, `undo`, `cherry-pick` or `op restore` of the commit that removed or deleted it, which re-apply history through the ordinary rules ([AR §5a.5]; A1 re-review S-14) |
+| I-F14 | **No resurrection.** Registration never returns a removed or engine-deleted derived uid to live on the registering view (§2.3). Merge also keeps that uid from becoming live again on that view, subject to the ordinary LM-010 exception once R-1061 is adopted as specified in §5.5. Under that exception the same uid can become live on the materialised destination when the merge lands with the whole live side selected or with the modifying side live provisionally under effective `resurrect`. Return to live means the artifact is `present` or `planned` without a tombstone ([F18 §2.14]). A retained `DeleteVsModify` keeps `conflicted` set and remains available to `resolve`. A staged candidate leaves the destination ref and view in place. The explicit, recorded restoration doors are `links fix --restore`, `Undelete`, and a `revert`, `undo`, `cherry-pick` or `op restore` of the commit that removed or deleted it, which re-apply history through the ordinary rules ([AR §5a.5]; A1 re-review S-14). |
 
 ### 2.11 Format reservations: in format spec v1, before the first byte
 
@@ -1223,6 +1223,25 @@ T has then seen what the current value was based on. The rule replaces [13 §4.1
 
 These extend [AR §5a.7]. **The merge engine never reads the filesystem or git**, so merges stay deterministic, and imported foreign merges recompute identically in every store ([AR] I30′, I28′). Conflicts that only the filesystem can settle land as conflict values. A *later*, separate commit made by a settle in a writer tree resolves them, with provenance `merge-observation/<evidence>`.
 
+**R-1061 adoption.** The R-1061 existence rule and I-F14 merge exception take effect together at the first public trunk
+landing that publishes the accepted ordinary LM-010 rule in [RULES/link-merge-rules] and [RULES/merge-table] together
+with its implementing Model behavior. The R-1061 statement in [RULES/link-merge-rules §1] records that publication.
+Before the qualifying landing, ordinary LM-010 uses the prior rule in the table below and I-F14's merge prohibition
+applies without this exception.
+
+That adoption governs every subsequent published descendant unless a later owner ruling changes the rule. Editorial
+changes to the adoption record leave the adopted rule in force. Reintroducing earlier text that contradicts the adopted
+rule is a documentary defect in that descendant. The adopted rule continues to govern there.
+
+From adoption, §5.5 specifies the R4 rule for this one existence case and R-12 reserves I-F14 (§2.11). Read the earlier
+“no automatic policy for `artifact`” in [F08 §9.1] as the `none` default for this case. Apply the whole-side exclusion
+from RS-007 below in [F12 §6.3] and [F13 V01] for this case. Read [AR §5a.7] step 4's R4 existence row with the
+ordinary LM-010 rule below and apply step 8 to its candidate. The earlier merge prohibitions in [F18 §2.14] and
+[AR §5e.8] I-F14 take the exception in §2.10 for this case. [F13 §3.9] takes I-F14 from [F18 §2.14] as qualified here.
+This is the R4 design rule under [F01 §2.4] for these statements. The re-key rule below and the re-key precision in
+[F18 §2.14] apply to the separate creation-against-deletion case with the uid absent at the selected base. I-F14's
+registration prohibition applies throughout.
+
 | Key | Case (base → ours / theirs) | Rule | Result |
 |---|---|---|---|
 | observation composite | one side changed | take it | clean |
@@ -1231,7 +1250,7 @@ These extend [AR §5a.7]. **The merge engine never reads the filesystem or git**
 | | both changed, different paths otherwise | `FieldEdit` conflict value on the composite | node `conflicted`; resolved by observation in a writer tree fresh for every side (§5.3); otherwise `links fix` |
 | existence (derived-uid kinds) | the same uid created on both sides since the LCA, both live | equal existence; `created` = the creating commit with the least (generation, commit id); composite by the rows above | clean or `FieldEdit` |
 | | created on side S since the LCA while the other side's final state for that uid is `removed` or engine-deleted | **re-key, never resurrect** [41 B1]: S's node becomes uid′ = uid(root, `origin_path`, U) — the uid a registration with predecessor U derives (§2.3) — with S's fields and `origin_pred = U`; **every edge incident to U that side S added since the LCA** — `at` edges with their anchors, `produced`, `consumed`, `mentions`, `replaced_by` references and the node's own out-edges — is re-pointed to uid′ in the merge commit, and a sync records the re-key with its re-pointings in its residue ([AR §5a.3]; A1 re-review S-01, which found that revision 2 re-pointed only S's anchors); U keeps the other side's state and referrers | clean |
-| | existed at the LCA; engine-deleted on one side, modified on the other | [AR]'s `DeleteVsModify` conflict value (no automatic policy for `artifact`) | conflicted |
+| | Before R-1061 adoption, and for the other cases in this row, the uid existed at the LCA. After adoption, ordinary LM-010 instead requires the same plain file-derived `artifact` uid live at the selected base. One side engine-deleted the uid and the other modified it. | For ordinary LM-010 before adoption, use [AR]'s `DeleteVsModify` conflict value (`none` keeps the destination state provisional). Other cases in this row use [AR]'s `DeleteVsModify` conflict value. After adoption, ordinary LM-010 requires the modifying side to hold the uid live with an actual change to another key it owns ([RULES/merge-table] CS-014). An owned outgoing edge counts. An incoming edge alone and a `removed` status alone do not meet the owned-key change and engine-deletion conditions, respectively. An explicit `--policy delete-wins` or `--policy resurrect` takes precedence over the stored destination policy for this existence decision. Both retain `DeleteVsModify`, provisionally taking the deleting or modifying side respectively (RS-008), even if the stored policy would select that same side. With no effective command override, destination `merge.policy.artifact` set to `ours` or `theirs` takes the entire destination or source artifact state respectively. That selection fixes the artifact for RS-007 and emits no new existence conflict for it. Default `none` retains `DeleteVsModify` with the destination state provisional. Stored `delete-wins` and `resurrect` retain `DeleteVsModify` with the deleting and modifying side provisional respectively (RS-008). | Whole-side selection or `conflicted` as above. Apply existing contextual validation (§2.10 I-F14, [AR §5a.7] step 8). |
 | `status` | one side changed (for example `file rm` → `removed`) | take it; the other side's composite change is kept as data on the removed node | clean |
 | | `planned` vs `present` | lattice join → `present` | clean |
 | | both changed to incomparable values (`present` vs `removed`) | `StatusFork` conflict value. It is **never** resolved by path presence in the merged tree, because the file at that path may be an unrelated one [41 B1] | `links fix --drop` or `--restore` |
