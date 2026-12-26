@@ -456,3 +456,81 @@ lane/i4-step2-old-dst $a parent $b
 lane/i4-step2-old-dst $b parent -
 lane/i4-step2-old-dst $c parent -
 %% end
+
+# Seed 42 binds b to #1, c to #2, a to #3, p to #4, q to #5, x to #6, and y to #7 in CREATE order.
+
+%% case i4-merge-f4-residual-cycle
+%% from -
+%% source [F13 §3.2] I4, I5′, [F13 §5] V01, V03, V05, VO-2, VO-3; RS-007, VA-001, VA-003, VA-005; [F12 §7.4, §7.9, §8.1, §9.1, §9.2]; [API §6.4, §8.1, §9.2, §9.6, §11.1, §11.7, §17.4]
+%% note RS-007 step (1) resets b and a to their base parent c. The remaining choices for c both close a cycle.
+%% note The later choice for c is b. The remaining b/c cycle gives the V03 and V05 witnesses on c's parent key.
+%% script
+1 EnvSlots hold=[claude:s1]
+2 Init seed=42 params=["query.safelist.model.unknown=off"]
+3 Claim @agent=orch @env.CLAUDECODE="1" @env.CLAUDE_CODE_SESSION_ID="s1" role=orchestrator session=true
+4 Tx @lease=L-1 message="Create seven roots"
+  create as=b kind=task fields={title="Root B"}
+  create as=c kind=task fields={title="Root C"}
+  create as=a kind=task fields={title="Root A"}
+  create as=p kind=task fields={title="Root P"}
+  create as=q kind=task fields={title="Root Q"}
+  create as=x kind=task fields={title="Root X"}
+  create as=y kind=task fields={title="Root Y"}
+5 Tx @lease=L-1 message="Set base parents"
+  move target=$a under=$c
+  move target=$b under=$c
+  move target=$x under=$p
+  move target=$y under=$q
+6 BranchCreate @lease=L-1 name=lane/x from=main
+7 BranchCreate @lease=L-1 name=lane/y from=main
+8 Tx @lease=L-1 @branch=lane/x message="Move Q and Y under C"
+  move target=$q under=$c
+  move target=$y under=$c
+9 Tx @lease=L-1 @branch=lane/y message="Move P and X under C"
+  move target=$p under=$c
+  move target=$x under=$c
+10 Tx @lease=L-1 @branch=lane/x message="Move A under X"
+  move target=$a under=$x
+11 Tx @lease=L-1 @branch=lane/y message="Move B under Y"
+  move target=$b under=$y
+12 Tx @lease=L-1 @branch=lane/x message="Move C under A"
+  move target=$c under=$a
+13 Tx @lease=L-1 @branch=lane/y message="Move C under B"
+  move target=$c under=$b
+14 Merge @lease=L-1 src=lane/y into=lane/x strict=false
+%% result
+exit 6
+outcome staged
+staging-ref merge/lane/x/from/lane/y
+lca [c@5]
+virtual-base no
+conflicts none
+violation $b.parent HierarchyCycle
+violation $c.parent Cycle
+violation $c.parent HierarchyCycle
+violation $a.parent HierarchyCycle
+%% expect
+* ref:merge/lane/x/from/lane/y exists yes
+* ref:merge/lane/x/from/lane/y violations [HierarchyCycle:$b.parent,Cycle:$c.parent,HierarchyCycle:$c.parent,HierarchyCycle:$a.parent]
+lane/x $a parent $x
+lane/x $b parent $c
+lane/x $c parent $a
+lane/x $p parent -
+lane/x $q parent $c
+lane/x $x parent $p
+lane/x $y parent $c
+lane/y $a parent $c
+lane/y $b parent $y
+lane/y $c parent $b
+lane/y $p parent $c
+lane/y $q parent -
+lane/y $x parent $c
+lane/y $y parent $q
+merge/lane/x/from/lane/y $a parent $c
+merge/lane/x/from/lane/y $b parent $c
+merge/lane/x/from/lane/y $c parent $b
+merge/lane/x/from/lane/y $p parent $c
+merge/lane/x/from/lane/y $q parent $c
+merge/lane/x/from/lane/y $x parent $c
+merge/lane/x/from/lane/y $y parent $c
+%% end
