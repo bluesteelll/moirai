@@ -6630,20 +6630,6 @@ fn i4_f4_an_ordinary_merge_retains_the_unrepairable_cycle() {
     assert_eq!(validated.state, typed.state);
     assert_eq!(validated.skipped, typed.skipped);
     assert!(validated.conflicts.is_empty() && validated.hints.is_empty());
-    let hierarchy_key = |id| Some(Key::Node(Nid(id), Aspect::Hierarchy));
-    let hierarchy_violations: Vec<_> = validated
-        .violations
-        .iter()
-        .filter(|(_, v)| v.class == "HierarchyCycle")
-        .map(|(_, v)| &v.key)
-        .collect();
-    assert_eq!(hierarchy_violations.len(), 3);
-    for key in [a, b, c].map(hierarchy_key) {
-        assert!(
-            hierarchy_violations.contains(&&key),
-            "missing hierarchy violation at {key:?}"
-        );
-    }
     assert_eq!(
         (reply.outcome, reply.exit),
         (Outcome::Staged, 6),
@@ -6681,7 +6667,21 @@ fn i4_f4_an_ordinary_merge_retains_the_unrepairable_cycle() {
         "EP-WD violations: {:?}",
         validated.violations
     );
-    assert_eq!(validated.violations.len(), 4);
+    let hierarchy_key = |id| Some(Key::Node(Nid(id), Aspect::Hierarchy));
+    let mut expected_internal = [
+        (hierarchy_key(a), "HierarchyCycle"),
+        (hierarchy_key(b), "HierarchyCycle"),
+        (hierarchy_key(c), "HierarchyCycle"),
+        (hierarchy_key(c), "Cycle"),
+    ];
+    expected_internal.sort_unstable();
+    let mut internal: Vec<_> = validated
+        .violations
+        .iter()
+        .map(|(_, violation)| (violation.key.clone(), violation.class))
+        .collect();
+    internal.sort_unstable();
+    assert_eq!(internal, expected_internal, "internal EP-WD diagnostics");
 }
 
 /// [F13 §5] I37′: a one-sided move supplies the hierarchy for the implied blocker that V03 reports.
@@ -10335,6 +10335,97 @@ fn a_live_existence_side_restores_the_node() {
     assert!(x.live() && x.conflicts.is_empty());
     assert_eq!(x.parent, Some(Nid(1)), "the hierarchy of ours at the merge");
     assert_eq!(field(&s, "lane/x", 2, "priority"), prio("P0"));
+    ids_verify(&s);
+}
+
+/// [F12 §6.5] and I4: restoring a live side checks its hierarchy before a later Move can repair it.
+#[test]
+fn i4_resolve_restoration_refuses_before_later_detach() {
+    use crate::state::Side;
+
+    const DST: &str = "lane/depth-dst";
+    const SRC: &str = "lane/depth-src";
+    const SHALLOW: &str = "lane/depth-shallow";
+    const TITLE: &str = "selected source title";
+
+    let (mut s, chain, outer) = super::checks::i4_depth_twelve_forest();
+    let root = chain[0];
+    let parent = chain[11];
+    let leaf = chain[12];
+    for lane in [DST, SRC] {
+        s.ok(branch(lane, "main"), orch());
+        assert_eq!(tip(&s, lane), tip(&s, "main"));
+    }
+    s.ok(delete(leaf.0), fresh_on(DST));
+    s.ok(mv(root.0, Some(outer.0)), fresh_on(DST));
+    s.ok(tx(vec![set(leaf.0, &[("title", t(TITLE))])]), fresh_on(SRC));
+    let source = state(&s, SRC);
+    assert_eq!(source.nodes[&leaf].parent, Some(parent));
+
+    let merged = s.ok(
+        Cmd::Merge {
+            src: SRC.into(),
+            into: Some(DST.into()),
+            policy: Some("delete-wins".into()),
+            strict: Some(false),
+            base: None,
+            message: String::new(),
+        },
+        fresh_on(DST),
+    );
+    let key = format!("{leaf}.existence");
+    let merge_data = data(&merged);
+    assert_eq!(merge_data.outcome, "landed");
+    assert!(merge_data.violations.is_empty() && merge_data.staging_ref.is_none());
+    assert_eq!(
+        merge_data.conflicts,
+        [(key.clone(), "DeleteVsModify".into())]
+    );
+    let conflicted = state(&s, DST);
+    let mut ancestor = Some(parent);
+    for expected in chain[..12].iter().rev().copied().chain([outer]) {
+        assert_eq!(ancestor, Some(expected));
+        let node = &conflicted.nodes[&expected];
+        assert!(node.live());
+        ancestor = node.parent;
+    }
+    assert_eq!(ancestor, None);
+    assert!(!conflicted.nodes[&leaf].live());
+    let conflict = &conflicted.nodes[&leaf].conflicts[&Aspect::Existence];
+    assert_eq!(
+        (conflict.class.as_str(), conflict.prov),
+        ("DeleteVsModify", Some(Side::Ours))
+    );
+
+    let detach = |id| Stmt::Move {
+        target: Target::Id(id),
+        under: None,
+        position: None,
+    };
+    let take_source = || Stmt::Resolve {
+        key: key.clone(),
+        take: Take::Theirs,
+    };
+    s.ok(branch(SHALLOW, DST), orch());
+    assert_eq!(tip(&s, SHALLOW), merged.commit);
+    let fixed = s.ok(tx(vec![detach(root), take_source()]), fresh_on(SHALLOW));
+    assert_eq!(
+        tip(&s, SHALLOW),
+        Some(fixed.commit.expect("the resolution lands"))
+    );
+    let shallow = state(&s, SHALLOW);
+    assert_eq!(shallow.nodes[&root].parent, None);
+    let restored = &shallow.nodes[&leaf];
+    assert!(restored.live() && restored.conflicts.is_empty());
+    assert_eq!(restored.parent, Some(parent));
+    assert_eq!(restored.fields["title"], Value::Text(TITLE.into()));
+
+    let commit_seq = s.st.commit_seq;
+    let reply = s.refused(tx(vec![take_source(), detach(leaf)]), fresh_on(DST), "E405");
+    assert_eq!((reply.exit, reply.commit), (6, None));
+    assert_eq!(s.st.commit_seq, commit_seq);
+    assert_eq!(tip(&s, DST), merged.commit);
+    assert_eq!(state(&s, DST), conflicted);
     ids_verify(&s);
 }
 
