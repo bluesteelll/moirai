@@ -1,0 +1,109 @@
+i25-untouched-merge-v1
+%% case single-lca-net-equality
+fields A B C D
+seed 3 3 4 absent
+edit O A 6
+edit O A 3
+edit O B 5
+edit T B 6
+edit T B 3
+edit T A 8
+edit T D 7
+merge auto false
+input L 3 3 4 absent
+input O 3 5 4 absent
+input T 8 3 4 7
+result landed 0 - 8 5 4 7
+delta A 3 8
+delta D absent 7
+diagnostic -
+%% end
+%% case explicit-nonancestor-ours-equal
+fields A S
+seed 3 absent
+edit O A 5
+edit T A 8
+edit X A 5
+edit X S 21
+edit Y A 8
+edit Y S 34
+merge X false
+input X 5 21
+input O 5 absent
+input T 8 absent
+result landed 0 - 8 absent
+delta A 5 8
+diagnostic -
+%% end
+%% case explicit-nonancestor-theirs-equal
+fields A S
+seed 3 absent
+edit O A 5
+edit T A 8
+edit X A 5
+edit X S 21
+edit Y A 8
+edit Y S 34
+merge Y false
+input Y 8 34
+input O 5 absent
+input T 8 absent
+result landed 0 - 5 absent
+delta -
+diagnostic -
+%% end
+%% case implicit-lca-both-changed
+fields A S
+seed 3 absent
+edit O A 5
+edit T A 8
+edit X A 5
+edit X S 21
+edit Y A 8
+edit Y S 34
+merge auto false
+input L 3 absent
+input O 5 absent
+input T 8 absent
+result landed 0 - FieldEdit(3,5,8) absent
+delta A 5 FieldEdit(3,5,8)
+diagnostic conflict A.estimate FieldEdit
+%% end
+%% case hierarchy-conserving
+nodes A B C
+move O A B first
+move O B C first
+move T B A default
+merge auto false
+input L root:none root:none root:none
+input O B:ordered C:ordered root:none
+input T root:none A:none root:none
+result landed 0 - B:O C:O root:none
+delta -
+diagnostic hint B.parent MoveSkipped 132 ours cycle
+%% end
+%% case hierarchy-conserving-strict
+nodes A B C
+move O A B first
+move O B C first
+move T B A default
+merge auto true
+input L root:none root:none root:none
+input O B:ordered C:ordered root:none
+input T root:none A:none root:none
+result staged 6 merge/lane/x/from/lane/y B:O C:O root:none
+delta -
+diagnostic violation B.parent HierarchyCycle 64 V01
+%% end
+%% case hierarchy-unavoidable
+nodes A B
+move O A B first
+move T B A default
+merge auto false
+input L root:none root:none
+input O B:ordered root:none
+input T root:none A:none
+result staged 6 merge/lane/x/from/lane/y B:O root:none
+delta -
+diagnostic violation B.parent HierarchyCycle 64 V01
+%% end
