@@ -590,3 +590,38 @@ back to its `#N`, a `#N` outside `1..next-id`, and a known derived uid given a f
 of its `UIDX` one. The fixture asserts no diagnostic text, no derivation value, no writer-byte
 concurrency, no import or GC behavior and no checkpoint fold; those remain outside the fixture and
 with the gates of [F13 §3.1] I1.
+
+## 18. I25′ ordinary merge of Task estimates and hierarchy
+
+[`i25-untouched-merge-v1.cases`](i25-untouched-merge-v1.cases) is a standalone WP-21 semantic fixture
+and a sibling of `cases/`. It supplies a synthetic recipe and independently derived expectations for
+seven ordinary merges. The four scalar cases cover net equality after inverse edits, exact held
+nonancestor bases selected on each side and a both-changed conflict at the implicit LCA. The three
+hierarchy cases cover a conserving repair with and without strict mode and an unavoidable one-sided
+reset. The authorities are F13 §3.5 I25′ and §5 V01/V05, F12 §§4.3, 7.2–7.4, 7.8 and 8.1,
+F08 §§5.4.4, 6.2, 9.2–9.3 and 10.1, F06 §4.4.4, Store API §6.2 CK-4 and §§9.5, 11.7 and 17.2,
+F19 §§7.1 and 12.2–12.4, and merge-table MR-006–MR-009, MR-039, RS-007 and HT-004.
+
+The header is `i25-untouched-merge-v1`. Each case starts with `%% case <id>` and ends with `%% end`.
+Require EOF within 4,096 bytes, at most 128 bytes before any LF and exactly 109 nonempty records in
+file order. Use printable ASCII, one space between tokens and a final LF. Reject CR, BOM, padding,
+blank lines, comments and unknown, duplicate, missing, reordered or surplus records. The accepted bytes
+total 2,106 with 109 LF bytes, no CR bytes and a maximum record length of 58 bytes before LF.
+SHA-256 is `4924546FA8308BCDCB77A009B1F51A836AB17E164F1BF3121B03774CDF8A073F`.
+
+For each case, bind the Task roles to live nodes in a fresh store at seed L. Fork O at `lane/x` and
+T at `lane/y` from L, and also fork X and Y in the three base-selection cases. Apply each edit or
+move as a separate commit in file order. Merge T into O with the recorded base selector and strictness.
+Compare the observed selected-base, O and T snapshots to the input rows, including the sentinels
+that distinguish the exact X and Y tips. Compare the typed result and complete state delta against old
+O, including absence and the `FieldEdit` with ordered base, ours and theirs integer sides, empty side
+images and an absent provisional side. For hierarchy, compare parent and order together, bind order
+references to the same Task's observed input order and check that `none` is absent. Check the repaired
+forest and the full diagnostic collection, including the typed key and the reply-only `MoveSkipped`
+hint (132) or saved V01 `HierarchyCycle` violation (64) where indicated. Each merge writes a commit with
+parents `(old O, old T)`. The five landed cases advance `lane/x` with exit 0. The two staged cases write
+`merge/lane/x/from/lane/y` with exit 6 and keep `lane/x` at old O. Check that `main`, `lane/y` and any
+X and Y refs retain their old tips.
+
+Acceptance requires the seven independent WP-91 replays to read this exact path at test time and
+check their own case against observed state, delta, diagnostics and ref effects.

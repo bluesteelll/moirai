@@ -11,6 +11,8 @@ use crate::tx::Take;
 use crate::value::Value;
 
 mod i25p_evidence {
+    mod i25_fixture;
+
     use super::*;
     use crate::canon::{self, CKey, CVal};
     use crate::dag::Dag;
