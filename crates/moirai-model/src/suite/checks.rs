@@ -32,6 +32,138 @@ fn base_block(s: &mut S) {
     );
 }
 
+/// d0 through d12 form a chain at depths 0 through 12. Outer is its own root.
+pub(super) fn i4_depth_twelve_forest() -> (S, [Nid; 13], Nid) {
+    let mut s = S::base();
+    let mut stmts = vec![task("d0", "d0")];
+    for depth in 1..=12 {
+        let name = format!("d{depth}");
+        stmts.push(child(&name, &name, Target::Var(format!("d{}", depth - 1))));
+    }
+    stmts.push(task("outer", "outer"));
+    s.ok(tx(stmts), orch());
+
+    let chain = std::array::from_fn(|depth| Nid(depth as u32 + 1));
+    let outer = Nid(14);
+    let view = i4_view(&mut s, "main");
+    assert_eq!(view.nodes.len(), chain.len() + 1);
+    let parent_of = |id| {
+        let node = &view.nodes.iter().find(|row| row.id == id).unwrap().node;
+        assert!(node.live());
+        node.parent
+    };
+    assert_eq!(parent_of(outer), None);
+    assert_eq!(parent_of(chain[0]), None);
+    for pair in chain.windows(2) {
+        assert_eq!(parent_of(pair[1]), Some(pair[0]), "parent of {}", pair[1]);
+    }
+    (s, chain, outer)
+}
+
+fn i4_view(s: &mut S, branch: &str) -> Box<Snapshot> {
+    let reply = s.ok(
+        Cmd::State {
+            ref_: Some(branch.into()),
+            at: None,
+            parts: None,
+        },
+        orch(),
+    );
+    let Data::State(view) = reply.data else {
+        panic!("expected a snapshot for {branch}");
+    };
+    view
+}
+
+fn i4_fork(s: &mut S, branch: &str) -> Ctx {
+    let reply = s.ok(
+        Cmd::BranchCreate {
+            name: branch.into(),
+            from: Some("main".into()),
+            kind: None,
+        },
+        orch(),
+    );
+    let Data::BranchCreate(_, _, RefKind::Work, Some(_)) = reply.data else {
+        panic!("expected a work ref for the I4 probe");
+    };
+    orch_on(branch)
+}
+
+/// [F13] EP-W4 and I4: a later detach cannot repair a Create that first makes depth 13.
+#[test]
+fn i4_create_refuses_before_later_detach() {
+    let (mut s, chain, _) = i4_depth_twelve_forest();
+    let deep = i4_fork(&mut s, "lane/deep");
+    let shallow = i4_fork(&mut s, "lane/shallow");
+    let create_then_detach = |parent| {
+        tx(vec![
+            Stmt::Create {
+                name: Some("new".into()),
+                kind: "task".into(),
+                fields: vec![("title".into(), t("new root"))],
+                body: None,
+                under: Some(Target::Id(parent)),
+                position: None,
+                edges_out: vec![],
+                edges_in: vec![],
+            },
+            Stmt::Move {
+                target: Target::Var("new".into()),
+                under: None,
+                position: None,
+            },
+        ])
+    };
+
+    let before = i4_view(&mut s, "lane/deep");
+    let new_id = Nid(s.st.next_id);
+    let landed = s.ok(create_then_detach(chain[11]), shallow);
+    let mut after = i4_view(&mut s, "lane/shallow");
+    assert_eq!(
+        after.commit,
+        Some(landed.commit.expect("the new root lands"))
+    );
+    let new_index = after.nodes.iter().position(|row| row.id == new_id).unwrap();
+    let root = after.nodes.remove(new_index).node;
+    assert!(root.live());
+    assert_eq!((root.parent, root.order), (None, None));
+    assert_eq!(root.fields["title"], Value::Text("new root".into()));
+    assert_eq!(after.nodes, before.nodes);
+
+    let next_id = s.st.next_id;
+    let commit_seq = s.st.commit_seq;
+    let reply = s.refused(create_then_detach(chain[12]), deep, "E405");
+    assert_eq!((reply.exit, reply.commit), (6, None));
+    assert_eq!((s.st.commit_seq, s.st.next_id), (commit_seq, next_id));
+    assert_eq!(i4_view(&mut s, "lane/deep"), before);
+}
+
+/// [F13] EP-W4 and I4: a later detach cannot repair a Move that first makes depth 13.
+#[test]
+fn i4_move_refuses_before_later_detach() {
+    let (mut s, chain, outer) = i4_depth_twelve_forest();
+    let work = i4_fork(&mut s, "lane/depth");
+    let move_outer = |parent: Option<Nid>| Stmt::Move {
+        target: Target::Id(outer),
+        under: parent.map(Target::Id),
+        position: None,
+    };
+    let move_then_detach = |parent| tx(vec![move_outer(Some(parent)), move_outer(None)]);
+
+    let before = i4_view(&mut s, "lane/depth");
+    let commit_seq = s.st.commit_seq;
+    let legal = s.ok(move_then_detach(chain[11]), work.clone());
+    assert_eq!((legal.outcome, legal.exit), (Outcome::Ok, 0));
+    assert_eq!(s.st.commit_seq, commit_seq);
+    assert_eq!(i4_view(&mut s, "lane/depth"), before);
+
+    let reply = s.refused(move_then_detach(chain[12]), work, "E405");
+    assert_eq!((reply.exit, reply.commit), (6, None));
+    assert_eq!(s.st.commit_seq, commit_seq);
+    assert_eq!(i4_view(&mut s, "lane/depth"), before);
+}
+
 #[test]
 fn derived_rows_cache_matches_current_tip_after_child_finishes() {
     let mut s = S::base();
