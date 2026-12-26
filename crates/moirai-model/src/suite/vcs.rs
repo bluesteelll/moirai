@@ -14915,6 +14915,11 @@ mod mr042_ordinary {
             reply.error
         );
         assert_eq!(reply.exit, exit, "{label}: command exit");
+        assert_eq!(
+            reply.branch.as_deref(),
+            Some(dst),
+            "{label}: outer reply branch"
+        );
         let result = data(reply);
         assert_eq!(
             (result.src.as_str(), result.into.as_str()),
