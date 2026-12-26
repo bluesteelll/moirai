@@ -643,6 +643,12 @@ order wins and the later rule sees the key already conflicted (the conflicted-ke
   conflict value that side holds is carried and reported as PR-011 states, and such a node counts as a node an existence
   policy fixed, so RS-007's hierarchy rule does not decide it (the owner's ruling R-109 of 2026-10-20).
 
+  For ordinary LM-010 as defined in [F18 §2.14], the merge takes the entire artifact state from the explicit destination
+  `merge.policy.artifact` side (`ours` or `theirs`) when no effective command policy override applies ([F08 §9.1]).
+  The artifact is fixed for RS-007 and the merge emits no new existence conflict for it. On the same LM-010 operands,
+  explicit `--policy delete-wins` or `--policy resurrect` overrides the stored policy and retains `DeleteVsModify`,
+  with the deleting or modifying side provisional, respectively (RS-008).
+
 ### 6.4 Flat sides
 
 A conflict value's sides are plain values ([F06 §6.2], C). Where a rule needs a side value from a side that itself holds a

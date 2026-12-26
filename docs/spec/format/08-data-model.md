@@ -911,10 +911,18 @@ These tables are the genesis schema that the reference model transcribes ([RULES
 | 12 | `lane` | random | — | resurrect | — | `active` |
 | 13 | `area` | random | root-key | resurrect (root nodes: none) | — | `active` |
 
-The existence policies are [AR §5a.7]'s ("tasks delete-wins, knowledge resurrect", "no automatic policy for
-`artifact`") completed by [RULES/merge-table] EP-006–EP-013. The virtual `done` exists only for task, question and
-verdict ([AR §3.1]; [RULES/status-machines] open point 21); a question's `done` is the derived `answered` predicate, a
-visible live `answers` edge ([AR §3.5]; [RULES/status-machines] ST-024).
+The table gives the default existence policies from [AR §5a.7] and [RULES/merge-table] EP-006–EP-013. For ordinary LM-010
+with the live-base, engine-deletion and modification conditions in [F18 §2.14], the `artifact` default `none` retains
+`DeleteVsModify` with the destination state provisional. With no effective command policy override, explicit destination
+`merge.policy.artifact` set to `ours` or `theirs` selects the entire destination or source artifact state respectively. That
+selection fixes the artifact for RS-007 and emits no new existence conflict for it. Stored `delete-wins` or `resurrect`
+retains `DeleteVsModify` and takes the deleting or modifying side provisionally, respectively (RS-008). An explicit
+`--policy delete-wins` or `--policy resurrect` takes precedence over the stored destination policy for this existence
+decision and retains `DeleteVsModify` with the deleting or modifying side provisional, respectively. Existing contextual
+validation applies ([40 §5.5]).
+
+The virtual `done` exists only for task, question and verdict ([AR §3.1], [RULES/status-machines] open point 21). A
+question's `done` is the derived `answered` predicate, a visible live `answers` edge ([AR §3.5], [RULES/status-machines] ST-024).
 
 ### 9.2 Common fields (kind `*`)
 
