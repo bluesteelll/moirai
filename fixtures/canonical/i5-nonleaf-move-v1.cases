@@ -1,0 +1,14 @@
+i5-nonleaf-move-v1
+checkpoint parents - P P B
+checkpoint blocks C:X X:P
+checkpoint blockers 1 0 true 0 0 false 1 1 true
+refusal E405 6 1 false acyclic-precedence no-commit 0 0
+unlink ok ordinary 0 1 1
+unlinked parents - P P B
+unlinked blocks X:P
+unlinked blockers 1 0 true 0 0 false 0 0 false
+move ok ordinary 0 1 1
+moved parents - P - B
+moved blocks X:P
+moved blockers 1 1 true 0 0 true 0 0 false
+moved delta parent B P -

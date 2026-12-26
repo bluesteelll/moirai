@@ -4,13 +4,13 @@
 //! invariant checks (WR-009 to WR-011) and the context resolution's warnings (CX-7).
 
 use super::*;
-use crate::api::{Data, Door, Meta, SnapNode, Snapshot, normalize_message};
-use crate::dag::{Ref, RefKind};
+use crate::api::{Data, Door, Meta, RuntimeSnap, SnapNode, Snapshot, normalize_message};
+use crate::dag::{Commit, MoveReason, Provenance, Ref, RefKind, RefMove};
 use crate::err::Kv;
 use crate::lq::ctx::Value as P;
 use crate::markers::MKind;
 use crate::state::{Aspect, EdgeKey, EdgeProps, KState, KVal, Key, Tomb};
-use crate::value::{Value, blake3_128};
+use crate::value::{Uid, Value, blake3_128};
 
 fn code(r: &Reply) -> Option<&str> {
     r.error.as_ref().map(|e| e.code.as_str())
@@ -542,6 +542,879 @@ fn i5_subtree_move_rederives_descendant_blockers() {
     let c_derived = c_after.derived.as_ref().unwrap();
     assert_eq!(c_derived.open_blockers, 0);
     assert!(c_derived.blocked, "C inherits X's blocker after the move");
+}
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum I5Role {
+    P,
+    C,
+    B,
+    X,
+}
+
+impl I5Role {
+    const ALL: [Self; 4] = [Self::P, Self::C, Self::B, Self::X];
+    const TITLES: [&str; 4] = ["Parent", "Remaining child", "Moved subtree", "Descendant"];
+}
+
+struct I5Record<'a> {
+    line: usize,
+    tokens: Vec<&'a str>,
+}
+
+impl<'a> I5Record<'a> {
+    fn new(line: usize, text: &'a str) -> Self {
+        assert!(
+            !text.is_empty() && text.len() <= 64,
+            "I5 non-leaf fixture line {line}: expected 1–64 bytes"
+        );
+        let tokens: Vec<_> = text.split(' ').collect();
+        assert!(
+            tokens.iter().all(|token| !token.is_empty()),
+            "I5 non-leaf fixture line {line}: expected single spaces between fields"
+        );
+        Self { line, tokens }
+    }
+
+    fn tail(&self, prefix: &[&str]) -> &[&'a str] {
+        assert!(
+            self.tokens.starts_with(prefix),
+            "I5 non-leaf fixture line {}: expected prefix {prefix:?}",
+            self.line
+        );
+        &self.tokens[prefix.len()..]
+    }
+
+    fn fields<const N: usize>(&self, prefix: &[&str]) -> [&'a str; N] {
+        self.tail(prefix).try_into().unwrap_or_else(|_| {
+            panic!(
+                "I5 non-leaf fixture line {}: expected {N} fields after {prefix:?}",
+                self.line
+            )
+        })
+    }
+
+    fn role(&self, field: &str, token: &str) -> I5Role {
+        match token {
+            "P" => I5Role::P,
+            "C" => I5Role::C,
+            "B" => I5Role::B,
+            "X" => I5Role::X,
+            _ => panic!(
+                "I5 non-leaf fixture line {} {field}: invalid role {token:?}",
+                self.line
+            ),
+        }
+    }
+
+    fn parent(&self, field: &str, token: &str) -> Option<I5Role> {
+        (token != "-").then(|| self.role(field, token))
+    }
+
+    fn number(&self, field: &str, token: &str) -> u8 {
+        assert!(
+            (token == "0" || !token.starts_with('0')) && token.bytes().all(|b| b.is_ascii_digit()),
+            "I5 non-leaf fixture line {} {field}: invalid decimal {token:?}",
+            self.line
+        );
+        token.parse().unwrap_or_else(|_| {
+            panic!(
+                "I5 non-leaf fixture line {} {field}: expected a number in 0–255",
+                self.line
+            )
+        })
+    }
+
+    fn boolean(&self, field: &str, token: &str) -> bool {
+        match token {
+            "true" => true,
+            "false" => false,
+            _ => panic!(
+                "I5 non-leaf fixture line {} {field}: invalid Boolean {token:?}",
+                self.line
+            ),
+        }
+    }
+
+    fn literal(&self, field: &str, token: &str, expected: &str) {
+        assert_eq!(
+            token, expected,
+            "I5 non-leaf fixture line {} {field}",
+            self.line
+        );
+    }
+}
+
+struct I5Projection {
+    parents: [Option<I5Role>; 4],
+    blocks: Vec<(I5Role, I5Role)>,
+    blockers: [(u8, u8, bool); 3],
+}
+
+impl I5Projection {
+    fn parse(phase: &str, records: [&I5Record<'_>; 3]) -> Self {
+        let [parents, blocks, blockers] = records;
+        let parent_slots = parents.fields::<4>(&[phase, "parents"]);
+        let parents = std::array::from_fn(|i| {
+            parents.parent(
+                ["P parent", "C parent", "B parent", "X parent"][i],
+                parent_slots[i],
+            )
+        });
+        let edges: Vec<_> = blocks
+            .tail(&[phase, "blocks"])
+            .iter()
+            .map(|pair| {
+                let (src, dst) = pair.split_once(':').unwrap_or_else(|| {
+                    panic!(
+                        "I5 non-leaf fixture line {} blocks: expected src:dst in {pair:?}",
+                        blocks.line
+                    )
+                });
+                (
+                    blocks.role("block source", src),
+                    blocks.role("block destination", dst),
+                )
+            })
+            .collect();
+        assert!(
+            edges.windows(2).all(|pair| pair[0] < pair[1]),
+            "I5 non-leaf fixture line {} blocks: expected unique pairs in P, C, B, X order",
+            blocks.line
+        );
+        let triples = blockers.fields::<9>(&[phase, "blockers"]);
+        let blockers = std::array::from_fn(|i| {
+            let role = ["P", "C", "X"][i];
+            let j = 3 * i;
+            (
+                blockers.number(&format!("{role} direct blockers"), triples[j]),
+                blockers.number(&format!("{role} exogenous blockers"), triples[j + 1]),
+                blockers.boolean(&format!("{role} blocked"), triples[j + 2]),
+            )
+        });
+        Self {
+            parents,
+            blocks: edges,
+            blockers,
+        }
+    }
+
+    fn assert_matches(&self, phase: &str, snapshot: &Snapshot, bindings: &I5Bindings) {
+        use I5Role::{C, P, X};
+
+        let nodes = bindings.nodes(snapshot);
+        let mut blocks = Vec::new();
+        for (role, row) in I5Role::ALL.into_iter().zip(nodes) {
+            assert_eq!(
+                row.node.parent.map(|id| bindings.role(id)),
+                self.parents[role as usize],
+                "{phase} {role:?} parent"
+            );
+            for (edge, props) in &row.node.out {
+                assert_eq!(edge.kind, "blocks", "{phase} {role:?} edge kind");
+                assert_eq!(edge.disc, None, "{phase} {role:?} blocks discriminator");
+                assert_eq!(
+                    *props,
+                    EdgeProps::default(),
+                    "{phase} {role:?} blocks properties"
+                );
+                blocks.push((role, bindings.role(edge.dst)));
+            }
+        }
+        blocks.sort_unstable();
+        assert_eq!(blocks, self.blocks, "{phase} stored blocks");
+        for (role, (direct, exogenous, blocked)) in [P, C, X].into_iter().zip(self.blockers) {
+            let row = nodes[role as usize]
+                .derived
+                .as_ref()
+                .expect("live Task derived row");
+            assert_eq!(
+                row.open_blockers,
+                u32::from(direct),
+                "{phase} {role:?} direct blockers"
+            );
+            assert_eq!(
+                row.open_blockers_exo,
+                u32::from(exogenous),
+                "{phase} {role:?} exogenous blockers"
+            );
+            assert_eq!(row.blocked, blocked, "{phase} {role:?} blocked");
+        }
+    }
+}
+
+struct I5Advance {
+    global: u8,
+    next_ref: u8,
+}
+
+impl I5Advance {
+    fn parse(record: &I5Record<'_>, global: &str, next_ref: &str) -> Self {
+        Self {
+            global: record.number("global sequence delta", global),
+            next_ref: record.number("next ref sequence delta", next_ref),
+        }
+    }
+
+    fn assert_matches(&self, phase: &str, before: &I5View, after: &I5View) {
+        assert_eq!(
+            after
+                .runtime
+                .counters
+                .0
+                .checked_sub(before.runtime.counters.0),
+            Some(u64::from(self.global)),
+            "{phase} global sequence delta"
+        );
+        assert_eq!(
+            after
+                .main()
+                .ref_seq_next
+                .checked_sub(before.main().ref_seq_next),
+            Some(u64::from(self.next_ref)),
+            "{phase} next ref sequence delta"
+        );
+    }
+}
+
+struct I5Refusal {
+    code: String,
+    exit: u8,
+    statement: u8,
+    written: bool,
+    advance: I5Advance,
+}
+
+impl I5Refusal {
+    fn parse(record: &I5Record<'_>) -> Self {
+        let [
+            code,
+            exit,
+            statement,
+            written,
+            rule,
+            commit,
+            global,
+            next_ref,
+        ] = record.fields(&["refusal"]);
+        assert!(
+            code.len() == 4
+                && code.starts_with('E')
+                && code.as_bytes()[1..].iter().all(u8::is_ascii_digit),
+            "I5 non-leaf fixture line {} error code: expected E and three digits",
+            record.line
+        );
+        record.literal("rule", rule, "acyclic-precedence");
+        record.literal("commit", commit, "no-commit");
+        let statement = record.number("statement", statement);
+        assert!(
+            statement > 0,
+            "I5 non-leaf fixture line {} statement: expected a positive ordinal",
+            record.line
+        );
+        Self {
+            code: code.into(),
+            exit: record.number("exit", exit),
+            statement,
+            written: record.boolean("written", written),
+            advance: I5Advance::parse(record, global, next_ref),
+        }
+    }
+
+    fn assert_matches(&self, reply: &Reply) {
+        assert_eq!(
+            reply.outcome,
+            Outcome::Refused,
+            "detach with the return path: exit={}, commit={:?}",
+            reply.exit,
+            reply.commit
+        );
+        assert_eq!(reply.exit, self.exit, "refusal exit");
+        let error = reply.error.as_ref().expect("typed I5′ refusal");
+        assert_eq!(error.code, self.code, "refusal code");
+        assert_eq!(
+            error.get("statement"),
+            Some(&Kv::Int(i64::from(self.statement)))
+        );
+        assert_eq!(error.get("written"), Some(&Kv::Bool(self.written)));
+        assert!(
+            error.detail.starts_with("Cycle: ")
+                && error
+                    .detail
+                    .ends_with(" closes a cycle of the precedence graph (I5′)"),
+            "ordinary acyclic-precedence rule: {}",
+            error.detail
+        );
+        assert_eq!((reply.commit, reply.rev_new), (None, None), "no-commit");
+        assert!(reply.diff.is_empty(), "refusal diff");
+    }
+}
+
+struct I5Landing {
+    outcome: Outcome,
+    kind: &'static str,
+    exit: u8,
+    advance: I5Advance,
+}
+
+impl I5Landing {
+    fn parse(phase: &str, record: &I5Record<'_>) -> Self {
+        let [outcome, kind, exit, global, next_ref] = record.fields(&[phase]);
+        record.literal("outcome", outcome, "ok");
+        record.literal("commit kind", kind, "ordinary");
+        Self {
+            outcome: Outcome::Ok,
+            kind: "ordinary",
+            exit: record.number("exit", exit),
+            advance: I5Advance::parse(record, global, next_ref),
+        }
+    }
+
+    fn assert_matches<'a>(
+        &self,
+        phase: &str,
+        reply: &Reply,
+        before: &I5View,
+        after: &'a I5View,
+    ) -> &'a Commit {
+        assert_eq!(
+            reply.outcome, self.outcome,
+            "{phase} outcome: {:?}",
+            reply.error
+        );
+        assert_eq!(reply.exit, self.exit, "{phase} exit");
+        assert_eq!(reply.error, None, "{phase} error");
+        let previous = before.snapshot.commit.expect("previous main commit");
+        assert_eq!(reply.rev, Some(previous), "{phase} previous reply tip");
+        assert_eq!(
+            before.main().tip,
+            Some(previous),
+            "{phase} previous main tip"
+        );
+
+        assert_eq!(
+            after.commits.len(),
+            before.commits.len() + 1,
+            "{phase} one History append"
+        );
+        let (commit, earlier) = after.commits.split_last().unwrap();
+        assert_eq!(earlier, before.commits, "{phase} earlier commits");
+        assert_eq!(after.moves, before.moves, "{phase} History noncommit moves");
+        assert_eq!(
+            after.runtime.moves, before.runtime.moves,
+            "{phase} Runtime noncommit moves"
+        );
+        assert_eq!(commit.kind, self.kind, "{phase} commit kind");
+        assert_eq!(commit.provenance, Provenance::Local, "{phase} provenance");
+        assert_eq!(commit.parents, [previous], "{phase} commit parent");
+        assert_eq!(
+            commit.seq, after.runtime.counters.0,
+            "{phase} global sequence"
+        );
+        assert_eq!(
+            commit.ref_seq,
+            before.main().ref_seq_next,
+            "{phase} commit ref sequence"
+        );
+
+        let tip = Some(commit.seq);
+        assert_eq!(reply.commit, tip, "{phase} reply commit");
+        assert_eq!(reply.rev_new, tip, "{phase} new reply tip");
+        assert_eq!(after.snapshot.commit, tip, "{phase} State tip");
+        let main = after.main();
+        assert_eq!(main.tip, tip, "{phase} main ref tip");
+        assert_eq!(main.id, before.main().id, "{phase} main ref identity");
+        assert_eq!(commit.ref_id, main.id, "{phase} commit ref identity");
+
+        let (last_move, earlier_moves) = main.moves.split_last().expect("commit reflog entry");
+        assert_eq!(
+            earlier_moves,
+            before.main().moves,
+            "{phase} one reflog append"
+        );
+        assert_eq!(
+            last_move.reason,
+            MoveReason::Commit,
+            "{phase} reflog reason"
+        );
+        assert_eq!(
+            (last_move.old, last_move.new),
+            (Some(previous), tip),
+            "{phase} reflog tips"
+        );
+        self.advance.assert_matches(phase, before, after);
+        commit
+    }
+}
+
+struct I5ParentDelta {
+    node: I5Role,
+    old: Option<I5Role>,
+    new: Option<I5Role>,
+}
+
+struct I5Fixture {
+    checkpoint: I5Projection,
+    refusal: I5Refusal,
+    unlink: I5Landing,
+    unlinked: I5Projection,
+    relocate: I5Landing,
+    moved: I5Projection,
+    delta: I5ParentDelta,
+}
+
+impl I5Fixture {
+    fn read() -> Self {
+        use std::fs::File;
+        use std::io::{ErrorKind, Read};
+
+        const MAX_BYTES: usize = 512;
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/canonical/i5-nonleaf-move-v1.cases");
+        let file = File::open(&path).unwrap_or_else(|error| {
+            if error.kind() == ErrorKind::NotFound {
+                panic!("I5_NONLEAF_INPUT_ABSENT: {}", path.display());
+            }
+            panic!("open {}: {error}", path.display());
+        });
+        let mut bytes = Vec::new();
+        file.take((MAX_BYTES + 1) as u64)
+            .read_to_end(&mut bytes)
+            .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+        assert!(
+            bytes.len() <= MAX_BYTES,
+            "I5 non-leaf fixture exceeds {MAX_BYTES} bytes"
+        );
+        assert_eq!(
+            bytes.last(),
+            Some(&b'\n'),
+            "I5 non-leaf fixture requires final LF"
+        );
+        assert!(
+            bytes
+                .iter()
+                .all(|b| *b == b'\n' || (b' '..=b'~').contains(b)),
+            "I5 non-leaf fixture requires printable ASCII and LF"
+        );
+        let text = std::str::from_utf8(&bytes).expect("I5 non-leaf fixture ASCII");
+        let records: Vec<_> = text
+            .split_terminator('\n')
+            .enumerate()
+            .map(|(i, line)| I5Record::new(i + 1, line))
+            .collect();
+        let [
+            version,
+            cp_parents,
+            cp_blocks,
+            cp_blockers,
+            refusal,
+            unlink,
+            ul_parents,
+            ul_blocks,
+            ul_blockers,
+            relocate,
+            mv_parents,
+            mv_blocks,
+            mv_blockers,
+            delta,
+        ] = records.as_slice()
+        else {
+            panic!(
+                "I5 non-leaf fixture: expected 14 records, got {}",
+                records.len()
+            );
+        };
+        let [] = version.fields(&["i5-nonleaf-move-v1"]);
+        let checkpoint = I5Projection::parse("checkpoint", [cp_parents, cp_blocks, cp_blockers]);
+        let refusal = I5Refusal::parse(refusal);
+        let unlink = I5Landing::parse("unlink", unlink);
+        let unlinked = I5Projection::parse("unlinked", [ul_parents, ul_blocks, ul_blockers]);
+        let relocate = I5Landing::parse("move", relocate);
+        let moved = I5Projection::parse("moved", [mv_parents, mv_blocks, mv_blockers]);
+        let [family, node, old, new] = delta.fields(&["moved", "delta"]);
+        delta.literal("key family", family, "parent");
+        let delta = I5ParentDelta {
+            node: delta.role("changed task", node),
+            old: delta.parent("old parent", old),
+            new: delta.parent("new parent", new),
+        };
+        Self {
+            checkpoint,
+            refusal,
+            unlink,
+            unlinked,
+            relocate,
+            moved,
+            delta,
+        }
+    }
+}
+
+struct I5Bindings([(Nid, Uid); 4]);
+
+impl I5Bindings {
+    fn bind(snapshot: &Snapshot) -> Self {
+        let entries = I5Role::TITLES.map(|title| {
+            let title_value = Value::Text(title.into());
+            let row = snapshot
+                .nodes
+                .iter()
+                .find(|row| row.node.fields.get("title") == Some(&title_value))
+                .unwrap_or_else(|| panic!("missing Task titled {title:?}"));
+            (row.id, row.node.uid)
+        });
+        for (i, (id, uid)) in entries.iter().enumerate() {
+            assert!(
+                entries[..i]
+                    .iter()
+                    .all(|(other_id, other_uid)| id != other_id && uid != other_uid)
+            );
+        }
+        Self(entries)
+    }
+
+    fn id(&self, role: I5Role) -> Nid {
+        self.0[role as usize].0
+    }
+
+    fn role(&self, id: Nid) -> I5Role {
+        I5Role::ALL
+            .into_iter()
+            .find(|&role| self.id(role) == id)
+            .unwrap_or_else(|| panic!("unbound Task identity {id}"))
+    }
+
+    fn nodes<'a>(&self, snapshot: &'a Snapshot) -> [&'a SnapNode; 4] {
+        assert_eq!(snapshot.nodes.len(), 4, "four live bound Tasks");
+        I5Role::ALL.map(|role| {
+            let (id, uid) = self.0[role as usize];
+            let row = snapshot
+                .nodes
+                .iter()
+                .find(|row| row.id == id)
+                .unwrap_or_else(|| panic!("missing {role:?} at {id}"));
+            assert_eq!(row.node.uid, uid, "{role:?} UID");
+            assert!(row.node.live(), "{role:?} is live");
+            assert_eq!(row.node.kind, "task", "{role:?} kind");
+            assert_eq!(row.node.status, "open", "{role:?} status");
+            assert_eq!(row.node.order, None, "{role:?} order");
+            row
+        })
+    }
+
+    fn move_to_root(&self) -> Cmd {
+        tx(vec![Stmt::Move {
+            target: Target::Id(self.id(I5Role::B)),
+            under: None,
+            position: None,
+        }])
+    }
+}
+
+struct I5View {
+    snapshot: Box<Snapshot>,
+    runtime: Box<RuntimeSnap>,
+    commits: Vec<Commit>,
+    moves: Vec<(String, RefMove, u64)>,
+}
+
+impl I5View {
+    fn read(s: &mut S) -> Self {
+        let Data::State(snapshot) = s
+            .ok(
+                Cmd::State {
+                    ref_: Some("main".into()),
+                    at: None,
+                    parts: None,
+                },
+                Ctx::default(),
+            )
+            .data
+        else {
+            panic!("expected main State");
+        };
+        let Data::Runtime(runtime) = s.ok(Cmd::Runtime, Ctx::default()).data else {
+            panic!("expected Runtime");
+        };
+        let Data::History(commits, moves) = s
+            .ok(
+                Cmd::History {
+                    ref_: None,
+                    since_seq: 0,
+                },
+                Ctx::default(),
+            )
+            .data
+        else {
+            panic!("expected global History");
+        };
+        Self {
+            snapshot,
+            runtime,
+            commits,
+            moves,
+        }
+    }
+
+    fn main(&self) -> &Ref {
+        let main = self
+            .runtime
+            .refs
+            .iter()
+            .find(|row| row.name == "main" && !row.deleted)
+            .expect("live main ref");
+        assert_eq!(main.kind, RefKind::Work, "main ref kind");
+        main
+    }
+}
+
+fn i5_nonleaf_checkpoint() -> (S, I5Bindings, I5View) {
+    use I5Role::{C, P, X};
+
+    let mut s = S::base();
+    let create = |name: &str, title: &str, parent: Option<&str>| Stmt::Create {
+        name: Some(name.into()),
+        kind: "task".into(),
+        fields: vec![("title".into(), t(title))],
+        body: None,
+        under: parent.map(|name| Target::Var(name.into())),
+        position: None,
+        edges_out: vec![],
+        edges_in: vec![],
+    };
+    let [p, c, b, x] = I5Role::TITLES;
+    let created = s.ok(
+        tx(vec![
+            create("p", p, None),
+            create("c", c, Some("p")),
+            create("b", b, Some("p")),
+            create("x", x, Some("b")),
+        ]),
+        orch(),
+    );
+    let before_links = I5View::read(&mut s);
+    assert_eq!(created.outcome, Outcome::Ok, "four Tasks created");
+    assert_eq!(
+        before_links.snapshot.commit,
+        Some(created.commit.expect("creation commit"))
+    );
+    let bindings = I5Bindings::bind(&before_links.snapshot);
+    let [p, c, b, x] = bindings.nodes(&before_links.snapshot);
+    assert_eq!(
+        [p.node.parent, c.node.parent, b.node.parent, x.node.parent],
+        [None, Some(p.id), Some(p.id), Some(b.id)],
+        "fixed unordered Task recipe"
+    );
+
+    let linked = s.ok(
+        tx(vec![
+            link(bindings.id(X).0, "blocks", bindings.id(P).0),
+            link(bindings.id(C).0, "blocks", bindings.id(X).0),
+        ]),
+        orch(),
+    );
+    let checkpoint = I5View::read(&mut s);
+    I5Landing {
+        outcome: Outcome::Ok,
+        kind: "ordinary",
+        exit: 0,
+        advance: I5Advance {
+            global: 1,
+            next_ref: 1,
+        },
+    }
+    .assert_matches("checkpoint setup", &linked, &before_links, &checkpoint);
+    (s, bindings, checkpoint)
+}
+
+/// VO-3's ordinary write rule ([F13 §5, VO-3]) discards a move that violates I5′.
+#[test]
+fn i5_nonleaf_move_refuses_reclassified_cycle() {
+    let fixture = I5Fixture::read();
+    let (mut s, bindings, checkpoint) = i5_nonleaf_checkpoint();
+    fixture
+        .checkpoint
+        .assert_matches("checkpoint", &checkpoint.snapshot, &bindings);
+
+    let refusal = s.run(bindings.move_to_root(), orch());
+    fixture.refusal.assert_matches(&refusal);
+    let after = I5View::read(&mut s);
+    fixture
+        .refusal
+        .advance
+        .assert_matches("refusal", &checkpoint, &after);
+    assert_eq!(
+        after.snapshot, checkpoint.snapshot,
+        "refusal preserves State"
+    );
+    assert_eq!(
+        after.runtime, checkpoint.runtime,
+        "refusal preserves Runtime"
+    );
+    assert_eq!(
+        after.commits, checkpoint.commits,
+        "refusal preserves History commits"
+    );
+    assert_eq!(
+        after.moves, checkpoint.moves,
+        "refusal preserves History moves"
+    );
+    assert_eq!(
+        after.main().tip,
+        checkpoint.snapshot.commit,
+        "refusal preserves main tip"
+    );
+    fixture
+        .checkpoint
+        .assert_matches("refused move", &after.snapshot, &bindings);
+}
+
+#[test]
+fn i5_nonleaf_move_lands_after_return_path_unlink() {
+    use I5Role::{B, C, P, X};
+
+    let fixture = I5Fixture::read();
+    let (mut s, bindings, checkpoint) = i5_nonleaf_checkpoint();
+    fixture
+        .checkpoint
+        .assert_matches("checkpoint", &checkpoint.snapshot, &bindings);
+
+    let [_, child, _, descendant] = bindings.nodes(&checkpoint.snapshot);
+    let return_edge = EdgeKey {
+        kind: "blocks".into(),
+        dst: descendant.id,
+        disc: None,
+    };
+    let retained_edge = EdgeKey {
+        kind: "blocks".into(),
+        dst: bindings.id(P),
+        disc: None,
+    };
+    let original_props = descendant
+        .node
+        .out
+        .get(&retained_edge)
+        .expect("checkpoint X blocks P");
+    let unlink = s.run(
+        tx(vec![Stmt::Unlink {
+            src: Target::Id(child.id),
+            kind: "blocks".into(),
+            dst: Target::Id(descendant.id),
+        }]),
+        orch(),
+    );
+    let unlinked = I5View::read(&mut s);
+    let commit = fixture
+        .unlink
+        .assert_matches("unlink", &unlink, &checkpoint, &unlinked);
+    fixture
+        .unlinked
+        .assert_matches("unlinked", &unlinked.snapshot, &bindings);
+
+    let mut expected = bindings
+        .nodes(&checkpoint.snapshot)
+        .map(|row| row.node.clone());
+    let removed = expected[C as usize]
+        .out
+        .remove(&return_edge)
+        .expect("checkpoint C blocks X");
+    let edge_key = Key::Node(child.id, Aspect::Edge(return_edge.clone()));
+    assert_eq!(
+        commit.changeset, unlink.diff,
+        "unlink changeset and reply diff"
+    );
+    assert_eq!(commit.changeset.len(), 1, "sole unlink changeset entry");
+    assert_eq!(
+        commit.changeset.get(&edge_key),
+        Some(&(KState::Plain(Some(KVal::Edge(removed))), KState::ABSENT)),
+        "unlink removes the original C blocks X"
+    );
+    let unlinked_nodes = bindings.nodes(&unlinked.snapshot);
+    assert_eq!(
+        unlinked_nodes.map(|row| &row.node),
+        expected.each_ref(),
+        "unlinked stored nodes"
+    );
+    assert_eq!(
+        unlinked.snapshot.schema, checkpoint.snapshot.schema,
+        "unlink schema"
+    );
+
+    let moved = s.run(bindings.move_to_root(), orch());
+    let after = I5View::read(&mut s);
+    let commit = fixture
+        .relocate
+        .assert_matches("move", &moved, &unlinked, &after);
+    fixture
+        .moved
+        .assert_matches("moved", &after.snapshot, &bindings);
+
+    let moved_nodes = bindings.nodes(&after.snapshot);
+    assert_eq!(
+        moved_nodes[X as usize].node.out.get(&retained_edge),
+        Some(original_props),
+        "original X blocks P"
+    );
+    assert!(
+        !moved_nodes[C as usize].node.out.contains_key(&return_edge),
+        "C blocks X stays absent"
+    );
+
+    assert_eq!(
+        commit.changeset, moved.diff,
+        "move changeset and reply diff"
+    );
+    assert_eq!(commit.changeset.len(), 1, "sole move changeset entry");
+    let (key, (old, new)) = commit.changeset.first_key_value().unwrap();
+    let moved_id = bindings.id(B);
+    assert_eq!(
+        *key,
+        Key::Node(moved_id, Aspect::Hierarchy),
+        "committed hierarchy key"
+    );
+    assert_eq!(
+        *key,
+        Key::Node(bindings.id(fixture.delta.node), Aspect::Hierarchy),
+        "moved delta key"
+    );
+    let KState::Plain(Some(KVal::Hierarchy { parent, order })) = old else {
+        panic!("move must replace the plain hierarchy of B: {old:?}");
+    };
+    assert_eq!(*parent, Some(bindings.id(P)), "B's old parent");
+    assert_eq!(*order, None, "B's old order");
+    assert_eq!(*new, KState::ABSENT, "B has no parent or order at root");
+    assert_eq!(
+        *parent, unlinked_nodes[B as usize].node.parent,
+        "move before image"
+    );
+    assert_eq!(
+        moved_nodes[B as usize].node.parent, None,
+        "move after image"
+    );
+    assert_eq!(
+        parent.map(|id| bindings.role(id)),
+        fixture.delta.old,
+        "moved delta old parent"
+    );
+    assert_eq!(
+        moved_nodes[B as usize]
+            .node
+            .parent
+            .map(|id| bindings.role(id)),
+        fixture.delta.new,
+        "moved delta new parent"
+    );
+
+    expected[B as usize].parent = None;
+    assert_eq!(
+        moved_nodes.map(|row| &row.node),
+        expected.each_ref(),
+        "only B's stored parent changes"
+    );
+    assert_eq!(
+        after.snapshot.schema, unlinked.snapshot.schema,
+        "move schema"
+    );
 }
 
 /// EG-002, EF-002 and DS-002: CASCADE deletes the target and its live descendants.
