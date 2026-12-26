@@ -283,6 +283,145 @@ fn derived_rows_cache_matches_current_tip_after_child_finishes() {
     );
 }
 
+/// [F13 §3.2] I5′: the direct parent completes a three-task cycle in an ordinary write.
+#[test]
+fn i5_a_direct_parent_completes_an_ordinary_precedence_cycle() {
+    let (parent, leaf, blocker, verdict) = (Nid(1), Nid(2), Nid(3), Nid(4));
+    let mut attached = S::base();
+    attached.ok(
+        tx(vec![
+            task("p", "Parent"),
+            child("d", "Leaf", Target::Var("p".into())),
+            task("x", "Blocker"),
+            node(
+                "v",
+                "verdict",
+                &[("title", t("Review")), ("outcome", t("fail_fixable"))],
+            ),
+        ]),
+        orch(),
+    );
+    attached.ok(
+        tx(vec![
+            link(verdict.0, "gates", parent.0),
+            link(parent.0, "blocks", blocker.0),
+        ]),
+        orch(),
+    );
+
+    let snapshot = |s: &S| s.st.snapshot("main", s.st.dag.live("main").unwrap().tip);
+    let assert_graph = |view: &Snapshot, leaf_parent, closing: bool| {
+        assert_eq!(view.nodes.len(), 4);
+        for (id, kind, under, edge) in [
+            (parent, "task", None, Some(("blocks", blocker))),
+            (leaf, "task", leaf_parent, None),
+            (blocker, "task", None, closing.then_some(("blocks", leaf))),
+            (verdict, "verdict", None, Some(("gates", parent))),
+        ] {
+            let node = &view.nodes.iter().find(|row| row.id == id).unwrap().node;
+            assert!(node.live(), "{id} in the committed graph");
+            assert_eq!(node.kind, kind, "{id} kind");
+            assert_eq!(node.parent, under, "{id} parent");
+            assert_eq!(node.out.len(), usize::from(edge.is_some()), "{id} links");
+            if let Some((kind, dst)) = edge {
+                assert_eq!(
+                    node.out.get(&EdgeKey {
+                        kind: kind.into(),
+                        dst,
+                        disc: None,
+                    }),
+                    Some(&EdgeProps::default()),
+                    "{id} {kind} {dst}"
+                );
+            }
+        }
+    };
+    let before = snapshot(&attached);
+    let before_ref = attached.st.dag.live("main").unwrap().clone();
+    // Both block targets are leaves, so neither block contributes implied edges.
+    assert_graph(&before, Some(parent), false);
+
+    let closing_block = || tx(vec![link(blocker.0, "blocks", leaf.0)]);
+    let mut detached = S {
+        st: attached.st.clone(),
+    };
+    assert_eq!(snapshot(&detached), before);
+    let moved = detached.ok(
+        tx(vec![Stmt::Move {
+            target: Target::Id(leaf),
+            under: None,
+            position: None,
+        }]),
+        orch(),
+    );
+    let detached_before = snapshot(&detached);
+    let moved_tip = moved.commit.unwrap();
+    assert_eq!((moved.outcome, moved.exit), (Outcome::Ok, 0));
+    assert_eq!(moved.rev, before.commit);
+    assert!(Some(moved_tip) > before.commit);
+    assert_eq!(detached_before.commit, Some(moved_tip));
+    assert!(moved.diff.keys().eq([&Key::Node(leaf, Aspect::Hierarchy)]));
+    assert_graph(&detached_before, None, false);
+
+    let landed = detached.ok(closing_block(), orch());
+    let after = snapshot(&detached);
+    let landed_tip = landed.commit.unwrap();
+    assert_eq!((landed.outcome, landed.exit), (Outcome::Ok, 0));
+    assert_eq!(landed.rev, Some(moved_tip));
+    assert!(landed_tip > moved_tip);
+    assert_eq!(landed.rev_new, Some(landed_tip));
+    assert_eq!(after.commit, Some(landed_tip));
+    let closing_edge = Key::Node(
+        blocker,
+        Aspect::Edge(EdgeKey {
+            kind: "blocks".into(),
+            dst: leaf,
+            disc: None,
+        }),
+    );
+    assert!(landed.diff.keys().eq([&closing_edge]));
+    assert_graph(&after, None, true);
+
+    let refusal = attached.run(closing_block(), orch());
+    assert_eq!(
+        refusal.outcome,
+        Outcome::Refused,
+        "attached write after the detached control committed at s{landed_tip}: exit={}, commit={:?}",
+        refusal.exit,
+        refusal.commit
+    );
+    assert_eq!(refusal.exit, 6);
+    assert_eq!((refusal.commit, refusal.rev_new), (None, None));
+    let error = refusal.error.unwrap();
+    assert_eq!(error.code, "E405");
+    assert_eq!(error.get("statement"), Some(&Kv::Int(1)));
+    assert_eq!(error.get("written"), Some(&Kv::Bool(false)));
+
+    let uid = |id| {
+        before
+            .nodes
+            .iter()
+            .find(|row| row.id == id)
+            .unwrap()
+            .node
+            .uid
+    };
+    let (src, kind, dst) = [
+        (leaf, "parent", parent),
+        (parent, "blocks", blocker),
+        (blocker, "blocks", leaf),
+    ]
+    .into_iter()
+    .min_by_key(|&(src, kind, dst)| (uid(src), kind, uid(dst)))
+    .unwrap();
+    assert_eq!(
+        error.detail,
+        format!("Cycle: {src} {kind} {dst} closes a cycle of the precedence graph (I5′)")
+    );
+    assert_eq!(*attached.st.dag.live("main").unwrap(), before_ref);
+    assert_eq!(snapshot(&attached), before);
+}
+
 #[test]
 fn i5_subtree_move_rederives_descendant_blockers() {
     use crate::api::{SnapNode, Snapshot};
