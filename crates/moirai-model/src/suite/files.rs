@@ -4,10 +4,15 @@
 
 use super::*;
 use crate::api::{Data, Door};
+use crate::dag::Stage;
 use crate::err::{Kv, Refusal};
 use crate::links::{EnvGitCommit, EnvHead, IntentState};
 use crate::r4::tree::TreeOp;
-use crate::state::{Aspect, KState, KVal, Key};
+use crate::schema::{Item, ItemKey, PolicyItem};
+use crate::state::{
+    Aspect, Conflict, EdgeKey, EdgeProps, KState, KVal, Key, OBSERVATION, Side, State,
+};
+use crate::tx::Take;
 use crate::value::{Algo, MoveClass, PathVal, Value};
 use std::collections::BTreeMap;
 
@@ -3106,6 +3111,836 @@ fn merge_lanes(s: &mut S, src: &str, dst: &str) -> crate::history::MergeData {
 fn state_of(s: &S, r: &str) -> std::rc::Rc<crate::state::State> {
     let tip = s.st.dag.live(r).and_then(|x| x.tip);
     s.st.dag.state_at(tip, &s.st.alloc)
+}
+
+const ARTIFACT_PATH: &str = "docs/notes.md";
+const ARTIFACT_MOVED: &str = "docs/notes-moved.md";
+const ARTIFACT_DELETE_REASON: &str = "Retired ordinary artifact";
+const ARTIFACT_POLICY: &str = "merge.policy.artifact";
+
+fn artifact_tip(s: &S, branch: &str) -> Option<u64> {
+    s.st.dag.live(branch).and_then(|r| r.tip)
+}
+
+fn artifact_edge(kind: &str, dst: Nid) -> EdgeKey {
+    EdgeKey {
+        kind: kind.into(),
+        dst,
+        disc: None,
+    }
+}
+
+fn artifact_policy_item(value: &str) -> Item {
+    Item::Policy(PolicyItem {
+        name: ARTIFACT_POLICY.into(),
+        value: Some(value.into()),
+    })
+}
+
+fn artifact_policy_key() -> Key {
+    Key::Schema(ItemKey::Policy(ARTIFACT_POLICY.into()))
+}
+
+fn assert_artifact_policy(state: &State, policy: Option<&str>) {
+    assert_eq!(
+        state.kstate(&artifact_policy_key()),
+        KState::Plain(policy.map(|value| KVal::Item(artifact_policy_item(value))))
+    );
+}
+
+fn write_artifact_policy(s: &mut S, branch: &str, value: &str) {
+    s.ok(
+        Cmd::Schema {
+            items: vec![artifact_policy_item(value)],
+            message: String::new(),
+        },
+        orch_on(branch),
+    );
+    assert_artifact_policy(&state_of(s, branch), (value != "none").then_some(value));
+}
+
+fn assert_artifact_observation(state: &State, artifact: Nid, expected_path: &str) {
+    let n = state.live(artifact).expect("live artifact observation");
+    let KState::Plain(Some(KVal::Observation(values))) =
+        state.kstate(&Key::Node(artifact, Aspect::Observation))
+    else {
+        panic!("missing plain artifact observation");
+    };
+    assert_eq!(values[0], path(expected_path));
+    assert_eq!(values, OBSERVATION.map(|name| n.fields.get(name).cloned()));
+}
+
+struct ArtifactHistory {
+    store: S,
+    artifact: Nid,
+    other: Option<Nid>,
+    base: u64,
+    deleted: u64,
+    edited: u64,
+}
+
+impl ArtifactHistory {
+    const COMMON_TARGET: Nid = Nid(2);
+    const EDIT_TARGET: Nid = Nid(3);
+
+    fn new(contextual: bool) -> Self {
+        let mut s = bound();
+        bind(&mut s);
+        let mut paths = vec![ARTIFACT_PATH.into()];
+        if contextual {
+            paths.push("docs/api.md".into());
+        }
+        let add = s.ok(
+            Cmd::FileAdd {
+                paths,
+                kind: None,
+                root: None,
+            },
+            in_tree(),
+        );
+        let Data::FileAdd(files) = add.data else {
+            panic!("expected FileAdd evidence");
+        };
+        assert_eq!(files.len(), if contextual { 2 } else { 1 });
+        assert!(files.iter().all(|f| f.2));
+        let registered_at = |expected| {
+            files
+                .iter()
+                .find(|f| crate::links::path_text(&f.0) == expected)
+                .expect("registered artifact at the expected path")
+                .1
+        };
+        let artifact = registered_at("project:docs/notes.md");
+        let other = contextual.then(|| registered_at("project:docs/api.md"));
+        assert_ne!(other, Some(artifact));
+
+        let link = |src, kind: &str, dst| Stmt::Link {
+            src: Target::Id(src),
+            kind: kind.into(),
+            dst: Target::Id(dst),
+            pinned: None,
+        };
+        s.ok(
+            tx(vec![link(artifact, "derived_from", Self::COMMON_TARGET)]),
+            in_tree(),
+        );
+        let base = artifact_tip(&s, "main").unwrap();
+        let base_state = state_of(&s, "main");
+        let u = base_state.live(artifact).unwrap();
+        let uid = crate::r4::uid::uid_file("project", ARTIFACT_PATH, None);
+        assert_eq!(u.uid, uid);
+        assert_eq!(s.st.alloc.uidx[&uid], artifact);
+        assert_eq!(u.kind, "artifact");
+        assert!(!u.fields.contains_key("origin_pred"));
+        assert_artifact_observation(&base_state, artifact, ARTIFACT_PATH);
+        assert_eq!(
+            u.out,
+            BTreeMap::from([(
+                artifact_edge("derived_from", Self::COMMON_TARGET),
+                EdgeProps::default()
+            )])
+        );
+
+        for lane in ["dead", "edit"] {
+            s.ok(
+                Cmd::BranchCreate {
+                    name: lane.into(),
+                    from: Some("main".into()),
+                    kind: None,
+                },
+                orch(),
+            );
+            assert_eq!(artifact_tip(&s, &format!("lane/{lane}")), Some(base));
+        }
+        let delete = s.ok(
+            tx(vec![Stmt::Delete {
+                target: Target::Id(artifact),
+                policy: None,
+                replaced_by: None,
+                release: false,
+                reason: Some(ARTIFACT_DELETE_REASON.into()),
+            }]),
+            orch_on("lane/dead"),
+        );
+        let deleted = delete.rev_new.unwrap();
+        assert_eq!(s.st.dag.commits[&deleted].parents, [base]);
+        let deleted_state = state_of(&s, "lane/dead");
+        let dead = &deleted_state.nodes[&artifact];
+        assert_eq!(
+            dead.fields.get("title"),
+            Some(&Value::Text(ARTIFACT_PATH.into()))
+        );
+        assert_eq!(
+            deleted_state.kstate(&Key::Node(artifact, Aspect::Observation)),
+            KState::ABSENT
+        );
+        assert!(!dead.fields.contains_key("aliases"));
+        assert_eq!(dead.out, u.out);
+
+        bind_lane(&mut s, "edit", true);
+        s.ok(
+            env_tree(vec![mv(ARTIFACT_PATH, ARTIFACT_MOVED)]),
+            Ctx::default(),
+        );
+        let relink = s.ok(
+            Cmd::FileRelink {
+                from: ARTIFACT_PATH.into(),
+                to: ARTIFACT_MOVED.into(),
+            },
+            on_lane("edit"),
+        );
+        assert_eq!(row(&relink, "target"), format!("#{}", artifact.0));
+        s.ok(
+            tx(vec![link(artifact, "derived_from", Self::EDIT_TARGET)]),
+            on_lane("edit"),
+        );
+        if let Some(other) = other {
+            s.ok(
+                tx(vec![link(other, "duplicate_of", artifact)]),
+                on_lane("edit"),
+            );
+            let edge = Key::Node(other, Aspect::Edge(artifact_edge("duplicate_of", artifact)));
+            for state in [&base_state, &deleted_state] {
+                assert!(state.live(other).unwrap().out.is_empty());
+                assert_eq!(state.kstate(&edge), KState::ABSENT);
+            }
+            let state = state_of(&s, "lane/edit");
+            assert!(state.live(other).is_some());
+            assert_eq!(
+                state.kstate(&edge),
+                KState::Plain(Some(KVal::Edge(EdgeProps::default())))
+            );
+        }
+        let edited = artifact_tip(&s, "lane/edit").unwrap();
+        let edited_state = state_of(&s, "lane/edit");
+        let edit = edited_state.live(artifact).unwrap();
+        assert_artifact_observation(&edited_state, artifact, ARTIFACT_MOVED);
+        assert_eq!(
+            edit.fields.get("aliases"),
+            Value::set(vec![path(ARTIFACT_PATH).unwrap()]).as_ref()
+        );
+        assert_eq!(
+            edit.out,
+            BTreeMap::from([
+                (
+                    artifact_edge("derived_from", Self::COMMON_TARGET),
+                    EdgeProps::default()
+                ),
+                (
+                    artifact_edge("derived_from", Self::EDIT_TARGET),
+                    EdgeProps::default()
+                ),
+            ])
+        );
+        let live = KVal::Live("artifact".into());
+        let deleted_value = KVal::Deleted {
+            kind: "artifact".into(),
+            reason: Some(ARTIFACT_DELETE_REASON.into()),
+            replaced_by: None,
+        };
+        let existence = Key::Node(artifact, Aspect::Existence);
+        for (state, expected) in [
+            (&base_state, live.clone()),
+            (&deleted_state, deleted_value),
+            (&edited_state, live),
+        ] {
+            assert_eq!(state.kstate(&existence), KState::Plain(Some(expected)));
+            let n = &state.nodes[&artifact];
+            assert_eq!(n.uid, uid);
+            assert!(!n.fields.contains_key("origin_pred"));
+            assert!(n.parent.is_none() && n.order.is_none());
+            assert!(n.conflicts.is_empty());
+            for target in [Self::COMMON_TARGET, Self::EDIT_TARGET] {
+                let t = state.live(target).unwrap();
+                assert_eq!(t.kind, "task");
+                assert!(!t.out.keys().any(|edge| edge.dst == artifact));
+            }
+        }
+        Self {
+            store: s,
+            artifact,
+            other,
+            base,
+            deleted,
+            edited,
+        }
+    }
+
+    fn refs(dead: Side) -> (&'static str, &'static str) {
+        match dead {
+            Side::Ours => ("lane/dead", "lane/edit"),
+            Side::Theirs => ("lane/edit", "lane/dead"),
+        }
+    }
+
+    fn at(&self, seq: u64) -> std::rc::Rc<State> {
+        self.store.st.dag.state_at(Some(seq), &self.store.st.alloc)
+    }
+
+    fn existence(&self) -> Key {
+        Key::Node(self.artifact, Aspect::Existence)
+    }
+
+    fn merge(&mut self, dead: Side, command: Option<&str>, strict: Option<bool>) -> Reply {
+        let (dst, src) = Self::refs(dead);
+        assert!(artifact_tip(&self.store, &crate::history::staging_name(dst, src)).is_none());
+        self.store.run(
+            Cmd::Merge {
+                src: src.into(),
+                into: Some(dst.into()),
+                policy: command.map(str::to_string),
+                strict,
+                base: None,
+                message: String::new(),
+            },
+            orch(),
+        )
+    }
+
+    /// Check the exact reply and commit before examining the value. Read the actual destination and stage
+    /// snapshots even on failure so a parent red distinguishes the selected side and the missing conflict.
+    fn check_merge(&self, reply: &Reply, case: &ArtifactMergeCase, parents: [u64; 2]) -> u64 {
+        let [before, source] = parents;
+        let dead = case.dead;
+        let (dst, src) = Self::refs(dead);
+        let stage_ref = crate::history::staging_name(dst, src);
+        let stage = artifact_tip(&self.store, &stage_ref);
+        let destination = artifact_tip(&self.store, dst).unwrap();
+        let observed = self.at(stage.unwrap_or(destination));
+        let Data::Merge(data) = &reply.data else {
+            panic!("{case:?}: no merge data: {:?}", reply.error);
+        };
+        let staged = self.other.is_some() || (case.conflict && case.strict.effective());
+        let expected = if staged {
+            (Outcome::Staged, 6, "staged")
+        } else {
+            (Outcome::Ok, 0, "landed")
+        };
+        let describe = || {
+            format!(
+                "{case:?}: destination {before}->{destination}, stage {stage:?}, candidate artifact live={}; conflicts={:?}",
+                observed.live(self.artifact).is_some(),
+                data.conflicts
+            )
+        };
+        assert_eq!(
+            (reply.outcome, reply.exit, data.outcome),
+            expected,
+            "{}",
+            describe()
+        );
+        let conflicts = if case.conflict {
+            vec![(
+                format!("#{}.existence", self.artifact.0),
+                "DeleteVsModify".into(),
+            )]
+        } else {
+            vec![]
+        };
+        assert_eq!(data.conflicts, conflicts, "{}", describe());
+        assert_eq!((data.into.as_str(), data.src.as_str()), (dst, src));
+        assert_eq!(data.lca, [self.base]);
+        assert!(!data.virtual_base && data.sync.is_none());
+        assert_eq!(artifact_tip(&self.store, src), Some(source));
+        assert_eq!(artifact_tip(&self.store, "main"), Some(self.base));
+        let seq = if staged {
+            assert_eq!(destination, before);
+            assert_eq!(data.staging_ref.as_deref(), Some(stage_ref.as_str()));
+            stage.expect("dedicated staged candidate")
+        } else {
+            assert_ne!(destination, before);
+            assert!(stage.is_none() && data.staging_ref.is_none());
+            destination
+        };
+        let commit = &self.store.st.dag.commits[&seq];
+        assert_eq!(commit.parents, [before, source]);
+        assert!(commit.sync_base.is_none() && commit.resolves.is_empty());
+        let expected_stage = if staged && (case.command.is_some() || case.strict.effective()) {
+            Some(Stage {
+                base: None,
+                policy: case.command.map(str::to_string),
+                strict: case.strict.effective(),
+            })
+        } else {
+            None
+        };
+        assert_eq!(commit.stage, expected_stage);
+        if let Some(other) = self.other {
+            let expectation = artifact_edge("duplicate_of", self.artifact);
+            let edge_key = Key::Node(other, Aspect::Edge(expectation.clone()));
+            let [violation] = data.violations.as_slice() else {
+                panic!("{case:?}: expected one violation: {:?}", data.violations);
+            };
+            assert_eq!(
+                violation.key,
+                format!("edge:#{}:duplicate_of:#{}", other.0, self.artifact.0)
+            );
+            assert_eq!(
+                (violation.class.as_str(), violation.code),
+                ("DanglingEdge", 66)
+            );
+            let [record] = commit.violations.as_slice() else {
+                panic!(
+                    "{case:?}: expected one stored Violation op: {:?}",
+                    commit.violations
+                );
+            };
+            assert_eq!(
+                (record.class, record.code, record.key.as_ref()),
+                ("DanglingEdge", 66, Some(&edge_key))
+            );
+            assert_eq!(
+                observed.live(other).unwrap().out,
+                BTreeMap::from([(expectation, EdgeProps::default())])
+            );
+        } else {
+            assert!(data.violations.is_empty(), "{:?}", data.violations);
+            assert!(commit.violations.is_empty(), "{:?}", commit.violations);
+        }
+        self.check_selected(&observed, case);
+        seq
+    }
+
+    fn check_selected(&self, state: &State, case: &ArtifactMergeCase) {
+        let selected = if case.selected == case.dead {
+            self.deleted
+        } else {
+            self.edited
+        };
+        let chosen = self.at(selected);
+        let expected_node = &chosen.nodes[&self.artifact];
+        let mut actual_node = state.nodes[&self.artifact].clone();
+        if case.conflict {
+            let base = self.at(self.base);
+            let dead = self.at(self.deleted);
+            let edit = self.at(self.edited);
+            let (o, t) = if case.dead == Side::Ours {
+                (&dead, &edit)
+            } else {
+                (&edit, &dead)
+            };
+            let plain = |s: &State| {
+                let KState::Plain(value) = s.kstate(&self.existence()) else {
+                    panic!("expected plain parent existence");
+                };
+                value
+            };
+            let image = |s: &State, expected_path| {
+                s.live(self.artifact).map(|n| {
+                    let image = crate::canon::node_image(&s.schema, n);
+                    assert_eq!(
+                        image.get(&Aspect::Field("path".into())),
+                        path(expected_path).map(KVal::Value).as_ref()
+                    );
+                    for name in OBSERVATION {
+                        assert_eq!(
+                            image.get(&Aspect::Field(name.into())),
+                            n.fields.get(name).cloned().map(KVal::Value).as_ref()
+                        );
+                    }
+                    assert!(
+                        !image
+                            .keys()
+                            .any(|a| matches!(a, Aspect::Edge(_) | Aspect::Hierarchy))
+                    );
+                    image
+                })
+            };
+            let conflict = Conflict {
+                class: "DeleteVsModify".into(),
+                base: plain(&base),
+                ours: plain(o),
+                theirs: plain(t),
+                prov: Some(case.selected),
+                images: [
+                    image(&base, ARTIFACT_PATH),
+                    image(o, ARTIFACT_MOVED),
+                    image(t, ARTIFACT_MOVED),
+                ],
+            };
+            assert_eq!(
+                state.kstate(&self.existence()),
+                KState::Conflict(Box::new(conflict.clone()))
+            );
+            assert_eq!(
+                actual_node.conflicts.remove(&Aspect::Existence),
+                Some(conflict)
+            );
+        } else {
+            assert_eq!(
+                state.kstate(&self.existence()),
+                chosen.kstate(&self.existence())
+            );
+        }
+        assert_eq!(&actual_node, expected_node, "{case:?}: exact selected node");
+        assert_eq!(
+            state.kstate(&Key::Node(self.artifact, Aspect::Observation)),
+            chosen.kstate(&Key::Node(self.artifact, Aspect::Observation))
+        );
+        for target in [Self::COMMON_TARGET, Self::EDIT_TARGET] {
+            assert!(state.live(target).is_some());
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum ArtifactStrict {
+    Off,
+    Store,
+    Command,
+}
+
+impl ArtifactStrict {
+    const ALL: [Self; 3] = [Self::Off, Self::Store, Self::Command];
+
+    fn configure(self, s: &mut S) -> Option<bool> {
+        match self {
+            Self::Off => None,
+            Self::Store => {
+                s.ok(
+                    Cmd::ConfigSet {
+                        key: "merge.strict".into(),
+                        value: "true".into(),
+                        scope: crate::confcmd::FileScope::Store,
+                    },
+                    Ctx::default(),
+                );
+                None
+            }
+            Self::Command => Some(true),
+        }
+    }
+
+    fn effective(self) -> bool {
+        !matches!(self, Self::Off)
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ArtifactMergeCase {
+    dead: Side,
+    stored: Option<&'static str>,
+    command: Option<&'static str>,
+    strict: ArtifactStrict,
+    selected: Side,
+    conflict: bool,
+}
+
+impl ArtifactMergeCase {
+    fn run(self, source_only: bool, contextual: bool) -> (ArtifactHistory, Reply, [u64; 2]) {
+        let mut history = ArtifactHistory::new(contextual);
+        let (dst, src) = ArtifactHistory::refs(self.dead);
+        if source_only {
+            write_artifact_policy(&mut history.store, src, "ours");
+        }
+        match self.stored {
+            Some("none") => {
+                write_artifact_policy(&mut history.store, dst, "theirs");
+                write_artifact_policy(&mut history.store, dst, "none");
+            }
+            Some(value) => write_artifact_policy(&mut history.store, dst, value),
+            None => assert_artifact_policy(&state_of(&history.store, dst), None),
+        }
+        let strict = self.strict.configure(&mut history.store);
+        let parents = [
+            artifact_tip(&history.store, dst).unwrap(),
+            artifact_tip(&history.store, src).unwrap(),
+        ];
+        let next_id = history.store.st.next_id;
+        let reply = history.merge(self.dead, self.command, strict);
+        assert_eq!(
+            history.store.st.next_id, next_id,
+            "{self:?}: unchanged allocator"
+        );
+        (history, reply, parents)
+    }
+
+    fn check(self) {
+        let (history, reply, before) = self.run(false, false);
+        history.check_merge(&reply, &self, before);
+    }
+}
+
+fn other_artifact_side(side: Side) -> Side {
+    match side {
+        Side::Ours => Side::Theirs,
+        Side::Theirs => Side::Ours,
+    }
+}
+
+fn artifact_side_policy(side: Side) -> &'static str {
+    match side {
+        Side::Ours => "ours",
+        Side::Theirs => "theirs",
+    }
+}
+
+#[test]
+fn ordinary_artifact_default_keeps_delete_vs_modify() {
+    for dead in [Side::Ours, Side::Theirs] {
+        for strict in ArtifactStrict::ALL {
+            for (stored, source_only) in [(None, false), (Some("none"), false), (None, true)] {
+                let case = ArtifactMergeCase {
+                    dead,
+                    stored,
+                    command: None,
+                    strict,
+                    selected: Side::Ours,
+                    conflict: true,
+                };
+                let (history, reply, before) = case.run(source_only, false);
+                let candidate = history.check_merge(&reply, &case, before);
+                assert_artifact_policy(&history.at(candidate), source_only.then_some("ours"));
+            }
+        }
+    }
+}
+
+#[test]
+fn ordinary_artifact_stored_provisional_policies_keep_conflicts() {
+    for dead in [Side::Ours, Side::Theirs] {
+        for strict in ArtifactStrict::ALL {
+            for (stored, selected) in [
+                ("delete-wins", dead),
+                ("resurrect", other_artifact_side(dead)),
+            ] {
+                ArtifactMergeCase {
+                    dead,
+                    stored: Some(stored),
+                    command: None,
+                    strict,
+                    selected,
+                    conflict: true,
+                }
+                .check();
+            }
+        }
+    }
+}
+
+#[test]
+fn ordinary_artifact_command_overrides_stored_provisional_policy() {
+    for dead in [Side::Ours, Side::Theirs] {
+        for strict in ArtifactStrict::ALL {
+            for (command, opposite, selected) in [
+                ("resurrect", "delete-wins", other_artifact_side(dead)),
+                ("delete-wins", "resurrect", dead),
+            ] {
+                for stored in [None, Some(opposite)] {
+                    ArtifactMergeCase {
+                        dead,
+                        stored,
+                        command: Some(command),
+                        strict,
+                        selected,
+                        conflict: true,
+                    }
+                    .check();
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn ordinary_artifact_stored_side_copies_the_whole_artifact() {
+    for dead in [Side::Ours, Side::Theirs] {
+        for strict in ArtifactStrict::ALL {
+            for selected in [Side::Ours, Side::Theirs] {
+                ArtifactMergeCase {
+                    dead,
+                    stored: Some(artifact_side_policy(selected)),
+                    command: None,
+                    strict,
+                    selected,
+                    conflict: false,
+                }
+                .check();
+            }
+        }
+    }
+}
+
+fn check_mixed_artifact_policies(agree: bool) {
+    let mut failures = Vec::new();
+    for dead in [Side::Ours, Side::Theirs] {
+        for (command, selected) in [
+            ("resurrect", other_artifact_side(dead)),
+            ("delete-wins", dead),
+        ] {
+            let stored_side = if agree {
+                selected
+            } else {
+                other_artifact_side(selected)
+            };
+            for strict in ArtifactStrict::ALL {
+                let case = ArtifactMergeCase {
+                    dead,
+                    stored: Some(artifact_side_policy(stored_side)),
+                    command: Some(command),
+                    strict,
+                    selected,
+                    conflict: true,
+                };
+                // Keep all directions, flags and strict settings independently visible on the failing parent.
+                let (history, reply, before) = case.run(false, false);
+                if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    history.check_merge(&reply, &case, before);
+                }))
+                .is_err()
+                {
+                    failures.push(case);
+                }
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "failed mixed policy cases: {failures:?}"
+    );
+}
+
+#[test]
+fn ordinary_artifact_command_overrides_stored_automatic_side() {
+    check_mixed_artifact_policies(false);
+}
+
+#[test]
+fn ordinary_artifact_command_retains_conflict_when_stored_side_agrees() {
+    check_mixed_artifact_policies(true);
+}
+
+#[test]
+fn ordinary_artifact_resolve_restores_live_only_owned_edge() {
+    for dead in [Side::Ours, Side::Theirs] {
+        let case = ArtifactMergeCase {
+            dead,
+            stored: Some("delete-wins"),
+            command: None,
+            strict: ArtifactStrict::Off,
+            selected: dead,
+            conflict: true,
+        };
+        let (mut history, reply, before) = case.run(false, false);
+        let landed = history.check_merge(&reply, &case, before);
+        let state = history.at(landed);
+        let edge = Key::Node(
+            history.artifact,
+            Aspect::Edge(artifact_edge("derived_from", ArtifactHistory::EDIT_TARGET)),
+        );
+        assert_eq!(state.kstate(&edge), KState::ABSENT);
+        let expected_edge = history.at(history.edited).kstate(&edge);
+        assert_eq!(
+            expected_edge,
+            KState::Plain(Some(KVal::Edge(EdgeProps::default())))
+        );
+        let selected = other_artifact_side(dead);
+        let take = match selected {
+            Side::Ours => Take::Ours,
+            Side::Theirs => Take::Theirs,
+        };
+        let choice = take.choice();
+        let (dst, _) = ArtifactHistory::refs(dead);
+        let resolve = history.store.ok(
+            tx(vec![Stmt::Resolve {
+                key: format!("#{}.existence", history.artifact.0),
+                take,
+            }]),
+            orch_on(dst),
+        );
+        let seq = resolve.rev_new.expect("explicit resolve wrote a commit");
+        assert_eq!(artifact_tip(&history.store, dst), Some(seq));
+        let commit = &history.store.st.dag.commits[&seq];
+        assert_eq!(commit.parents, [landed]);
+        assert_eq!(commit.resolves, [(history.existence(), choice)]);
+        assert_eq!(
+            commit.changeset.get(&edge),
+            Some(&(KState::ABSENT, expected_edge))
+        );
+        history.check_selected(
+            &history.at(seq),
+            &ArtifactMergeCase {
+                selected,
+                conflict: false,
+                ..case
+            },
+        );
+    }
+}
+
+#[test]
+fn ordinary_artifact_continue_reuses_recorded_policy() {
+    let case = ArtifactMergeCase {
+        dead: Side::Ours,
+        stored: None,
+        command: Some("resurrect"),
+        strict: ArtifactStrict::Command,
+        selected: Side::Theirs,
+        conflict: true,
+    };
+    let (mut history, reply, before) = case.run(false, false);
+    let initial = history.check_merge(&reply, &case, before);
+    let seed = history.at(initial);
+    assert_artifact_policy(&seed, None);
+    let expected_stage = Some(Stage {
+        base: None,
+        policy: Some("resurrect".into()),
+        strict: true,
+    });
+    let args = history.store.st.dag.commits[&initial].stage.clone();
+    assert_eq!(args, expected_stage);
+
+    let (dst, src) = ArtifactHistory::refs(case.dead);
+    let staging = crate::history::staging_name(dst, src);
+    write_artifact_policy(&mut history.store, dst, "ours");
+    let updated = artifact_tip(&history.store, dst).unwrap();
+    assert_ne!(updated, before[0]);
+    assert_eq!(
+        history.at(updated).nodes[&history.artifact],
+        history.at(before[0]).nodes[&history.artifact]
+    );
+    assert_artifact_policy(&history.at(history.base), None);
+    assert_artifact_policy(&state_of(&history.store, src), None);
+    assert_eq!(artifact_tip(&history.store, &staging), Some(initial));
+
+    let next_id = history.store.st.next_id;
+    let continued = history.store.run(
+        Cmd::MergeContinue {
+            src: Some(src.into()),
+            into: Some(dst.into()),
+        },
+        orch(),
+    );
+    assert_eq!(history.store.st.next_id, next_id);
+    let replay_case = ArtifactMergeCase {
+        stored: Some("ours"),
+        ..case
+    };
+    let replay = history.check_merge(&continued, &replay_case, [updated, before[1]]);
+    assert_ne!(replay, initial);
+    let restaged = &history.store.st.dag.commits[&replay];
+    assert_eq!(restaged.stage, args);
+    assert_artifact_policy(&history.at(replay), Some("ours"));
+    let key = artifact_policy_key();
+    assert_ne!(seed.kstate(&key), history.at(replay).kstate(&key));
+    assert!(!restaged.changeset.contains_key(&key));
+}
+
+#[test]
+fn ordinary_artifact_automatic_deletion_stages_other_owners_dangling_edge() {
+    for dead in [Side::Ours, Side::Theirs] {
+        let case = ArtifactMergeCase {
+            dead,
+            stored: Some(artifact_side_policy(dead)),
+            command: None,
+            strict: ArtifactStrict::Off,
+            selected: dead,
+            conflict: false,
+        };
+        case.check();
+        let (history, reply, before) = case.run(false, true);
+        history.check_merge(&reply, &case, before);
+    }
 }
 
 /// The lanes of an RK re-key ([RULES/link-merge-rules] LC-003): `lane/x` and `lane/y` fork from `main`, which holds
