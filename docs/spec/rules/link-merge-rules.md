@@ -13,6 +13,8 @@ The merge rules of R4's link intent ([40 §2.1]): file nodes (the widened `artif
 `path_moves`, `at` edges with their anchors, and path globs. They extend [RULES/merge-table] and run inside its
 procedure (PR rows): the same inputs b, o, t, the same first-match evaluation, the same dispositions. Where [40]
 reserves a rule, [40] wins over [AR] ([40 §5.5] is "authoritative" for these rows, [40 §2.11]).
+The owner's ruling R-1061 supersedes [40 §5.5]'s no-automatic-policy wording for ordinary plain LM-010 artifact
+existence only.
 
 The merge engine never reads the file system or git, so these rules are a pure function of the base, dst and src
 states ([40 §5.5], [AR §3.4] I28′, I30′). Conflicts that only the file system can settle land as conflict values and are
@@ -70,7 +72,7 @@ As [RULES/merge-table] §2. In addition:
 | LM-007 | `derived-existence` | `created-vs-dead` | `rekey` | - | clean | design | [40 §5.5] "created on side S … re-key, never resurrect"; [40 §2.10] I-F14 | [41 B1]: a removed identity is never brought back by a merge. |
 | LM-008 | `derived-existence` | `created-both-live` | `equal-existence` | - | clean | design | [40 §5.5] "the same uid created on both sides"; [40 §2.3] | Two lanes that link one file create one node. |
 | LM-009 | `derived-existence` | `same` | `take-o` | - | clean | derived | [RULES/merge-table MR-041] | - |
-| LM-010 | `derived-existence` | `deleted-vs-modified` | `policy` | DeleteVsModify | value | design | [40 §5.5] "existed at the LCA", "engine-deleted on one side, modified on the other"; [OP-5] | "no automatic policy for `artifact`": EP-014 and EP-013 give `none`, so dst's state stands provisionally. |
+| LM-010 | `derived-existence` | `deleted-vs-modified` | `policy` | DeleteVsModify | value | design | [40 §5.5] "existed at the LCA", "engine-deleted on one side, modified on the other"; [OP-5] | Under R-1061, in an ordinary merge, destination `ours` or `theirs` without a command override takes the whole artifact from that side, fixes it for RS-007 and emits no existence conflict. Default `none` keeps `DeleteVsModify` provisionally on dst. Stored `delete-wins` or `resurrect` keeps the conflict with the selected provisional side. The explicit command policy overrides the destination value and keeps the conflict with its selected provisional side. Contextual validation still applies. |
 | LM-011 | `derived-existence` | `ours-only` | `take-o` | - | clean | derived | [RULES/merge-table MR-043] | - |
 | LM-012 | `derived-existence` | `theirs-only` | `take-t` | - | clean | derived | [RULES/merge-table MR-044] | - |
 | LM-013 | `derived-existence` | `root-created-vs-dead` | `refuse-internal` | - | none | derived | [F08 §11.3]; [F19 §10.2] `internal`; [LQ/errors §5.5] E409; [40 §2.3]; [OP-4] | A root-node uid derives from the root name alone, so it cannot be re-keyed. [F08 §11.3] makes the case unreachable: `rm` of a root node is refused (E409's root-node case) and no other path deletes one, so a dead root node on one side is a failed internal check (review pass 1, P1-21). |
@@ -153,7 +155,7 @@ resolves each, so the model's R4 part (WP-92) and the replay rows can check the 
 | LV-006 | PathClaim | links-fix-same-as | explicit | links-fix | design | [40 §5.5] | - |
 | LV-007 | StatusFork-present-removed | links-fix-drop-or-restore | explicit | links-fix | design | [40 §5.5] | Never by path presence in the merged tree: the file there may be unrelated. |
 | LV-008 | composed-path | settle-verify | next-settle | - | design | [40 §5.5] | The alias is checked by E4 and E6; the link re-binds on exact evidence. |
-| LV-009 | DeleteVsModify-artifact | resolve | explicit | - | design | [40 §5.5]; [AR §5a.7] step 8 | No automatic policy. |
+| LV-009 | DeleteVsModify-artifact | resolve | explicit | - | design | [40 §5.5]; [AR §5a.7] step 8 | Explicitly settles an emitted file-node `DeleteVsModify`. |
 | LV-010 | merge-check-strict-links | refuse | missing,ambiguous,replaced,stale-anchor | - | design | [40 §5.4] | Part of the merge ritual, which reads the tree; never part of the merge engine. |
 | LV-011 | merge-check-uncommitted | list | observed_blob-empty | - | design | [40 §5.4] | "commit the move first". |
 
@@ -244,8 +246,11 @@ resolver constants only through the settle itself, which [F20] specifies.
    a gap: reaching it is a failed internal check (LR-006, [F19 §10.2] `internal`, exit 1). The model's generators draw
    root nodes live only, as [F08 §11.3] guarantees; a hand-built triple that reaches the row fails the test that built
    it.
-5. **`DeleteVsModify` on file nodes** (LM-010). "No automatic policy" is read as `none`: dst's state stands
-   provisionally until `resolve` ([RULES/merge-table] Open point 5).
+5. **`DeleteVsModify` on file nodes** (LM-010). For ordinary plain artifact existence, R-1061 gives a destination
+   `ours` or `theirs` the whole side when no command policy overrides it. The selected artifact is fixed for RS-007.
+   Default `none` keeps the conflict provisionally on dst, and stored `delete-wins` or `resurrect` sets its provisional
+   side. An explicit command policy takes priority and keeps the conflict with its selected provisional side.
+   Contextual validation still applies. An emitted conflict is explicitly settled through LV-009.
 6. **Glob wildcards** (CP-009). The literal-prefix rule needs the set of wildcard characters (`*`, `?`, `[` are
    assumed). The glob syntax belongs to [F08] with `files_owned`, `applies_to` and `path_globs`.
 7. **Anchor removed on one side, re-pinned on the other** (LM-022). Proposed `FieldEdit`, as for other edges
