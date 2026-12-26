@@ -14078,3 +14078,1077 @@ mod i34_directional {
         assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 }
+
+#[test]
+fn i25p_mr042_ordinary_outgoing_ownership() {
+    mr042_ordinary::check(mr042_ordinary::Family::Outgoing);
+}
+
+#[test]
+fn i25p_mr042_ordinary_incoming_ownership() {
+    mr042_ordinary::check(mr042_ordinary::Family::Incoming);
+}
+
+#[test]
+fn i25p_mr042_ordinary_historical_incoming() {
+    mr042_ordinary::check(mr042_ordinary::Family::Historical);
+}
+
+#[test]
+fn i25p_mr042_ordinary_unchanged_target() {
+    mr042_ordinary::check(mr042_ordinary::Family::Unchanged);
+}
+
+#[test]
+fn i25p_mr042_ordinary_task_priority_policies() {
+    mr042_ordinary::check(mr042_ordinary::Family::TaskPriority);
+}
+
+#[test]
+fn i25p_mr042_ordinary_note_title_policies() {
+    mr042_ordinary::check(mr042_ordinary::Family::NoteTitle);
+}
+
+mod mr042_ordinary {
+    use super::*;
+    use crate::canon::{self, CKey};
+    use crate::merge::{Op, Violation, i25p};
+    use crate::state::{Alloc, Changeset, EdgeKey, EdgeProps, Image, Side, State, Tomb};
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::fs::File;
+    use std::io::Read;
+    use std::path::Path;
+    use std::rc::Rc;
+
+    const TARGET: Nid = Nid(1);
+    const PEER: Nid = Nid(2);
+    const DELETE_LANE: &str = "lane/x";
+    const SURVIVE_LANE: &str = "lane/y";
+    const CONFLICT: &str = "DeleteVsModify";
+    const VIOLATION: (&str, u8) = ("DanglingEdge", 66);
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(super) enum Family {
+        Outgoing,
+        Incoming,
+        Historical,
+        Unchanged,
+        TaskPriority,
+        NoteTitle,
+    }
+
+    impl Family {
+        const ALL: [Self; 6] = [
+            Self::Outgoing,
+            Self::Incoming,
+            Self::Historical,
+            Self::Unchanged,
+            Self::TaskPriority,
+            Self::NoteTitle,
+        ];
+
+        fn token(self) -> &'static str {
+            match self {
+                Self::Outgoing => "outgoing",
+                Self::Incoming => "incoming",
+                Self::Historical => "historical",
+                Self::Unchanged => "unchanged",
+                Self::TaskPriority => "task-priority",
+                Self::NoteTitle => "note-title",
+            }
+        }
+
+        fn target_kind(self) -> &'static str {
+            match self {
+                Self::Historical | Self::NoteTitle => "note",
+                _ => "task",
+            }
+        }
+
+        fn edge(self) -> Option<(Nid, &'static str, Nid)> {
+            match self {
+                Self::Outgoing => Some((TARGET, "blocks", PEER)),
+                Self::Incoming => Some((PEER, "blocks", TARGET)),
+                Self::Historical => Some((PEER, "cites", TARGET)),
+                _ => None,
+            }
+        }
+
+        fn edge_key(self) -> Option<Key> {
+            self.edge().map(|(src, kind, dst)| {
+                Key::Node(
+                    src,
+                    Aspect::Edge(EdgeKey {
+                        kind: kind.into(),
+                        dst,
+                        disc: None,
+                    }),
+                )
+            })
+        }
+
+        fn edited_key(self) -> Member {
+            match self {
+                Self::Outgoing | Self::Incoming | Self::Historical => Member::Edge,
+                Self::Unchanged => Member::PeerTitle,
+                Self::TaskPriority | Self::NoteTitle => Member::TargetField,
+            }
+        }
+
+        fn selected(self, policy: Policy) -> Parent {
+            match (self, policy) {
+                (Self::Outgoing | Self::TaskPriority, Policy::Resurrect)
+                | (Self::NoteTitle, Policy::Default | Policy::Resurrect) => Parent::Survivor,
+                _ => Parent::Delete,
+            }
+        }
+
+        fn has_conflict(self) -> bool {
+            matches!(self, Self::Outgoing | Self::TaskPriority | Self::NoteTitle)
+        }
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Parent {
+        Delete,
+        Survivor,
+    }
+
+    #[derive(Clone, Copy)]
+    enum Direction {
+        DstDelete,
+        SrcDelete,
+    }
+
+    impl Direction {
+        const ALL: [Self; 2] = [Self::DstDelete, Self::SrcDelete];
+
+        fn token(self) -> &'static str {
+            match self {
+                Self::DstDelete => "dst-delete",
+                Self::SrcDelete => "src-delete",
+            }
+        }
+
+        fn parents(self) -> [Parent; 2] {
+            match self {
+                Self::DstDelete => [Parent::Delete, Parent::Survivor],
+                Self::SrcDelete => [Parent::Survivor, Parent::Delete],
+            }
+        }
+
+        fn refs(self) -> [&'static str; 2] {
+            match self {
+                Self::DstDelete => [DELETE_LANE, SURVIVE_LANE],
+                Self::SrcDelete => [SURVIVE_LANE, DELETE_LANE],
+            }
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    enum Policy {
+        Default,
+        DeleteWins,
+        Resurrect,
+    }
+
+    impl Policy {
+        const ALL: [Self; 3] = [Self::Default, Self::DeleteWins, Self::Resurrect];
+
+        fn flag(self) -> Option<&'static str> {
+            match self {
+                Self::Default => None,
+                Self::DeleteWins => Some("delete-wins"),
+                Self::Resurrect => Some("resurrect"),
+            }
+        }
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+    enum Member {
+        Existence,
+        Edge,
+        TargetField,
+        PeerTitle,
+    }
+
+    impl Member {
+        fn key(self, family: Family) -> Key {
+            match self {
+                Self::Existence => Key::Node(TARGET, Aspect::Existence),
+                Self::Edge => family.edge_key().expect("family has a directed edge"),
+                Self::TargetField => {
+                    let field = if family.target_kind() == "task" {
+                        "priority"
+                    } else {
+                        "title"
+                    };
+                    Key::Node(TARGET, Aspect::Field(field.into()))
+                }
+                Self::PeerTitle => Key::Node(PEER, Aspect::Field("title".into())),
+            }
+        }
+    }
+
+    struct Case {
+        label: String,
+        family: Family,
+        direction: Direction,
+        policy: Policy,
+        staged: bool,
+        commit_ref: String,
+        live: bool,
+        provisional: Option<Side>,
+        selected: Parent,
+        edge_present: bool,
+        peer_title: &'static str,
+        typed_conflict: bool,
+        typed_violation: bool,
+        validated_conflict: bool,
+        validated_violation: bool,
+        canonical_keys: Vec<Member>,
+    }
+
+    impl Case {
+        fn parse(
+            line_no: usize,
+            line: &str,
+            family: Family,
+            direction: Direction,
+            policy: Policy,
+        ) -> Self {
+            let label = format!(
+                "row {line_no} ({}/{}/{})",
+                family.token(),
+                direction.token(),
+                policy.flag().unwrap_or("default")
+            );
+            let fields: Vec<_> = line.split('\t').collect();
+            let [
+                family_token,
+                direction_token,
+                policy_token,
+                outcome,
+                commit_ref,
+                existence,
+                provisional,
+                selected,
+                edge,
+                title,
+                typed_conflict,
+                typed_violation,
+                validated_conflict,
+                validated_violation,
+                keys,
+            ] = fields.as_slice()
+            else {
+                panic!("malformed fixture {label}: expected 15 tab-separated columns");
+            };
+            assert_eq!(
+                [*family_token, *direction_token, *policy_token],
+                [
+                    family.token(),
+                    direction.token(),
+                    policy.flag().unwrap_or("default")
+                ],
+                "malformed fixture {label}: unexpected case identity"
+            );
+            let invalid = |field: &str, value: &str| -> ! {
+                panic!("malformed fixture {label}: invalid {field} {value:?}")
+            };
+            let pair = |field, value, yes, no| match value {
+                value if value == yes => true,
+                value if value == no => false,
+                _ => invalid(field, value),
+            };
+            let commit_ref = match *commit_ref {
+                DELETE_LANE
+                | SURVIVE_LANE
+                | "merge/lane/x/from/lane/y"
+                | "merge/lane/y/from/lane/x" => commit_ref.to_string(),
+                _ => invalid("commit_ref", commit_ref),
+            };
+            let mut canonical_keys = Vec::new();
+            if *keys != "-" {
+                for token in keys.split(',') {
+                    let key = match token {
+                        "existence" => Member::Existence,
+                        "edge" if family.edge().is_some() => Member::Edge,
+                        "target_field" => Member::TargetField,
+                        "peer_title" if family == Family::Unchanged => Member::PeerTitle,
+                        _ => invalid("first_parent_keys token", token),
+                    };
+                    assert!(
+                        canonical_keys.last().is_none_or(|last| *last < key),
+                        "malformed fixture {label}: duplicate or unordered first_parent_keys token {token}"
+                    );
+                    canonical_keys.push(key);
+                }
+            }
+            Self {
+                label: label.clone(),
+                family,
+                direction,
+                policy,
+                staged: pair("outcome", outcome, "staged", "landed"),
+                commit_ref,
+                live: pair("target_existence", existence, "live", "deleted"),
+                provisional: match *provisional {
+                    "ours" => Some(Side::Ours),
+                    "theirs" => Some(Side::Theirs),
+                    "-" => None,
+                    _ => invalid("provisional", provisional),
+                },
+                selected: if pair("target_value_side", selected, "S", "D") {
+                    Parent::Survivor
+                } else {
+                    Parent::Delete
+                },
+                edge_present: pair("edge_present", edge, "yes", "no"),
+                peer_title: if pair("peer_title", title, "edit", "base") {
+                    "peer edit"
+                } else {
+                    "peer"
+                },
+                typed_conflict: pair(
+                    "typed_conflicts",
+                    typed_conflict,
+                    "T.existence/DeleteVsModify",
+                    "-",
+                ),
+                typed_violation: pair(
+                    "typed_violations",
+                    typed_violation,
+                    "P:blocks:T/DanglingEdge/66",
+                    "-",
+                ),
+                validated_conflict: pair(
+                    "validated_conflicts",
+                    validated_conflict,
+                    "T.existence/DeleteVsModify",
+                    "-",
+                ),
+                validated_violation: pair(
+                    "validated_violations",
+                    validated_violation,
+                    "P:blocks:T/DanglingEdge/66",
+                    "-",
+                ),
+                canonical_keys,
+            }
+        }
+    }
+
+    fn fixture() -> Vec<Case> {
+        const BYTES: usize = 4_643;
+        const HEADER: &str = concat!(
+            "family\tdirection\tpolicy\toutcome\tcommit_ref\ttarget_existence\tprovisional\ttarget_value_side\t",
+            "edge_present\tpeer_title\ttyped_conflicts\ttyped_violations\tvalidated_conflicts\tvalidated_violations\t",
+            "first_parent_keys"
+        );
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/canonical/i25-mr042-ordinary-v1.cases");
+        let file = File::open(&path).unwrap_or_else(|error| {
+            panic!(
+                "fixture open {}: {:?}: {error}",
+                path.display(),
+                error.kind()
+            )
+        });
+        let metadata = file.metadata().expect("malformed fixture: metadata");
+        assert!(
+            metadata.is_file(),
+            "malformed fixture: expected a regular file"
+        );
+        let mut bytes = Vec::new();
+        file.take((BYTES + 1) as u64)
+            .read_to_end(&mut bytes)
+            .expect("malformed fixture: read failure");
+        assert_eq!(bytes.len(), BYTES, "malformed fixture: byte length");
+        let text = std::str::from_utf8(&bytes).expect("malformed fixture: UTF-8");
+        let mut lines = text
+            .strip_suffix('\n')
+            .expect("malformed fixture: final LF")
+            .split('\n');
+        assert_eq!(
+            lines.next(),
+            Some("i25-mr042-ordinary-v1"),
+            "malformed fixture: version"
+        );
+        assert_eq!(lines.next(), Some(HEADER), "malformed fixture: header");
+        let mut rows = Vec::with_capacity(36);
+        for family in Family::ALL {
+            for direction in Direction::ALL {
+                for policy in Policy::ALL {
+                    let line_no = rows.len() + 3;
+                    let line = lines
+                        .next()
+                        .unwrap_or_else(|| panic!("malformed fixture: missing row {line_no}"));
+                    rows.push(Case::parse(line_no, line, family, direction, policy));
+                }
+            }
+        }
+        assert!(
+            lines.next().is_none(),
+            "malformed fixture: unexpected trailing row"
+        );
+        rows
+    }
+
+    fn field_value(name: &str, value: Value) -> (Aspect, KVal) {
+        (Aspect::Field(name.into()), KVal::Value(value))
+    }
+
+    fn seed(kind: &str, title: &str) -> S {
+        let mut s = S::base();
+        s.ok(
+            tx(vec![
+                node("t", kind, &[("title", t(title))]),
+                node("p", "task", &[("title", t("peer"))]),
+            ]),
+            orch(),
+        );
+        if kind == "task" {
+            s.ok(
+                tx(vec![set(TARGET.0, &[("priority", P::Int(1))])]),
+                fresh_on("main"),
+            );
+        }
+        s.ok(branch("x", "main"), orch());
+        s.ok(branch("y", "main"), orch());
+        s.ok(delete(TARGET.0), fresh_on(DELETE_LANE));
+        s
+    }
+
+    fn survivor_edit(family: Family) -> Stmt {
+        match family.edge() {
+            Some((src, kind, dst)) => link(src.0, kind, dst.0),
+            None => match family {
+                Family::Unchanged => set(PEER.0, &[("title", t("peer edit"))]),
+                Family::TaskPriority => set(TARGET.0, &[("priority", P::Int(0))]),
+                Family::NoteTitle => set(TARGET.0, &[("title", t("new"))]),
+                _ => unreachable!("edge families have an edge"),
+            },
+        }
+    }
+
+    fn raw_pairs(
+        keys: impl IntoIterator<Item = Key>,
+        before: &State,
+        after: &State,
+        label: &str,
+    ) -> Changeset {
+        let mut expected = BTreeMap::new();
+        for key in keys {
+            let pair = (before.kstate(&key), after.kstate(&key));
+            assert_ne!(pair.0, pair.1, "{label}: expected stored no-op at {key:?}");
+            assert!(
+                expected.insert(key, pair).is_none(),
+                "{label}: duplicate expected stored key"
+            );
+        }
+        expected
+    }
+
+    struct Held {
+        base_seq: u64,
+        delete_seq: u64,
+        survivor_seq: u64,
+        base: Rc<State>,
+        delete: Rc<State>,
+        survivor: Rc<State>,
+    }
+
+    impl Held {
+        fn seq(&self, parent: Parent) -> u64 {
+            match parent {
+                Parent::Delete => self.delete_seq,
+                Parent::Survivor => self.survivor_seq,
+            }
+        }
+
+        fn view(&self, parent: Parent) -> &State {
+            match parent {
+                Parent::Delete => &self.delete,
+                Parent::Survivor => &self.survivor,
+            }
+        }
+
+        fn check(s: &S, case: &Case) -> Self {
+            let label = &case.label;
+            let family = case.family;
+            let base_seq = tip(s, "main").expect("held base");
+            let delete_seq = tip(s, DELETE_LANE).expect("held deletion");
+            let survivor_seq = tip(s, SURVIVE_LANE).expect("held survivor");
+            let base = state(s, "main");
+            let delete = state(s, DELETE_LANE);
+            let survivor = state(s, SURVIVE_LANE);
+            assert_ne!(delete_seq, survivor_seq, "{label}: distinct held tips");
+            for seq in [delete_seq, survivor_seq] {
+                assert_eq!(
+                    s.st.dag.commits[&seq].parents,
+                    [base_seq],
+                    "{label}: held parent of s{seq}"
+                );
+            }
+
+            let kind = family.target_kind();
+            let base_target = &base.nodes[&TARGET];
+            let base_peer = &base.nodes[&PEER];
+            assert_eq!(base.nodes.len(), 2, "{label}: two held nodes");
+            assert_ne!(
+                base_target.uid, base_peer.uid,
+                "{label}: distinct held UIDs"
+            );
+            assert!(base.schema_conflicts.is_empty(), "{label}: plain schema");
+            for (id, node, kind, title) in [
+                (
+                    TARGET,
+                    base_target,
+                    kind,
+                    if kind == "task" { "target" } else { "old" },
+                ),
+                (PEER, base_peer, "task", "peer"),
+            ] {
+                assert_eq!(node.uid, s.st.alloc.uid(id), "{label}: UID for {id:?}");
+                assert_eq!(node.kind, kind, "{label}: kind for {id:?}");
+                assert!(
+                    node.live()
+                        && node.parent.is_none()
+                        && node.order.is_none()
+                        && node.body.is_none()
+                        && node.conflicts.is_empty()
+                        && node.out.is_empty(),
+                    "{label}: plain root with no edges, body or conflicts at {id:?}"
+                );
+                assert_eq!(
+                    node.get(&base.schema, &Aspect::Status),
+                    None,
+                    "{label}: initial status"
+                );
+                let mut fields = BTreeMap::from([("title".into(), Value::Text(title.into()))]);
+                if id == TARGET && kind == "task" {
+                    fields.insert("priority".into(), Value::Enum("P1".into()));
+                }
+                assert_eq!(node.fields, fields, "{label}: held fields at {id:?}");
+            }
+
+            let tomb = Tomb {
+                reason: Some("gone".into()),
+                replaced_by: None,
+            };
+            let mut expected_delete = (*base).clone();
+            expected_delete.nodes.get_mut(&TARGET).unwrap().tomb = Some(tomb);
+            assert_eq!(
+                *delete, expected_delete,
+                "{label}: plain deletion and all retained values"
+            );
+            let existence = Member::Existence.key(family);
+            assert_eq!(
+                s.st.dag.commits[&delete_seq].changeset,
+                raw_pairs([existence.clone()], &base, &expected_delete, label),
+                "{label}: exact held deletion operation"
+            );
+
+            let mut expected_survivor = (*base).clone();
+            let edited = family.edited_key().key(family);
+            let value = match family {
+                Family::Outgoing | Family::Incoming | Family::Historical => {
+                    KVal::Edge(EdgeProps::default())
+                }
+                Family::Unchanged => KVal::Value(Value::Text("peer edit".into())),
+                Family::TaskPriority => KVal::Value(Value::Enum("P0".into())),
+                Family::NoteTitle => KVal::Value(Value::Text("new".into())),
+            };
+            let Key::Node(owner, aspect) = &edited else {
+                unreachable!("ordinary node key")
+            };
+            expected_survivor.nodes.get_mut(owner).unwrap().set_kstate(
+                &expected_survivor.schema,
+                aspect,
+                KState::Plain(Some(value)),
+            );
+            assert_eq!(
+                *survivor, expected_survivor,
+                "{label}: plain survivor with precisely the declared edit"
+            );
+            assert_eq!(
+                s.st.dag.commits[&survivor_seq].changeset,
+                raw_pairs([edited], &base, &expected_survivor, label),
+                "{label}: exact held survivor operation"
+            );
+            let live = KState::Plain(Some(KVal::Live(kind.into())));
+            assert_eq!(base.kstate(&existence), live, "{label}: base existence");
+            assert_eq!(
+                survivor.kstate(&existence),
+                live,
+                "{label}: survivor existence stayed live and equal to base"
+            );
+            Self {
+                base_seq,
+                delete_seq,
+                survivor_seq,
+                base,
+                delete,
+                survivor,
+            }
+        }
+    }
+
+    fn image(family: Family, survivor: bool) -> Image {
+        let title = match (
+            family.target_kind(),
+            survivor && family == Family::NoteTitle,
+        ) {
+            ("task", _) => "target",
+            ("note", true) => "new",
+            _ => "old",
+        };
+        let mut image = BTreeMap::from([field_value("title", Value::Text(title.into()))]);
+        if family.target_kind() == "task" {
+            let priority = if survivor && family == Family::TaskPriority {
+                "P0"
+            } else {
+                "P1"
+            };
+            let (field, value) = field_value("priority", Value::Enum(priority.into()));
+            image.insert(field, value);
+        }
+        image
+    }
+
+    fn candidate(case: &Case, held: &Held) -> State {
+        let family = case.family;
+        let selected = family.selected(case.policy);
+        assert_eq!(
+            selected, case.selected,
+            "{}: selected whole-node side",
+            case.label
+        );
+        let mut candidate = (*held.base).clone();
+        let mut target = held.view(selected).nodes[&TARGET].clone();
+        if family.has_conflict() {
+            let live = KVal::Live(family.target_kind().into());
+            let side = |parent| match parent {
+                Parent::Delete => KVal::Deleted {
+                    kind: family.target_kind().into(),
+                    reason: Some("gone".into()),
+                    replaced_by: None,
+                },
+                Parent::Survivor => live.clone(),
+            };
+            let side_image = |parent| (parent == Parent::Survivor).then(|| image(family, true));
+            let [ours, theirs] = case.direction.parents();
+            target.conflicts.insert(
+                Aspect::Existence,
+                Conflict {
+                    class: CONFLICT.into(),
+                    base: Some(live.clone()),
+                    ours: Some(side(ours)),
+                    theirs: Some(side(theirs)),
+                    prov: Some(if selected == ours {
+                        Side::Ours
+                    } else {
+                        Side::Theirs
+                    }),
+                    images: [
+                        Some(image(family, false)),
+                        side_image(ours),
+                        side_image(theirs),
+                    ],
+                },
+            );
+        }
+        candidate.nodes.insert(TARGET, target);
+        candidate
+            .nodes
+            .insert(PEER, held.survivor.nodes[&PEER].clone());
+        candidate
+    }
+
+    // The raw map uses actual row members, including the cold priority retained by a deleted Task.
+    // The fixture instead pins the keys of the canonical comparison, where that priority is absent.
+    fn stored_members(case: &Case, first: Parent) -> &'static [Member] {
+        use Member::{Edge, Existence, PeerTitle, TargetField};
+        let moved = case.family.selected(case.policy) != first;
+        match (case.family, first, moved) {
+            (Family::Outgoing, _, true) => &[Existence, Edge],
+            (Family::Incoming | Family::Historical, Parent::Delete, _) => &[Edge],
+            (Family::Unchanged, Parent::Delete, _) => &[PeerTitle],
+            (Family::TaskPriority | Family::NoteTitle, _, true) => &[Existence, TargetField],
+            _ => &[Existence],
+        }
+    }
+
+    fn canonical_key(state: &State, key: &Key) -> CKey {
+        let Key::Node(n, aspect) = key else {
+            unreachable!("ordinary node key")
+        };
+        canon::node_ckey(
+            state.nodes[n].uid,
+            aspect,
+            &|dst| state.nodes[&dst].uid,
+            false,
+        )
+    }
+
+    fn canonical_delta(s: &S, case: &Case, first: &State, child: &State) {
+        let project = |state: &State| {
+            let uid = |n| {
+                state
+                    .nodes
+                    .get(&n)
+                    .map_or_else(|| s.st.alloc.uid(n), |node| node.uid)
+            };
+            canon::canonical_state(state, &uid)
+        };
+        let before = project(first);
+        let after = project(child);
+        let changed: BTreeSet<_> = before
+            .keys()
+            .chain(after.keys())
+            .filter(|&key| before.get(key) != after.get(key))
+            .cloned()
+            .collect();
+        let wanted: BTreeSet<_> = case
+            .canonical_keys
+            .iter()
+            .map(|&member| canonical_key(first, &member.key(case.family)))
+            .collect();
+        assert_eq!(
+            wanted.len(),
+            case.canonical_keys.len(),
+            "{}: canonical key binding is injective",
+            case.label
+        );
+        assert_eq!(
+            changed, wanted,
+            "{}: canonical first-parent key set",
+            case.label
+        );
+    }
+
+    fn check_phase(
+        case: &Case,
+        phase: &str,
+        actual: &i25p::Result,
+        expected: &i25p::Projection,
+        expected_conflicts: bool,
+        expected_violations: bool,
+        held: &Held,
+    ) {
+        let label = &case.label;
+        let existence = Member::Existence.key(case.family);
+        let conflicts: Vec<_> = expected_conflicts
+            .then(|| {
+                (
+                    canonical_key(&held.base, &existence),
+                    existence,
+                    CONFLICT.into(),
+                )
+            })
+            .into_iter()
+            .collect();
+        assert_eq!(actual.conflicts, conflicts, "{label}: {phase} conflicts");
+
+        let violations: Vec<_> = expected_violations
+            .then(|| {
+                let key = Family::Incoming.edge_key().unwrap();
+                (Some(canonical_key(&held.base, &key)), Some(key), VIOLATION)
+            })
+            .into_iter()
+            .collect();
+        let observed: Vec<_> = actual
+            .violations
+            .iter()
+            .map(|(key, violation)| {
+                (
+                    key.clone(),
+                    violation.key.clone(),
+                    (violation.class, violation.code),
+                )
+            })
+            .collect();
+        assert_eq!(observed, violations, "{label}: {phase} violations");
+
+        let target = &actual.state.nodes[&held.base.nodes[&TARGET].uid];
+        assert_eq!(target.live, case.live, "{label}: {phase} target existence");
+        let (value, provisional) = match actual.state.values.get(&canonical_key(
+            &held.base,
+            &Member::Existence.key(case.family),
+        )) {
+            Some(canon::CVal::Conflict { prov, .. }) => ("conflict", *prov),
+            Some(canon::CVal::Plain(_)) => ("plain", None),
+            other => panic!("{label}: {phase} missing target existence: {other:?}"),
+        };
+        assert_eq!(
+            provisional, case.provisional,
+            "{label}: {phase} provisional side ({value})"
+        );
+        let edge_present = case.family.edge_key().is_some_and(|edge| {
+            actual
+                .state
+                .values
+                .contains_key(&canonical_key(&held.base, &edge))
+        });
+        assert_eq!(
+            edge_present, case.edge_present,
+            "{label}: {phase} family edge"
+        );
+        assert_eq!(
+            actual.state, *expected,
+            "{label}: {phase} complete projection (including ordered sides and images)"
+        );
+    }
+
+    fn check_reply(case: &Case, reply: &Reply, validated: &i25p::Result, base_seq: u64) {
+        let label = &case.label;
+        let [dst, src] = case.direction.refs();
+        let (outcome, exit, disposition, stage) = if case.staged {
+            (Outcome::Staged, 6, "staged", Some(case.commit_ref.as_str()))
+        } else {
+            (Outcome::Ok, 0, "landed", None)
+        };
+        assert_eq!(
+            reply.outcome, outcome,
+            "{label}: command disposition {:?}",
+            reply.error
+        );
+        assert_eq!(reply.exit, exit, "{label}: command exit");
+        let result = data(reply);
+        assert_eq!(
+            (result.src.as_str(), result.into.as_str()),
+            (src, dst),
+            "{label}: command ref names"
+        );
+        assert_eq!(result.outcome, disposition, "{label}: reported disposition");
+        assert_eq!(result.lca, [base_seq], "{label}: reported single base");
+        assert!(
+            !result.virtual_base && result.sync.is_none(),
+            "{label}: standalone direct command"
+        );
+        assert_eq!(result.staging_ref.as_deref(), stage, "{label}: stage name");
+        let conflicts: Vec<_> = case
+            .validated_conflict
+            .then(|| (format!("#{}.existence", TARGET.0), CONFLICT.into()))
+            .into_iter()
+            .collect();
+        assert_eq!(result.conflicts, conflicts, "{label}: reported conflicts");
+        let violations: Vec<_> = result
+            .violations
+            .iter()
+            .map(|v| (&v.key, (v.class.as_str(), v.code)))
+            .collect();
+        let edge = format!("edge:#{}:blocks:#{}", PEER.0, TARGET.0);
+        let expected: Vec<_> = case
+            .validated_violation
+            .then_some((&edge, VIOLATION))
+            .into_iter()
+            .collect();
+        assert_eq!(violations, expected, "{label}: reported violations");
+        assert_eq!(
+            result
+                .violations
+                .iter()
+                .map(|v| (&v.description, &v.suggested))
+                .collect::<Vec<_>>(),
+            validated
+                .violations
+                .iter()
+                .map(|(_, v)| (&v.description, &v.suggested))
+                .collect::<Vec<_>>(),
+            "{label}: reported diagnostic details"
+        );
+    }
+
+    fn refs(s: &S) -> BTreeMap<String, Option<u64>> {
+        s.st.dag
+            .live_refs()
+            .map(|r| (r.name.clone(), r.tip))
+            .collect()
+    }
+
+    fn exercise(mut s: S, case: &Case) {
+        let label = &case.label;
+        let held = Held::check(&s, case);
+        let parents = case.direction.parents();
+        let [dst_seq, src_seq] = parents.map(|parent| held.seq(parent));
+        let [dst, src] = case.direction.refs();
+        let first = held.view(parents[0]);
+        let second = held.view(parents[1]);
+        let policy = case.policy.flag();
+        let cmd = policy.map_or_else(|| merge(src, dst), |flag| merge_p(src, dst, flag));
+        let mut expected_refs = refs(&s);
+        let stage = format!("merge/{dst}/from/{src}");
+        assert!(
+            !expected_refs.contains_key(&stage),
+            "{label}: no preexisting stage"
+        );
+        let mut expected_ids: BTreeSet<_> = s.st.dag.commits.keys().copied().collect();
+        let expected = candidate(case, &held);
+
+        let (reply, frames) = i25p::capture(|| s.run(cmd, fresh_on(dst)));
+        let [frame] = frames.as_slice() else {
+            panic!(
+                "{label}: expected one direct merge frame, got {}",
+                frames.len()
+            );
+        };
+        assert_eq!(
+            frame.context.op,
+            Op::Merge,
+            "{label}: direct merge operation"
+        );
+        assert_eq!(
+            frame.context.policy.as_deref(),
+            policy,
+            "{label}: actual policy flag"
+        );
+        assert!(
+            !frame.context.strict && !frame.context.dst_main && !frame.context.dst_plan,
+            "{label}: ordinary non-strict lane merge"
+        );
+        assert!(
+            frame.context.auto.is_empty(),
+            "{label}: no configured automatic overrides"
+        );
+        let project = |state: &State| i25p::project(state, &|n| s.st.alloc.uid(n));
+        assert_eq!(
+            frame.raw,
+            [&*held.base, first, second].map(project),
+            "{label}: ordered held inputs"
+        );
+        assert_eq!(
+            frame.effective.as_ref(),
+            Some(&frame.raw),
+            "{label}: unchanged effective inputs"
+        );
+
+        let typed = frame.typed.as_ref().expect("EP-MG typed result");
+        let validated = frame.validated.as_ref().expect("EP-WD validated result");
+        let projected = project(&expected);
+        check_phase(
+            case,
+            "EP-MG",
+            typed,
+            &projected,
+            case.typed_conflict,
+            case.typed_violation,
+            &held,
+        );
+        assert!(
+            typed.violations.is_empty(),
+            "{label}: validation diagnostics are absent at EP-MG"
+        );
+        assert_eq!(
+            frame.validation_entry.as_ref(),
+            Some(typed),
+            "{label}: EP-WD entry"
+        );
+        check_phase(
+            case,
+            "EP-WD",
+            validated,
+            &projected,
+            case.validated_conflict,
+            case.validated_violation,
+            &held,
+        );
+        assert_eq!(
+            validated.conflicts, typed.conflicts,
+            "{label}: EP-WD preserves conflict set"
+        );
+        check_reply(case, &reply, validated, held.base_seq);
+
+        let actual_ref = if case.staged { stage.as_str() } else { dst };
+        assert_eq!(case.commit_ref, actual_ref, "{label}: specified commit ref");
+        let child_seq = reply
+            .commit
+            .unwrap_or_else(|| panic!("{label}: no merge commit"));
+        assert_eq!(
+            reply.rev_new,
+            Some(child_seq),
+            "{label}: reported new revision"
+        );
+        assert!(
+            expected_ids.insert(child_seq),
+            "{label}: new commit identity"
+        );
+        assert_eq!(
+            s.st.dag.commits.keys().copied().collect::<BTreeSet<_>>(),
+            expected_ids,
+            "{label}: exactly one new commit"
+        );
+        expected_refs.insert(actual_ref.into(), Some(child_seq));
+        assert_eq!(refs(&s), expected_refs, "{label}: exact ref names and tips");
+        let commit = &s.st.dag.commits[&child_seq];
+        assert_eq!(commit.kind, "merge", "{label}: new commit kind");
+        assert_eq!(
+            commit.parents,
+            [dst_seq, src_seq],
+            "{label}: ordered commit parents"
+        );
+        assert_eq!(
+            commit.ref_id,
+            s.st.dag.live(actual_ref).unwrap().id,
+            "{label}: commit ref identity"
+        );
+
+        let materialized_first = s.st.dag.state_at(Some(commit.parents[0]), &s.st.alloc);
+        assert_eq!(
+            *materialized_first, *first,
+            "{label}: materialized first parent is held destination"
+        );
+        let child = state(&s, actual_ref);
+        assert_eq!(*child, expected, "{label}: complete materialized child");
+        assert_eq!(
+            project(&child),
+            validated.state,
+            "{label}: materialized / validated projection"
+        );
+        assert_eq!(
+            child.nodes[&PEER].text("title"),
+            Some(case.peer_title),
+            "{label}: peer title"
+        );
+
+        let members = stored_members(case, parents[0]);
+        let wanted = raw_pairs(
+            members.iter().map(|member| member.key(case.family)),
+            first,
+            &expected,
+            label,
+        );
+        assert_eq!(
+            commit.changeset, wanted,
+            "{label}: stored first-parent operation map"
+        );
+        let records: Vec<Violation> = validated
+            .violations
+            .iter()
+            .map(|(_, v)| v.clone())
+            .collect();
+        assert_eq!(
+            commit.violations, records,
+            "{label}: separate persisted violations"
+        );
+        canonical_delta(&s, case, &materialized_first, &child);
+    }
+
+    pub(super) fn check(family: Family) {
+        let cases = fixture();
+        let cases: Vec<_> = cases.iter().filter(|case| case.family == family).collect();
+        assert_eq!(cases.len(), 6, "{}: fixture family product", family.token());
+        let kind = family.target_kind();
+        let mut held = seed(kind, if kind == "task" { "target" } else { "old" });
+        held.ok(tx(vec![survivor_edit(family)]), fresh_on(SURVIVE_LANE));
+        for case in cases {
+            exercise(
+                S {
+                    st: held.st.clone(),
+                },
+                case,
+            );
+        }
+    }
+}
