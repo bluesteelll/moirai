@@ -542,15 +542,15 @@ model scale.
 
 ### 8.1 `store.kahn-fallback-edges` (P22)
 
-- **Counted quantity.** For a candidate that adds precedence edges, `e` = the number of added `blocks` and `gates` edges
+- **Counted quantity.** For every candidate eligible for [F13 §5] V03, `e` = the number of added `blocks` and `gates` edges
   plus the number of implied exogenous edges ([AR §3.4] I5′) whose endpoints moved in the candidate.
 - **Rule.**
   - If `e > P22`, the acyclicity validator (V03 of [F13 §5]) runs full Kahn over the combined precedence graph. Implied
     edges are derived on the fly from the parent CSR and never materialised ([71] RAM-m4).
-  - Otherwise it runs incremental Pearce–Kelly for each such edge ([AR §5a.7] step 6).
+  - Otherwise it runs incremental Pearce–Kelly for every edge that [F13 §5] V03 checks, including added direct `child→parent` edges.
   - P22 = 0 means "always Kahn".
-- **Decision point.** Every validation of a candidate: plain writes, `TX` deferred validators, merge, sync, import, revert
-  and cherry-pick. [AR §5a.7] names the fallback for merges; applying the same rule to every candidate is a resolution
+- **Decision point.** Each time V03 runs on a candidate, including plain writes, `TX` deferred validation, merge, sync,
+  import, revert and cherry-pick. [AR §5a.7] describes the fallback at merge. The same rule applies across these operations
   (OP-17-14).
 - **Visibility.** I. Both algorithms decide acyclicity of the same graph, and the violation reports the canonical witness
   that [F13 §5] V03 defines, not an algorithm-dependent path.
@@ -746,7 +746,7 @@ the reference model and the engine reach every threshold-gated path at model sca
 | rollup, dictionary retrain | P15–P17 | small base; 25 % growth |
 | FTS tier 2 and mixed segment sets | P18 | 16 rows |
 | promotion by ops, bytes or age; after rollup | P19–P21 | 16 ops, 1 KiB, 2 checkpoints |
-| full Kahn | P22 | 5 precedence edges in one candidate |
+| full Kahn | P22 | 5 edges counted by §8.1 in one candidate |
 | incomplete `affected` | P23 | a node with more than 4 citers deleted, retracted or superseded |
 | loose objects versus packs; pack split | P24, P25 | exports of ≤ 2 and > 16 objects (M4, M5 streams) |
 | lock timeout | P26, P27 | the simulator's lock-delay tail |
@@ -904,8 +904,8 @@ body-placement hole (measurement 6). P35's production value is `HOLE(F10-hist-co
 - **OP-17-13 (promotion eligibility).** Refs of kind `work` other than `main`, and `plan` refs, are promoted. Staging, import,
   orphan and tag refs are not. [AR §5a.3] says "a branch" without naming kinds. Staging and import refs are short-lived, and
   tags are pinned sets.
-- **OP-17-14 (the Kahn fallback everywhere).** The fallback applies to every candidate that adds precedence edges, not only to
-  merges ([AR §5a.7] names it for merges). A bulk import or a large `TX` benefits the same way. The violation witness must be
+- **OP-17-14 (the Kahn fallback everywhere).** The fallback applies each time [F13 §5] V03 runs on a candidate.
+  [AR §5a.7] describes it at merge. A bulk import or a large `TX` benefits the same way. The violation witness must be
   canonical ([F13 §5] V03), or the fallback would be visible.
 - **OP-17-15 (the `suspect` budget). Closed: decided 2026-09-28 (OQ-P-1 (a)).** [AR §2.5] says "a violation record is written" beyond the
   budget. `Violation` ops exist only on staging refs ([AR §4.6]), and I9 forbids leaving the bitset stale. [50 §5.8] reads
