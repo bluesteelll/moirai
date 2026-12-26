@@ -6498,6 +6498,192 @@ fn mv(n: u32, under: Option<u32>) -> Cmd {
     }])
 }
 
+/// I4 and RS-007 F4: V05 names a residual cycle after the ordinary merge exhausts its repairable keys.
+#[test]
+fn i4_f4_an_ordinary_merge_retains_the_unrepairable_cycle() {
+    use crate::merge::{Op, i25p};
+    use crate::state::Alloc;
+    use std::collections::BTreeSet;
+
+    const OURS: &str = "lane/x";
+    const THEIRS: &str = "lane/y";
+    const STAGE: &str = "merge/lane/x/from/lane/y";
+
+    let mut s = S::base();
+    let names = ["one", "two", "three", "four", "five", "six", "seven"];
+    s.ok(
+        tx(names.into_iter().map(|name| task(name, name)).collect()),
+        orch(),
+    );
+    let roots = state(&s, "main");
+    assert!(
+        roots
+            .nodes
+            .values()
+            .all(|node| node.live() && node.parent.is_none())
+    );
+    let mut ids: Vec<_> = roots.nodes.keys().map(|id| id.0).collect();
+    ids.sort_unstable();
+    let [first, second, third, p, q, x, y]: [u32; 7] = ids.try_into().unwrap();
+    // V05 keys B↔C at C, distinct from the earlier V01 diagnostics on A and B.
+    let mut cycle_roles = [first, second, third];
+    cycle_roles.sort_by_key(|&n| s.st.alloc.uid(Nid(n)));
+    let [c, a, b] = cycle_roles;
+
+    let move_on = |s: &mut S, lane: &str, moves: &[(u32, u32)]| {
+        s.ok(
+            tx(moves
+                .iter()
+                .map(|&(child, parent)| Stmt::Move {
+                    target: Target::Id(Nid(child)),
+                    under: Some(Target::Id(Nid(parent))),
+                    position: None,
+                })
+                .collect()),
+            fresh_on(lane),
+        )
+        .commit
+        .unwrap()
+    };
+    let base = move_on(&mut s, "main", &[(a, c), (b, c), (x, p), (y, q)]);
+    for lane in [OURS, THEIRS] {
+        s.ok(branch(lane, "main"), orch());
+        assert_eq!(tip(&s, lane), Some(base));
+    }
+    let early_ours = move_on(&mut s, OURS, &[(q, c), (y, c)]);
+    let early_theirs = move_on(&mut s, THEIRS, &[(p, c), (x, c)]);
+    let a_move = move_on(&mut s, OURS, &[(a, x)]);
+    let b_move = move_on(&mut s, THEIRS, &[(b, y)]);
+    let ours = move_on(&mut s, OURS, &[(c, a)]);
+    let theirs = move_on(&mut s, THEIRS, &[(c, b)]);
+
+    let (reply, frames) = i25p::capture(|| {
+        s.run(
+            Cmd::Merge {
+                src: THEIRS.into(),
+                into: Some(OURS.into()),
+                policy: None,
+                strict: Some(false),
+                base: None,
+                message: String::new(),
+            },
+            fresh_on(OURS),
+        )
+    });
+    let [frame] = frames.as_slice() else {
+        panic!("expected one ordinary merge frame")
+    };
+    assert_eq!(frame.context.op, Op::Merge);
+    assert!(!frame.context.strict && !frame.context.dst_main && !frame.context.dst_plan);
+    assert!(frame.context.seed.is_empty());
+    assert_eq!(frame.effective.as_ref(), Some(&frame.raw));
+    let uid = |n| s.st.alloc.uid(Nid(n));
+    let project = |snapshot| {
+        i25p::project(&s.st.dag.state_at(Some(snapshot), &s.st.alloc), &|n| {
+            s.st.alloc.uid(n)
+        })
+    };
+    assert_eq!(frame.raw, [base, ours, theirs].map(project));
+    let parents = |projection: &i25p::Projection| {
+        assert_eq!(projection.nodes.len(), 7);
+        [a, b, c, p, q, x, y].map(|n| {
+            let task = &projection.nodes[&uid(n)];
+            assert!(task.live && task.kind == "task");
+            task.parent
+        })
+    };
+    let expected_inputs = [
+        [Some(c), Some(c), None, None, None, Some(p), Some(q)],
+        [Some(x), Some(c), Some(a), None, Some(c), Some(p), Some(c)],
+        [Some(c), Some(y), Some(b), Some(c), None, Some(c), Some(q)],
+    ];
+    for (input, expected) in frame.raw.iter().zip(expected_inputs) {
+        assert_eq!(parents(input), expected.map(|parent| parent.map(uid)));
+    }
+    let origin = |seq| {
+        let commit = &s.st.dag.commits[&seq];
+        (commit.hlc, commit.id)
+    };
+    let moves = [early_ours, early_theirs, a_move, b_move, ours, theirs].map(origin);
+    assert!(moves.windows(2).all(|pair| pair[0] < pair[1]));
+    for ((side, node), expected) in [(1, y), (2, x), (1, a), (2, b), (1, c), (2, c)]
+        .into_iter()
+        .zip(moves)
+    {
+        assert_eq!(frame.origins.get(&(side, uid(node))), Some(&expected));
+    }
+
+    let typed = frame.typed.as_ref().unwrap();
+    let typed_parents = parents(&typed.state);
+    assert_eq!(
+        (typed_parents[1], typed_parents[2]),
+        (Some(uid(c)), Some(uid(b))),
+        "EP-MG must retain the residual B-C cycle for B=#{b}, C=#{c}"
+    );
+    assert_eq!(typed_parents, [c, c, b, c, c, c, c].map(|n| Some(uid(n))));
+    assert_eq!(typed.skipped, BTreeSet::from([uid(a), uid(b)]));
+    assert!(typed.conflicts.is_empty() && typed.violations.is_empty());
+    assert!(typed.hints.is_empty() && typed.keyed_hints.is_empty());
+
+    assert_eq!(frame.validation_entry.as_ref(), Some(typed));
+    let validated = frame.validated.as_ref().unwrap();
+    assert_eq!(validated.state, typed.state);
+    assert_eq!(validated.skipped, typed.skipped);
+    assert!(validated.conflicts.is_empty() && validated.hints.is_empty());
+    let hierarchy_key = |id| Some(Key::Node(Nid(id), Aspect::Hierarchy));
+    let hierarchy_violations: Vec<_> = validated
+        .violations
+        .iter()
+        .filter(|(_, v)| v.class == "HierarchyCycle")
+        .map(|(_, v)| &v.key)
+        .collect();
+    assert_eq!(hierarchy_violations.len(), 3);
+    for key in [a, b, c].map(hierarchy_key) {
+        assert!(
+            hierarchy_violations.contains(&&key),
+            "missing hierarchy violation at {key:?}"
+        );
+    }
+    assert_eq!(
+        (reply.outcome, reply.exit),
+        (Outcome::Staged, 6),
+        "{:?}",
+        reply.error
+    );
+    let d = data(&reply);
+    assert_eq!((d.src.as_str(), d.into.as_str()), (THEIRS, OURS));
+    assert_eq!(d.lca, [base]);
+    assert!(!d.virtual_base && d.sync.is_none());
+    assert_eq!(
+        (d.outcome, d.staging_ref.as_deref()),
+        ("staged", Some(STAGE))
+    );
+    assert!(d.conflicts.is_empty() && d.hints.is_empty() && d.notices.is_empty());
+    let [a_key, b_key, c_key] = [a, b, c].map(|n| format!("#{n}.parent"));
+    let mut expected = [
+        (a_key.as_str(), "HierarchyCycle"),
+        (b_key.as_str(), "HierarchyCycle"),
+        (c_key.as_str(), "HierarchyCycle"),
+        (c_key.as_str(), "Cycle"),
+    ];
+    expected.sort_unstable();
+    let mut actual = violations(d);
+    actual.sort_unstable();
+    let staged = reply.commit.unwrap();
+    assert_eq!(s.st.dag.commits[&staged].parents, [ours, theirs]);
+    assert_eq!(
+        [OURS, THEIRS, STAGE].map(|lane| tip(&s, lane)),
+        [ours, theirs, staged].map(Some)
+    );
+    assert_eq!(project(staged), validated.state);
+    assert_eq!(
+        actual, expected,
+        "EP-WD violations: {:?}",
+        validated.violations
+    );
+    assert_eq!(validated.violations.len(), 4);
+}
+
 /// [F13 §5] I37′: a one-sided move supplies the hierarchy for the implied blocker that V03 reports.
 #[test]
 fn i37p_store_merge_rederives_implied_edges_after_one_sided_move() {
