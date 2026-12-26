@@ -15156,4 +15156,654 @@ mod mr042_ordinary {
             );
         }
     }
+
+    const ORIGINAL_TASK_BODY: &str = "Original task body.\n";
+    const EDITED_TASK_BODY: &str = "Edited task body.\nSecond line.\n";
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    pub(super) enum Nonfield {
+        Hierarchy,
+        Body,
+        Status,
+        Counter,
+    }
+
+    impl Nonfield {
+        fn token(self) -> &'static str {
+            match self {
+                Self::Hierarchy => "hierarchy",
+                Self::Body => "body",
+                Self::Status => "status",
+                Self::Counter => "counter",
+            }
+        }
+
+        fn target(self) -> Nid {
+            if self == Self::Hierarchy {
+                Nid(3)
+            } else {
+                TARGET
+            }
+        }
+
+        fn write(self, target: Nid) -> Cmd {
+            match self {
+                Self::Hierarchy => tx(vec![Stmt::Move {
+                    target: Target::Id(target),
+                    under: Some(Target::Id(PEER)),
+                    position: Some(crate::tx::Position::First),
+                }]),
+                Self::Body => tx(vec![task_body(target, EDITED_TASK_BODY)]),
+                Self::Status => tx(vec![set(target.0, &[("status", t("in_progress"))])]),
+                Self::Counter => tx(vec![Stmt::Set {
+                    target: Target::Id(target),
+                    fields: vec![],
+                    incr: vec![("reopen_count".into(), 1)],
+                    body: None,
+                    guard: None,
+                }]),
+            }
+        }
+
+        fn edit(self, target: Nid, survivor: &State) -> (Key, KVal) {
+            let (aspect, value) = match self {
+                Self::Hierarchy => {
+                    let order = survivor.nodes[&target].order.clone();
+                    assert!(order.is_some(), "hierarchy: survivor child has an order");
+                    (
+                        Aspect::Hierarchy,
+                        KVal::Hierarchy {
+                            parent: Some(PEER),
+                            order,
+                        },
+                    )
+                }
+                Self::Body => (Aspect::Body, task_text(EDITED_TASK_BODY)),
+                Self::Status => (Aspect::Status, edited_status()),
+                Self::Counter => (
+                    Aspect::Counter("reopen_count".into()),
+                    KVal::Value(Value::Counter(1)),
+                ),
+            };
+            (Key::Node(target, aspect), value)
+        }
+
+        fn image(self, edited: bool) -> Image {
+            let mut image = Image::from([field_value("title", Value::Text("target".into()))]);
+            match (self, edited) {
+                (Self::Body, false) => image.insert(Aspect::Body, task_text(ORIGINAL_TASK_BODY)),
+                (Self::Body, true) => image.insert(Aspect::Body, task_text(EDITED_TASK_BODY)),
+                (Self::Status, true) => image.insert(Aspect::Status, edited_status()),
+                (Self::Counter, true) => image.insert(
+                    Aspect::Counter("reopen_count".into()),
+                    KVal::Value(Value::Counter(1)),
+                ),
+                _ => None,
+            };
+            image
+        }
+    }
+
+    fn task_body(target: Nid, text: &str) -> Stmt {
+        Stmt::Set {
+            target: Target::Id(target),
+            fields: vec![],
+            incr: vec![],
+            body: Some(Some(text.into())),
+            guard: None,
+        }
+    }
+
+    fn task_text(text: &str) -> KVal {
+        KVal::Body(crate::state::Body::Text(text.into()))
+    }
+
+    fn edited_status() -> KVal {
+        KVal::Status {
+            status: "in_progress".into(),
+            resolution: "none".into(),
+        }
+    }
+
+    fn task_tomb() -> Tomb {
+        Tomb {
+            reason: Some("gone".into()),
+            replaced_by: None,
+        }
+    }
+
+    fn task_existence(side: Parent) -> KVal {
+        match side {
+            Parent::Survivor => KVal::Live("task".into()),
+            Parent::Delete => {
+                let Tomb {
+                    reason,
+                    replaced_by,
+                } = task_tomb();
+                KVal::Deleted {
+                    kind: "task".into(),
+                    reason,
+                    replaced_by,
+                }
+            }
+        }
+    }
+
+    fn nonfield_fork(family: Nonfield) -> (S, Held, (Key, KVal)) {
+        let label = family.token();
+        let target = family.target();
+        let mut s = S::base();
+        let old_parent = Nid(1);
+        let mut nodes = BTreeMap::from([(target, "target"), (PEER, "peer")]);
+        let create = if family == Nonfield::Hierarchy {
+            nodes.insert(old_parent, "parent");
+            vec![
+                task("p1", "parent"),
+                task("p2", "peer"),
+                Stmt::Create {
+                    name: Some("t".into()),
+                    kind: "task".into(),
+                    fields: vec![("title".into(), t("target"))],
+                    body: None,
+                    under: Some(Target::Var("p1".into())),
+                    position: None,
+                    edges_out: vec![],
+                    edges_in: vec![],
+                },
+            ]
+        } else {
+            vec![task("t", "target"), task("p", "peer")]
+        };
+        s.ok(tx(create), orch());
+        if family == Nonfield::Body {
+            s.ok(
+                tx(vec![task_body(target, ORIGINAL_TASK_BODY)]),
+                fresh_on("main"),
+            );
+        }
+        let base_seq = tip(&s, "main").expect("held base");
+        let base = state(&s, "main");
+        assert_eq!(
+            base.nodes.keys().copied().collect::<Vec<_>>(),
+            nodes.keys().copied().collect::<Vec<_>>(),
+            "{label}: held node set"
+        );
+        let mut uids = BTreeSet::new();
+        for (nid, title) in nodes {
+            let node = &base.nodes[&nid];
+            assert_eq!(node.uid, s.st.alloc.uid(nid), "{label}: UID for {nid:?}");
+            assert!(uids.insert(node.uid), "{label}: distinct UIDs");
+            assert_eq!(node.kind, "task", "{label}: kind for {nid:?}");
+            assert!(
+                node.tomb.is_none() && node.out.is_empty() && node.conflicts.is_empty(),
+                "{label}: plain live Task at {nid:?}"
+            );
+            assert_eq!(
+                (node.status.as_str(), node.resolution.as_str()),
+                ("open", "none"),
+                "{label}: semantic default status at {nid:?}"
+            );
+            assert_eq!(
+                node.fields,
+                BTreeMap::from([("title".into(), Value::Text(title.into()))]),
+                "{label}: title and no stored counter or other field at {nid:?}"
+            );
+            let has_parent = family == Nonfield::Hierarchy && nid == target;
+            assert_eq!(
+                node.parent,
+                has_parent.then_some(old_parent),
+                "{label}: base parent at {nid:?}"
+            );
+            assert_eq!(
+                node.order, None,
+                "{label}: unpositioned base Task at {nid:?}"
+            );
+            let body = (family == Nonfield::Body && nid == target)
+                .then(|| crate::state::Body::Text(ORIGINAL_TASK_BODY.into()));
+            assert_eq!(node.body, body, "{label}: base body at {nid:?}");
+        }
+        assert!(base.schema_conflicts.is_empty(), "{label}: plain schema");
+
+        s.ok(branch("x", "main"), orch());
+        s.ok(branch("y", "main"), orch());
+        s.ok(delete(target.0), fresh_on(DELETE_LANE));
+        s.ok(family.write(target), fresh_on(SURVIVE_LANE));
+        let delete_seq = tip(&s, DELETE_LANE).expect("held deletion");
+        let survivor_seq = tip(&s, SURVIVE_LANE).expect("held survivor");
+        assert_ne!(delete_seq, survivor_seq, "{label}: distinct tips");
+        assert_eq!(tip(&s, "main"), Some(base_seq), "{label}: stable base ref");
+        for seq in [delete_seq, survivor_seq] {
+            assert_eq!(
+                s.st.dag.commits[&seq].parents,
+                [base_seq],
+                "{label}: sibling tip s{seq}"
+            );
+        }
+        let delete = state(&s, DELETE_LANE);
+        let survivor = state(&s, SURVIVE_LANE);
+        let mut expected_delete = (*base).clone();
+        let deleted = expected_delete.nodes.get_mut(&target).unwrap();
+        deleted.tomb = Some(task_tomb());
+        deleted.body = None;
+        deleted.parent = None;
+        deleted.order = None;
+        assert_eq!(
+            *delete, expected_delete,
+            "{label}: exact plain deletion and unchanged peers"
+        );
+        let existence = Key::Node(target, Aspect::Existence);
+        let live = KState::Plain(Some(task_existence(Parent::Survivor)));
+        assert_eq!(
+            base.kstate(&existence),
+            live,
+            "{label}: base plain existence"
+        );
+        assert_eq!(
+            survivor.kstate(&existence),
+            live,
+            "{label}: survivor plain existence"
+        );
+        assert_eq!(
+            delete.kstate(&existence),
+            KState::Plain(Some(task_existence(Parent::Delete))),
+            "{label}: plain tombstone and deletion metadata"
+        );
+        let cleared = match family {
+            Nonfield::Hierarchy => Some(Aspect::Hierarchy),
+            Nonfield::Body => Some(Aspect::Body),
+            Nonfield::Status | Nonfield::Counter => None,
+        };
+        let deletion_keys = std::iter::once(existence.clone())
+            .chain(cleared.map(|aspect| Key::Node(target, aspect)));
+        assert_eq!(
+            s.st.dag.commits[&delete_seq].changeset,
+            raw_pairs(deletion_keys, &base, &expected_delete, label),
+            "{label}: exact raw deletion key changes"
+        );
+
+        let edit = family.edit(target, &survivor);
+        let (key, value) = &edit;
+        assert_eq!(
+            survivor.kstate(key),
+            KState::Plain(Some(value.clone())),
+            "{label}: exact held survivor value"
+        );
+        let Key::Node(owner, aspect) = key else {
+            unreachable!("ordinary node edit");
+        };
+        let mut expected_survivor = (*base).clone();
+        expected_survivor.nodes.get_mut(owner).unwrap().set_kstate(
+            &expected_survivor.schema,
+            aspect,
+            KState::Plain(Some(value.clone())),
+        );
+        assert_eq!(
+            *survivor, expected_survivor,
+            "{label}: exact raw survivor and unchanged remainder"
+        );
+        assert_eq!(
+            s.st.dag.commits[&survivor_seq].changeset,
+            raw_pairs([key.clone()], &base, &expected_survivor, label),
+            "{label}: exact raw survivor operation"
+        );
+
+        let project = |state: &State| canon::canonical_state(state, &|nid| s.st.alloc.uid(nid));
+        let before = project(&base);
+        let after = project(&survivor);
+        let expected = project(&expected_survivor);
+        let existence = canonical_key(&base, &existence);
+        let deleted = project(&delete);
+        let retained_title =
+            canonical_key(&base, &Key::Node(target, Aspect::Field("title".into())));
+        let deleted_target_keys: BTreeSet<_> = deleted
+            .keys()
+            .filter(|key| matches!(key, CKey::Node { uid, .. } if *uid == base.nodes[&target].uid))
+            .cloned()
+            .collect();
+        assert_eq!(
+            deleted_target_keys,
+            BTreeSet::from([existence.clone(), retained_title]),
+            "{label}: canonical tombstone keeps only existence and title"
+        );
+        assert!(
+            matches!(before.get(&existence), Some(canon::CVal::Plain(_))),
+            "{label}: canonical plain existence"
+        );
+        assert_eq!(
+            before[&existence], after[&existence],
+            "{label}: equal canonical live existence"
+        );
+        assert_ne!(
+            before[&existence], deleted[&existence],
+            "{label}: canonical tombstone"
+        );
+        let edited_key = canonical_key(&base, key);
+        let changed: BTreeSet<_> = before
+            .keys()
+            .chain(after.keys())
+            .filter(|&key| before.get(key) != after.get(key))
+            .cloned()
+            .collect();
+        assert_eq!(
+            changed,
+            BTreeSet::from([edited_key.clone()]),
+            "{label}: singleton canonical survivor delta"
+        );
+        match aspect {
+            Aspect::Status | Aspect::Counter(_) => {
+                assert!(
+                    !before.contains_key(&edited_key),
+                    "{label}: canonical default omitted"
+                );
+            }
+            _ => assert!(
+                before.contains_key(&edited_key),
+                "{label}: canonical base edit key"
+            ),
+        }
+        assert_eq!(
+            after.get(&edited_key),
+            expected.get(&edited_key),
+            "{label}: exact canonical survivor value"
+        );
+        if matches!(aspect, Aspect::Counter(_)) {
+            assert_eq!(
+                after.get(&edited_key),
+                Some(&canon::CVal::Counter(1)),
+                "{label}: canonical counter total"
+            );
+        }
+        (
+            s,
+            Held {
+                base_seq,
+                delete_seq,
+                survivor_seq,
+                base,
+                delete,
+                survivor,
+            },
+            edit,
+        )
+    }
+
+    #[derive(Clone, Copy)]
+    struct TaskPolicyRow {
+        direction: Direction,
+        policy: Policy,
+        selected: Parent,
+        provisional: Side,
+    }
+
+    impl TaskPolicyRow {
+        const ALL: [Self; 4] = [
+            Self {
+                direction: Direction::DstDelete,
+                policy: Policy::Default,
+                selected: Parent::Delete,
+                provisional: Side::Ours,
+            },
+            Self {
+                direction: Direction::DstDelete,
+                policy: Policy::Resurrect,
+                selected: Parent::Survivor,
+                provisional: Side::Theirs,
+            },
+            Self {
+                direction: Direction::SrcDelete,
+                policy: Policy::Default,
+                selected: Parent::Delete,
+                provisional: Side::Theirs,
+            },
+            Self {
+                direction: Direction::SrcDelete,
+                policy: Policy::Resurrect,
+                selected: Parent::Survivor,
+                provisional: Side::Ours,
+            },
+        ];
+    }
+
+    fn check_task_phase(
+        label: &str,
+        phase: &str,
+        actual: &i25p::Result,
+        expected: &i25p::Projection,
+        conflict: &(CKey, Key, String),
+    ) {
+        assert_eq!(
+            actual.conflicts.as_slice(),
+            std::slice::from_ref(conflict),
+            "{label} {phase} conflicts"
+        );
+        assert!(actual.violations.is_empty(), "{label} {phase} violations");
+        assert_eq!(
+            &actual.state, expected,
+            "{label} {phase} complete projection (ordered sides, images and provisional state)"
+        );
+    }
+
+    fn exercise_nonfield(
+        mut s: S,
+        held: &Held,
+        family: Nonfield,
+        row: TaskPolicyRow,
+        edit: &(Key, KVal),
+    ) {
+        let policy = row.policy.flag();
+        let label = format!(
+            "{} {}/{}",
+            family.token(),
+            row.direction.token(),
+            policy.unwrap_or("default")
+        );
+        let target = family.target();
+        let key = Key::Node(target, Aspect::Existence);
+        let conflict_key = canonical_key(&held.base, &key);
+        let [ours, theirs] = row.direction.parents();
+        let side_image = |side| (side == Parent::Survivor).then(|| family.image(true));
+        let conflict = Conflict {
+            class: CONFLICT.into(),
+            base: Some(task_existence(Parent::Survivor)),
+            ours: Some(task_existence(ours)),
+            theirs: Some(task_existence(theirs)),
+            prov: Some(row.provisional),
+            images: [
+                Some(family.image(false)),
+                side_image(ours),
+                side_image(theirs),
+            ],
+        };
+        let mut expected = (*held.base).clone();
+        let mut node = held.view(row.selected).nodes[&target].clone();
+        node.conflicts.insert(Aspect::Existence, conflict.clone());
+        expected.nodes.insert(target, node);
+        let conflicts = (conflict_key, key, CONFLICT.into());
+
+        let [dst, src] = row.direction.refs();
+        let mut expected_refs = refs(&s);
+        assert!(
+            !expected_refs.contains_key(&format!("merge/{dst}/from/{src}")),
+            "{label}: no preexisting stage"
+        );
+        let mut expected_ids: BTreeSet<_> = s.st.dag.commits.keys().copied().collect();
+        let cmd = policy.map_or_else(|| merge(src, dst), |flag| merge_p(src, dst, flag));
+        let (reply, frames) = i25p::capture(|| s.run(cmd, fresh_on(dst)));
+        let [frame] = frames.as_slice() else {
+            panic!(
+                "{label}: expected one direct merge frame, got {}",
+                frames.len()
+            );
+        };
+        assert_eq!(frame.context.op, Op::Merge, "{label}: merge operation");
+        assert_eq!(
+            frame.context.policy.as_deref(),
+            policy,
+            "{label}: actual policy flag"
+        );
+        assert!(
+            !frame.context.strict && !frame.context.dst_main && !frame.context.dst_plan,
+            "{label}: ordinary non-strict lane merge"
+        );
+        assert!(
+            frame.context.auto.is_empty(),
+            "{label}: no configured automatic overrides"
+        );
+        let project = |state: &State| i25p::project(state, &|nid| s.st.alloc.uid(nid));
+        assert_eq!(
+            frame.raw,
+            [&*held.base, held.view(ours), held.view(theirs)].map(project),
+            "{label}: ordered base/destination/source"
+        );
+        assert_eq!(
+            frame.effective.as_ref(),
+            Some(&frame.raw),
+            "{label}: no re-key substitution"
+        );
+        let typed = frame
+            .typed
+            .as_ref()
+            .unwrap_or_else(|| panic!("{label}: missing EP-MG result"));
+        let validated = frame
+            .validated
+            .as_ref()
+            .unwrap_or_else(|| panic!("{label}: missing EP-WD result"));
+        let projection = project(&expected);
+        check_task_phase(&label, "EP-MG", typed, &projection, &conflicts);
+        assert_eq!(
+            frame.validation_entry.as_ref(),
+            Some(typed),
+            "{label}: EP-WD entry"
+        );
+        check_task_phase(&label, "EP-WD", validated, &projection, &conflicts);
+
+        assert_eq!(
+            reply.outcome,
+            Outcome::Ok,
+            "{label}: command disposition {:?}",
+            reply.error
+        );
+        assert_eq!(reply.exit, 0, "{label}: command exit");
+        assert_eq!(reply.branch.as_deref(), Some(dst), "{label}: reply branch");
+        let result = data(&reply);
+        assert_eq!(
+            (result.into.as_str(), result.src.as_str()),
+            (dst, src),
+            "{label}: reply refs"
+        );
+        assert_eq!(result.outcome, "landed", "{label}: merge disposition");
+        assert_eq!(result.lca, [held.base_seq], "{label}: one held LCA");
+        assert!(
+            !result.virtual_base && result.sync.is_none(),
+            "{label}: real base without sync"
+        );
+        assert_eq!(
+            result.conflicts,
+            [(format!("#{}.existence", target.0), CONFLICT.into())],
+            "{label}: reply conflict"
+        );
+        assert!(
+            result.violations.is_empty() && result.staging_ref.is_none(),
+            "{label}: no violations or stage"
+        );
+
+        let seq = reply
+            .commit
+            .unwrap_or_else(|| panic!("{label}: no merge commit"));
+        assert_eq!(reply.rev_new, Some(seq), "{label}: reported new revision");
+        assert!(expected_ids.insert(seq), "{label}: new commit identity");
+        assert_eq!(
+            s.st.dag.commits.keys().copied().collect::<BTreeSet<_>>(),
+            expected_ids,
+            "{label}: exactly one new commit"
+        );
+        expected_refs.insert(dst.into(), Some(seq));
+        assert_eq!(
+            refs(&s),
+            expected_refs,
+            "{label}: only destination ref advances"
+        );
+        let commit = &s.st.dag.commits[&seq];
+        assert_eq!(commit.kind, "merge", "{label}: commit kind");
+        assert_eq!(
+            commit.parents,
+            [held.seq(ours), held.seq(theirs)],
+            "{label}: ordered commit parents"
+        );
+        assert_eq!(
+            commit.ref_id,
+            s.st.dag.live(dst).unwrap().id,
+            "{label}: commit ref identity"
+        );
+        assert!(
+            commit.violations.is_empty(),
+            "{label}: persisted violations"
+        );
+
+        let child = state(&s, dst);
+        assert_eq!(
+            child.nodes.keys().collect::<Vec<_>>(),
+            held.base.nodes.keys().collect::<Vec<_>>(),
+            "{label}: materialized node set"
+        );
+        for (nid, peer) in held.base.nodes.iter().filter(|(nid, _)| **nid != target) {
+            assert_eq!(
+                &child.nodes[nid], peer,
+                "{label}: exact materialized peer {nid:?}"
+            );
+        }
+        let node = &child.nodes[&target];
+        assert_eq!(
+            node.conflicts,
+            BTreeMap::from([(Aspect::Existence, conflict)]),
+            "{label}: materialized ordered sides, images and provisional side"
+        );
+        if row.selected == Parent::Survivor {
+            assert!(node.tomb.is_none(), "{label}: selected live Task");
+            assert_eq!(
+                child.kstate(&edit.0),
+                KState::Plain(Some(edit.1.clone())),
+                "{label}: materialized live {} value",
+                family.token()
+            );
+        } else {
+            assert_eq!(
+                node.tomb,
+                Some(task_tomb()),
+                "{label}: selected tombstone metadata"
+            );
+        }
+        assert_eq!(
+            project(&child),
+            validated.state,
+            "{label}: materialized / EP-WD projection"
+        );
+    }
+
+    pub(super) fn check_nonfield(family: Nonfield) {
+        let (s, held, edit) = nonfield_fork(family);
+        for row in TaskPolicyRow::ALL {
+            exercise_nonfield(S { st: s.st.clone() }, &held, family, row, &edit);
+        }
+    }
+}
+
+#[test]
+fn i25p_mr042_ordinary_task_hierarchy_policies() {
+    mr042_ordinary::check_nonfield(mr042_ordinary::Nonfield::Hierarchy);
+}
+
+#[test]
+fn i25p_mr042_ordinary_task_body_policies() {
+    mr042_ordinary::check_nonfield(mr042_ordinary::Nonfield::Body);
+}
+
+#[test]
+fn i25p_mr042_ordinary_task_status_policies() {
+    mr042_ordinary::check_nonfield(mr042_ordinary::Nonfield::Status);
+}
+
+#[test]
+fn i25p_mr042_ordinary_task_counter_policies() {
+    mr042_ordinary::check_nonfield(mr042_ordinary::Nonfield::Counter);
 }
