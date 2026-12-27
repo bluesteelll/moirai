@@ -93,6 +93,43 @@ fn i4_fork(s: &mut S, branch: &str) -> Ctx {
     orch_on(branch)
 }
 
+// The typed creation maps to CREATE and SET body, shifting the following LQ statement number.
+fn i4_create_with_body() -> Stmt {
+    Stmt::Create {
+        name: Some("extra".into()),
+        kind: "task".into(),
+        fields: vec![("title".into(), t("independent root"))],
+        body: Some("ordinary body text".into()),
+        under: None,
+        position: None,
+        edges_out: vec![],
+        edges_in: vec![],
+    }
+}
+
+fn i4_move_refusal_detail(s: &mut S, branch: &str, command: Cmd, ctx: Ctx) -> String {
+    let before = i4_view(s, branch);
+    let live_ref = s.st.dag.live(branch).unwrap().clone();
+    let counters = (s.st.commit_seq, s.st.next_id);
+
+    let reply = s.refused(command, ctx, "E405");
+    assert_eq!((reply.exit, reply.commit, reply.rev_new), (6, None, None));
+    assert!(reply.diff.is_empty());
+    let error = reply.error.unwrap();
+    assert_eq!(error.exit, 6);
+    assert_eq!(
+        error.keys,
+        vec![
+            ("statement".into(), Kv::Int(3)),
+            ("written".into(), Kv::Bool(false)),
+        ]
+    );
+    assert_eq!(i4_view(s, branch), before);
+    assert_eq!(s.st.dag.live(branch), Some(&live_ref));
+    assert_eq!((s.st.commit_seq, s.st.next_id), counters);
+    error.detail
+}
+
 /// [F13] EP-W4 and I4: a later detach cannot repair a Create that first makes depth 13.
 #[test]
 fn i4_create_refuses_before_later_detach() {
@@ -161,10 +198,87 @@ fn i4_move_refuses_before_later_detach() {
     assert_eq!(s.st.commit_seq, commit_seq);
     assert_eq!(i4_view(&mut s, "lane/depth"), before);
 
-    let reply = s.refused(move_then_detach(chain[12]), work, "E405");
-    assert_eq!((reply.exit, reply.commit), (6, None));
-    assert_eq!(s.st.commit_seq, commit_seq);
-    assert_eq!(i4_view(&mut s, "lane/depth"), before);
+    let immediate = i4_move_refusal_detail(
+        &mut s,
+        "lane/depth",
+        tx(vec![
+            i4_create_with_body(),
+            move_outer(Some(chain[12])),
+            move_outer(None),
+        ]),
+        work,
+    );
+
+    let deferred = i4_fork(&mut s, "lane/deferred-depth");
+    let attached = Nid(s.st.next_id);
+    s.ok(
+        tx(vec![child("attached", "attached child", Target::Id(outer))]),
+        deferred.clone(),
+    );
+    let view = i4_view(&mut s, "lane/deferred-depth");
+    let attached_node = &view
+        .nodes
+        .iter()
+        .find(|row| row.id == attached)
+        .unwrap()
+        .node;
+    assert!(attached_node.live());
+    assert_eq!(attached_node.parent, Some(outer));
+
+    let deferred = i4_move_refusal_detail(
+        &mut s,
+        "lane/deferred-depth",
+        tx(vec![move_outer(Some(chain[11])), i4_create_with_body()]),
+        deferred,
+    );
+    let depth = "statement 3: forest depth 12 (I4) would be violated";
+    assert_eq!(
+        (immediate.as_str(), deferred.as_str()),
+        (depth, depth),
+        "immediate and deferred parent-depth primaries"
+    );
+}
+
+#[test]
+fn i4_move_reports_parent_cycle() {
+    let mut s = S::base();
+    s.ok(
+        tx(vec![
+            task("root", "root"),
+            child("child", "child", Target::Var("root".into())),
+        ]),
+        orch(),
+    );
+    let work = i4_fork(&mut s, "lane/parent-cycle");
+    let view = i4_view(&mut s, "lane/parent-cycle");
+    let root = Nid(1);
+    let child = Nid(2);
+    assert_eq!(view.nodes.len(), 2);
+    let parent_of = |id| {
+        let node = &view.nodes.iter().find(|row| row.id == id).unwrap().node;
+        assert!(node.live());
+        node.parent
+    };
+    assert_eq!(parent_of(root), None);
+    assert_eq!(parent_of(child), Some(root));
+
+    let detail = i4_move_refusal_detail(
+        &mut s,
+        "lane/parent-cycle",
+        tx(vec![
+            i4_create_with_body(),
+            Stmt::Move {
+                target: Target::Id(root),
+                under: Some(Target::Id(child)),
+                position: None,
+            },
+        ]),
+        work,
+    );
+    assert_eq!(
+        detail,
+        "statement 3: forest without cycles (I4) would be violated"
+    );
 }
 
 #[test]

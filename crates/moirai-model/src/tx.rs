@@ -1519,6 +1519,16 @@ enum Forest {
     TooDeep,
 }
 
+impl Forest {
+    fn refusal(self, statement: usize) -> Refusal {
+        let rule = match self {
+            Self::Cycle => "forest without cycles (I4)",
+            Self::TooDeep => "forest depth 12 (I4)",
+        };
+        e405(format!("statement {statement}: {rule} would be violated"))
+    }
+}
+
 /// I4 for one live node of a state: `None` when its parent chain ends within 12 steps; at most 13 steps are walked.
 fn forest_fault(st: &State, n: Nid) -> Option<Forest> {
     let mut cur = st.live(n).and_then(|x| x.parent);
@@ -1785,9 +1795,7 @@ impl<'a> Cand<'a> {
     fn check_depth(&self, n: Nid) -> Res<()> {
         match forest_fault(&self.st, n) {
             None => Ok(()),
-            Some(_) => Err(e405(format!(
-                "{n}: the parent forest would have a cycle or a depth above 12 (I4)"
-            ))),
+            Some(fault) => Err(fault.refusal(self.lq_stmt())),
         }
     }
 
@@ -1803,7 +1811,12 @@ impl<'a> Cand<'a> {
     /// own ancestor — a node on a cycle that was not on one in the view before the block — and for a depth above 12
     /// only when the view before passed V05, the check as a whole; `view_broke` answers that once per block. On any
     /// other ref every fault refuses.
-    fn check_forest(&self, n: Nid, view_broke: &std::cell::OnceCell<bool>) -> Res<()> {
+    fn check_forest(
+        &self,
+        n: Nid,
+        view_broke: &std::cell::OnceCell<bool>,
+        statement: usize,
+    ) -> Res<()> {
         let staged = self.cx.view == RefKind::Merge;
         match forest_fault(&self.st, n) {
             None => Ok(()),
@@ -1815,7 +1828,7 @@ impl<'a> Cand<'a> {
             {
                 Ok(())
             }
-            Some(_) => self.check_depth(n),
+            Some(fault) => Err(fault.refusal(statement)),
         }
     }
 
@@ -3188,7 +3201,7 @@ impl<'a> Cand<'a> {
                 self.notified.insert(ek.dst);
             }
         }
-        self.check_forest(n, &std::cell::OnceCell::new())
+        self.check_forest(n, &std::cell::OnceCell::new(), self.lq_stmt())
     }
 
     /// M of [F12 §6.5], the merge that made the key's conflict value (W3D-SF-3): from the view's tip, which holds the
@@ -4328,8 +4341,9 @@ impl<'a> Cand<'a> {
             return Err(e405(format!("DanglingEdge: {w} (I2)")));
         }
         let view_broke = std::cell::OnceCell::new();
+        let statement = self.last_lq_stmt();
         for n in self.st.nodes.keys() {
-            self.check_forest(*n, &view_broke)?;
+            self.check_forest(*n, &view_broke, statement)?;
         }
         if let Err(w) = crate::inv::i6_supersedes(&self.st)
             && !had(&|st| crate::inv::i6_supersedes(st).is_err())
