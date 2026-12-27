@@ -805,3 +805,53 @@ observed destination and source tips as parents in that order. Inspect the actua
 staged parent vector and depth, with L as the only Task beyond twelve. Both input
 refs and their actual live snapshots remain unchanged. The product checks in F13 §3.2
 and the separate cycle witness retain their own scope.
+
+## 24. I42′ ordinary delete notification at and above P23
+
+[`i42-affected-notification-v1.cases`](i42-affected-notification-v1.cases) is a standalone WP-21 semantic
+fixture beside `cases/`. A WP-94 consumer reads it at test time. Its authorities are F13 §§3.6 and
+6.2–6.3, F17 §8.2, F08 §§9.1 and 9.6, and the delete-policy rows EG-031, EF-017, EG-035 and DS-009–010.
+
+Read at most 769 bytes before decoding and require EOF within 768 bytes. Require exactly 18 nonempty
+LF-terminated printable ASCII records, up to 64 bytes before each LF. Use exactly one space between
+tokens. Reject CR, BOM, padding, blank lines, comments, unknown roles and surplus input. The first
+records are `i42-affected-notification-v1` and `p23 4`. Read the eight records below first with the
+`boundary` prefix, then with the `above` prefix.
+
+| Record after the prefix | Fields |
+| --- | --- |
+| `setup` | Citer count, `4` for `boundary` and `5` for `above`. |
+| `parent`, `landed` | T's `live` or `deleted` status, presence of `N depends_on T`, N's `suspect`, presence of every `Ci derived_from T`, and every Ci's `suspect`. Presence tokens are `present` and `absent`. |
+| `suspect-changed`, `other-changed`, `notified` | The three distinct observations S(c), A(c) and N(c), as role sets. |
+| `reply` | Result `ok`, landed kind `ordinary`, exit status and the `SuspectBudget` hint code or `-` if absent. |
+| `history` | Stored `affected_complete` Boolean and the exact `affected` role set. |
+
+Use `true` and `false` for Booleans and unpadded decimal in 0–255 for the exit status and hint code.
+Role sets contain distinct roles in ascending ASCII order, or `-` alone for the empty set. The roles
+are `T`, `N` and `C1` through the setup count. Fixture order is by role spelling. Compare History's
+sequence in its original order with the expected roles mapped to actual numeric node IDs and sorted
+by ascending ID, as required by F06 §4.4.13.
+
+For each case start a fresh Store with P23 from the file and use its ordinary Work ref `main`.
+Under an ordinary CLI orchestrator session role lease, create distinct unparented draft Docs T and N
+and live unparented Notes C1 through the setup count, with distinct synthetic titles. Commit the
+single ordinary `N depends_on T` edge and one unpinned `Ci derived_from T` edge per citer while
+all endpoints are live. Bind roles to the created UIDs and local IDs. Confirm the full relevant
+edge set, the actual setup tip and all live derived rows. N and the citers start with `suspect=false`.
+
+Send one ordinary typed `Tx` with only `delete T`, default `restrict`, and no replacement or release.
+Match the actual successful response and landed tip. Read typed State at its exact first parent, the
+setup tip, and at its exact landed commit. T leaves the live derived-row set and is a tombstone in
+content. N loses its dependency edge and its entire derived row equals its parent row. Each C
+keeps its historical edge to T, including the edge properties, and changes only `suspect` in its
+derived row. Observe all the actual live rows and edges on both revisions. In this witness only T
+leaves the live row set, its parent `suspect` is false and no surviving node changes a predicate
+other than `suspect`. The edges establish N as the notified endpoint independently of derived
+changes. It is the only endpoint with the EG-031/EF-017 removal.
+
+Read the landed ordinary commit in History for `main` after the setup seq. Match its ID, seq
+and sole parent to the actual observations, then compare the stored fields to `history`. The reply
+hint is a separate observation. Exactly four actual changes are within P23: T, N and all four
+citers are stored, complete. Five actual changes exceed P23: the five changed `suspect` values
+are still visible in State, and History stores T and N, incomplete. F13 §3.6 keeps the M2 GT6
+recomputation and GT2 write-result checks and the M7 LQ past-view check separate.
