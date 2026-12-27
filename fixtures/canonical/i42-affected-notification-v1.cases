@@ -1,0 +1,18 @@
+i42-affected-notification-v1
+p23 4
+boundary setup 4
+boundary parent live present false present false
+boundary landed deleted absent false present true
+boundary suspect-changed C1 C2 C3 C4
+boundary other-changed T
+boundary notified N
+boundary reply ok ordinary 0 -
+boundary history true C1 C2 C3 C4 N T
+above setup 5
+above parent live present false present false
+above landed deleted absent false present true
+above suspect-changed C1 C2 C3 C4 C5
+above other-changed T
+above notified N
+above reply ok ordinary 0 131
+above history false N T
