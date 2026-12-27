@@ -1,6 +1,6 @@
 //! Class V bindings between the configuration registry and the marked policy tables ([CFG §9.2] RG-6).
 
-use super::cells;
+use super::{cells, marked_cells};
 use crate::diag::Diag;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -83,8 +83,8 @@ fn class_v(cell: &str) -> Option<bool> {
     }
 }
 
-fn separator(line: &str, width: usize) -> bool {
-    let columns = cells(line);
+fn separator(line: &str, width: usize, read_cells: fn(&str) -> Vec<String>) -> bool {
+    let columns = read_cells(line);
     line.starts_with('|')
         && line.ends_with('|')
         && columns.len() == width
@@ -109,11 +109,13 @@ fn rows(
     width: usize,
     marked: bool,
 ) -> Result<Vec<Row>, Diag> {
+    let read_cells: fn(&str) -> Vec<String> = if marked { marked_cells } else { cells };
     let separator_line = header_line + 1;
     if separator_line >= table_end
         || !lines[separator_line].is_some_and(|line| {
             let style_ok = !marked || !line.bytes().any(|b| b.is_ascii_whitespace());
-            style_ok && separator(line.trim(), width)
+            let line = if marked { line } else { line.trim() };
+            style_ok && separator(line, width, read_cells)
         })
     {
         return Err(at(
@@ -128,7 +130,7 @@ fn rows(
     (separator_line + 1..table_end)
         .map(|line| {
             let text = lines[line].expect("contiguous table range has only pipe rows");
-            let cells = cells(text);
+            let cells = read_cells(text);
             if cells.len() != width || (marked && !marked_row(text)) {
                 return Err(at(path, line, "malformed table data row"));
             }
@@ -167,7 +169,7 @@ fn marked_table(
         .and_then(|line| *line)
         .is_some_and(|line| {
             marked_row(line)
-                && cells(line)
+                && marked_cells(line)
                     .iter()
                     .map(String::as_str)
                     .eq(registered_header.iter().copied())
@@ -468,11 +470,13 @@ mod tests {
             FUNCTION_ROW,
             &FUNCTION_ROW.replace("`late::binding`", "late::binding"),
         );
+        let padded = policy.replace("| `late::binding` |", "|   `late::binding`   |");
         let bare_config = config.replace("`roots.<name>`", "roots.<name>");
         for (cfg, rules) in [
             (&config, &policy),
             (&bare_config, &policy_bare),
             (&config, &policy_mixed),
+            (&config, &padded),
         ] {
             assert_eq!(check(cfg, rules).unwrap(), Vec::<Diag>::new());
         }
@@ -514,6 +518,19 @@ mod tests {
             CONFIG,
             "duplicate CFG key",
         );
+        for (original, malformed, message) in [
+            (
+                "| `roots.<name>` |",
+                "| \t`roots.<name>` |",
+                "invalid key pattern",
+            ),
+            ("| `V` |", "| `V`\u{a0} |", "invalid primary visibility"),
+        ] {
+            let policy = policy.replace(POLICY_ROW, &POLICY_ROW.replace(original, malformed));
+            let diag = check(&config, &policy).unwrap_err();
+            assert_eq!(diag.path.as_deref(), Some(POLICY));
+            assert!(diag.message.contains(message), "{diag}");
+        }
     }
 
     #[test]
@@ -537,6 +554,23 @@ mod tests {
                 &binding(malformed),
                 POLICY,
                 "invalid function token",
+            );
+        }
+        let declaration_line = policy
+            .lines()
+            .position(|line| line == FUNCTION_ROW.trim_end())
+            .unwrap();
+        for malformed in ["\t`late::binding`", "`late::binding`\u{a0}"] {
+            let changed = policy.replace(
+                FUNCTION_ROW,
+                &FUNCTION_ROW.replace("`late::binding`", malformed),
+            );
+            let diag = check(&config, &changed).unwrap_err();
+            assert_eq!(diag.path.as_deref(), Some(POLICY));
+            assert_eq!(diag.line, u32::try_from(declaration_line + 1).ok());
+            assert!(
+                diag.message.contains("invalid function declaration token"),
+                "{diag}"
             );
         }
         only_finding(
@@ -642,7 +676,18 @@ mod tests {
             "table header",
         );
         structure(
+            &policy.replace("| row | function |", "| row | \tfunction |"),
+            "table header",
+        );
+        structure(
             &policy.replace("|---|---|---|---|---|---|\n", "|---|---|---|---|--|---|\n"),
+            "table separator",
+        );
+        structure(
+            &policy.replace(
+                "|---|---|---|---|---|---|\n",
+                "|---|\u{a0}---|---|---|---|---|\n",
+            ),
             "table separator",
         );
         structure(

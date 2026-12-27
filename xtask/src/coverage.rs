@@ -33,8 +33,16 @@ pub struct Report {
 }
 
 fn cells(line: &str) -> Vec<String> {
-    let t = line.trim();
-    let t = t.strip_prefix('|').unwrap_or(t);
+    split_cells(line.trim(), str::trim)
+}
+
+/// Marked rule tables trim ASCII space only (`docs/spec/rules/README.md` §4).
+fn marked_cells(line: &str) -> Vec<String> {
+    split_cells(line, |cell| cell.trim_matches(' '))
+}
+
+fn split_cells(line: &str, trim_cell: fn(&str) -> &str) -> Vec<String> {
+    let t = line.strip_prefix('|').unwrap_or(line);
     let t = t.strip_suffix('|').unwrap_or(t);
     // A `\|` inside a cell is an escaped pipe.
     let mut out = Vec::new();
@@ -42,14 +50,14 @@ fn cells(line: &str) -> Vec<String> {
     let mut prev = ' ';
     for ch in t.chars() {
         if ch == '|' && prev != '\\' {
-            out.push(cur.trim().to_string());
+            out.push(trim_cell(&cur).to_string());
             cur.clear();
         } else {
             cur.push(ch);
         }
         prev = ch;
     }
-    out.push(cur.trim().to_string());
+    out.push(trim_cell(&cur).to_string());
     out
 }
 
