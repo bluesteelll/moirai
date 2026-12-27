@@ -657,3 +657,54 @@ Use role tokens P, C, B and X, a literal `-` for an absent parent and `true` or 
 Use the same deterministic setup in fresh Work stores. Create four distinct live default-open Tasks with P a root, C and B under P and X under B, without explicit positions. Commit `X blocks P` and `C blocks X` in the setup. Bind the task roles to the returned identities. P has a direct open blocker inside its subtree. Detaching B leaves X under B, makes `X blocks P` exogenous to P and implies X to C. The retained `C blocks X` closes the cycle. Require one ordinary refusal with the stated exit, code and metadata. Compare the actual tip and visible committed State, Runtime and History to the checkpoint, including parent and order keys, both stored edges, the blocker projections and both sequences. The refusal check binds the rule family without choosing the reported edge or requiring a staged V03 witness.
 
 From the same checkpoint recipe separately commit `unlink C blocks X`, observe its ordinary commit and all `unlinked` projections, then submit the identical single-statement `move B` with a null parent. Observe the actual returned and stored move commit with the unlink tip as its sole parent and the stated sequence advances. Require exactly the graph delta on B's hierarchy key, with order absent, and the complete landed hierarchy and stored block set. `X blocks P` retains its endpoints and properties. P has one direct and one exogenous open blocker. C has zero direct open blockers and is blocked by inheritance. Compare committed effects via the typed Store response and its State, Runtime and History observations.
+
+## 21. I5′ ordinary container link reaches a grandchild
+
+[`i5-deep-link-v1.cases`](i5-deep-link-v1.cases) is a standalone WP-21 semantic fixture beside
+`cases/`. It supplies three ordinary typed Store `Tx` outcomes under F13 §3.2 I5′, §5 VO-3 and §6.2.
+The WP-94 consumer reads this exact path at test time.
+
+Start with `i5-deep-link-v1`. Probe at most 641 bytes before decoding and require EOF within 640
+bytes. Require 17 nonempty LF-terminated records, at most 64 bytes before each LF and only printable
+ASCII within records. Use one ASCII space between tokens in the fixed record order below. Reject CR,
+BOM, padding, blank lines, comments and surplus input.
+
+| Records in file order | Fields |
+| --- | --- |
+| `parents` | Parents of P, C, D and X in order (`-` means root). The same hierarchy holds throughout. |
+| `clear blocks`, `clear precedence`, `clear blockers` | Complete stored `blocks` set, complete directed precedence endpoints and `open_blockers`, `open_blockers_exo`, `blocked` triples for P, C, D and X in order, at the setup with no stored blocks and after the separate unlink. |
+| `own-refusal` | Error code, exit, statement ordinal, `written`, rule family, `no-commit`, global commit sequence delta and next ref sequence delta for the isolated own-descendant link. |
+| `return-link` | Result, commit kind, exit, global commit sequence delta and next ref sequence delta for adding the return block. |
+| `checkpoint blocks`, `checkpoint precedence`, `checkpoint blockers` | The three `clear` projections with the return block committed. |
+| `deep-refusal` | The same fields as `own-refusal` for the external link against the return-block checkpoint. |
+| `unlink`, `link` | The `return-link` fields for removing the return block and then accepting the external link, in separate commits. |
+| `landed blocks`, `landed precedence`, `landed blockers` | The three projections after the accepted external link. |
+| `landed delta` | Sole committed graph effect of the accepted external link: edge kind, `src:dst`, old value and new value. |
+
+Use role tokens P, C, D and X. Pair sets use `src:dst` in ascending ASCII endpoint order, with
+no duplicates and `-` for the empty set. All stored blocks are unflagged. A precedence row is
+the set of endpoint pairs from the actual combined graph, with repeated endpoints counted once.
+The separate stored-edge row pins the edge kind. For numbers, use unpadded unsigned decimal in
+0–255 and a positive statement ordinal. Booleans are `true` or `false`. The error code is E followed
+by three digits. Committed outcomes use `ok` and `ordinary`. The ordinary rule token
+`acyclic-precedence` denotes the I5′ family.
+
+Create the same four distinct live default-open Tasks on fresh Work refs. P and X are roots, C is
+under P and D is under C, without explicit positions. Bind roles to the created identities and
+observe the `clear` state. In the own-descendant case, attempt only `P blocks D` from that
+checkpoint. The only return path is D to C to P through the two parent arcs.
+
+For each external-link case, first commit `D blocks X` separately and observe all `checkpoint`
+projections. On this checkpoint, the proposed `X blocks P` closes a cycle through the implied
+arc from X to D and the retained block from D to X. The paths through P and C cannot close it.
+The two refusals preserve the actual tip and visible committed State, Runtime and History, including
+the hierarchy and order keys, stored edges, blocker observations and both sequences. Compare the
+ordinary refusal family and metadata while leaving the reported arc unspecified.
+
+In the accepted case start from the same return-block checkpoint, commit `unlink D blocks X`,
+observe the `clear` state, then commit the same single-statement `link X blocks P`. Observe the
+returned and stored ordinary commits and their respective sole parents. Compare the `landed`
+values to actual Store observations. Both C and D have zero direct open blockers and inherit
+blocking from P. The full precedence projection includes the implied X to C and X to D arcs.
+The link's sole committed graph delta adds the unflagged X to P block. Hierarchy and order remain
+identical across all steps.
