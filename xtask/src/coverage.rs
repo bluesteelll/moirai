@@ -14,9 +14,12 @@
 //! freeze, every blank cell is a finding, and so is every row whose `chapter §` cell carries the `UNMAPPED` or the
 //! `CONFLICTING` mark: E1's "COVERAGE.md has no unmapped row" (PLAN §7).
 //! A missing `COVERAGE.md` is reported as a notice, not a failure, until WP-10 adds it.
+//! With that table present, [CFG §9.2] RG-6 also checks the declared Model binding of every class V key.
 
 use crate::diag::Diag;
 use std::path::Path;
+
+mod rg6;
 
 #[derive(Debug, Default)]
 pub struct Report {
@@ -407,7 +410,9 @@ pub fn run(repo: &Path, strict: bool) -> Result<Report, String> {
             repo.join(p).exists()
         }
     };
-    Ok(check(&text, &exists, &model, strict))
+    let mut report = check(&text, &exists, &model, strict);
+    report.diags.extend(rg6::run(repo));
+    Ok(report)
 }
 
 /// Whether some path matches `pat`, whose components may each hold `*` (e.g. `hex/chain/*/HEAD.hex`).
