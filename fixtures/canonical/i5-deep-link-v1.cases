@@ -1,0 +1,17 @@
+i5-deep-link-v1
+parents - P C -
+clear blocks -
+clear precedence C:P D:C
+clear blockers 0 0 false 0 0 false 0 0 false 0 0 false
+own-refusal E405 6 1 false acyclic-precedence no-commit 0 0
+return-link ok ordinary 0 1 1
+checkpoint blocks D:X
+checkpoint precedence C:P D:C D:X
+checkpoint blockers 0 0 false 0 0 false 0 0 false 1 1 true
+deep-refusal E405 6 1 false acyclic-precedence no-commit 0 0
+unlink ok ordinary 0 1 1
+link ok ordinary 0 1 1
+landed blocks X:P
+landed precedence C:P D:C X:C X:D X:P
+landed blockers 1 1 true 0 0 true 0 0 true 0 0 false
+landed delta blocks X:P absent unflagged
