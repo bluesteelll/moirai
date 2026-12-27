@@ -3,6 +3,8 @@
 //! `implements` or `depends_on` target retracted, superseded or deleted. `pinned_commit` is data and no predicate of
 //! `P_F15` reads it, so a pinned citer whose target stays live and active is never suspect, whatever its pin names.
 
+mod i42_affected_notification;
+
 use super::*;
 use crate::api::Data;
 use crate::history::MergeData;
