@@ -1,0 +1,12 @@
+i4-parent-depth-v1
+roles D00 D01 D02 D03 D04 D05 D06 D07 D08 D09 D10 D11 P L
+base parents - D00 D01 D02 D03 D04 D05 D06 D07 D08 D09 D10 - -
+dst parents - D00 D01 D02 D03 D04 D05 D06 D07 D08 D09 D10 D11 -
+dst depth P 12
+dst refusal E405 6 1 false
+src parents - D00 D01 D02 D03 D04 D05 D06 D07 D08 D09 D10 - P
+src depth L 1
+stage parents - D00 D01 D02 D03 D04 D05 D06 D07 D08 D09 D10 D11 P
+stage depth L 13
+stage result staged 6 0 1
+stage violation DepthExceeded 67 L.parent

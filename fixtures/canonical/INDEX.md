@@ -751,3 +751,57 @@ writes. Old incoming and child entries disappear in the changed tip. The peer ti
 same adjacency as the historical commit and its own changed title. The historical commit
 retains its original adjacency and title. These are visible graph observations. The product
 CSR representation and its dedicated verification remain under the gates in F13 §3.2.
+
+## 23. I4 parent-depth boundary on a Work ref and at an ordinary merge
+
+[`i4-parent-depth-v1.cases`](i4-parent-depth-v1.cases) is a standalone WP-21 semantic
+fixture beside `cases/`. A WP-94 consumer reads it at test time. F08 §9.6 and F13 §3.2
+set the core `parent` bound. F13 §5 V05, F12 §§7.9 and 9.2, and F19 §12.2 describe
+the staged depth violation.
+
+Read at most 769 bytes before decoding and require EOF within 768 bytes. Require exactly
+12 nonempty LF-terminated printable ASCII records, up to 96 bytes before each LF. Use
+one ASCII space between tokens. Reject CR, BOM, padding, blank lines, comments, unknown
+roles and surplus input. The first records are `i4-parent-depth-v1` and
+`roles D00 D01 D02 D03 D04 D05 D06 D07 D08 D09 D10 D11 P L`.
+
+| Remaining records in order | Fields |
+| --- | --- |
+| `base parents`, `dst parents` | Exactly 14 parent entries in the declared role order. A literal `-` denotes a root. |
+| `dst depth` | One role and its depth as an unsigned decimal. |
+| `dst refusal` | Error code `E405`, exit status, one-based statement ordinal and `false` for `written`. |
+| `src parents`, `src depth` | Parent entries, then one role and its unsigned decimal depth. |
+| `stage parents`, `stage depth` | Parent entries, then one role and its unsigned decimal depth. |
+| `stage result` | Outcome `staged`, exit status, conflict count and violation count. |
+| `stage violation` | Class `DepthExceeded`, numeric code and a role key `<role>.parent`. |
+
+Decimal tokens are `0` or a nonzero digit followed by digits. Depth is the number of
+parent hops, with a root at zero. Resolve each role once to the actual live Task's UID
+and local ID. Read each parent vector from the actual typed view. Retain the same 14
+identities, check there are no other Tasks in the witness and require live in-group
+parents. Check for cycles and independently walk the observed paths to the root.
+
+At the common checkpoint create D00 as a root, attach D01 through D11 to their
+preceding D Tasks, and leave P and L as roots. Fork `lane/i4-depth-dst` and
+`lane/i4-depth-src` from that observed checkpoint and check the initial tips. On the
+destination, move P under D11 in one ordinary commit, leaving L a root. Check the
+actual new tip, its sole parent and P's twelve-hop path. A separate destination move
+of L under P refuses. Alongside the refusal metadata and absence of a commit, require
+the actual typed equivalent of F19 §12.4's `forest depth 12 (I4)` rule or the exact
+rendered `statement 1: forest depth 12 (I4) would be violated` diagnostic. A generic
+E405 does not satisfy this assertion. Confirm that the destination view, tip and the
+two runtime counters `next_id` and `commit_seq` are unchanged. Observe the twelve-hop
+path and the proposed move's extra hop without reading the refused candidate as a
+committed view.
+
+On the source, move L under P in one ordinary commit while P is a root. Check the
+actual new tip, its sole parent and L's one-hop path. The destination and source each
+remain within the limit and change different hierarchy keys from the shared checkpoint.
+Merge the source into the destination with no base or policy override and ordinary
+non-strict Work behavior. Match the actual outcome, common LCA and staged violation
+using L's observed `#N.parent` key. Check that the actual staging ref is
+`merge/lane/i4-depth-dst/from/lane/i4-depth-src` and that its merge commit has the
+observed destination and source tips as parents in that order. Inspect the actual
+staged parent vector and depth, with L as the only Task beyond twelve. Both input
+refs and their actual live snapshots remain unchanged. The product checks in F13 §3.2
+and the separate cycle witness retain their own scope.
