@@ -5003,3 +5003,557 @@ fn ip3_parent_adjacency_matches_across_visible_versions() {
         assert_eq!(children, inverse, "{phase} parent inverse");
     });
 }
+
+const I4_DEPTH_FIXTURE: &str = "i4-parent-depth-v1";
+const I4_DEPTH_DST: &str = "lane/i4-depth-dst";
+const I4_DEPTH_SRC: &str = "lane/i4-depth-src";
+const I4_DEPTH_STAGE: &str = "merge/lane/i4-depth-dst/from/lane/i4-depth-src";
+const I4_DEPTH_ROLES: [&str; 14] = [
+    "D00", "D01", "D02", "D03", "D04", "D05", "D06", "D07", "D08", "D09", "D10", "D11", "P", "L",
+];
+const I4_D11: usize = 11;
+const I4_P: usize = 12;
+const I4_L: usize = 13;
+
+type I4Parents = [Option<usize>; I4_DEPTH_ROLES.len()];
+
+struct I4DepthRecord<'a> {
+    line: usize,
+    fields: Vec<&'a str>,
+}
+
+impl<'a> I4DepthRecord<'a> {
+    fn new(line: usize, text: &'a str) -> Self {
+        assert!(
+            !text.is_empty() && text.len() <= 96,
+            "{I4_DEPTH_FIXTURE} line {line}: expected 1–96 bytes"
+        );
+        let fields: Vec<_> = text.split(' ').collect();
+        assert!(
+            fields.iter().all(|field| !field.is_empty()),
+            "{I4_DEPTH_FIXTURE} line {line}: expected single spaces between fields"
+        );
+        Self { line, fields }
+    }
+
+    fn after<const N: usize>(&self, prefix: &[&str]) -> [&'a str; N] {
+        assert!(
+            self.fields.starts_with(prefix),
+            "{I4_DEPTH_FIXTURE} line {}: expected prefix {prefix:?}",
+            self.line
+        );
+        self.fields[prefix.len()..].try_into().unwrap_or_else(|_| {
+            panic!(
+                "{I4_DEPTH_FIXTURE} line {}: expected {N} fields after {prefix:?}",
+                self.line
+            )
+        })
+    }
+
+    fn role(&self, token: &str) -> usize {
+        I4_DEPTH_ROLES
+            .iter()
+            .position(|&role| role == token)
+            .unwrap_or_else(|| {
+                panic!(
+                    "{I4_DEPTH_FIXTURE} line {}: unknown role {token:?}",
+                    self.line
+                )
+            })
+    }
+
+    fn number(&self, token: &str) -> u8 {
+        assert!(
+            !token.is_empty()
+                && (token == "0" || !token.starts_with('0'))
+                && token.bytes().all(|byte| byte.is_ascii_digit()),
+            "{I4_DEPTH_FIXTURE} line {}: invalid decimal {token:?}",
+            self.line
+        );
+        token.parse().unwrap_or_else(|_| {
+            panic!(
+                "{I4_DEPTH_FIXTURE} line {}: decimal {token:?} exceeds 255",
+                self.line
+            )
+        })
+    }
+
+    fn parents(&self, phase: &str) -> I4Parents {
+        self.after(&[phase, "parents"])
+            .map(|token| (token != "-").then(|| self.role(token)))
+    }
+
+    fn depth(&self, phase: &str) -> (usize, u8) {
+        let [role, depth] = self.after(&[phase, "depth"]);
+        (self.role(role), self.number(depth))
+    }
+}
+
+struct I4DepthFixture {
+    base: I4Parents,
+    dst: I4Parents,
+    dst_depth: (usize, u8),
+    refusal_exit: u8,
+    refusal_statement: u8,
+    src: I4Parents,
+    src_depth: (usize, u8),
+    stage: I4Parents,
+    stage_depth: (usize, u8),
+    stage_exit: u8,
+    stage_conflicts: u8,
+    stage_violations: u8,
+    violation_code: u8,
+    violation_role: usize,
+}
+
+impl I4DepthFixture {
+    fn read() -> Self {
+        let text = read_i5_fixture(
+            "i4-parent-depth-v1.cases",
+            I4_DEPTH_FIXTURE,
+            768,
+            "I4_PARENT_DEPTH_INPUT_ABSENT",
+        );
+        let records: Vec<_> = text
+            .split_terminator('\n')
+            .enumerate()
+            .map(|(line, text)| I4DepthRecord::new(line + 1, text))
+            .collect();
+        let [
+            version,
+            roles,
+            base,
+            dst,
+            dst_depth,
+            refusal,
+            src,
+            src_depth,
+            stage,
+            stage_depth,
+            result,
+            violation,
+        ] = records.as_slice()
+        else {
+            panic!("{I4_DEPTH_FIXTURE}: expected 12 records");
+        };
+        let [] = version.after(&[I4_DEPTH_FIXTURE]);
+        assert_eq!(
+            roles.after(&["roles"]),
+            I4_DEPTH_ROLES,
+            "{I4_DEPTH_FIXTURE} roles"
+        );
+        let [refusal_exit, refusal_statement, written] = refusal.after(&["dst", "refusal", "E405"]);
+        assert_eq!(written, "false", "{I4_DEPTH_FIXTURE}: refusal written flag");
+        let [stage_exit, stage_conflicts, stage_violations] =
+            result.after(&["stage", "result", "staged"]);
+        let [violation_code, violation_key] =
+            violation.after(&["stage", "violation", "DepthExceeded"]);
+        let role = violation_key.strip_suffix(".parent").unwrap_or_else(|| {
+            panic!("{I4_DEPTH_FIXTURE}: expected a parent key, got {violation_key:?}")
+        });
+        let refusal_statement = refusal.number(refusal_statement);
+        assert_ne!(
+            refusal_statement, 0,
+            "{I4_DEPTH_FIXTURE}: expected a one-based statement"
+        );
+        Self {
+            base: base.parents("base"),
+            dst: dst.parents("dst"),
+            dst_depth: dst_depth.depth("dst"),
+            refusal_exit: refusal.number(refusal_exit),
+            refusal_statement,
+            src: src.parents("src"),
+            src_depth: src_depth.depth("src"),
+            stage: stage.parents("stage"),
+            stage_depth: stage_depth.depth("stage"),
+            stage_exit: result.number(stage_exit),
+            stage_conflicts: result.number(stage_conflicts),
+            stage_violations: result.number(stage_violations),
+            violation_code: violation.number(violation_code),
+            violation_role: violation.role(role),
+        }
+    }
+}
+
+struct I4DepthBindings([(Nid, Uid); I4_DEPTH_ROLES.len()]);
+
+impl I4DepthBindings {
+    fn bind(base: &Snapshot) -> Self {
+        let bindings = I4_DEPTH_ROLES.map(|role| {
+            let title = Value::Text(format!("I4 parent depth {role}"));
+            let mut rows = base
+                .nodes
+                .iter()
+                .filter(|row| row.node.fields.get("title") == Some(&title));
+            let row = rows
+                .next()
+                .unwrap_or_else(|| panic!("base: missing Task {role}"));
+            assert!(rows.next().is_none(), "base: duplicate Task {role}");
+            (row.id, row.node.uid)
+        });
+        let ids: std::collections::BTreeSet<_> = bindings.iter().map(|(id, _)| id).collect();
+        let uids: std::collections::BTreeSet<_> = bindings.iter().map(|(_, uid)| uid).collect();
+        assert_eq!((ids.len(), uids.len()), (bindings.len(), bindings.len()));
+        Self(bindings)
+    }
+
+    fn id(&self, role: usize) -> Nid {
+        self.0[role].0
+    }
+
+    fn parents(&self, view: &Snapshot, branch: &str, tip: u64) -> I4Parents {
+        assert_eq!(
+            (view.ref_.as_deref(), view.commit),
+            (Some(branch), Some(tip))
+        );
+        assert_eq!(view.nodes.len(), self.0.len(), "{branch}: Task count");
+        self.0.map(|(id, uid)| {
+            let row = view
+                .nodes
+                .iter()
+                .find(|row| row.id == id)
+                .unwrap_or_else(|| panic!("{branch}: missing Task {id}"));
+            assert!(row.node.live(), "{branch}: dead Task {id}");
+            assert_eq!(row.node.kind, "task", "{branch}: kind at {id}");
+            assert_eq!(row.node.uid, uid, "{branch}: UID at {id}");
+            row.node.parent.map(|parent| {
+                self.0
+                    .iter()
+                    .position(|&(id, _)| id == parent)
+                    .unwrap_or_else(|| panic!("{branch}: unbound parent {parent} of {id}"))
+            })
+        })
+    }
+}
+
+fn i4_depth_walks(parents: I4Parents) -> [u8; I4_DEPTH_ROLES.len()] {
+    std::array::from_fn(|start| {
+        let mut visited = [false; I4_DEPTH_ROLES.len()];
+        let mut current = start;
+        let mut depth = 0;
+        while let Some(parent) = parents[current] {
+            assert!(
+                !visited[current],
+                "parent cycle from {}",
+                I4_DEPTH_ROLES[start]
+            );
+            visited[current] = true;
+            depth += 1;
+            current = parent;
+        }
+        depth
+    })
+}
+
+fn i4_depth_move(child: Nid, parent: Nid) -> Cmd {
+    tx(vec![Stmt::Move {
+        target: Target::Id(child),
+        under: Some(Target::Id(parent)),
+        position: None,
+    }])
+}
+
+fn i4_depth_landed(s: &S, branch: &str, reply: &Reply, parent: Option<u64>) -> u64 {
+    assert_eq!(
+        (reply.outcome, reply.exit),
+        (Outcome::Ok, 0),
+        "{branch}: ordinary write"
+    );
+    assert_eq!(
+        (reply.branch.as_deref(), reply.rev),
+        (Some(branch), Some(parent.unwrap_or(0)))
+    );
+    let seq = reply.commit.expect("I4 ordinary commit");
+    assert_ne!(Some(seq), parent);
+    assert_eq!(reply.rev_new, Some(seq));
+    let live_ref = s.st.dag.live(branch).expect("I4 live ref");
+    assert_eq!(live_ref.tip, Some(seq), "{branch}: ordinary tip");
+    let commit = &s.st.dag.commits[&seq];
+    assert_eq!((commit.kind, commit.ref_id), ("ordinary", live_ref.id));
+    assert_eq!(commit.parents.as_slice(), parent.as_slice());
+    seq
+}
+
+fn i4_depth_landed_move(s: &mut S, branch: &str, base: u64, child: Nid, parent: Nid) -> u64 {
+    let reply = s.ok(i4_depth_move(child, parent), orch_on(branch));
+    let tip = i4_depth_landed(s, branch, &reply, Some(base));
+    let keys: Vec<_> = s.st.dag.commits[&tip]
+        .changeset
+        .keys()
+        .filter_map(|key| match key {
+            Key::Node(id, Aspect::Hierarchy) => Some(*id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(keys, [child], "{branch}: changed hierarchy keys");
+    tip
+}
+
+fn i4_depth_fork(s: &mut S, branch: &str, base: u64) {
+    let reply = s.ok(
+        Cmd::BranchCreate {
+            name: branch.strip_prefix("lane/").expect("I4 lane name").into(),
+            from: Some(format!("s{base}")),
+            kind: None,
+        },
+        orch(),
+    );
+    assert_eq!((reply.outcome, reply.exit), (Outcome::Ok, 0));
+    assert_eq!(
+        (reply.branch.as_deref(), reply.rev),
+        (Some(branch), Some(base))
+    );
+    let Data::BranchCreate(name, id, RefKind::Work, Some(fork)) = reply.data else {
+        panic!("{branch}: expected I4 Work fork");
+    };
+    assert_eq!((name.as_str(), fork), (branch, base));
+    let live = s.st.dag.live(branch).expect("I4 live Work fork");
+    assert_eq!(
+        (live.kind, live.id, live.fork, live.tip),
+        (RefKind::Work, id, Some(base), Some(base))
+    );
+}
+
+struct I4DepthSetup {
+    s: S,
+    bindings: I4DepthBindings,
+    base: u64,
+    dst_tip: u64,
+}
+
+impl I4DepthSetup {
+    fn new(fixture: &I4DepthFixture) -> Self {
+        let mut s = S::base();
+        let parent = s.st.dag.live("main").expect("I4 main ref").tip;
+        let stmts = I4_DEPTH_ROLES
+            .iter()
+            .enumerate()
+            .map(|(i, role)| {
+                let title = format!("I4 parent depth {role}");
+                let name = role.to_ascii_lowercase();
+                if (1..=I4_D11).contains(&i) {
+                    child(
+                        &name,
+                        &title,
+                        Target::Var(I4_DEPTH_ROLES[i - 1].to_ascii_lowercase()),
+                    )
+                } else {
+                    task(&name, &title)
+                }
+            })
+            .collect();
+        let reply = s.ok(tx(stmts), orch());
+        let base = i4_depth_landed(&s, "main", &reply, parent);
+        let view = i4_view(&mut s, "main");
+        let bindings = I4DepthBindings::bind(&view);
+        assert_eq!(
+            bindings.parents(&view, "main", base),
+            fixture.base,
+            "base parents"
+        );
+        i4_depth_fork(&mut s, I4_DEPTH_DST, base);
+        i4_depth_fork(&mut s, I4_DEPTH_SRC, base);
+        let dst_tip = i4_depth_landed_move(
+            &mut s,
+            I4_DEPTH_DST,
+            base,
+            bindings.id(I4_P),
+            bindings.id(I4_D11),
+        );
+        let view = i4_view(&mut s, I4_DEPTH_DST);
+        let parents = bindings.parents(&view, I4_DEPTH_DST, dst_tip);
+        assert_eq!(parents, fixture.dst, "destination parents");
+        let depths = i4_depth_walks(parents);
+        assert_eq!(fixture.dst_depth, (I4_P, 12));
+        assert_eq!((depths[I4_P], parents[I4_L]), (fixture.dst_depth.1, None));
+        assert!(depths.iter().all(|&depth| depth <= 12));
+        Self {
+            s,
+            bindings,
+            base,
+            dst_tip,
+        }
+    }
+}
+
+#[test]
+fn i4_parent_depth_reaches_twelve_and_refuses_thirteen() {
+    let fixture = I4DepthFixture::read();
+    let I4DepthSetup {
+        mut s,
+        bindings,
+        dst_tip,
+        ..
+    } = I4DepthSetup::new(&fixture);
+    let before = i4_view(&mut s, I4_DEPTH_DST);
+    let dst_ref =
+        s.st.dag
+            .live(I4_DEPTH_DST)
+            .expect("I4 destination ref")
+            .clone();
+    let counters = (s.st.commit_seq, s.st.next_id);
+    let reply = s.run(
+        i4_depth_move(bindings.id(I4_L), bindings.id(I4_P)),
+        orch_on(I4_DEPTH_DST),
+    );
+    assert_eq!(
+        (reply.outcome, reply.exit, reply.commit, reply.rev_new),
+        (Outcome::Refused, 6, None, None),
+        "ordinary depth-13 Move must refuse"
+    );
+    assert_eq!(reply.exit, fixture.refusal_exit);
+    let error = reply.error.expect("I4 ordinary refusal");
+    assert_eq!(
+        (error.code.as_str(), error.exit),
+        ("E405", fixture.refusal_exit)
+    );
+    assert_eq!(
+        error.detail,
+        "statement 1: forest depth 12 (I4) would be violated"
+    );
+    assert_eq!(fixture.refusal_statement, 1);
+    assert_eq!(
+        error.keys,
+        vec![
+            (
+                "statement".into(),
+                Kv::Int(fixture.refusal_statement.into())
+            ),
+            ("written".into(), Kv::Bool(false)),
+        ]
+    );
+    assert!(reply.diff.is_empty());
+    assert_eq!(dst_ref.tip, Some(dst_tip));
+    assert_eq!(s.st.dag.live(I4_DEPTH_DST), Some(&dst_ref));
+    assert_eq!(i4_view(&mut s, I4_DEPTH_DST), before);
+    assert_eq!((s.st.commit_seq, s.st.next_id), counters);
+}
+
+#[test]
+fn i4_parent_depth_stages_two_valid_tips_at_thirteen() {
+    let fixture = I4DepthFixture::read();
+    let I4DepthSetup {
+        mut s,
+        bindings,
+        base,
+        dst_tip,
+    } = I4DepthSetup::new(&fixture);
+    let l = bindings.id(I4_L);
+    let src_tip = i4_depth_landed_move(&mut s, I4_DEPTH_SRC, base, l, bindings.id(I4_P));
+    assert_ne!(src_tip, dst_tip, "I4 distinct Work tips");
+    let src_before = i4_view(&mut s, I4_DEPTH_SRC);
+    let dst_before = i4_view(&mut s, I4_DEPTH_DST);
+    let src_ref = s.st.dag.live(I4_DEPTH_SRC).expect("I4 source ref").clone();
+    let dst_ref =
+        s.st.dag
+            .live(I4_DEPTH_DST)
+            .expect("I4 destination ref")
+            .clone();
+    assert_eq!((src_ref.tip, dst_ref.tip), (Some(src_tip), Some(dst_tip)));
+    let src_parents = bindings.parents(&src_before, I4_DEPTH_SRC, src_tip);
+    let dst_parents = bindings.parents(&dst_before, I4_DEPTH_DST, dst_tip);
+    assert_eq!(src_parents, fixture.src, "source parents");
+    assert_eq!(dst_parents, fixture.dst, "destination parents before merge");
+    let src_depths = i4_depth_walks(src_parents);
+    assert_eq!(fixture.src_depth, (I4_L, 1));
+    assert_eq!(
+        (src_depths[I4_L], src_parents[I4_P]),
+        (fixture.src_depth.1, None)
+    );
+    assert!(src_depths.iter().all(|&depth| depth <= 12));
+    assert!(i4_depth_walks(dst_parents).iter().all(|&depth| depth <= 12));
+    let next_id = s.st.next_id;
+
+    let reply = s.run(
+        Cmd::Merge {
+            src: I4_DEPTH_SRC.into(),
+            into: Some(I4_DEPTH_DST.into()),
+            policy: None,
+            strict: None,
+            base: None,
+            message: String::new(),
+        },
+        orch_on(I4_DEPTH_DST),
+    );
+    let result = if let Data::Merge(data) = &reply.data {
+        Some(data)
+    } else {
+        None
+    };
+    assert_eq!(
+        (reply.outcome, reply.exit),
+        (Outcome::Staged, 6),
+        "two valid I4 tips must stage: commit={:?}, rev_new={:?}, staging_ref={:?}, violations={:?}, error={:?}",
+        reply.commit,
+        reply.rev_new,
+        result.and_then(|data| data.staging_ref.as_deref()),
+        result.map(|data| &data.violations),
+        reply.error,
+    );
+    assert_eq!(reply.exit, fixture.stage_exit);
+    assert_eq!(
+        (reply.branch.as_deref(), reply.rev),
+        (Some(I4_DEPTH_DST), Some(dst_tip))
+    );
+    let data = result.expect("I4 typed merge data");
+    assert_eq!(
+        (data.outcome, data.src.as_str(), data.into.as_str()),
+        ("staged", I4_DEPTH_SRC, I4_DEPTH_DST)
+    );
+    assert_eq!(data.lca, [base]);
+    assert!(!data.virtual_base && data.sync.is_none());
+    assert!(data.conflicts.is_empty());
+    assert_eq!(data.conflicts.len(), usize::from(fixture.stage_conflicts));
+    assert_eq!(data.violations.len(), usize::from(fixture.stage_violations));
+    let [violation] = data.violations.as_slice() else {
+        panic!("I4 expected one staged violation")
+    };
+    let fixture_key = bindings.id(fixture.violation_role);
+    assert_eq!(fixture_key, l);
+    assert_eq!(
+        (violation.class.as_str(), violation.code),
+        ("DepthExceeded", 67)
+    );
+    assert_eq!(violation.code, fixture.violation_code);
+    assert_eq!(violation.key, format!("{fixture_key}.parent"));
+    assert_eq!(data.staging_ref.as_deref(), Some(I4_DEPTH_STAGE));
+    let stage = s.st.dag.live(I4_DEPTH_STAGE).expect("I4 live staging ref");
+    let tip = reply.commit.expect("I4 staged commit");
+    assert_eq!(
+        (stage.kind, stage.fork, stage.tip, reply.rev_new),
+        (RefKind::Merge, Some(dst_tip), Some(tip), Some(tip))
+    );
+    let stored = &s.st.dag.commits[&tip];
+    assert_eq!((stored.ref_id, stored.kind), (stage.id, "merge"));
+    assert_eq!(stored.parents, [dst_tip, src_tip]);
+    let [saved] = stored.violations.as_slice() else {
+        panic!("I4 expected one stored violation")
+    };
+    assert_eq!(
+        (saved.class, saved.code),
+        (violation.class.as_str(), violation.code)
+    );
+    assert_eq!(saved.key, Some(Key::Node(l, Aspect::Hierarchy)));
+
+    let view = i4_view(&mut s, I4_DEPTH_STAGE);
+    let parents = bindings.parents(&view, I4_DEPTH_STAGE, tip);
+    assert_eq!(parents, fixture.stage, "staged parents");
+    assert_eq!((parents[I4_L], parents[I4_P]), (Some(I4_P), Some(I4_D11)));
+    let depths = i4_depth_walks(parents);
+    let overdepth: Vec<_> = depths
+        .into_iter()
+        .enumerate()
+        .filter(|&(_, depth)| depth > 12)
+        .collect();
+    assert_eq!(fixture.stage_depth, (I4_L, 13));
+    assert_eq!(
+        overdepth,
+        [fixture.stage_depth],
+        "single actual overdepth Task"
+    );
+    assert_eq!(s.st.dag.live(I4_DEPTH_SRC), Some(&src_ref));
+    assert_eq!(s.st.dag.live(I4_DEPTH_DST), Some(&dst_ref));
+    assert_eq!(i4_view(&mut s, I4_DEPTH_SRC), src_before);
+    assert_eq!(i4_view(&mut s, I4_DEPTH_DST), dst_before);
+    assert_eq!(s.st.next_id, next_id);
+}
