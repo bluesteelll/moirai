@@ -4451,6 +4451,7 @@ impl Store {
     }
 
     /// A single strengthening candidate and its ordered data operations ([API §9.9]).
+    // spec: [API §9.9]
     fn migrate(
         &mut self,
         items: &[ItemEdit],
@@ -9534,6 +9535,52 @@ mod tests {
         assert_eq!(replay.outcome, Outcome::Replayed);
         assert_eq!(replay.data, landed.data);
         assert_eq!(replay.commit, landed.commit);
+    }
+
+    #[test]
+    fn migrate_refuses_unknown_project_declaration_on_fresh_execution() {
+        use crate::schema::{EdgePatch, Patch};
+        use crate::suite::{S, node, orch, t};
+
+        let mut s = S::base();
+        migration_schema(&mut s, vec![migration_edge()]);
+        let before = s.st.clone();
+        let ctx = Ctx {
+            no_dedupe: true,
+            ..orch()
+        };
+        let insert = node("new", "note", &[("title", t("Atomic insertion"))]);
+        let known = edge_alias("ASSOC");
+        let missing = ItemEdit::Edge(
+            "missing_association".into(),
+            Patch::Edit(EdgePatch {
+                lq_name: Some("MISSING_ASSOC".into()),
+                ..Default::default()
+            }),
+        );
+        let refused = s.run(
+            migration_cmd(vec![known.clone(), missing], vec![insert.clone()]),
+            ctx.clone(),
+        );
+        assert_eq!(refused.outcome, Outcome::Refused, "{refused:?}");
+        assert_eq!(refused.exit, 3);
+        let error = refused.error.as_ref().unwrap();
+        assert_eq!(error.code, "not_found");
+        assert_eq!(error.get("what"), Some(&Kv::Str("schema item".into())));
+        assert_eq!(
+            error.get("value"),
+            Some(&Kv::Str("schema:edge:missing_association".into()))
+        );
+        assert_eq!(refused.commit, None);
+        assert_eq!(refused.rev_new, None);
+        assert_migration_untouched(&before, &s.st);
+
+        let admitted = s.run(migration_cmd(vec![known], vec![insert]), ctx);
+        assert_eq!(admitted.outcome, Outcome::Ok, "{admitted:?}");
+        assert_eq!(
+            admitted.data,
+            migration_result(&["schema:edge:association"], &[Nid(before.next_id)])
+        );
     }
 
     fn assert_migration_untouched(before: &Store, after: &Store) {
