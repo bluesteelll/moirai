@@ -1,0 +1,7 @@
+%% case schema-migrate-v1
+entry schema:field:task.story_points 0 100 active 40 absent
+edit ok schema:field:task.story_points T 0 13 active 13 1
+retire ok schema:field:task.story_points T 0 100 retired absent 1
+add-via-migrate refused 0 absent
+add-via-schema ok schema:field:task.review_points 0 100 active absent 1
+%% end

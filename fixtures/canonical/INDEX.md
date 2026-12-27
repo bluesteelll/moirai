@@ -855,3 +855,86 @@ hint is a separate observation. Exactly four actual changes are within P23: T, N
 citers are stored, complete. Five actual changes exceed P23: the five changed `suspect` values
 are still visible in State, and History stores T and N, incomplete. F13 §3.6 keeps the M2 GT6
 recomputation and GT2 write-result checks and the M7 LQ past-view check separate.
+
+## 25. E1 ordinary `Migrate` declaration admission
+
+[`schema-migrate-v1.cases`](schema-migrate-v1.cases) is a standalone synthetic WP-21 semantic
+fixture beside `cases/`. The independent WP-94 consumer reads this exact path at test time in
+`schema_migrate_v1_ordinary_admission`. Its authorities are API §§9.2, 9.7–9.9 and 14–15,
+F08 §§6.2, 8.1 and 8.6, and the standard `tx.add` in LQ/std §§7.1–7.2. Once consumed, this
+fixture witnesses the ordinary logical declaration-admission clause of `60-pre` in
+[Coverage](../../docs/spec/COVERAGE.md). The physical version and open clause has its own hex fixture.
+
+Use the §2.1 case envelope with the literal lines `%% case schema-migrate-v1` and `%% end`.
+The five records between them are specific to this file. Probe at most 513 bytes and require
+EOF within 512. Require exactly seven nonempty LF-terminated printable ASCII lines, each with
+at most 128 characters before its LF. Use exactly one space between tokens. Reject CR, BOM,
+tabs, leading or trailing padding, blank lines, comments, unknown tokens, reordered, repeated
+or missing records, and surplus input.
+
+| Record in order | Typed observations in token order |
+| --- | --- |
+| `entry` | Held field key, range minimum and maximum, declaration state, stored integer, fresh-key presence. |
+| `edit` | Result, sole `items` key, sole `migrated` role, observed range minimum and maximum, declaration state, stored value, actual added commit count. |
+| `retire` | Same columns as `edit`. |
+| `add-via-migrate` | Result, actual added commit count, fresh-key presence. Also compare State and History with this continuation's entry observations. |
+| `add-via-schema` | Result, sole `items` key, new declaration's range minimum and maximum, declaration state, stored-value presence, actual added commit count. |
+
+Use full canonical field keys for result and State comparisons. The permitted key tokens are
+`schema:field:task.story_points` and `schema:field:task.review_points`. `T` denotes the actual
+local ID of the created task. `active` and `retired` encode the observed retirement Boolean.
+`absent` denotes missing declaration or stored-field presence according to its column. A stored
+value is an integer or `absent`. Use unpadded decimal in 0–100 for bounds and stored integers,
+and in 0–9 for actual added commit counts. `ok` and `refused` encode typed command outcomes.
+Parse the record shape and types, then compare the tokens with actual observations. Use the fixed
+command recipe below independently of the parsed expectations.
+
+Start four equivalent independent fresh Stores with ordinary writable Work ref `main`. Follow
+API example 02, commands `n = 1–3`, to run `EnvSlots`, `Init` and the session-role `Claim` in a
+live top-level CLI session. Use `role: orchestrator` and `session: true` for `Claim`, and read the
+granted lease from its typed result. Require success at each step. For each subsequent write,
+keep that session context and present the granted lease and explicit `main`. Use live writes
+with no explicit key and `no_dedupe: true`. `Claim` and `Mutation` use Family T on the wire.
+`Init`, `Schema` and `Migrate` use Family W. The checks use typed replies, State and History.
+
+1. Add `task.story_points` with typed `Schema`. Use `item: field`, `kind: task`, `name: story_points`,
+   `type: int`, `elem: null`, `class: scalar`, `storage: field`, `optional: true`, `index: none`,
+   `coerce: none`, `cflags: []`, `range_min: 0` and `range_max: 100`. Omit `default`. Require typed
+   success with exactly the held field key in `items`. Join the reply sequence to the `main` State
+   sequence and the unique History row for that sequence. The setup `Schema` lands the root commit
+   with an empty parent list.
+2. Create T with the typed `Mutation` named `tx.add` and `params`
+   `{"kind":"task","title":"Migration sample","fields":["story_points=40"]}`. Leave other
+   mutation parameters absent and require typed success. Identify T as the sole new live root
+   Task with this title in State, join its portable UID to its local ID and match any returned
+   typed create target. Use actual State and History to identify the entry commit sequence and
+   canonical ID. Check the full visible active field definition, the stored integer `40`, and
+   the absence of `schema:field:task.review_points` at every continuation's entry.
+3. For `edit`, send `Migrate` with the held field key and the pair `range_min: 0`, `range_max: 13`.
+   Supply one §9.2 `set` on T with `fields.story_points: 13`. Require fresh live success with exactly
+   the held key in `items` and T's actual local ID in `migrated`. Observe the narrower range and
+   stored integer `13`, with the rest of the definition unchanged. The entry value `40` fails the
+   new range. The replacement fits both ranges, so the observation establishes final repair and
+   atomic publication.
+4. For `retire`, send `Migrate` with the held field key and `retire: true` as the only other item
+   member beyond its discriminator and key. Supply one `set` on T with `fields.story_points: null`.
+   Require the same shape of fresh success and exact result lists. Observe the retained visible
+   declaration and original range with `retired` true. Inspect presence in T's stored `fields` and
+   require the field entry to be missing.
+5. For `add-via-migrate`, append the full fresh `task.review_points` item to the exact edit request,
+   keeping the same statement, message and caller context and binding T in this independent Store.
+   The fresh item has the entry definition with only its name changed. Require the native typed
+   command refusal. Require the actual tip sequence and its History-derived canonical ID, the
+   content and local snapshots, and the committed History and non-commit ref moves to equal the
+   observed entry. The held range and stored `40` survive and the fresh key stays absent.
+6. For `add-via-schema`, pass only the identical fresh item to typed `Schema`. Require fresh live
+   success with exactly the new key in `items`. Observe the full active definition of the new field
+   and its absence from T's stored `fields`. Preserve the held definition and stored `40`.
+
+For every successful continuation, match the actual reply's landed sequence to the new `main`
+State sequence and the unique History row for that sequence. Read the actual canonical entry and
+landed IDs from their History rows. Count one new ordinary commit with the entry ID as its sole
+parent. Preserve the entry History with no new non-commit ref moves and compare actual portable
+content with the entry, allowing only the declared effects. The edit control establishes that the
+unchanged edit and repair succeed. The matched Schema control establishes that the fresh declaration
+itself is valid. Compare each parsed record to its typed reply, State or History observations.
