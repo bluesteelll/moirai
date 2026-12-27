@@ -1,0 +1,17 @@
+ip3-inverse-adjacency-v1
+roles A B P Q
+history out A:B
+history in B:A
+history parents P - - -
+history children P:A
+history title-b Peer
+changed out B:A
+changed in A:B
+changed parents Q - - -
+changed children Q:A
+changed title-b Peer
+peer out A:B
+peer in B:A
+peer parents P - - -
+peer children P:A
+peer title-b Peer-edited

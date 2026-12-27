@@ -708,3 +708,46 @@ values to actual Store observations. Both C and D have zero direct open blockers
 blocking from P. The full precedence projection includes the implied X to C and X to D arcs.
 The link's sole committed graph delta adds the unflagged X to P block. Hierarchy and order remain
 identical across all steps.
+
+## 22. I-P3 inverse adjacency across a commit and two Work refs
+
+[`ip3-inverse-adjacency-v1.cases`](ip3-inverse-adjacency-v1.cases) is a standalone WP-21
+semantic fixture beside `cases/`. The WP-94 consumer reads this exact path at test time.
+F13 §3.2 I-P3 and F09 §7.1 define the ordinary directed edge and parent observations.
+
+Start with `ip3-inverse-adjacency-v1`, then `roles A B P Q`. Probe at most 513 bytes before
+decoding and require EOF within 512 bytes. Require 17 nonempty LF-terminated records of
+printable ASCII, up to 64 bytes before each LF. Use one ASCII space between tokens.
+Reject CR, BOM, padding, blank lines, comments and surplus input.
+
+Read the groups `history`, `changed` and `peer` in that order. In each group read the
+following five records. The group and the field name are separate tokens.
+
+| Field in group order | Meaning |
+| --- | --- |
+| `out` | Complete stored `blocks` rows for the four live Tasks, encoded as `source:destination`. |
+| `in` | Complete incoming stored `blocks` rows, encoded as `destination:source`. |
+| `parents` | Forward parent of A, B, P and Q in order. A literal `-` means no parent. |
+| `children` | Complete reverse parent membership, encoded as `parent:child`. |
+| `title-b` | B's actual title as one ASCII letter followed by zero to 31 ASCII letters or hyphens. |
+
+Pair rows take one to four role pairs in strictly ascending ASCII endpoint order, or a single
+`-` for an empty set. A role missing in the first position of a pair row has no entries in
+that direction. Role labels bind actual Task identities. All stored blocks are unflagged.
+Obtain each actual direction through its own observation of the selected view and require
+the four Tasks to be present with their original identities. Compare both actual directions
+to the fixture values. Separately compare the actual direction sets as inverses.
+Check duplicates and unexpected endpoints before comparing sets.
+
+Commit four default-open Tasks on an ordinary Work context, with A under P and the other
+three roots. Set B's title to `Peer`. Commit the sole directed block `A blocks B` and record
+that exact commit as `history`. Create the two Work refs from that same commit. In one ordinary
+transaction on the changed ref, unlink `A blocks B`, link `B blocks A`, and move A under Q.
+On the peer ref, change only B's title to `Peer-edited` in an ordinary transaction.
+
+Require both new tips to differ from each other and from the shared commit, each with the
+shared commit as its sole parent. Read the actual tips and the historical commit after both
+writes. Old incoming and child entries disappear in the changed tip. The peer tip has the
+same adjacency as the historical commit and its own changed title. The historical commit
+retains its original adjacency and title. These are visible graph observations. The product
+CSR representation and its dedicated verification remain under the gates in F13 §3.2.

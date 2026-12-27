@@ -6,10 +6,13 @@
 use super::*;
 use crate::api::{Data, Door, Meta, RuntimeSnap, SnapNode, Snapshot, normalize_message};
 use crate::dag::{Commit, MoveReason, Provenance, Ref, RefKind, RefMove};
+use crate::derived::Index;
 use crate::err::Kv;
 use crate::lq::ctx::Value as P;
+use crate::lq::eval::view::{Ev, ViewKind};
+use crate::lq::eval::{Ablations, at_rev};
 use crate::markers::MKind;
-use crate::state::{Aspect, EdgeKey, EdgeProps, KState, KVal, Key, Tomb};
+use crate::state::{Aspect, EdgeKey, EdgeProps, KState, KVal, Key, State, Tomb};
 use crate::value::{Uid, Value, blake3_128};
 
 fn code(r: &Reply) -> Option<&str> {
@@ -4553,4 +4556,336 @@ fn i11_schema_preserves_core_and_held_project_enum_keys() {
         "held project priority rank after refusal"
     );
     assert_eq!(priority_rank(&s, "P2"), Some(2));
+}
+
+const IP3_FIXTURE: &str = "ip3-inverse-adjacency-v1";
+const IP3_CHANGE: &str = "lane/ip3-change";
+const IP3_PEER: &str = "lane/ip3-peer";
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum Ip3Role {
+    A,
+    B,
+    P,
+    Q,
+}
+
+impl Ip3Role {
+    const ALL: [Self; 4] = [Self::A, Self::B, Self::P, Self::Q];
+    const TITLES: [&str; 4] = ["IP3-A", "Peer", "IP3-P", "IP3-Q"];
+
+    fn parse(record: &I5Record<'_>, token: &str) -> Self {
+        match token {
+            "A" => Self::A,
+            "B" => Self::B,
+            "P" => Self::P,
+            "Q" => Self::Q,
+            _ => panic!("{IP3_FIXTURE} line {}: unknown role {token:?}", record.line),
+        }
+    }
+}
+
+type Ip3Pair = (Ip3Role, Ip3Role);
+
+fn ip3_pairs(record: &I5Record<'_>, phase: &str, row: &str) -> Vec<Ip3Pair> {
+    let tokens = record.tail(&[phase, row]);
+    if tokens == ["-"] {
+        return Vec::new();
+    }
+    assert!(
+        (1..=4).contains(&tokens.len()),
+        "{IP3_FIXTURE} {phase} {row}: expected one to four pairs or a dash"
+    );
+    let pairs: Vec<_> = tokens
+        .iter()
+        .map(|token| {
+            let (first, second) = token.split_once(':').unwrap_or_else(|| {
+                panic!("{IP3_FIXTURE} {phase} {row}: expected a pair, got {token:?}")
+            });
+            (
+                Ip3Role::parse(record, first),
+                Ip3Role::parse(record, second),
+            )
+        })
+        .collect();
+    assert!(
+        pairs.windows(2).all(|pair| pair[0] < pair[1]),
+        "{IP3_FIXTURE} {phase} {row}: expected strictly ascending pairs"
+    );
+    pairs
+}
+
+struct Ip3Expected {
+    phase: &'static str,
+    out: Vec<Ip3Pair>,
+    incoming: Vec<Ip3Pair>,
+    parents: [Option<Ip3Role>; 4],
+    children: Vec<Ip3Pair>,
+    title_b: String,
+}
+
+impl Ip3Expected {
+    fn read() -> [Self; 3] {
+        let text = read_i5_fixture(
+            "ip3-inverse-adjacency-v1.cases",
+            IP3_FIXTURE,
+            512,
+            "IP3_INVERSE_ADJACENCY_INPUT_ABSENT",
+        );
+        let records = i5_records(IP3_FIXTURE, &text);
+        assert_eq!(records.len(), 17, "{IP3_FIXTURE}: expected 17 records");
+        let [] = records[0].fields(&[IP3_FIXTURE]);
+        let [] = records[1].fields(&["roles", "A", "B", "P", "Q"]);
+        let (groups, _) = records[2..].as_chunks::<5>();
+        std::array::from_fn(|i| {
+            let phase = ["history", "changed", "peer"][i];
+            let [out, incoming, parents, children, title] = &groups[i];
+            let [title_b] = title.fields(&[phase, "title-b"]);
+            assert!(
+                (1..=32).contains(&title_b.len())
+                    && title_b.as_bytes()[0].is_ascii_alphabetic()
+                    && title_b
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphabetic() || byte == b'-'),
+                "{IP3_FIXTURE} {phase} title-b: malformed title {title_b:?}"
+            );
+            Self {
+                phase,
+                out: ip3_pairs(out, phase, "out"),
+                incoming: ip3_pairs(incoming, phase, "in"),
+                parents: parents.fields(&[phase, "parents"]).map(|token| {
+                    if token == "-" {
+                        None
+                    } else {
+                        Some(Ip3Role::parse(parents, token))
+                    }
+                }),
+                children: ip3_pairs(children, phase, "children"),
+                title_b: title_b.into(),
+            }
+        })
+    }
+}
+
+struct Ip3Bindings([(Nid, Uid); 4]);
+
+impl Ip3Bindings {
+    fn id(&self, role: Ip3Role) -> Nid {
+        self.0[role as usize].0
+    }
+
+    fn role(&self, id: Nid) -> Ip3Role {
+        Ip3Role::ALL
+            .into_iter()
+            .find(|&role| self.id(role) == id)
+            .unwrap_or_else(|| panic!("unbound I-P3 Task identity {id}"))
+    }
+}
+
+fn ip3_write(s: &mut S, branch: &str, parent: u64, stmts: Vec<Stmt>) -> u64 {
+    let reply = s.ok(tx(stmts), orch_on(branch));
+    assert_eq!(
+        (reply.outcome, reply.exit),
+        (Outcome::Ok, 0),
+        "{branch} write"
+    );
+    let seq = reply.commit.expect("I-P3 ordinary commit");
+    assert_ne!(seq, parent, "{branch} creates a commit");
+    let branch_ref = s.st.dag.live(branch).expect("I-P3 live ref");
+    assert_eq!(branch_ref.tip, Some(seq), "{branch} tip");
+    let commit = &s.st.dag.commits[&seq];
+    assert_eq!(commit.ref_id, branch_ref.id, "{branch} commit ref");
+    assert_eq!(commit.kind, "ordinary", "{branch} commit kind");
+    assert_eq!(commit.parents, [parent], "{branch} commit parent");
+    seq
+}
+
+fn ip3_fork(s: &mut S, name: &str, branch: &str, shared: u64) {
+    let reply = s.ok(
+        Cmd::BranchCreate {
+            name: name.into(),
+            from: Some(format!("s{shared}")),
+            kind: None,
+        },
+        orch(),
+    );
+    assert_eq!(
+        (reply.outcome, reply.exit),
+        (Outcome::Ok, 0),
+        "{branch} fork"
+    );
+    assert_eq!(reply.branch.as_deref(), Some(branch), "{branch} reply ref");
+    assert_eq!(reply.rev, Some(shared), "{branch} reply revision");
+    let Data::BranchCreate(name, id, RefKind::Work, Some(fork)) = reply.data else {
+        panic!("{branch}: expected a Work fork");
+    };
+    assert_eq!(
+        (name.as_str(), fork),
+        (branch, shared),
+        "{branch} reply fork"
+    );
+    let branch_ref = s.st.dag.live(branch).expect("I-P3 live fork");
+    assert_eq!(branch_ref.kind, RefKind::Work, "{branch} ref kind");
+    assert_eq!(branch_ref.id, id, "{branch} ref id");
+    assert_eq!(branch_ref.fork, Some(shared), "{branch} fork point");
+    assert_eq!(branch_ref.tip, Some(shared), "{branch} initial tip");
+}
+
+fn ip3_observe_views(
+    expected: [Ip3Expected; 3],
+    mut observe: impl FnMut(&Ip3Expected, &State, &Index<'_>, &Ip3Bindings),
+) {
+    use Ip3Role::{A, B, Q};
+
+    let mut s = S::base();
+    let [title_a, title_b, title_p, title_q] = Ip3Role::TITLES;
+    let created = s.ok(
+        tx(vec![
+            i5_task("p", title_p, None),
+            i5_task("a", title_a, Some("p")),
+            i5_task("b", title_b, None),
+            i5_task("q", title_q, None),
+        ]),
+        orch(),
+    );
+    assert_eq!(
+        (created.outcome, created.exit),
+        (Outcome::Ok, 0),
+        "I-P3 creation"
+    );
+    let initial = i4_view(&mut s, "main");
+    let initial_tip = created.commit.expect("I-P3 creation commit");
+    assert_eq!(initial.commit, Some(initial_tip), "I-P3 initial State");
+    let bound = I5Bindings::bind_titles(&initial, Ip3Role::TITLES);
+    bound.node_rows(&initial, ["A", "B", "P", "Q"]);
+    let bindings = Ip3Bindings(bound.0);
+    let [a, b, q] = [A, B, Q].map(|role| bindings.id(role));
+
+    let shared = ip3_write(&mut s, "main", initial_tip, vec![link(a.0, "blocks", b.0)]);
+    ip3_fork(&mut s, "ip3-change", IP3_CHANGE, shared);
+    ip3_fork(&mut s, "ip3-peer", IP3_PEER, shared);
+    let changed = ip3_write(
+        &mut s,
+        IP3_CHANGE,
+        shared,
+        vec![
+            Stmt::Unlink {
+                src: Target::Id(a),
+                kind: "blocks".into(),
+                dst: Target::Id(b),
+            },
+            link(b.0, "blocks", a.0),
+            Stmt::Move {
+                target: Target::Id(a),
+                under: Some(Target::Id(q)),
+                position: None,
+            },
+        ],
+    );
+    let peer = ip3_write(
+        &mut s,
+        IP3_PEER,
+        shared,
+        vec![set(b.0, &[("title", t("Peer-edited"))])],
+    );
+    assert_ne!(changed, peer, "I-P3 tips are distinct");
+
+    let store = &s.st;
+    assert_eq!(store.dag.live("main").expect("main ref").tip, Some(shared));
+    let ctx = orch();
+    let caller = store.resolve(&ctx, false).expect("I-P3 reader resolves");
+    let world = store.world(&caller, &ctx, Ablations::default(), None);
+    let as_of = format!("s{shared}");
+    let revisions = [
+        (as_of.as_str(), shared, None, ViewKind::AsOf),
+        (IP3_CHANGE, changed, Some(IP3_CHANGE), ViewKind::Tip),
+        (IP3_PEER, peer, Some(IP3_PEER), ViewKind::Tip),
+    ];
+    for (expected, (rev, seq, branch, kind)) in expected.iter().zip(revisions) {
+        let phase = expected.phase;
+        let at = at_rev(store, rev).expect("I-P3 revision parses");
+        let view = world.open(Some(&at)).expect("I-P3 view opens");
+        assert_eq!(view.commit, Some(seq), "{phase} commit");
+        assert_eq!(view.branch.as_deref(), branch, "{phase} branch");
+        assert_eq!(view.kind, kind, "{phase} view kind");
+        let st = &view.st;
+        assert_eq!(
+            st.nodes.values().filter(|node| node.live()).count(),
+            4,
+            "{phase} live Task count"
+        );
+        for role in Ip3Role::ALL {
+            let (id, uid) = bindings.0[role as usize];
+            let node = st
+                .live(id)
+                .unwrap_or_else(|| panic!("{phase}: missing live Task {role:?} at {id}"));
+            assert_eq!(node.kind, "task", "{phase} {role:?} kind");
+            assert_eq!(node.uid, uid, "{phase} {role:?} UID");
+        }
+        assert_eq!(
+            st.nodes[&b].fields.get("title"),
+            Some(&Value::Text(expected.title_b.clone())),
+            "{phase} title-b"
+        );
+        let ev = Ev::new(&world, &view);
+        observe(expected, st, ev.ix(), &bindings);
+    }
+}
+
+#[test]
+fn ip3_directed_adjacency_matches_across_visible_versions() {
+    ip3_observe_views(Ip3Expected::read(), |expected, st, ix, bindings| {
+        let phase = expected.phase;
+        let mut out = Vec::new();
+        let mut incoming = Vec::new();
+        for role in Ip3Role::ALL {
+            let id = bindings.id(role);
+            for (key, props) in &st.nodes[&id].out {
+                if key.kind == "blocks" {
+                    assert!(!props.flagged, "{phase} {role:?} out edge is flagged");
+                    out.push((role, bindings.role(key.dst)));
+                }
+            }
+            for (src, key, props) in ix.in_edges(id, "blocks") {
+                assert_eq!(key.dst, id, "{phase} {role:?} in edge destination");
+                assert_eq!(key.kind, "blocks", "{phase} {role:?} in edge kind");
+                assert!(!props.flagged, "{phase} {role:?} in edge is flagged");
+                incoming.push((role, bindings.role(src)));
+            }
+        }
+        out.sort_unstable();
+        incoming.sort_unstable();
+        assert_eq!(out, expected.out, "{phase} out");
+        assert_eq!(incoming, expected.incoming, "{phase} in");
+        let mut inverse: Vec<_> = out.into_iter().map(|(src, dst)| (dst, src)).collect();
+        inverse.sort_unstable();
+        assert_eq!(incoming, inverse, "{phase} directed inverse");
+    });
+}
+
+#[test]
+fn ip3_parent_adjacency_matches_across_visible_versions() {
+    ip3_observe_views(Ip3Expected::read(), |expected, st, ix, bindings| {
+        let phase = expected.phase;
+        let parents = Ip3Role::ALL.map(|role| {
+            st.nodes[&bindings.id(role)]
+                .parent
+                .map(|id| bindings.role(id))
+        });
+        let mut children = Vec::new();
+        for (&parent, ids) in &ix.children {
+            let parent = bindings.role(parent);
+            children.extend(ids.iter().map(|&id| (parent, bindings.role(id))));
+        }
+        children.sort_unstable();
+        assert_eq!(parents, expected.parents, "{phase} parents");
+        assert_eq!(children, expected.children, "{phase} children");
+        let mut inverse: Vec<_> = Ip3Role::ALL
+            .into_iter()
+            .zip(parents)
+            .filter_map(|(child, parent)| parent.map(|parent| (parent, child)))
+            .collect();
+        inverse.sort_unstable();
+        assert_eq!(children, inverse, "{phase} parent inverse");
+    });
 }
