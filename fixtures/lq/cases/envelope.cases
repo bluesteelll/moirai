@@ -210,6 +210,85 @@ branch: lane/l5np | rev 4473 | replayed
 branch: lane/l5np | rev 4471 | tx (dry) | IF TIP ok | would commit 3 changes
 %% end
 
+%% case reader-header-expected-ref
+%% source [F18 §4.8]
+%% source [F19 §4.2]–§4.4
+%% source [LQ/envelope §2.4], §3.2 and §4
+%% note All five cases render an otherwise identical file-bearing live result: main at rev 4201, one table row with
+%% note b.id = #89 and b.status = open, plus one reverse-alias pattern #51 BLOCKED_BY b under the gated profile.
+%% note The main worktree is /fixture/repo/main. The trees, paths, refs and git commits are synthetic renderer inputs.
+%% note T is the eligible designated tree /fixture/repo/lanes/reader. It is off the line: symbolic HEAD names
+%% note refs/heads/users/abcdefghijklmnopq at 7c1e0a4111111111111111111111111111111111.
+%% note Its expected short ref is release/rstuvwxyz01234567.
+%% note No dirty paths, further echoes, extras or footer. The header uses the git branch's 16-byte cap, not the note's 20.
+%% text
+branch: main | rev 4201 | live | 1 row | files @ lanes/reader (...efghijklmnopq 7c1e0a4)
+reading only: tree on ...abcdefghijklmnopq, branch expects ...rstuvwxyz01234567
+reads: b BLOCKS #51 (written #51 BLOCKED_BY b) | b must finish before #51 starts
+b.id  b.status
+#89   open
+%% end
+
+%% case reader-header-other-tree
+%% source [F18 §4.8]
+%% source [F19 §4.2]–§4.4
+%% source [LQ/envelope §2.4], §3.2 and §4
+%% note Same result and main worktree as reader-header-expected-ref. T is the eligible /fixture/repo/lanes/reader
+%% note with detached HEAD at b72d6a1222222222222222222222222222222222. The designated tree is
+%% note /elsewhere/long-parent/long-Ωabcdefghijk.
+%% note Its display label before the cut is long-parent/long-Ωabcdefghijk; a 12-byte suffix would split Ω (U+03A9).
+%% text
+branch: main | rev 4201 | live | 1 row | files @ lanes/reader (detached b72d6a1)
+reading only: tree on detached b72d6a1, branch expects tree ...abcdefghijk
+reads: b BLOCKS #51 (written #51 BLOCKED_BY b) | b must finish before #51 starts
+b.id  b.status
+#89   open
+%% end
+
+%% case reader-header-no-designated-tree
+%% source [F18 §4.8]
+%% source [F19 §4.2]–§4.4
+%% source [LQ/envelope §2.4], §3.2 and §4
+%% note Same result and main worktree as reader-header-expected-ref. T is the eligible /outside/scratch/watch,
+%% note outside every git repository, with no readable git HEAD. The result branch has no designated tree.
+%% text
+branch: main | rev 4201 | live | 1 row | files @ scratch/watch (no git)
+reading only: tree on no git, branch expects a bound tree
+reads: b BLOCKS #51 (written #51 BLOCKED_BY b) | b must finish before #51 starts
+b.id  b.status
+#89   open
+%% end
+
+%% case reader-header-no-expected-ref
+%% source [F18 §4.8]
+%% source [F19 §4.2]–§4.4
+%% source [LQ/envelope §2.4], §3.2 and §4
+%% note Same result and main worktree as reader-header-expected-ref. T is the eligible designated tree
+%% note /fixture/repo/long-parent/branch-Ωqrstuvwxyz012345. It has symbolic HEAD refs/heads/topic/long-Ωabcdefghijklmnop
+%% note at c3b7ea2333333333333333333333333333333333 and no expected ref. The 17-byte suffix for the displayed tree
+%% note label and the note's here slot
+%% note would split Ω (U+03A9); the displayed git branch has a separate 13-byte suffix limit.
+%% text
+branch: main | rev 4201 | live | 1 row | files @ ...qrstuvwxyz012345 (...defghijklmnop c3b7ea2)
+reading only: tree on ...abcdefghijklmnop, branch expects a git line
+reads: b BLOCKS #51 (written #51 BLOCKED_BY b) | b must finish before #51 starts
+b.id  b.status
+#89   open
+%% end
+
+%% case reader-header-writer
+%% source [F18 §4.8]
+%% source [F19 §4.2]–§4.4
+%% source [LQ/envelope §2.4], §3.2 and §4
+%% note Same inputs as reader-header-expected-ref except the binding's expected short ref is users/abcdefghijklmnopq.
+%% note T is the writer tree. The first reading echo follows the unchanged files-bearing header directly.
+%% text
+branch: main | rev 4201 | live | 1 row | files @ lanes/reader (...efghijklmnopq 7c1e0a4)
+reads: b BLOCKS #51 (written #51 BLOCKED_BY b) | b must finish before #51 starts
+b.id  b.status
+#89   open
+%% end
+
 %% case header-staged
 %% source [LQ/envelope §3.2] viewflag
 %% source [F19 §4.2]
