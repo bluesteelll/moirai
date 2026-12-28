@@ -4,11 +4,24 @@
 use crate::echo::render_echo;
 use crate::footer::render_footer;
 use crate::header::{render_header, render_reader_note};
-use crate::input::Input;
-use crate::shape::render_body;
+use crate::input::{Input, Rev, Shape, View};
+use crate::shape::render_body_with_child_counts;
 
 /// Renders one input: the result's bytes, LF-ended.
 pub fn render(input: &Input) -> String {
+    render_result(input, true)
+}
+
+/// Renders a typed read invocation. The recomputation request and any header report are independent.
+pub fn render_for_read(input: &Input, recompute_requested: bool) -> String {
+    let omit_child_counts = !recompute_requested
+        && matches!(input.header.rev, Rev::Seq(_))
+        && matches!(input.header.view, Some(View::AsOf { .. }))
+        && input.body.shape == Shape::Node;
+    render_result(input, !omit_child_counts)
+}
+
+fn render_result(input: &Input, show_child_counts: bool) -> String {
     let mut out = String::new();
     out.push_str(&render_header(&input.header));
     out.push('\n');
@@ -17,7 +30,10 @@ pub fn render(input: &Input) -> String {
         out.push('\n');
     }
     out.push_str(&render_echo(&input.reads));
-    out.push_str(&render_body(&input.body));
+    out.push_str(&render_body_with_child_counts(
+        &input.body,
+        show_child_counts,
+    ));
     out.push_str(&render_footer(&input.footer));
     out
 }
