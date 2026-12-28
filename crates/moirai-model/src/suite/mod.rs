@@ -21,6 +21,7 @@ mod replays;
 mod rs007eval;
 mod scale;
 mod scenarios;
+mod schema_migrate;
 mod streams;
 mod suspect;
 mod tags;
