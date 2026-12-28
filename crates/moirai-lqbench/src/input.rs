@@ -11,6 +11,7 @@
 //! and a drop reason, an unknown drop reason, a body text that does not end with LF, a body over the 65,536-byte
 //! bound, a mistyped `bodies_dropped`, and a fenced body together with a positive `bodies_dropped`.
 
+use std::collections::BTreeSet;
 use std::num::NonZeroU64;
 use std::time::Duration;
 
@@ -300,6 +301,60 @@ pub struct Body {
 }
 
 impl Body {
+    /// Build named Across text from ordered diverged groups whose values differ.
+    pub fn across_result(supplied_groups: Vec<AcrossGroup>) -> LoadResult<Self> {
+        let mut keys = BTreeSet::new();
+        let mut groups = Vec::with_capacity(supplied_groups.len());
+        for (index, group) in supplied_groups.into_iter().enumerate() {
+            let path = format!("input.body.rows[{index}].across");
+            if !is_across_token(&group.name) {
+                return Err(format!("{path}.name: expected an Across bare token"));
+            }
+            if !keys.insert((group.id, group.name.clone())) {
+                return Err(format!("{path}: duplicate Across group"));
+            }
+            if group.values.len() < 2 {
+                return Err(format!(
+                    "{path}.values: Across group requires at least two refs"
+                ));
+            }
+
+            let mut refs = BTreeSet::new();
+            let mut values = Vec::with_capacity(group.values.len());
+            for (index, entry) in group.values.into_iter().enumerate() {
+                let path = format!("{path}.values[{index}]");
+                if !is_across_token(&entry.ref_name) {
+                    return Err(format!("{path}.ref: expected an Across bare token"));
+                }
+                if !refs.insert(entry.ref_name.clone()) {
+                    return Err(format!("{path}.ref: duplicate Across ref"));
+                }
+                if !value_is_finite(&entry.value) {
+                    return Err(format!(
+                        "{path}.value: Across value contains a non-finite f64"
+                    ));
+                }
+                let value = render_value(&entry.value);
+                if value.contains(['\r', '\n']) {
+                    return Err(format!(
+                        "{path}.value: Across value must render on one line"
+                    ));
+                }
+                values.push((entry.ref_name, value));
+            }
+            groups.push(AcrossDisplayGroup {
+                id: group.id,
+                name: group.name,
+                values,
+            });
+        }
+        Ok(Self {
+            shape: Shape::Across(AcrossBody { groups }),
+            columns: Vec::new(),
+            rows: Vec::new(),
+        })
+    }
+
     /// Build named Blockers text from upstream resolved display facts.
     pub fn blockers_result(supplied_rows: Vec<BlockerRow>) -> LoadResult<Self> {
         let mut rows = Vec::with_capacity(supplied_rows.len());
@@ -425,6 +480,49 @@ pub enum Shape {
     Changes(ChangesBody),
     Diff(DiffBody),
     Blockers(BlockersBody),
+    Across(AcrossBody),
+}
+
+/// One resolved Across display group, in supplied ref order.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AcrossGroup {
+    pub id: u64,
+    pub name: String,
+    pub values: Vec<AcrossValue>,
+}
+
+/// One ref and its supplied display value, including any free-text classification.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AcrossValue {
+    pub ref_name: String,
+    pub value: Value,
+}
+
+/// A sealed ordered Across payload with prepared display leaves.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AcrossBody {
+    groups: Vec<AcrossDisplayGroup>,
+}
+
+impl AcrossBody {
+    pub(crate) fn groups(&self) -> &[AcrossDisplayGroup] {
+        &self.groups
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct AcrossDisplayGroup {
+    pub(crate) id: u64,
+    pub(crate) name: String,
+    pub(crate) values: Vec<(String, String)>,
+}
+
+/// Across uses the bare-token alphabet and byte limit of §5.2.
+fn is_across_token(text: &str) -> bool {
+    (1..=64).contains(&text.len())
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"_./:@#+*?~^%!-".contains(&byte))
 }
 
 /// The resolved presentation mode of a Diff result.
@@ -686,7 +784,7 @@ impl DiffRow {
 }
 
 fn diff_value_leaf(value: &Value, path: &str) -> LoadResult<String> {
-    if !diff_value_is_finite(value) {
+    if !value_is_finite(value) {
         return Err(format!("{path}: non-finite f64 is refused"));
     }
     let text = crate::value::render_value(value);
@@ -698,11 +796,11 @@ fn diff_value_leaf(value: &Value, path: &str) -> LoadResult<String> {
     Ok(text)
 }
 
-fn diff_value_is_finite(value: &Value) -> bool {
+fn value_is_finite(value: &Value) -> bool {
     match value {
         Value::F64(number) => number.is_finite(),
-        Value::List(items) => items.iter().all(diff_value_is_finite),
-        Value::Map(items) => items.iter().all(|(_, value)| diff_value_is_finite(value)),
+        Value::List(items) => items.iter().all(value_is_finite),
+        Value::Map(items) => items.iter().all(|(_, value)| value_is_finite(value)),
         _ => true,
     }
 }
@@ -1616,6 +1714,7 @@ fn load_body(o: Fields) -> LoadResult<Body> {
         "tree" => Some(Shape::Tree),
         "detail" => Some(Shape::Detail),
         "loop" => None,
+        "across" => return load_across_body(&o, path),
         "changes" => return load_changes_body(&o, path),
         "blockers" => return load_blockers_body(&o, path),
         other => return Err(format!("{path}: unknown shape `{other}`")),
@@ -1635,6 +1734,41 @@ fn load_body(o: Fields) -> LoadResult<Body> {
         }),
         None => Body::loop_result(columns, rows),
     }
+}
+
+fn load_across_body(o: &Fields, path: &str) -> LoadResult<Body> {
+    if !req_array(o, "columns", path)?.is_empty() {
+        return Err(format!(
+            "{path}.columns: Across has no generic table columns"
+        ));
+    }
+    let rows = req_array(o, "rows", path)?;
+    let mut groups = Vec::with_capacity(rows.len());
+    for (index, row) in rows.iter().enumerate() {
+        let path = format!("{path}.rows[{index}]");
+        let row = object(row, &path)?;
+        check_keys(&row, &["across"], &path)?;
+        let group = req_object(&row, "across", &path)?;
+        let path = format!("{path}.across");
+        check_keys(&group, &["id", "name", "values"], &path)?;
+        let id = req_u64(&group, "id", &path)?;
+        let name = req_string(&group, "name", &path)?;
+        let items = req_array(&group, "values", &path)?;
+        let mut values = Vec::with_capacity(items.len());
+        for (index, item) in items.iter().enumerate() {
+            let path = format!("{path}.values[{index}]");
+            let entry = object(item, &path)?;
+            check_keys(&entry, &["ref", "value"], &path)?;
+            let ref_name = req_string(&entry, "ref", &path)?;
+            let value = entry
+                .get("value")
+                .ok_or_else(|| format!("{path}: required field `value` is missing"))?;
+            let value = load_value_cell(value, &format!("{path}.value"))?;
+            values.push(AcrossValue { ref_name, value });
+        }
+        groups.push(AcrossGroup { id, name, values });
+    }
+    Body::across_result(groups)
 }
 
 fn load_diff_body(o: &Fields, path: &str) -> LoadResult<Body> {
