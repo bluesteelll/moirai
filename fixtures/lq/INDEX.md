@@ -30,7 +30,7 @@ error texts and envelopes), and later the product's LQ-1/LQ-2 (M7) and CLI golde
 | `cases/cast.cases` | 33 | Canonical ASTs ([LQ/canonical-ast §5]) with their binding context, binary encoding (§6), query hash (§7); the portable form of definitions (§8); E117 |
 | `cases/json-ir.cases` | 25 | IR documents of [LQ/json-ir] as input (`%% input-json`): the S-AST each denotes, the output form (§8), the refusals of §5 |
 | `cases/errors-text.cases` | 40 | Located error texts and their JSON envelopes ([LQ/errors §3.2], §4.1); unlocated error texts, warning and notice texts for stated situations (§3.3, §4.2–§4.3, §5) |
-| `cases/envelope.cases` | 23 | Text and JSON renderings of stated results ([LQ/envelope §3]–§7); header and footer lines, including reader-note placement; `TX` result lines (§9); cursor bytes and text (§8); the target-set digest (§9.4) |
+| `cases/envelope.cases` | 26 | Text and JSON renderings of stated results ([LQ/envelope §3]–§7); header and footer lines, including reader-note placement; `TX` result lines (§9); cursor bytes and text (§8); the target-set digest (§9.4) |
 
 `.gitattributes` gives `fixtures/** -text`: every byte of these files is kept as written.
 
@@ -161,7 +161,7 @@ A partial-evidence entry is a local cross-reference only. The Coverage fixture c
 | F10, 60-AR-CommitBody (`idem_payload`) | `fixtures/lq/cases/cast.cases` (`tx-options-dropped`, `tx-bare`, `tx-options-kept`) |
 | X-F9 (LQ `ref_word`) | `fixtures/lq/cases/lexical.cases` (`lx-rev-*`) |
 | X-F12 (T6: BOM, invalid UTF-8, W09) | `fixtures/lq/cases/lexical.cases` (`lx-bom`, `lx-e003-utf8-*`); `fixtures/lq/cases/errors-text.cases` (`w09`) |
-| R-16 (partial evidence: LQ's `none`, `files: no tree bound`, reader-result headers and note placement) | `fixtures/lq/cases/errors-text.cases` (`w10`); `fixtures/lq/cases/envelope.cases` (`header-lines`, `reader-header-expected-ref`, `reader-header-other-tree`, `reader-header-no-designated-tree`, `reader-header-no-expected-ref`, `reader-header-writer`) |
+| R-16 (partial evidence: LQ's `none`, `files: no tree bound`, reader-result headers, note placement and slot values) | `fixtures/lq/cases/errors-text.cases` (`w10`); `fixtures/lq/cases/envelope.cases` (`header-lines`, `reader-header-expected-ref`, `reader-header-other-tree`, `reader-header-no-designated-tree`, `reader-header-no-expected-ref`, `reader-header-non-branch-head`, `reader-header-ref-unprintable`, `reader-header-no-git-line`, `reader-header-writer`) |
 | 90-Errors, 60-AU-Harness (error code, exit-5 texts, L4 rewrites) | `fixtures/lq/cases/errors-text.cases` (`e411-no-match`, `e407-declared-agent`, `e406-unleased`, the inline rewrites of `e113-path-variable`, `e118-eq-null`, `e001-where-after-return`) |
 | 90-Output (header limits, ASCII) | `fixtures/lq/cases/envelope.cases` (`header-lines`, `header-staged`) |
 | 90-Card | `fixtures/lq/cases/card.cases` |
