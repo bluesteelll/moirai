@@ -9,7 +9,8 @@ use std::time::Duration;
 use moirai_lqbench::header::{self, PartCounts};
 use moirai_lqbench::input::{
     self, Body, BoundTree, CanonicalPath, CanonicalRoot, Designation, Dirty, Files, Footer,
-    GitCommit, Header, Input, NodeRow, Recompute, ResolvedHead, Row, Shape, ShortRef, TreeAccess,
+    GitCommit, Header, Input, LinksAction, LinksHandle, LinksPart, LinksRow, LinksSource,
+    LinksState, NodeRow, Recompute, ResolvedHead, Row, Shape, ShortRef, TreeAccess,
     Value as LqValue, View,
 };
 use moirai_lqbench::render::{render, render_for_read};
@@ -639,6 +640,677 @@ fn loop_keeps_generic_decode_and_table_routes() {
     let mut mistyped = fixture;
     mistyped["body"]["rows"][1]["cells"][4]["int"] = serde_json::json!("1");
     assert_loop_error_path(&mistyped, "input.body.rows[1].cells[4]");
+}
+
+#[test]
+fn shape_links_unverified() {
+    check_case("shape-links-unverified");
+}
+
+#[test]
+fn shape_links_actions() {
+    check_case("shape-links-actions");
+}
+
+#[test]
+fn shape_links_named() {
+    check_case("shape-links-named");
+}
+
+fn supplied_link(
+    handle: LinksHandle,
+    state: LinksState,
+    path: &str,
+    resolved_path: Option<&str>,
+    parts: &[(u64, &str)],
+    action: Option<LinksAction>,
+) -> LinksRow {
+    LinksRow {
+        handle,
+        state,
+        path: path.into(),
+        resolved_path: resolved_path.map(String::from),
+        parts: parts
+            .iter()
+            .map(|(code, text)| LinksPart {
+                code: *code,
+                text: (*text).into(),
+            })
+            .collect(),
+        action,
+    }
+}
+
+fn typed_links(seq: u64, source: LinksSource, rows: Vec<LinksRow>) -> Input {
+    Input {
+        header: Header::base("lane/links", seq, None, rows.len() as u64),
+        reads: Vec::new(),
+        body: Body::links_result(source, rows).expect("resolved Links facts"),
+        footer: Footer {
+            live_page: false,
+            duplicate_rows: 0,
+            bodies_dropped: false,
+            diagnostics: Vec::new(),
+        },
+    }
+}
+
+fn typed_links_unverified() -> Vec<LinksRow> {
+    [
+        (453, "notes/focus.md", 53, "budget"),
+        (454, "notes/cloud.md", 54, "cloud-only"),
+        (455, "notes/history.md", 55, "commit not in this repository"),
+        (
+            457,
+            "notes/owner.md",
+            57,
+            "git: moirai links sync | moirai check",
+        ),
+        (458, "notes/size.md", 58, "size"),
+        (459, "notes/closed.md", 59, "unreadable"),
+        (460, "notes/root.md", 60, "unmapped root"),
+        (461, "notes/digest.md", 61, "oid algorithm differs"),
+    ]
+    .into_iter()
+    .map(|(id, path, code, detail)| {
+        supplied_link(
+            LinksHandle::File(id),
+            LinksState::Unverified,
+            path,
+            None,
+            &[(code, detail)],
+            None,
+        )
+    })
+    .collect()
+}
+
+fn typed_links_actions() -> Vec<LinksRow> {
+    let repeated = "x".repeat(117);
+    vec![
+        supplied_link(
+            LinksHandle::File(481),
+            LinksState::Replaced,
+            "notes/a.md",
+            Some("notes/a.md"),
+            &[(
+                34,
+                "re-created with unrelated content (containment 0.03/0.08)",
+            )],
+            Some(LinksAction::Evidence),
+        ),
+        supplied_link(
+            LinksHandle::File(482),
+            LinksState::Ok,
+            "notes/base.md",
+            None,
+            &[
+                (68, "accepted guess c0123abcd"),
+                (69, "confirm: moirai links fix 482 --confirm"),
+            ],
+            Some(LinksAction::ConfirmFile { id: 482 }),
+        ),
+        supplied_link(
+            LinksHandle::Anchor(483),
+            LinksState::StaleAnchor,
+            &format!("{repeated}aaaa"),
+            Some(&format!("{repeated}bbbb")),
+            &[(62, "edited 0.84"), (66, "was: \"ready\"")],
+            Some(LinksAction::Evidence),
+        ),
+    ]
+}
+
+fn typed_links_named() -> Vec<LinksRow> {
+    vec![
+        supplied_link(
+            LinksHandle::Anchor(491),
+            LinksState::Unverified,
+            "notes/old.md",
+            Some("notes/new draft.md"),
+            &[(58, "size"), (67, "text-unavailable")],
+            None,
+        ),
+        supplied_link(
+            LinksHandle::Anchor(492),
+            LinksState::StaleAnchor,
+            "notes/outline.md::heading",
+            None,
+            &[(62, "edited 0.81")],
+            Some(LinksAction::Evidence),
+        ),
+    ]
+}
+
+#[test]
+fn links_empty_and_settle_only_bytes() {
+    let mut fixtures = cases();
+    let mut plain = fixtures["shape-links-actions"].clone();
+    plain["body"]["rows"] = serde_json::json!([
+        {"link": {"handle": {"kind":"file","id":484}, "state":"ok", "path":"notes/plain.md", "parts":[]}}
+    ]);
+    let mut sync = plain.clone();
+    sync["body"]["rows"][0]["link"]["action"] = serde_json::json!({"kind":"sync"});
+    let mut settle = fixtures
+        .remove("shape-links-actions")
+        .expect("Links actions fixture");
+    settle["body"]["rows"]
+        .as_array_mut()
+        .expect("rows")
+        .retain(|row| row["link"]["handle"]["id"] == 482);
+    let mut empty = plain.clone();
+    empty["body"]["rows"] = serde_json::json!([]);
+    let body_text = |fixture| {
+        let input = input::load_value(fixture).expect("resolved Links body loads");
+        moirai_lqbench::shape::render_body(&input.body)
+    };
+    assert_eq!(
+        [
+            body_text(&plain),
+            body_text(&sync),
+            body_text(&settle),
+            body_text(&empty)
+        ],
+        [
+            "#484  ok                    notes/plain.md  \n",
+            "#484  ok                    notes/plain.md   | moirai links sync\n",
+            "#482  ok                    notes/base.md  accepted guess c0123abcd | confirm: moirai links fix 482 --confirm | moirai links fix 482 --confirm\n",
+            "",
+        ]
+    );
+}
+
+#[test]
+fn links_typed_no_tree_check_text() {
+    let row = supplied_link(
+        LinksHandle::Anchor(456),
+        LinksState::Unverified,
+        "notes/binding.md",
+        None,
+        &[(56, "no tree")],
+        None,
+    );
+    let mut witness = typed_links(1414, LinksSource::NoTreeVerb, vec![row]);
+    witness.header = Header::base("main", 1414, Some(View::Live), 1);
+    witness.header.files = Files::Unbound;
+    let want = concat!(
+        "branch: main | rev 1414 | live | 1 row | files: no tree bound\n",
+        "a456  unverified            notes/binding.md  no tree\n",
+    );
+    assert_rendered_text("typed no-tree Links witness", &render(&witness), want);
+}
+
+#[test]
+fn links_typed_loader_parity_and_seal() {
+    let fixtures = cases();
+    for (id, seq, source, rows) in [
+        (
+            "shape-links-unverified",
+            1411,
+            LinksSource::Standalone,
+            typed_links_unverified(),
+        ),
+        (
+            "shape-links-actions",
+            1412,
+            LinksSource::Standalone,
+            typed_links_actions(),
+        ),
+        (
+            "shape-links-named",
+            1413,
+            LinksSource::NamedBroken,
+            typed_links_named(),
+        ),
+    ] {
+        let want = golden_text(id);
+        let mut typed = typed_links(seq, source, rows);
+        assert_rendered_text(id, &render(&typed), &want);
+        let from_text = input::load(&fixtures[id].to_string()).expect("serialized Links loads");
+        let from_value = input::load_value(&fixtures[id]).expect("decoded Links loads");
+        assert_rendered_text(id, &render(&from_text), &want);
+        assert_rendered_text(id, &render(&from_value), &want);
+        assert_eq!(typed, from_text);
+        assert_eq!(typed, from_value);
+
+        let table = Body {
+            shape: Shape::Table,
+            columns: vec!["projection".into()],
+            rows: vec![Row::Cells(vec![LqValue::Int(99)])],
+        };
+        typed.body.columns = table.columns.clone();
+        typed.body.rows = table.rows.clone();
+        assert_rendered_text(id, &render(&typed), &want);
+        assert_eq!(moirai_lqbench::shape::render_table(&typed.body), "");
+        assert_eq!(
+            moirai_lqbench::shape::render_table(&table),
+            "projection\n99\n"
+        );
+        typed.body.columns.clear();
+        typed.body.rows.clear();
+        assert_rendered_text(id, &render(&typed), &want);
+        assert_eq!(moirai_lqbench::shape::render_table(&typed.body), "");
+    }
+}
+
+fn links_document(source: &str, row: Value) -> Value {
+    serde_json::json!({
+        "header": {"branch":"lane/links", "rev":{"kind":"seq", "seq":1411}, "rows":1},
+        "reads": [],
+        "body": {"shape":"links", "source":source, "columns":[], "rows":[{"link":row}]},
+        "footer": {"live_page":false, "duplicate_rows":0, "diagnostics":[]}
+    })
+}
+
+fn links_row_fixture(fixture: &str, index: usize) -> Value {
+    cases()[fixture]["body"]["rows"][index]["link"].clone()
+}
+
+fn record_links_refusal(
+    failures: &mut Vec<String>,
+    label: &str,
+    expected_path: &str,
+    error_fragment: &str,
+    outcome: input::LoadResult<Body>,
+) {
+    match outcome {
+        Err(error)
+            if error.split_once(": ").map(|(path, _)| path) == Some(expected_path)
+                && error.contains(error_fragment) => {}
+        Err(error) => failures.push(format!(
+            "{label}: expected {expected_path} {error_fragment}, got {error}"
+        )),
+        Ok(body) => {
+            let admitted = match body.shape {
+                Shape::Links(_) => "Links",
+                Shape::Table if body.columns.is_empty() && body.rows.is_empty() => "empty Table",
+                _ => "another shape",
+            };
+            failures.push(format!(
+                "{label}: expected {expected_path}, got Ok({admitted})"
+            ));
+        }
+    }
+}
+
+#[test]
+fn links_keeps_literal_unicode_in_quoted_details() {
+    const PART_TEXT_PATH: &str = "input.body.rows[0].link.parts[1].text";
+    let mut failures = Vec::new();
+    for (name, scalar) in [
+        ("U+0081", '\u{0081}'),
+        ("U+2028", '\u{2028}'),
+        ("U+2029", '\u{2029}'),
+        ("ASCII LF", '\n'),
+    ] {
+        let detail = format!("was: \"x{scalar}y\"");
+        let row = supplied_link(
+            LinksHandle::Anchor(493),
+            LinksState::StaleAnchor,
+            "notes/quote.md",
+            None,
+            &[(62, "edited 0.84"), (66, &detail)],
+            None,
+        );
+        let typed = Body::links_result(LinksSource::NamedBroken, vec![row]).map(|body| Input {
+            header: Header::base("lane/links", 1411, None, 1),
+            reads: Vec::new(),
+            body,
+            footer: Footer {
+                live_page: false,
+                duplicate_rows: 0,
+                bodies_dropped: false,
+                diagnostics: Vec::new(),
+            },
+        });
+
+        let document = links_document(
+            "named-links-broken",
+            serde_json::json!({
+                "handle": {"kind":"anchor", "id":493},
+                "state": "stale-anchor",
+                "path": "notes/quote.md",
+                "parts": [{"code":62, "text":"edited 0.84"}, {"code":66, "text":detail}],
+            }),
+        );
+        let serialized = document.to_string();
+        let routes = [
+            ("typed", typed),
+            ("load_value", input::load_value(&document)),
+            ("load", input::load(&serialized)),
+        ];
+
+        if scalar == '\n' {
+            for (route, outcome) in routes {
+                record_links_refusal(
+                    &mut failures,
+                    &format!("{name} via {route}"),
+                    PART_TEXT_PATH,
+                    "expected nonempty single-line detail",
+                    outcome.map(|input| input.body),
+                );
+            }
+            continue;
+        }
+
+        assert!(
+            serialized.contains(scalar),
+            "{name} stays literal in JSON text"
+        );
+        let expected = format!(
+            "branch: lane/links | rev 1411 | 1 row\na493  stale-anchor          notes/quote.md  edited 0.84 | was: \"x{scalar}y\"\n"
+        );
+        for (route, outcome) in routes {
+            match outcome {
+                Ok(input) => {
+                    let actual = render(&input);
+                    if actual != expected {
+                        failures.push(format!(
+                            "{name} via {route}: expected {expected:?}, got {actual:?}"
+                        ));
+                    }
+                }
+                Err(error) => failures.push(format!("{name} via {route}: {error}")),
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn links_rejects_malformed_display_input() {
+    const ROW_PATH: &str = "input.body.rows[0].link";
+    let mut failures = Vec::new();
+    let standalone = "standalone-links";
+    let named = "named-links-broken";
+    let replaced = links_row_fixture("shape-links-actions", 0);
+    let plain = links_row_fixture("shape-links-actions", 1);
+    let unverified = links_row_fixture("shape-links-named", 0);
+    let mut headings = links_document(standalone, replaced.clone());
+    headings["body"]["columns"] = serde_json::json!(["unexpected"]);
+    record_links_refusal(
+        &mut failures,
+        "nonempty columns",
+        "input.body.columns",
+        "",
+        input::load_value(&headings).map(|value| value.body),
+    );
+    headings["body"]["columns"] = serde_json::json!([42]);
+    record_links_refusal(
+        &mut failures,
+        "mistyped column",
+        "input.body.columns[0]",
+        "",
+        input::load_value(&headings).map(|value| value.body),
+    );
+
+    let mut named_ok = plain.clone();
+    named_ok["handle"]["kind"] = serde_json::json!("anchor");
+    let mut typed_ok = typed_links_actions().remove(1);
+    typed_ok.handle = LinksHandle::Anchor(482);
+
+    let mut invalid_code = replaced.clone();
+    invalid_code["parts"]
+        .as_array_mut()
+        .expect("parts")
+        .push(serde_json::json!({"code":70,"text":"pattern"}));
+    let mut typed_invalid_code = typed_links_actions().remove(0);
+    typed_invalid_code.parts.push(LinksPart {
+        code: 70,
+        text: "pattern".into(),
+    });
+
+    let mut wrong_order = unverified.clone();
+    wrong_order["parts"]
+        .as_array_mut()
+        .expect("parts")
+        .swap(0, 1);
+    let mut typed_wrong_order = typed_links_named().remove(0);
+    typed_wrong_order.parts.swap(0, 1);
+
+    let mut wrong_text = unverified.clone();
+    wrong_text["parts"][0]["text"] = serde_json::json!("too large");
+    let mut typed_wrong_text = typed_links_named().remove(0);
+    typed_wrong_text.parts[0].text = "too large".into();
+
+    let mut no_tree = unverified;
+    no_tree["parts"][0] = serde_json::json!({"code":56,"text":"no tree"});
+    let mut typed_no_tree = typed_links_named().remove(0);
+    typed_no_tree.parts[0] = LinksPart {
+        code: 56,
+        text: "no tree".into(),
+    };
+
+    let mut split_git = links_row_fixture("shape-links-unverified", 3);
+    split_git["parts"] = serde_json::json!([
+        {"code":57,"text":"git: moirai links sync"},
+        {"code":57,"text":"moirai check"}
+    ]);
+    let mut typed_split_git = typed_links_unverified().remove(3);
+    typed_split_git.parts = vec![
+        LinksPart {
+            code: 57,
+            text: "git: moirai links sync".into(),
+        },
+        LinksPart {
+            code: 57,
+            text: "moirai check".into(),
+        },
+    ];
+
+    for (label, route, source, serialized, typed, suffix) in [
+        (
+            "named file",
+            named,
+            LinksSource::NamedBroken,
+            replaced,
+            typed_links_actions().remove(0),
+            "handle.kind",
+        ),
+        (
+            "named ok",
+            named,
+            LinksSource::NamedBroken,
+            named_ok,
+            typed_ok,
+            "state",
+        ),
+        (
+            "invalid code",
+            standalone,
+            LinksSource::Standalone,
+            invalid_code,
+            typed_invalid_code,
+            "parts[1].code",
+        ),
+        (
+            "wrong order",
+            named,
+            LinksSource::NamedBroken,
+            wrong_order,
+            typed_wrong_order,
+            "parts[0].code",
+        ),
+        (
+            "wrong fixed reason",
+            named,
+            LinksSource::NamedBroken,
+            wrong_text,
+            typed_wrong_text,
+            "parts[0].text",
+        ),
+        (
+            "standalone no tree",
+            standalone,
+            LinksSource::Standalone,
+            no_tree.clone(),
+            typed_no_tree.clone(),
+            "parts[0].code",
+        ),
+        (
+            "named no tree",
+            named,
+            LinksSource::NamedBroken,
+            no_tree,
+            typed_no_tree,
+            "parts[0].code",
+        ),
+        (
+            "split git detail",
+            standalone,
+            LinksSource::Standalone,
+            split_git,
+            typed_split_git,
+            "parts[0].text",
+        ),
+    ] {
+        let path = format!("{ROW_PATH}.{suffix}");
+        record_links_refusal(
+            &mut failures,
+            &format!("serialized {label}"),
+            &path,
+            "",
+            input::load_value(&links_document(route, serialized)).map(|value| value.body),
+        );
+        record_links_refusal(
+            &mut failures,
+            &format!("typed {label}"),
+            &path,
+            "",
+            Body::links_result(source, vec![typed]),
+        );
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn links_rejects_unadmitted_action_encoding() {
+    use serde_json::json;
+
+    const ACTION_PATH: &str = "input.body.rows[0].link.action";
+    let standalone = links_row_fixture("shape-links-unverified", 0);
+    let named = links_row_fixture("shape-links-named", 0);
+    let mut failures = Vec::new();
+    let cases = [
+        (
+            "legacy settle",
+            json!({"kind":"settle","command":"moirai links fix 482 --accept --expect c0123abcd"}),
+            ".kind",
+            "",
+        ),
+        ("unknown kind", json!({"kind":"other"}), ".kind", ""),
+        (
+            "extra evidence key",
+            json!({"kind":"evidence","id":481}),
+            "",
+            "unknown key",
+        ),
+        (
+            "extra sync key",
+            json!({"kind":"sync","id":481}),
+            "",
+            "unknown key",
+        ),
+        (
+            "missing confirm ID",
+            json!({"kind":"confirm-file"}),
+            ".id",
+            "",
+        ),
+        (
+            "negative confirm ID",
+            json!({"kind":"confirm-file","id":-1}),
+            ".id",
+            "",
+        ),
+        (
+            "quoted confirm ID",
+            json!({"kind":"confirm-file","id":"481"}),
+            ".id",
+            "",
+        ),
+        (
+            "path confirm ID",
+            json!({"kind":"confirm-file","id":"notes/a.md"}),
+            ".id",
+            "",
+        ),
+        (
+            "extra confirm option",
+            json!({"kind":"confirm-file","id":481,"options":[]}),
+            "",
+            "unknown key",
+        ),
+    ];
+    for (source, row) in [
+        ("standalone-links", standalone.clone()),
+        ("named-links-broken", named),
+    ] {
+        for (label, action, suffix, reason) in &cases {
+            let mut row = row.clone();
+            row["action"] = action.clone();
+            record_links_refusal(
+                &mut failures,
+                &format!("{source} {label}"),
+                &format!("{ACTION_PATH}{suffix}"),
+                reason,
+                input::load_value(&links_document(source, row)).map(|value| value.body),
+            );
+        }
+    }
+    let valid = links_document("standalone-links", standalone);
+    let mut missing_source = valid.clone();
+    missing_source["body"]
+        .as_object_mut()
+        .expect("body")
+        .remove("source");
+    let mut extra_body = valid.clone();
+    extra_body["body"]["extra"] = Value::Null;
+    let mut missing_parts = valid.clone();
+    missing_parts["body"]["rows"][0]["link"]
+        .as_object_mut()
+        .expect("link")
+        .remove("parts");
+    let mut extra_link = valid.clone();
+    extra_link["body"]["rows"][0]["link"]["extra"] = Value::Null;
+    let mut wrong_tag = valid;
+    wrong_tag["body"]["rows"][0] = json!({"cells":[]});
+    for (label, fixture, path, reason) in [
+        (
+            "missing source",
+            missing_source,
+            "input.body",
+            "required field",
+        ),
+        ("extra body key", extra_body, "input.body", "unknown key"),
+        (
+            "missing parts",
+            missing_parts,
+            "input.body.rows[0].link",
+            "required field",
+        ),
+        (
+            "extra link key",
+            extra_link,
+            "input.body.rows[0].link",
+            "unknown key",
+        ),
+        (
+            "wrong row tag",
+            wrong_tag,
+            "input.body.rows[0]",
+            "unknown key",
+        ),
+    ] {
+        record_links_refusal(
+            &mut failures,
+            label,
+            path,
+            reason,
+            input::load_value(&fixture).map(|value| value.body),
+        );
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 #[test]
