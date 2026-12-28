@@ -718,21 +718,22 @@ closure round 1, editorial residue).
 
    `reading only: tree on <here>, branch expects <there>`
 
-   with one spelling and these slot values:
+   Use the following slot values. The HEAD conditions are the resolved facts about T. The note uses these conditions even when the Git part of the files field has a different spelling.
 
-| slot | value | when |
-|---|---|---|
-| `<here>` | `<ref>`: the branch T's HEAD names (short form, §3.2 rule 1) | T's HEAD is symbolic |
-| | `detached <g7>` | T's HEAD is detached at a commit |
-| | `no git` | T has no readable git HEAD |
-| `<there>` | `<ref>`: the binding's expected ref | T is the designated tree of the result's branch but not on the line (§3.6) |
-| | `tree <label>` | another tree is the designated tree of the result's branch |
-| | `a bound tree` | the result's branch has no designated tree |
-| | `a git line` | T is the designated tree, has git, and its binding has no expected ref |
+   | Slot | Value | When |
+   |---|---|---|
+   | `<here>` | the ordinary short branch name (§3.2 rule 1, [F19 §4.3] rule 2) | T has a readable symbolic HEAD with an ordinary short branch, with or without a commit |
+   | | `detached <g7>` | T's HEAD is actually detached at a commit |
+   | | `no git` | T has no readable Git HEAD, including when it is outside every Git repository |
+   | | `non-branch HEAD` | T has a readable symbolic HEAD whose resolved target is outside `refs/heads/`, with or without a resolved commit |
+   | | `ref unprintable` | T has any remaining readable symbolic HEAD with no ordinary short branch to display |
+   | `<there>` | the binding's expected short ref | T is the result branch's designated tree, is a reader, and has an expected ref |
+   | | `a git line` | T is the result branch's designated tree, is a reader, has no expected ref, and is in a Git repository |
+   | | `a no-git line` | T is the result branch's designated tree, is a reader, has no expected ref, and is outside every Git repository |
+   | | `tree <label>` | another tree is the result branch's designated tree |
+   | | `a bound tree` | the result branch has no designated tree |
 
-   Each slot value is at most 20 bytes: a longer value is cut from the left, keeping its last bytes, to `...` followed by the
-   longest suffix of at most 17 bytes that starts at a scalar-value boundary; in `tree <label>` the label alone is cut so, to
-   at most 15 bytes. The fixed bytes are 39, so the note is at most 79 bytes, within the 80-byte limit of [AR §8.3].
+   `g7` is the first seven lower-case hexadecimal digits of the detached commit ([F19 §4.3]). An ordinary short branch or expected short ref that fits in 20 bytes is written whole. If larger, write three ASCII dots followed by the longest suffix of at most 17 UTF-8 bytes that starts at a Unicode scalar boundary. Each slot takes its own uncut short name. In `tree <label>` the literal prefix occupies five bytes and the label has a cap of 15 emitted bytes using [F19 §4.3] rule 1. Each slot is at most 20 bytes. The fixed bytes are 39, so the note is at most 79 bytes, within the 80-byte limit of [AR §8.3].
 3. The `files @ <label> (…)` header field and the pack header segment are [LQ/envelope §3.1]'s and [F19]'s; they use the state
    strings and qualified forms of this section.
 

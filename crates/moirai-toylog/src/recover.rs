@@ -405,6 +405,257 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn boot_recovery_keeps_a_parked_local_receipt_out_of_idempotency() {
+        let c = Config::test_profile();
+        let (world, process, _) = sim_store(&c, 48);
+        let mut writer = open(&process, &c);
+        assert!(writer.bugs() == Bugs::NONE);
+        let anchor = writer.run(&commit(1)).unwrap();
+        let main = writer.read().unwrap().ref_id(MAIN).unwrap();
+        writer.set_quiet(false).unwrap();
+        let (published, index) = writer.read_head().unwrap();
+        assert_eq!(
+            (published.committed_lsn, published.durable_lsn),
+            (anchor.end, anchor.end)
+        );
+        let flushed = flush_commit_above_head(&mut writer, &keyed(2, 20, None), 99);
+        drop(writer);
+        world.crash(&CrashPlan::baseline()).unwrap();
+
+        // Inspect both the published anchor and the surviving tail before boot recovery changes HEAD.
+        let process = world.process_with("local receipt observer", None, Some(false));
+        let mut observer = open(&process, &c);
+        assert!(matches!(observer.boot(), BootIdentity::Unknown(_)));
+        let (old, old_index) = observer.read_head().unwrap();
+        assert_eq!(old_index, index);
+        assert_eq!(old.slot_seq, published.slot_seq);
+        assert_eq!(old.boot_id, published.boot_id);
+        assert_ne!(old.boot_id, world.boot().1.0);
+        assert_eq!(
+            (old.committed_lsn, old.durable_lsn),
+            (anchor.end, anchor.end)
+        );
+        let state = observer.read().unwrap();
+        assert_eq!(state.ref_id(MAIN), Some(main));
+        let old_tip = state.refs[&main].tip;
+        assert_eq!(old_tip, 1);
+        assert!(!state.commits.contains_key(&2));
+        assert_eq!(observer.view().unwrap().l0, old.committed_lsn);
+
+        let ctx = ScanCtx::of(&old);
+        let scan = observer
+            .scan(&ctx, anchor.start, anchor.chain_in, Some(old.committed_lsn))
+            .unwrap();
+        let [anchor_group] = scan.groups.as_slice() else {
+            panic!("expected one published anchor group");
+        };
+        assert!(anchor_group.durable());
+        assert_eq!((anchor_group.start, scan.end), (anchor.start, anchor.end));
+        let (anchor_commit, anchor_receipt) = keyed_group(anchor_group);
+        assert_eq!((anchor_commit.op, anchor_commit.ref_id), (1, main));
+        assert_eq!((anchor_receipt.key, anchor_receipt.result), (1, 1));
+        let anchor_receipt_lsn = anchor_group.recs[1].lsn;
+
+        let chain = observer
+            .chain_at(&ctx, old.committed_lsn, old.durable_lsn)
+            .unwrap();
+        let tail = observer.scan(&ctx, old.committed_lsn, chain, None).unwrap();
+        let [candidate] = tail.groups.as_slice() else {
+            panic!("expected exactly one surviving local group above HEAD");
+        };
+        assert!(candidate.durable());
+        assert_eq!(candidate.start, old.committed_lsn);
+        assert_eq!(
+            (candidate.start, candidate.end),
+            (flushed.start, flushed.end)
+        );
+        assert_eq!(
+            (candidate.chain_in, candidate.chain_out),
+            (flushed.chain_in, flushed.chain_out)
+        );
+        assert_eq!(tail.end, candidate.end);
+        let (local, receipt) = keyed_group(candidate);
+        assert_eq!(
+            (local.op, local.ref_id, local.ref_old, local.flags),
+            (2, main, 99, 0)
+        );
+        assert_ne!(local.ref_old, old_tip);
+        assert_eq!(
+            (receipt.op, receipt.key, receipt.result, receipt.iflags),
+            (2, 20, 2, 0)
+        );
+        let parked_commit_lsn = candidate.recs[0].lsn;
+        let parked_receipt_lsn = candidate.recs[1].lsn;
+        assert_eq!(parked_receipt_lsn, flushed.recs[1].lsn);
+        let (unchanged, unchanged_index) = observer.read_head().unwrap();
+        assert_eq!(unchanged_index, old_index);
+        assert_eq!(unchanged.slot_seq, old.slot_seq);
+        assert_eq!(unchanged.boot_id, old.boot_id);
+        assert_eq!(
+            (unchanged.committed_lsn, unchanged.durable_lsn),
+            (old.committed_lsn, old.durable_lsn)
+        );
+        drop(observer);
+
+        // The first ordinary read on a known boot adopts the tail before any park group exists.
+        let process = world.process_with("recover local receipt", None, Some(true));
+        let mut recovered = open(&process, &c);
+        assert!(recovered.view().is_none());
+        let same_key = keyed(3, 20, None);
+        recovered.read().unwrap();
+        let (boot, _) = recovered.read_head().unwrap();
+        assert_eq!(boot.boot_id, world.boot().1.0);
+        assert_ne!(boot.boot_id, old.boot_id);
+        assert_eq!(
+            (boot.committed_lsn, boot.durable_lsn),
+            (candidate.end, candidate.end)
+        );
+        let view = recovered.view().unwrap();
+        assert_eq!((view.l0, view.chain), (candidate.end, candidate.chain_out));
+        let state = &view.state;
+        assert_eq!(state.refs[&main].tip, 1);
+        assert!(!state.commits[&1].parked);
+        assert_eq!(state.commits[&2].lsn, parked_commit_lsn);
+        assert!(state.commits[&2].parked);
+        assert_eq!(state.unparked.get(&2), Some(&main));
+        assert_eq!(commit(1).lookup(state), Some((1, anchor_receipt_lsn)));
+        assert_eq!(
+            same_key.lookup(state),
+            None,
+            "boot-recovered parked local receipt must miss"
+        );
+        // A no-key recovery probe writes the park before a keyed operation can move MAIN.
+        recovered.recover_writer(99).unwrap();
+        let (after_probe, _) = recovered.read_head().unwrap();
+        let ctx = ScanCtx::of(&after_probe);
+        let scan = recovered
+            .scan(
+                &ctx,
+                candidate.end,
+                candidate.chain_out,
+                Some(after_probe.durable_lsn),
+            )
+            .unwrap();
+        let [park, probe] = scan.groups.as_slice() else {
+            panic!("expected a durable park before the no-key recovery probe");
+        };
+        assert!(park.durable());
+        assert!(probe.durable());
+        assert_eq!(park.start, candidate.end);
+        assert_eq!(park.end, probe.start);
+        assert_eq!(
+            (probe.end, scan.end),
+            (after_probe.durable_lsn, after_probe.durable_lsn)
+        );
+        let first = park.recs.first().expect("park update");
+        assert_eq!(first.kind, kind::REF_UPDATE);
+        let update = RefUpdateRec::decode(first.payload().unwrap()).unwrap();
+        assert_eq!(
+            update.reason, REASON_PARK,
+            "recovery must write a reason-5 park"
+        );
+        assert_eq!((update.old, update.new), (0, 2));
+        let orphan = update.ref_id;
+        assert_ne!(orphan, main);
+        let [_, table] = park.recs.as_slice() else {
+            panic!("expected paired park update and ref table");
+        };
+        assert_eq!(table.kind, kind::REF_TABLE);
+        let table = RefTableRec::decode(table.payload().unwrap()).unwrap();
+        let [entry] = table.entries.as_slice() else {
+            panic!("expected one new orphans ref");
+        };
+        let name = ORPHANS_BASE + u64::from(main);
+        assert_eq!(
+            (entry.ref_id, entry.name, entry.rkind, entry.tip),
+            (orphan, name, 6, 2)
+        );
+        assert!(!probe.recs.iter().any(|rec| rec.kind == kind::IDEM));
+
+        let state = recovered.read().unwrap();
+        assert_eq!(state.refs[&main].tip, 1);
+        assert_eq!(state.ref_id(name), Some(orphan));
+        assert_eq!(state.refs[&orphan].tip, 2);
+        assert_eq!(state.commits[&2].lsn, parked_commit_lsn);
+        assert!(state.commits[&2].parked);
+        assert!(state.unparked.is_empty());
+        let checkpoint = recovered.checkpoint().unwrap().unwrap();
+        assert!(checkpoint.upto > park.end);
+        drop(recovered);
+        world.crash(&CrashPlan::baseline()).unwrap();
+
+        // Reopen from the checkpoint and require a new commit for the parked commit's key.
+        let process = world.process_with("reopen local park", None, Some(true));
+        let mut writer = open(&process, &c);
+        assert!(writer.view().is_none());
+        let state = writer.read().unwrap();
+        assert_eq!(state.refs[&main].tip, 1);
+        assert_eq!(state.ref_id(name), Some(orphan));
+        assert_eq!(state.refs[&orphan].tip, 2);
+        assert_eq!(state.refs.values().filter(|r| r.rkind == 6).count(), 1);
+        assert_eq!(state.commits[&2].lsn, parked_commit_lsn);
+        assert!(state.commits[&2].parked);
+        assert!(state.unparked.is_empty());
+        assert_eq!(commit(1).lookup(state), Some((1, anchor_receipt_lsn)));
+        assert_eq!(same_key.lookup(state), None);
+        let (before, _) = writer.read_head().unwrap();
+        assert_eq!(before.boot_id, world.boot().1.0);
+        assert_ne!(before.boot_id, boot.boot_id);
+        assert_eq!(before.checkpoint_lsn, checkpoint.upto);
+        let view = writer.view().unwrap();
+        assert_eq!(
+            (view.base, view.l0),
+            (checkpoint.upto, before.committed_lsn)
+        );
+
+        let ctx = ScanCtx::of(&before);
+        let chain = writer
+            .chain_at(&ctx, before.committed_lsn, before.durable_lsn)
+            .unwrap();
+        let fresh = writer.run(&same_key).unwrap();
+        assert_eq!((fresh.replayed, fresh.result), (false, 3));
+        assert_eq!(fresh.start, before.committed_lsn);
+        assert!(fresh.end > fresh.start);
+        let (after, _) = writer.read_head().unwrap();
+        assert_eq!(
+            (after.committed_lsn, after.durable_lsn),
+            (fresh.end, fresh.end)
+        );
+        let scan = writer
+            .scan(&ctx, before.committed_lsn, chain, Some(after.durable_lsn))
+            .unwrap();
+        let [group] = scan.groups.as_slice() else {
+            panic!("expected only the fresh keyed commit after the reopened HEAD");
+        };
+        assert!(group.durable());
+        assert_eq!(
+            (group.start, scan.end),
+            (before.committed_lsn, after.durable_lsn)
+        );
+        assert_eq!((group.end, group.chain_out), (fresh.end, fresh.chain_out));
+        let (local, receipt) = keyed_group(group);
+        assert_eq!(
+            (local.op, local.ref_id, local.ref_old, local.flags),
+            (3, main, 1, 0)
+        );
+        assert_eq!((receipt.op, receipt.key, receipt.result), (3, 20, 3));
+
+        let state = writer.read().unwrap();
+        assert_eq!(state.refs[&main].tip, 3);
+        assert_eq!(state.ref_id(name), Some(orphan));
+        assert_eq!(state.refs[&orphan].tip, 2);
+        assert_eq!(state.refs.values().filter(|r| r.rkind == 6).count(), 1);
+        assert!(state.unparked.is_empty());
+        let retry = writer.run(&commit(1)).unwrap();
+        assert_eq!((retry.replayed, retry.result), (true, 1));
+        let (slot, _) = writer.read_head().unwrap();
+        assert_eq!(
+            (slot.committed_lsn, slot.durable_lsn),
+            (after.committed_lsn, after.durable_lsn)
+        );
+    }
+
+    #[test]
     fn matching_import_leaves_its_key_for_a_local_commit() {
         let c = Config::test_profile();
         let mut observed = Vec::new();
