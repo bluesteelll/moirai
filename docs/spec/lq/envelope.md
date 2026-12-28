@@ -316,8 +316,20 @@ tree-backed equality and no-tree distinction in [LQ/std §4.21] apply.
 
 5.14. **Changes** (`changes`, `delta`). `rev <seq> <ref> <id> <op> <aspect>[ <name>] <actor>`.
 
-5.15. **Blockers.** The node-with-extras shape over `blocker`, with `depth=`, `via=` (absent for direct), `reason=`, `FLAGGED` as a
-flag when `flagged`, and `elsewhere=<ref>` when set.
+5.15. **Blockers** ([LQ/std §4.3]). In the named `blockers` shape, write the resolved `blocker` node with extras under §5.4.
+Write `depth`, `via`, `reason`, and the optional `elsewhere` extra in that order. Write the relation's `via` node value when
+present and omit it when absent. A blocker direct for the requested node has absent `via`. A transitive result with a present
+`via` retains it even when its `reason` label is `direct`. Write the relation reason as the bare label `direct` or `inherited`.
+
+When `elsewhere` is false, omit the extra. When true, among the live work refs that contributed to that row's existing
+`elsewhere` result, select the one with the least full stored name in the result's resolved ref view. Compare those names
+lexicographically by unsigned bytes, with a shorter equal prefix first, before presentation spelling.
+Write `elsewhere=` followed by the supplied name using §5.2. The existing contributor and eligibility rules apply ([F13 §4]);
+the formatter consumes the supplied name. This display fact is not a result column. The public relation and named query
+columns, generic shape rendering and JSON output keep their existing contracts.
+
+When `flagged` is true, write one `FLAGGED` after all ordinary flags in §5.3 and before any tombstone clause. When false,
+omit it. The order and presence of ordinary flags follow §5.3.
 
 5.16. **Untrusted text** ([50 §6.4], [16 §6.9]). A quoted value is `"` + the value with `"` → `\"`, `\` → `\\`, CR → `\r`, LF →
 `\n`, TAB → `\t`, other C0 controls and DEL → `\u{h}` + `"`, where h is the code point in lower-case hexadecimal without leading
