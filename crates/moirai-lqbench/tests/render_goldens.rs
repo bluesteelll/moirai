@@ -322,7 +322,7 @@ struct FixtureCase {
     lines: usize,
 }
 
-const READER_FIXTURES: [FixtureCase; 5] = [
+const READER_FIXTURES: [FixtureCase; 8] = [
     FixtureCase {
         id: "reader-header-expected-ref",
         files: 50,
@@ -357,6 +357,27 @@ const READER_FIXTURES: [FixtureCase; 5] = [
         note: None,
         bytes: 196,
         lines: 4,
+    },
+    FixtureCase {
+        id: "reader-header-non-branch-head",
+        files: 42,
+        note: Some(74),
+        bytes: 263,
+        lines: 5,
+    },
+    FixtureCase {
+        id: "reader-header-ref-unprintable",
+        files: 49,
+        note: Some(74),
+        bytes: 270,
+        lines: 5,
+    },
+    FixtureCase {
+        id: "reader-header-no-git-line",
+        files: 33,
+        note: Some(58),
+        bytes: 238,
+        lines: 5,
     },
 ];
 
@@ -681,6 +702,42 @@ fn reader_header_writer() {
             lane_tree(),
             branch("users/abcdefghijklmnopq", Some(HEAD_ONE)),
             TreeAccess::Writer,
+        ),
+    );
+}
+
+#[test]
+fn reader_header_non_branch_head() {
+    check_reader_fixture(
+        &READER_FIXTURES[5],
+        bound(
+            lane_tree(),
+            ResolvedHead::NonBranch(Some(HEAD_ONE)),
+            designated(Some("release/rstuvwxyz01234567")),
+        ),
+    );
+}
+
+#[test]
+fn reader_header_ref_unprintable() {
+    check_reader_fixture(
+        &READER_FIXTURES[6],
+        bound(
+            lane_tree(),
+            ResolvedHead::Unprintable(Some(HEAD_ONE)),
+            designated(Some("release/rstuvwxyz01234567")),
+        ),
+    );
+}
+
+#[test]
+fn reader_header_no_git_line() {
+    check_reader_fixture(
+        &READER_FIXTURES[7],
+        bound(
+            unix(&[b"outside", b"scratch", b"watch"]),
+            ResolvedHead::OutsideGit,
+            designated(None),
         ),
     );
 }
