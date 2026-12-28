@@ -2626,6 +2626,21 @@ fn named_wire_syntax(failures: &mut Vec<String>, kind: &str, opposite: &str) {
         );
     }
 
+    let mut extra_display_key = fixture.clone();
+    let (key, value) = if kind == "conflict" {
+        ("suggested", json!("prepared statement"))
+    } else {
+        ("applicable", json!(true))
+    };
+    extra_display_key["body"]["rows"][0]["display"][key] = value;
+    let expected = format!("input.body.rows[0].display: unknown key `{key}`");
+    observe_named_wire(
+        failures,
+        &format!("{kind}/display/extra-{key}"),
+        &extra_display_key,
+        Err(&expected),
+    );
+
     let mut probe = named_admission_page(kind);
     remove_named_field(&mut probe["body"]["rows"][0], "display");
     probe["body"]["rows"][1]["display"]["shape"] = Value::Null;
@@ -3025,6 +3040,24 @@ fn named_conflict_violation_private_admission() {
         "violation/explicit-null-suggested",
         &missing_statement,
         "- QueryInvalid x\n",
+    );
+
+    let reserved_key = named_doc(
+        "conflict",
+        &["key"],
+        vec![named_conflict(
+            "-",
+            41,
+            None,
+            vec![named_text_cell("-", false)],
+        )],
+        json!({"shape":"conflict"}),
+    );
+    observe_named(
+        &mut failures,
+        "conflict/reserved-violation-key",
+        &reserved_key,
+        Err(NAMED_INVALID),
     );
 
     let count_page = named_conflict_pair(&["key"]);
