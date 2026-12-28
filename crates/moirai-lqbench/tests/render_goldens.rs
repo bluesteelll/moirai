@@ -934,6 +934,90 @@ fn record_links_refusal(
 }
 
 #[test]
+fn links_keeps_literal_unicode_in_quoted_details() {
+    const PART_TEXT_PATH: &str = "input.body.rows[0].link.parts[1].text";
+    let mut failures = Vec::new();
+    for (name, scalar) in [
+        ("U+0081", '\u{0081}'),
+        ("U+2028", '\u{2028}'),
+        ("U+2029", '\u{2029}'),
+        ("ASCII LF", '\n'),
+    ] {
+        let detail = format!("was: \"x{scalar}y\"");
+        let row = supplied_link(
+            LinksHandle::Anchor(493),
+            LinksState::StaleAnchor,
+            "notes/quote.md",
+            None,
+            &[(62, "edited 0.84"), (66, &detail)],
+            None,
+        );
+        let typed = Body::links_result(LinksSource::NamedBroken, vec![row]).map(|body| Input {
+            header: Header::base("lane/links", 1411, None, 1),
+            reads: Vec::new(),
+            body,
+            footer: Footer {
+                live_page: false,
+                duplicate_rows: 0,
+                bodies_dropped: false,
+                diagnostics: Vec::new(),
+            },
+        });
+
+        let document = links_document(
+            "named-links-broken",
+            serde_json::json!({
+                "handle": {"kind":"anchor", "id":493},
+                "state": "stale-anchor",
+                "path": "notes/quote.md",
+                "parts": [{"code":62, "text":"edited 0.84"}, {"code":66, "text":detail}],
+            }),
+        );
+        let serialized = document.to_string();
+        let routes = [
+            ("typed", typed),
+            ("load_value", input::load_value(&document)),
+            ("load", input::load(&serialized)),
+        ];
+
+        if scalar == '\n' {
+            for (route, outcome) in routes {
+                record_links_refusal(
+                    &mut failures,
+                    &format!("{name} via {route}"),
+                    PART_TEXT_PATH,
+                    "expected nonempty single-line detail",
+                    outcome.map(|input| input.body),
+                );
+            }
+            continue;
+        }
+
+        assert!(
+            serialized.contains(scalar),
+            "{name} stays literal in JSON text"
+        );
+        let expected = format!(
+            "branch: lane/links | rev 1411 | 1 row\na493  stale-anchor          notes/quote.md  edited 0.84 | was: \"x{scalar}y\"\n"
+        );
+        for (route, outcome) in routes {
+            match outcome {
+                Ok(input) => {
+                    let actual = render(&input);
+                    if actual != expected {
+                        failures.push(format!(
+                            "{name} via {route}: expected {expected:?}, got {actual:?}"
+                        ));
+                    }
+                }
+                Err(error) => failures.push(format!("{name} via {route}: {error}")),
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
 fn links_rejects_malformed_display_input() {
     const ROW_PATH: &str = "input.body.rows[0].link";
     let mut failures = Vec::new();

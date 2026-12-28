@@ -524,12 +524,7 @@ impl LinksRow {
                     "{path}.parts[{part_index}].code: part 56 is reserved for the no-tree witness"
                 ));
             }
-            if part.text.is_empty()
-                || part
-                    .text
-                    .chars()
-                    .any(|ch| ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}'))
-            {
+            if part.text.is_empty() || part.text.chars().any(|ch| ch.is_ascii_control()) {
                 return Err(format!(
                     "{path}.parts[{part_index}].text: expected nonempty single-line detail"
                 ));
