@@ -509,6 +509,23 @@ fn retaining_supersedes_and_pinned_history_after_deletion() {
         seq
     };
 
+    let survivor_row = |snapshot: crate::api::Snapshot, (nid, uid), row: &str, checkpoint: &str| {
+        let observed = snapshot
+            .nodes
+            .into_iter()
+            .find(|node| node.id == nid)
+            .unwrap_or_else(|| panic!("{row}: {checkpoint} survivor is in the snapshot"));
+        assert_eq!(
+            (observed.id, observed.node.uid),
+            (nid, uid),
+            "{row}: {checkpoint} survivor identity"
+        );
+        assert!(observed.node.live(), "{row}: {checkpoint} survivor is live");
+        observed
+            .derived
+            .unwrap_or_else(|| panic!("{row}: {checkpoint} survivor derived row is present"))
+    };
+
     for (row, delete_source) in [("EG-033", false), ("EG-034", true)] {
         let original_title = format!("{row} original");
         let successor_title = format!("{row} successor");
@@ -548,6 +565,18 @@ fn retaining_supersedes_and_pinned_history_after_deletion() {
         } else {
             (old, new)
         };
+        let survivor_uid = if delete_source {
+            target.uid
+        } else {
+            source.uid
+        };
+        let survivor_identity = (survivor, survivor_uid);
+        let before_row = survivor_row(
+            s.st.snapshot("main", Some(linked)),
+            survivor_identity,
+            row,
+            "pre-delete",
+        );
         let deletion = commit(&mut s, vec![delete(deleted)], row, "delete endpoint");
         let after = s.st.dag.state_at(Some(deletion), &s.st.alloc);
         assert!(
@@ -572,6 +601,16 @@ fn retaining_supersedes_and_pinned_history_after_deletion() {
             Some(remaining),
             before.live(survivor),
             "{row}: survivor is unchanged"
+        );
+        let after_row = survivor_row(
+            s.st.snapshot("main", Some(deletion)),
+            survivor_identity,
+            row,
+            "post-delete",
+        );
+        assert_eq!(
+            before_row, after_row,
+            "{row}: unchanged survivor derived row"
         );
     }
 
@@ -621,6 +660,13 @@ fn retaining_supersedes_and_pinned_history_after_deletion() {
             "{row}: initial pinned edge"
         );
 
+        let survivor_identity = (dst, target.uid);
+        let before_row = survivor_row(
+            s.st.snapshot("main", Some(linked)),
+            survivor_identity,
+            row,
+            "pre-delete",
+        );
         let deletion = commit(&mut s, vec![delete(src)], row, "delete source");
         let after = s.st.dag.state_at(Some(deletion), &s.st.alloc);
         let tombstone = after
@@ -637,6 +683,16 @@ fn retaining_supersedes_and_pinned_history_after_deletion() {
             after.live(dst),
             Some(target),
             "{row}: target stays live and unchanged"
+        );
+        let after_row = survivor_row(
+            s.st.snapshot("main", Some(deletion)),
+            survivor_identity,
+            row,
+            "post-delete",
+        );
+        assert_eq!(
+            before_row, after_row,
+            "{row}: unchanged survivor derived row"
         );
     }
 }
