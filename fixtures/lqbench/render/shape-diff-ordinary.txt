@@ -1,0 +1,6 @@
+branch: lane/diff | rev 1510 | diff left..right (LCA rev 1490 c0a1b2c3d) | 5 rows
+~ #410 task status open->done rev 1501 dev#2
++ #411 task exists "Draft reader" created
++ #412 task edge BLOCKS #510 added rev 1502 dev#3
+- #412 task edge BLOCKS #511 removed
+~ #413 task field estimate -->2

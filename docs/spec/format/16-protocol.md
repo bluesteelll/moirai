@@ -382,8 +382,8 @@ valid log ends below it (a lazy tail lost after a crash or a failed flush), and 
 or advances). It starts at `durable_lsn`, not `committed_lsn`: after a crash `HEAD` can revert to a slot ([F15] FM-1.1)
 whose `committed_lsn` covers a lazy tail that was lost (FM-3.6) and refilled before the crash, and a fold from
 `committed_lsn` would miss the refill (repeated counters and HLCs, I1, I43′; review pass 2, P2-6). The fold: counters
-take the maximum; the table pointers advance to the newest covered record of their kind; a covered `Checkpoint` sets the
-segment set, `checkpoint_lsn`, `active_log`, `flags` bit 1 and `next_file_no`; a covered `GitMap` advances
+take the maximum; the table pointers advance to the newest covered record of their kind; a covered `Checkpoint` follows
+the field rules in [F05 §10.2]; a covered `GitMap` advances
 `image_cursor`; `seq_ring` gains the covered commits; `hlc_seq` and `hlc_commit` take the maximum over the covered
 semantic records and commits (P-36). Fields kept in `HEAD` ([F04 §6]) are copied unless the publish is the one that
 changes them. No field decreases except by P-49, so no publish can republish an older segment set.
