@@ -571,8 +571,16 @@ A row whose `kind` or `os` tag this OS cannot interpret is treated as absent. A 
    `ambiguous (case collision)`. A successful cloud-only spelling in the evaluated class or a directly unresolved
    comparator class leaves that comparison without a result. Continue with the applicable present-path checks,
    applying any established twin check before the cloud-only current-path metadata step ([F20 §§3.5, 5.4]).
-   Unavailable twin content gives `unverified` with that reason, including `cloud-only` for an evaluated cloud-only
-   spelling. Nodes whose paths are equal under the directory's **actual** equivalence (case, normalization or both, as this volume observes it) and that another OS holds as distinct files — two live file nodes of the view, or a node and another entry of τ(H) — form a **twin set**. In a twin set, only the node whose recorded content (its `oid` in τ(H), or its `last_oid`) equals the `oid` of the file on disk resolves normally, even if the enumerated spelling is another twin's (git keeps the first name and writes the last content on a colliding checkout); every other twin renders `missing (not representable on this OS)` and is never re-bound; when no twin's content matches, or more than one does, every twin renders `ambiguous (case collision)` or `ambiguous (normalization collision)`.
+   Nodes whose paths are equal under the directory's **actual** equivalence (case, normalization or both, as this volume observes it) and that another OS holds as distinct files — two live file nodes of the view, or a node and another entry of τ(H) — form a **twin set**.
+   Apply the twin match to the node reaching the check using the content permitted for its evaluation ([F20 §3.5]).
+   If content is unavailable for that node, it renders `unverified` with that reason. An evaluated cloud-only
+   spelling renders `unverified (cloud-only)` even when a local member can use content for its own evaluation.
+   With permitted content available, compare the `oid` of the file on disk with each spelling's recorded content
+   (its `oid` in τ(H), or its `last_oid`). A sole match at the evaluated spelling lets that node continue normally,
+   even if the enumerated spelling is another twin's (git keeps the first name and writes the last content on a
+   colliding checkout). A sole match at another spelling gives the evaluated node `missing (not representable on this OS)`
+   and it is never re-bound. No match or several matches give the evaluated node `ambiguous (case collision)` or
+   `ambiguous (normalization collision)`.
    Outside twin sets, when the stored spelling stats and enumeration returns a different spelling established as
    equal under the directory's equivalence, render `spelling differs on disk` only as detail on an independently
    determined present-path `ok`. Preserve the unchanged `FILEOBS` state, including a recorded
