@@ -557,13 +557,13 @@ needs no composition table.
   nodes with status `present` or `planned` on V, and, with git, the blob and link paths of τ(H) under the root.
 - **Twin candidates.** A node F's twin-candidate group is the set of spellings s with `fold_v1(s) = fold_v1(F.path)`.
   It matters only when it has at least 2 members.
-- **Twin sets.** Among the members that stat successfully in T through their own spelling, members that denote the same
-  file (equal `OsFileId`, §5.3) form a class; every class with at least 2 members, at least one of them a node's path,
-  is a **twin set**. This is the directory's actual equivalence as the volume observes it ([80 §2.11.4] rule 2): a
-  case-insensitive directory resolves `docs/Plan.md` and `docs/plan.md` to one file, a case-sensitive one to two, and
-  NTFS resolves an NFC and an NFD `café.md` to two. Members that do not stat are not twins and resolve normally.
-  (Where a read has no id — Windows `GetFileAttributesExW` — the ids of the group's members are read by an
-  attribute-only open; [OS/project].)
+- **Twin sets.** Among the members of the twin-candidate group that stat successfully in T through their own
+  spelling, group the distinct spellings that resolve to the same sequence of directory entries under the root
+  by each directory's actual spelling equivalence (case, normalization, or both, as that directory observes it).
+  Every class with at least 2 members, at least one of them a node's path, is a **twin set**
+  ([40 §2.4]; [80 §2.11.4] rule 2). Established spelling equivalence applies even when `OsFileId` is absent.
+  Distinct entries remain distinct when their file IDs are equal, including hard links.
+  Members that do not stat resolve normally.
 - **Resolution.** For a twin set Z, let c be the file all its members denote. For each member z its recorded contents
   are R(z) = {the blob id at z in τ(H), if z ∈ τ(H)} ∪ {`FILEOBS.last_oid` of z's node in T, if z is a node's path and
   the row exists}. A member **matches** iff c's content equals some value of R(z) (compared as §2.3 prescribes).
@@ -858,8 +858,9 @@ ending in a deletion (§5.11.3) supply detail only if the fallback selects `miss
 E3d runs when `dirname(p)` is non-empty and absent in T, once per distinct parent directory per command.
 1. Look up `FILEOBS.parent_dir_id` (per OS as §5.4.2) → the directory's current path D′, which must be inside R (§4.3).
 2. q = `D′ / basename(p)`. If q is absent, E3d yields nothing.
-3. q is `exact` iff its id equals `FILEOBS.file_id`, or (its size equals and its mtime `teq` `FILEOBS`), or
-   `oid(q) ∈ {o, last_oid}`.
+3. If q's id equals `FILEOBS.file_id`, or (its size equals and its mtime `teq` `FILEOBS`), or
+   `oid(q) ∈ {o, last_oid}`, E3d yields `exact` for q, capped at `strong` when q has more than one hard
+   link (§5.3). The cap applies on each of the three verification routes.
 4. Otherwise the `replaced` test (§5.4.1) runs at q: if it holds, F is `replaced` (at q); if not, F is
    `moved-needs-confirm (directory moved, file replaced)`, a proposal that is never applied automatically, under either
    policy (open point 14).
