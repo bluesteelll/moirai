@@ -755,8 +755,9 @@ contain U+0000.
 
 - A node without a body has no `---` line. An empty body is no body ([F08 §7.2]; pass 1, S1-34), so a native file never
   ends in the `---` line and the one LF an empty body would give; an importer reads that form as no body.
-- The only normalisation a body receives is the store's CR LF → LF at write time; an importer applies the same rule to a
-  git-side file that has CR LF ([AR §5b.2] rule 7) and never touches the bytes otherwise.
+- The only normalisation the store applies to a supplied body at write time is to replace every CR LF pair and every
+  lone CR with LF. When accepting a git-side file, an importer applies the same rule (§9.1 item 2, [AR §5b.2] rule 7)
+  and never touches the body bytes otherwise.
 - **A dropped body** ([F06 §8.1] DB-6, DB-11; [AR §11] #33, OQ-A-7; spec sync 3). When the exporting store has dropped
   the node's body, the file ends with the one line `--- dropped <hash> <reason>` (`dropped-body`, §6.1) in place of the
   `---` line and the bytes: `<hash>` is the body key, the BLAKE3-128 of the dropped bytes in lower-case hexadecimal, and
