@@ -1,10 +1,10 @@
-//! The body shapes of §5.3–§5.7 and §5.12, at L1 only (WP-71a).
+//! The body shapes of §5.3–§5.7 and §5.12–§5.13, at L1 only (WP-71a).
 
 use std::fmt::Write as _;
 
 use crate::input::{
-    Body, DetailBody, DetailField, DetailRow, DropReason, Flag, NodeRow, Row, Shape, Value,
-    kind_keys,
+    Body, DetailBody, DetailField, DetailRow, DropReason, Flag, LinksAction, LinksBody, NodeRow,
+    Row, Shape, Value, kind_keys,
 };
 use crate::value::{quote, render_value};
 
@@ -220,6 +220,7 @@ pub fn render_body(body: &Body) -> String {
 pub(crate) fn render_body_with_child_counts(body: &Body, show_child_counts: bool) -> String {
     match &body.shape {
         Shape::Table => render_table(body),
+        Shape::Links(links) => render_links(links),
         Shape::Loop(table) => {
             let mut out = render_table(body);
             let (round, blocking) = table.final_round_and_blocking();
@@ -277,6 +278,45 @@ pub(crate) fn render_body_with_child_counts(body: &Body, show_child_counts: bool
     }
 }
 
+fn render_links(links: &LinksBody) -> String {
+    let mut out = String::new();
+    let mut has_evidence = false;
+    for row in links.rows() {
+        let handle = row.handle;
+        let state = row.state.as_str();
+        write!(out, "{handle}  {state:<20}  {}", row.path)
+            .expect("writing to a String cannot fail");
+        if let Some(now) = &row.now {
+            out.push_str(" -> ");
+            out.push_str(now);
+        }
+        out.push_str("  ");
+        for (index, part) in row.parts.iter().enumerate() {
+            if index != 0 {
+                out.push_str(" | ");
+            }
+            out.push_str(&part.text);
+        }
+        match row.action {
+            None => {}
+            Some(LinksAction::Evidence) => {
+                has_evidence = true;
+                write!(out, " | verify {handle}").expect("writing to a String cannot fail");
+            }
+            Some(LinksAction::Sync) => out.push_str(" | moirai links sync"),
+            Some(LinksAction::ConfirmFile { id }) => {
+                write!(out, " | moirai links fix {id} --confirm")
+                    .expect("writing to a String cannot fail");
+            }
+        }
+        out.push('\n');
+    }
+    if has_evidence {
+        out.push_str("verify #N: moirai file where N --evidence\n");
+    }
+    out
+}
+
 /// §5.5's table: the line of column names, then one line per row; columns are separated by two spaces, every
 /// column but the last is padded to the width in Unicode scalar values of its widest cell on the page (the name
 /// line included), and no line has a trailing space - a cell that renders empty at the end of a row leaves no
@@ -287,6 +327,7 @@ pub(crate) fn render_body_with_child_counts(body: &Body, show_child_counts: bool
 pub fn render_table(body: &Body) -> String {
     let (columns, body_rows) = match &body.shape {
         Shape::Loop(table) => table.table(),
+        Shape::Links(_) => return String::new(),
         _ => (body.columns.as_slice(), body.rows.as_slice()),
     };
     let mut rows: Vec<Vec<String>> = Vec::new();

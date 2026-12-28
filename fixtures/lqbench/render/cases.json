@@ -296,6 +296,55 @@
     },
     "footer": { "live_page": false, "duplicate_rows": 0, "diagnostics": [] }
   },
+  "shape-links-unverified": {
+    "header": {"branch": "lane/links", "rev": {"kind": "seq", "seq": 1411}, "rows": 8},
+    "reads": [],
+    "body": {
+      "shape": "links",
+      "source": "standalone-links",
+      "columns": [],
+      "rows": [
+        {"link":{"handle":{"kind":"file","id":453},"state":"unverified","path":"notes/focus.md","parts":[{"code":53,"text":"budget"}]}},
+        {"link":{"handle":{"kind":"file","id":454},"state":"unverified","path":"notes/cloud.md","parts":[{"code":54,"text":"cloud-only"}]}},
+        {"link":{"handle":{"kind":"file","id":455},"state":"unverified","path":"notes/history.md","parts":[{"code":55,"text":"commit not in this repository"}]}},
+        {"link":{"handle":{"kind":"file","id":457},"state":"unverified","path":"notes/owner.md","parts":[{"code":57,"text":"git: moirai links sync | moirai check"}]}},
+        {"link":{"handle":{"kind":"file","id":458},"state":"unverified","path":"notes/size.md","parts":[{"code":58,"text":"size"}]}},
+        {"link":{"handle":{"kind":"file","id":459},"state":"unverified","path":"notes/closed.md","parts":[{"code":59,"text":"unreadable"}]}},
+        {"link":{"handle":{"kind":"file","id":460},"state":"unverified","path":"notes/root.md","parts":[{"code":60,"text":"unmapped root"}]}},
+        {"link":{"handle":{"kind":"file","id":461},"state":"unverified","path":"notes/digest.md","parts":[{"code":61,"text":"oid algorithm differs"}]}}
+      ]
+    },
+    "footer": {"live_page": false, "duplicate_rows": 0, "diagnostics": []}
+  },
+  "shape-links-actions": {
+    "header": {"branch": "lane/links", "rev": {"kind": "seq", "seq": 1412}, "rows": 3},
+    "reads": [],
+    "body": {
+      "shape": "links",
+      "source": "standalone-links",
+      "columns": [],
+      "rows": [
+        {"link":{"handle":{"kind":"file","id":481},"state":"replaced","path":"notes/a.md","parts":[{"code":34,"text":"re-created with unrelated content (containment 0.03/0.08)"}],"resolved_path":"notes/a.md","action":{"kind":"evidence"}}},
+        {"link":{"handle":{"kind":"file","id":482},"state":"ok","path":"notes/base.md","parts":[{"code":68,"text":"accepted guess c0123abcd"},{"code":69,"text":"confirm: moirai links fix 482 --confirm"}],"action":{"kind":"confirm-file","id":482}}},
+        {"link":{"handle":{"kind":"anchor","id":483},"state":"stale-anchor","path":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxaaaa","parts":[{"code":62,"text":"edited 0.84"},{"code":66,"text":"was: \"ready\""}],"resolved_path":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxbbbb","action":{"kind":"evidence"}}}
+      ]
+    },
+    "footer": {"live_page": false, "duplicate_rows": 0, "diagnostics": []}
+  },
+  "shape-links-named": {
+    "header": {"branch": "lane/links", "rev": {"kind": "seq", "seq": 1413}, "rows": 2},
+    "reads": [],
+    "body": {
+      "shape": "links",
+      "source": "named-links-broken",
+      "columns": [],
+      "rows": [
+        {"link":{"handle":{"kind":"anchor","id":491},"state":"unverified","path":"notes/old.md","parts":[{"code":58,"text":"size"},{"code":67,"text":"text-unavailable"}],"resolved_path":"notes/new draft.md"}},
+        {"link":{"handle":{"kind":"anchor","id":492},"state":"stale-anchor","path":"notes/outline.md::heading","parts":[{"code":62,"text":"edited 0.81"}],"action":{"kind":"evidence"}}}
+      ]
+    },
+    "footer": {"live_page": false, "duplicate_rows": 0, "diagnostics": []}
+  },
   "shape-tree": {
     "header": {
       "branch": "lane/u06-tree",
