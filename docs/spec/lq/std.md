@@ -90,6 +90,45 @@ open:
 2. **`links(scope: n)`** yields `node, anchor, file, path, kind, scope, state, evidence, next`: the column [50 §2.6] calls
    `fix` is named `next` and holds the next command — the evidence command for a proposal, the settle command for an exact
    state — never a command that accepts a guess (the A1 review's A-m2, [41 M6], [40 §6.1]'s JSON `next`).
+
+   The tree-derived relation runs at a tip with an eligible tree. Its `scope: node?` parameter is optional (§2.9).
+   An omitted or absent scope leaves the existing link selection unscoped. A supplied node is the existing scope filter.
+   The resolver selects links under the existing rules. The standalone relation projects each resolved link into these
+   columns in order. An absent value gives a `null` cell in the JSON row ([LQ/envelope §§7.3–7.4]).
+
+   | Column | Value |
+   |---|---|
+   | `node` | On an anchor row, the source node of that anchor's `AT` edge as an LQ node value. Absent on a file-only row. |
+   | `anchor` | The resolved anchor handle `aN` as text on an anchor row. Absent on a file-only row. |
+   | `file` | The artifact node of the resolved file as an LQ node value. |
+   | `path` | The stored link path as path text. |
+   | `kind` | The captured anchor kind enum name on an anchor row, including `file` for an actual file anchor. Absent on a file-only row. |
+   | `scope` | The anchor name scope from the stored selectors on the selected version of that row's anchor, as specified below. Absent on a file-only row or when those selectors have no scope. |
+   | `state` | The [F18 §4.4] link state string of the row. A file-only row uses its file state. An anchor row uses the combined link state of that anchor. |
+   | `evidence` | For a resolved row whose link state is `moved-auto`, the exact evidence token carried by [F18 §4.6] part 5. Absent for every other resolved link state. |
+   | `next` | The selected evidence or settle command as text, or absent when no action is selected. |
+
+   Use the scope in the current stored selectors of the anchor version bound in the selected LQ view ([40 §2.7]).
+   This includes a selector update from repin when the selected view contains it. The immutable `captured` field and a
+   fresh scope scanned from a tree or file do not supply this projection. An anchor version whose stored selectors have no
+   scope yields an absent value. Standalone `scope` uses this value from its resolved tip-view anchor. Explicit `a.scope`
+   uses the same value from its bound anchor in any applicable view, independently of the standalone relation's
+   eligible-tree condition ([40 §6.5]).
+
+   A present anchor name scope is an ordered map with `language`, `segments`, and `trait_qualifier` in that order.
+   `language` is the stored selector's language name as text. `segments` is a list in the stored outer-to-inner path order.
+   Each segment is an ordered map with `kind` followed by `name`. Its `kind` is the stored segment kind as text when the
+   segment has one, and absent otherwise. Its `name` is the stored segment name as text. `trait_qualifier` is the stored
+   Rust trait qualifier as text when present, and absent otherwise. All named keys of a present map are emitted in order.
+   Absent members are `null`. A present scope with an empty segment list retains the empty list. The heading text path
+   excludes separately stored Markdown numbering. Numbering remains in its existing stored field.
+
+   The scope value uses an ordered JSON object with its segments in a JSON array and its segment maps as ordered objects.
+   Encode every nested text scalar with [LQ/envelope §7.3] and [F19 §8.3], independently of its text display spelling.
+   Write the JSON string escapes within the string and carry other UTF-8 bytes without truncation. The input filter and the
+   stored selector scope are independent. The producer passes its resolved projection values and its separately supplied
+   formatted Links display row to their existing output paths ([LQ/envelope §5.13]).
+
 3. **Total link states** ([50 §2.6] as amended for the A1 re-review's S-05). `link_state(n)` of a node with no `AT` edge is the
    frozen string `none`, and `a.state` of an anchor whose file did not resolve to `ok`/`moved-auto` is `unresolved`, never an
    absent value; a `<>` or `NOT IN` over the node form draws W10 ([LQ/errors §5.6]), because `'none' <> 'ok'` is true. Both
