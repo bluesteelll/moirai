@@ -9,11 +9,13 @@ use std::time::Duration;
 use moirai_lqbench::header::{self, PartCounts};
 use moirai_lqbench::input::{
     self, BlockerReason, BlockerRow, Body, BoundTree, CanonicalPath, CanonicalRoot, ChangeRow,
-    Designation, Dirty, Files, Flag, Footer, GitCommit, Header, Input, LinksAction, LinksHandle,
+    Designation, DiffAspect, DiffChange, DiffContent, DiffDropped, DiffMode, DiffOrigin, DiffRow,
+    DiffSide, Dirty, Files, Flag, Footer, GitCommit, Header, Input, LinksAction, LinksHandle,
     LinksPart, LinksRow, LinksSource, LinksState, NodeRow, Recompute, ResolvedHead, Row, Shape,
     ShortRef, Tombstone, TreeAccess, Value as LqValue, View,
 };
 use moirai_lqbench::render::{render, render_for_read};
+use moirai_lqbench::shape::{render_body, render_table};
 use serde_json::{Map, Value};
 
 fn render_dir() -> PathBuf {
@@ -2969,4 +2971,384 @@ fn files_header_cuts_ref_slots_independently() {
         "...0123456789abcdef",
         [50, 78, 169],
     );
+}
+
+#[test]
+fn shape_diff_ordinary() {
+    check_case("shape-diff-ordinary");
+}
+
+#[test]
+fn shape_diff_three_dot() {
+    check_case("shape-diff-three-dot");
+}
+
+#[test]
+fn shape_diff_dry_fragment() {
+    check_case("shape-diff-dry-fragment");
+}
+
+fn diff_row(
+    change: DiffChange,
+    id: u64,
+    kind: &str,
+    aspect: DiffAspect,
+    content: DiffContent,
+) -> DiffRow {
+    DiffRow {
+        change,
+        id,
+        kind: kind.into(),
+        aspect,
+        name: None,
+        content,
+        side: None,
+        origin: None,
+    }
+}
+
+#[test]
+fn diff_typed_and_serialized_share_goldens() {
+    use DiffAspect as Aspect;
+    use DiffChange as Change;
+    use DiffContent as Content;
+
+    let mut status = diff_row(
+        Change::Changed,
+        410,
+        "task",
+        Aspect::Status,
+        Content::Values {
+            before: LqValue::Enum("open".into()),
+            after: LqValue::Enum("done".into()),
+        },
+    );
+    status.name = Some("status".into());
+    status.origin = Some(DiffOrigin {
+        seq: 1501,
+        actor: "dev#2".into(),
+    });
+
+    let mut add_edge = diff_row(
+        Change::Added,
+        412,
+        "task",
+        Aspect::Edge,
+        Content::Edge {
+            edge_type: "BLOCKS".into(),
+            target: 510,
+        },
+    );
+    add_edge.origin = Some(DiffOrigin {
+        seq: 1502,
+        actor: "dev#3".into(),
+    });
+
+    let mut estimate = diff_row(
+        Change::Changed,
+        413,
+        "task",
+        Aspect::Field,
+        Content::Values {
+            before: LqValue::Absent,
+            after: LqValue::Int(2),
+        },
+    );
+    estimate.name = Some("estimate".into());
+    let ordinary = vec![
+        status,
+        diff_row(
+            Change::Added,
+            411,
+            "task",
+            Aspect::Exists,
+            Content::Created {
+                title: "Draft reader".into(),
+            },
+        ),
+        add_edge,
+        diff_row(
+            Change::Removed,
+            412,
+            "task",
+            Aspect::Edge,
+            Content::Edge {
+                edge_type: "BLOCKS".into(),
+                target: 511,
+            },
+        ),
+        estimate,
+    ];
+
+    let mut deleted = diff_row(
+        Change::Removed,
+        419,
+        "task",
+        Aspect::Exists,
+        Content::Deleted {
+            title: "Old reader".into(),
+            reason: "superseded in lane".into(),
+            replacement: 420,
+        },
+    );
+    deleted.side = Some(DiffSide::Theirs);
+    deleted.origin = Some(DiffOrigin {
+        seq: 1503,
+        actor: "dev#4".into(),
+    });
+
+    let mut counted = diff_row(
+        Change::Changed,
+        421,
+        "doc",
+        Aspect::Body,
+        Content::BodyCounts {
+            lines: 5,
+            added: 3,
+            removed: 2,
+        },
+    );
+    counted.side = Some(DiffSide::Both);
+    counted.origin = Some(DiffOrigin {
+        seq: 1504,
+        actor: "dev#5".into(),
+    });
+
+    let mut before_drop = diff_row(
+        Change::Changed,
+        422,
+        "doc",
+        Aspect::Body,
+        Content::BodyDropped(DiffDropped::Before),
+    );
+    before_drop.side = Some(DiffSide::Ours);
+    let mut after_drop = diff_row(
+        Change::Changed,
+        423,
+        "doc",
+        Aspect::Body,
+        Content::BodyDropped(DiffDropped::After),
+    );
+    after_drop.side = Some(DiffSide::Both);
+    let three_dot = vec![deleted, counted, before_drop, after_drop];
+
+    let mut priority = diff_row(
+        Change::Changed,
+        430,
+        "task",
+        Aspect::Field,
+        Content::Values {
+            before: LqValue::Priority(3),
+            after: LqValue::Priority(1),
+        },
+    );
+    priority.name = Some("priority".into());
+    let mut label = diff_row(
+        Change::Changed,
+        431,
+        "task",
+        Aspect::Field,
+        Content::Values {
+            before: LqValue::Text {
+                text: "queued".into(),
+                free: false,
+            },
+            after: LqValue::Text {
+                text: "needs review".into(),
+                free: false,
+            },
+        },
+    );
+    label.name = Some("label".into());
+    let dry = vec![priority, label];
+
+    fn require_eq<T: Eq>(_: &T) {}
+
+    let cases = cases();
+    for (id, mode, rows) in [
+        ("shape-diff-ordinary", DiffMode::Ordinary, ordinary),
+        ("shape-diff-three-dot", DiffMode::ThreeDot, three_dot),
+        ("shape-diff-dry-fragment", DiffMode::DryPreview, dry),
+    ] {
+        let wire = &cases[id];
+        let value_input = input::load_value(wire).expect("value-fed Diff");
+        let text_input = input::load(&wire.to_string()).expect("text-fed Diff");
+        let mut typed = value_input.clone();
+        typed.body = Body::diff_result(mode, rows).expect("typed Diff");
+        require_eq(&typed.body.shape);
+        assert!(matches!(typed.body.shape, Shape::Diff(_)));
+        assert_eq!(typed.body, value_input.body);
+        assert_eq!(typed.body, text_input.body);
+
+        let expected = golden_text(id);
+        for input in [&typed, &value_input, &text_input] {
+            assert_rendered_text(id, &render(input), &expected);
+        }
+        typed.body.columns.push("injected".into());
+        typed.body.rows.push(Row::Cells(vec![LqValue::Int(19)]));
+        assert_rendered_text(id, &render(&typed), &expected);
+        assert_eq!(render_table(&typed.body), "");
+    }
+
+    let empty = Body::diff_result(DiffMode::Ordinary, Vec::new()).expect("empty Diff");
+    assert_eq!(render_body(&empty), "");
+    let table = Body {
+        shape: Shape::Table,
+        columns: vec!["item".into()],
+        rows: vec![Row::Cells(vec![LqValue::Int(12)])],
+    };
+    assert_eq!(render_table(&table), "item\n12\n");
+    let nonfinite = diff_row(
+        Change::Changed,
+        1,
+        "task",
+        Aspect::Field,
+        Content::Values {
+            before: LqValue::F64(f64::NAN),
+            after: LqValue::Absent,
+        },
+    );
+    assert!(Body::diff_result(DiffMode::Ordinary, vec![nonfinite]).is_err());
+}
+
+#[test]
+fn diff_rejects_malformed_display_input() {
+    use serde_json::json;
+
+    let cases = cases();
+    let positive = &cases["shape-diff-ordinary"];
+    let mut checks = Vec::new();
+    let mut check = |name, value: &Value, want: &str| {
+        for (entry, got) in [
+            ("value", input::load_value(value)),
+            ("text", input::load(&value.to_string())),
+        ] {
+            match got {
+                Ok(_) => checks.push(format!("{name}/{entry}: unexpectedly admitted")),
+                Err(error) if error != want => checks.push(format!("{name}/{entry}: {error}")),
+                Err(_) => {}
+            }
+        }
+    };
+
+    let mut columns = positive.clone();
+    columns["body"]["columns"] = json!(["extra"]);
+    check(
+        "nonempty_columns",
+        &columns,
+        "input.body.columns: Diff has no generic table columns",
+    );
+
+    let mut tag = positive.clone();
+    tag["body"]["rows"][0] = json!({"cells": []});
+    check(
+        "wrong_row_tag",
+        &tag,
+        "input.body.rows[0]: unknown key `cells`",
+    );
+
+    let mut aspect = positive.clone();
+    aspect["body"]["rows"][0]["diff"]["aspect"] = json!("body");
+    check(
+        "incompatible_aspect_and_content",
+        &aspect,
+        "input.body.rows[0].diff.what: Diff content does not match aspect and change",
+    );
+
+    let mut edge = positive.clone();
+    edge["body"]["rows"][2]["diff"]["change"] = json!("changed");
+    check(
+        "changed_edge",
+        &edge,
+        "input.body.rows[2].diff.change: Diff edge must be added or removed",
+    );
+
+    let mut side = positive.clone();
+    side["body"]["rows"][0]["diff"]["side"] = json!("ours");
+    check(
+        "ordinary_side",
+        &side,
+        "input.body.rows[0].diff.side: Diff side requires three-dot mode",
+    );
+
+    let mut dry = cases["shape-diff-dry-fragment"].clone();
+    dry["body"]["rows"][0]["diff"]["origin"] = json!({"seq": 1500, "actor": "dev#1"});
+    check(
+        "dry_origin",
+        &dry,
+        "input.body.rows[0].diff.origin: dry Diff has no origin",
+    );
+
+    let mut origin = positive.clone();
+    origin["body"]["rows"][0]["diff"]["origin"] = json!({"seq": 1501});
+    check(
+        "incomplete_origin",
+        &origin,
+        "input.body.rows[0].diff.origin: required field `actor` must be a string",
+    );
+
+    let mut operand = positive.clone();
+    operand["body"]["rows"][0]["diff"]["what"]["before"] = json!({"type": "int", "int": "bad"});
+    check(
+        "invalid_operand",
+        &operand,
+        "input.body.rows[0].diff.what.before: required field `int` must be an integer",
+    );
+
+    let mut nonfinite = positive.clone();
+    nonfinite["body"]["rows"][0]["diff"]["what"]["before"] = json!({
+        "type": "map",
+        "map": [{"key":"nested","value":{"type":"list","list":[{"type":"f64","f64":"NaN"}]}}]
+    });
+    check(
+        "serialized_nonfinite",
+        &nonfinite,
+        "input.body.rows[0].diff.what.before.map[0].list[0]: the non-finite f64 `NaN` is refused",
+    );
+
+    let mut multiline = positive.clone();
+    multiline["body"]["rows"][0]["diff"]["what"]["before"] =
+        json!({"type": "enum", "enum": "open\nextra"});
+    check(
+        "unescaped_line_ending",
+        &multiline,
+        "input.body.rows[0].diff.what.before: Diff value renders an unescaped line ending",
+    );
+
+    let mut table = cases["header-diff"].clone();
+    let original =
+        input::load_value(&table).expect("existing valid Diff header with ordinary Table");
+    assert_eq!(
+        input::load(&table.to_string()).expect("original text-fed Table"),
+        original
+    );
+    assert_eq!(original.body.shape, Shape::Table);
+    table["body"]["mode"] = json!("ordinary");
+    check(
+        "ordinary_table_rejects_stray_mode",
+        &table,
+        "input.body: unknown key `mode`",
+    );
+
+    let nested = diff_row(
+        DiffChange::Changed,
+        410,
+        "task",
+        DiffAspect::Status,
+        DiffContent::Values {
+            before: LqValue::Map(vec![(
+                "nested".into(),
+                LqValue::List(vec![LqValue::F64(f64::INFINITY)]),
+            )]),
+            after: LqValue::Absent,
+        },
+    );
+    match Body::diff_result(DiffMode::Ordinary, vec![nested]) {
+        Ok(_) => checks.push("typed_nested_nonfinite: unexpectedly admitted".into()),
+        Err(error) if error != "input.body.rows[0].diff.what.before: non-finite f64 is refused" => {
+            checks.push(format!("typed_nested_nonfinite: {error}"));
+        }
+        Err(_) => {}
+    }
+    assert!(checks.is_empty(), "{}", checks.join("\n"));
 }
