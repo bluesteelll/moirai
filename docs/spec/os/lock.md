@@ -385,7 +385,7 @@ The acquisition sequences of the frozen protocol ([80 §2.4.3], [F16]) all respe
 | Phase 2a (append) | wait `Writer` → release |
 | Phase 2b (flush and publish) | wait `Flush` → wait `Writer` → release `Writer` → flush → wait `Writer` → release `Writer` → release `Flush` |
 | Boot-change recovery | wait `Flush` → wait `Writer` → release `Writer` → flush → wait `Writer` → release `Writer` → `durable+meta` on `HEAD` → release `Flush` |
-| Maintenance (checkpoint, promotion, rollup, GC) | try `Maintenance` → its durable records by phases 2a/2b → barrier: wait `Writer` for a no-op publish, release, flush `HEAD` outside it → release `Maintenance` |
+| Maintenance (checkpoint, promotion, rollup, GC) | try `Maintenance` → its durable records by phases 2a/2b → its releasing or claiming `Checkpoint` passes the identity check → barrier: wait `Writer` → two consecutive publishes under that one holding, each a read-modify-write from the newest valid slot into the other slot ([F16] P-13/P-62, [F04 §9.2]) → release `Writer` → successful `durable+meta` on `HEAD` → deletion, extent retirement or recycling may proceed → release `Maintenance` |
 | `restore` swap ([F16] P-85) | try `Maintenance` → wait `Writer` → two publishes of `retired` (P-13) → release `Writer` → `durable+meta` on `HEAD` → release `Maintenance` → close every handle the restorer holds into the old store → swap |
 | Session server | try `Slot(i)` (the next slot on `Busy`), lazily at the first call carrying its identity ([90 §4.4]) → held to exit |
 | `file mv`, `file rm` | try `Slot(i)` for the intent → phases 2a/2b for `FsIntent` and the commit → release the slot |
