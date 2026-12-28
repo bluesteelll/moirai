@@ -222,6 +222,11 @@ impl<'a> Scanner<'a> {
                     ));
                 };
                 if key != found {
+                    let found = BUDGET_KEYS
+                        .iter()
+                        .copied()
+                        .find(|admitted| *admitted == found)
+                        .unwrap_or("unknown budget key");
                     return Err(format!(
                         "{} $.budget.{key}: expected {key} at ordinal {ordinal}, found {found}",
                         self.side
@@ -367,6 +372,47 @@ fn wp22_budget_mask_only_values() {
         compare_budget(b"", good.as_bytes()).unwrap_err(),
         "actual JSON at byte 0: expected opening object brace"
     );
+    let zero = body(&GOOD.replace("\"work\":31", "\"work\":0"));
+    let max = body(&GOOD.replace("\"work\":31", "\"work\":9007199254740991"));
+    for (actual, expected) in [(&zero, &max), (&max, &zero)] {
+        assert_eq!(
+            compare_budget(actual.as_bytes(), expected.as_bytes()),
+            Ok(())
+        );
+    }
+
+    let recognized = body("\"work_limit\":120,\"work\":31,\"rows\":1,\"bytes\":6,\"mem\":256");
+    assert_eq!(
+        compare_budget(recognized.as_bytes(), good.as_bytes()).unwrap_err(),
+        "actual $.budget.work: expected work at ordinal 0, found work_limit"
+    );
+
+    let unknown = body(&GOOD.replace("\"work\"", "\"synthetic-unlisted-budget-member\""));
+    for (side, actual, expected) in [("expected", &good, &unknown), ("actual", &unknown, &good)] {
+        let diagnostic = compare_budget(actual.as_bytes(), expected.as_bytes()).unwrap_err();
+        assert_eq!(
+            diagnostic,
+            format!("{side} $.budget.work: expected work at ordinal 0, found unknown budget key")
+        );
+    }
+
+    for (name, charge) in [
+        ("out of range", "9007199254740992"),
+        ("signed negative", "-1"),
+    ] {
+        let invalid = body(&GOOD.replace("\"work\":31", &format!("\"work\":{charge}")));
+        for (side, actual, expected) in [("actual", &invalid, &good), ("expected", &good, &invalid)]
+        {
+            assert_eq!(
+                compare_budget(actual.as_bytes(), expected.as_bytes()),
+                Err(format!(
+                    "{side} $.budget.work: expected canonical nonnegative v1 integer"
+                )),
+                "{name} on the {side} stream"
+            );
+        }
+    }
+
     let wrong = [
         (
             "wrong order",
@@ -399,14 +445,6 @@ fn wp22_budget_mask_only_values() {
         (
             "leading zero",
             "\"work\":031,\"work_limit\":120,\"rows\":1,\"bytes\":6,\"mem\":256",
-        ),
-        (
-            "out of range",
-            "\"work\":9007199254740992,\"work_limit\":120,\"rows\":1,\"bytes\":6,\"mem\":256",
-        ),
-        (
-            "signed negative",
-            "\"work\":-1,\"work_limit\":120,\"rows\":1,\"bytes\":6,\"mem\":256",
         ),
     ];
     let mut unexpectedly_equal = Vec::new();
