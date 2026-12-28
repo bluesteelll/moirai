@@ -5016,6 +5016,71 @@ fn i8_files_owned() -> Stmt {
 }
 
 #[test]
+fn i8_reopened_task_can_set_deferred_or_frozen() {
+    for (row, destination) in [("TR-088", "deferred"), ("TR-089", "frozen")] {
+        let mut s = S::base();
+        s.ok(tx(vec![task("t", "Task")]), i8_key("make-leaf"));
+        s.ok(tx(vec![i8_close(1)]), i8_key("initial-close"));
+
+        let closed = i8_snapshot(&s, "main");
+        let leaf = i8_snap_node(&closed, 1);
+        assert_eq!(leaf.node.status, "done", "{row}: closed status");
+        assert_eq!(i8_counter_at(leaf), 0, "{row}: closed reopen count");
+        let state = leaf.derived.as_ref().unwrap();
+        assert_eq!(
+            (state.done, state.unfinished),
+            (Some(true), Some(false)),
+            "{row}: closed finished state"
+        );
+
+        s.ok(tx(vec![i8_reopen(1)]), i8_key("initial-reopen"));
+        let before = i8_snapshot(&s, "main");
+        let leaf = i8_snap_node(&before, 1);
+        assert_eq!(
+            leaf.node.status, "reopened",
+            "{row}: pre-SET reopened status"
+        );
+        assert_eq!(i8_counter_at(leaf), 1, "{row}: pre-SET reopen count");
+        let state = leaf.derived.as_ref().unwrap();
+        assert_eq!(
+            (state.done, state.unfinished, state.unblocked),
+            (Some(false), Some(true), true),
+            "{row}: pre-SET eligibility"
+        );
+
+        let reply = s.ok(
+            tx(vec![set(1, &[("status", t(destination))])]),
+            i8_key("set-side-status"),
+        );
+        let commit = reply
+            .commit
+            .unwrap_or_else(|| panic!("{row}: SET must land a commit"));
+        let after = i8_snapshot(&s, "main");
+        assert_eq!(after.commit, Some(commit), "{row}: SET is the new tip");
+        let leaf = i8_snap_node(&after, 1);
+        assert_eq!(
+            leaf.node.status, destination,
+            "{row}: post-SET stored status"
+        );
+        assert_eq!(i8_counter_at(leaf), 1, "{row}: post-SET reopen count");
+        let state = leaf.derived.as_ref().unwrap();
+        assert_eq!(
+            (state.done, state.unfinished, state.unblocked),
+            (Some(false), Some(true), false),
+            "{row}: post-SET eligibility"
+        );
+
+        let stored = &s.st.dag.commits[&commit];
+        if stored.affected_complete {
+            assert!(
+                stored.affected.contains(&Nid(1)),
+                "{row}: complete affected list contains the leaf"
+            );
+        }
+    }
+}
+
+#[test]
 fn i8_reopened_leaf_supports_claim_start_first_write_and_complete() {
     let mut s = i8_leaf(true);
     let snap = i8_snapshot(&s, "main");
