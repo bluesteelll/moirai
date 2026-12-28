@@ -16,6 +16,8 @@ use std::time::Duration;
 
 use serde_json::{Map, Value as Json};
 
+use crate::value::render_value;
+
 /// The loader's refusal: the path and the reason, in one line.
 pub type LoadError = String;
 
@@ -298,6 +300,20 @@ pub struct Body {
 }
 
 impl Body {
+    /// Build the formatted Links rows from already resolved facts.
+    pub fn links_result(source: LinksSource, supplied_rows: Vec<LinksRow>) -> LoadResult<Self> {
+        let mut rows = Vec::with_capacity(supplied_rows.len());
+        for (index, row) in supplied_rows.into_iter().enumerate() {
+            row.check(source, index)?;
+            rows.push(row.into_display());
+        }
+        Ok(Self {
+            shape: Shape::Links(LinksBody { rows }),
+            columns: Vec::new(),
+            rows: Vec::new(),
+        })
+    }
+
     /// Build a resolved Loop result from its ordered table of round and finding counts.
     pub fn loop_result(columns: Vec<String>, rows: Vec<Row>) -> LoadResult<Self> {
         let headings = ["round", "raised", "confirmed", "refuted", "blocking"];
@@ -348,6 +364,282 @@ pub enum Shape {
     Tree,
     Detail,
     Loop(LoopTable),
+    Links(LinksBody),
+}
+
+/// The producer of a resolved Links reference result.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinksSource {
+    Standalone,
+    NamedBroken,
+    NoTreeVerb,
+}
+
+/// The handle already selected for the formatted row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinksHandle {
+    File(u64),
+    Anchor(u64),
+}
+
+impl std::fmt::Display for LinksHandle {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::File(id) => write!(out, "#{id}"),
+            Self::Anchor(id) => write!(out, "a{id}"),
+        }
+    }
+}
+
+/// A combined, resolved Links state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinksState {
+    Ok,
+    MovedAuto,
+    MovedNeedsConfirm,
+    Ambiguous,
+    Deleted,
+    Replaced,
+    StaleAnchor,
+    Missing,
+    AbsentInTree,
+    Pending,
+    Planned,
+    Unverified,
+}
+
+impl LinksState {
+    const ALL: [Self; 12] = [
+        Self::Ok,
+        Self::MovedAuto,
+        Self::MovedNeedsConfirm,
+        Self::Ambiguous,
+        Self::Deleted,
+        Self::Replaced,
+        Self::StaleAnchor,
+        Self::Missing,
+        Self::AbsentInTree,
+        Self::Pending,
+        Self::Planned,
+        Self::Unverified,
+    ];
+
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::MovedAuto => "moved-auto",
+            Self::MovedNeedsConfirm => "moved-needs-confirm",
+            Self::Ambiguous => "ambiguous",
+            Self::Deleted => "deleted",
+            Self::Replaced => "replaced",
+            Self::StaleAnchor => "stale-anchor",
+            Self::Missing => "missing",
+            Self::AbsentInTree => "absent-in-tree",
+            Self::Pending => "pending",
+            Self::Planned => "planned",
+            Self::Unverified => "unverified",
+        }
+    }
+}
+
+/// A numbered F18 detail part with spelling already supplied by the producer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinksPart {
+    pub code: u64,
+    pub text: String,
+}
+
+/// A producer-selected action in the closed reference-text vocabulary.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinksAction {
+    Evidence,
+    Sync,
+    ConfirmFile { id: u64 },
+}
+
+/// Resolved producer facts before path spelling and admission.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinksRow {
+    pub handle: LinksHandle,
+    pub state: LinksState,
+    pub path: String,
+    pub resolved_path: Option<String>,
+    pub parts: Vec<LinksPart>,
+    pub action: Option<LinksAction>,
+}
+
+/// The checked, ordered Links display rows, without a generic table projection.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinksBody {
+    rows: Vec<LinksDisplayRow>,
+}
+
+impl LinksBody {
+    pub(crate) fn rows(&self) -> &[LinksDisplayRow] {
+        &self.rows
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct LinksDisplayRow {
+    pub(crate) handle: LinksHandle,
+    pub(crate) state: LinksState,
+    pub(crate) path: String,
+    pub(crate) now: Option<String>,
+    pub(crate) parts: Vec<LinksPart>,
+    pub(crate) action: Option<LinksAction>,
+}
+
+impl LinksRow {
+    fn check(&self, source: LinksSource, index: usize) -> LoadResult<()> {
+        let path = format!("input.body.rows[{index}].link");
+        let anchor = matches!(self.handle, LinksHandle::Anchor(_));
+        if source != LinksSource::Standalone && !anchor {
+            return Err(format!(
+                "{path}.handle.kind: this source requires an anchor"
+            ));
+        }
+        if source == LinksSource::NamedBroken && self.state == LinksState::Ok {
+            return Err(format!("{path}.state: named broken links cannot be ok"));
+        }
+        if self.state == LinksState::StaleAnchor && !anchor {
+            return Err(format!("{path}.state: stale-anchor requires an anchor"));
+        }
+        if source == LinksSource::NoTreeVerb && self.state != LinksState::Unverified {
+            return Err(format!(
+                "{path}.state: the no-tree witness requires unverified"
+            ));
+        }
+        for (part_index, part) in self.parts.iter().enumerate() {
+            let code = part.code;
+            if code == 67 && !anchor {
+                return Err(format!(
+                    "{path}.parts[{part_index}].code: part 67 requires an anchor"
+                ));
+            }
+            if (code == 56 && source != LinksSource::NoTreeVerb)
+                || (source == LinksSource::NoTreeVerb && part_index == 0 && code != 56)
+            {
+                return Err(format!(
+                    "{path}.parts[{part_index}].code: part 56 is reserved for the no-tree witness"
+                ));
+            }
+            if part.text.is_empty()
+                || part
+                    .text
+                    .chars()
+                    .any(|ch| ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}'))
+            {
+                return Err(format!(
+                    "{path}.parts[{part_index}].text: expected nonempty single-line detail"
+                ));
+            }
+            if let Some(expected) = unverified_detail(code)
+                && part.text != expected
+            {
+                return Err(format!(
+                    "{path}.parts[{part_index}].text: expected the fixed unverified detail"
+                ));
+            }
+        }
+        check_links_part_order(self.state, &self.parts, &path)
+    }
+
+    fn into_display(self) -> LinksDisplayRow {
+        let spell = |text| render_value(&Value::Text { text, free: false });
+        let now = self
+            .resolved_path
+            .filter(|path| path != &self.path)
+            .map(spell);
+        LinksDisplayRow {
+            handle: self.handle,
+            state: self.state,
+            path: spell(self.path),
+            now,
+            parts: self.parts,
+            action: self.action,
+        }
+    }
+}
+
+fn unverified_detail(code: u64) -> Option<&'static str> {
+    Some(match code {
+        53 => "budget",
+        54 => "cloud-only",
+        55 => "commit not in this repository",
+        56 => "no tree",
+        57 => "git: moirai links sync | moirai check",
+        58 => "size",
+        59 => "unreadable",
+        60 => "unmapped root",
+        61 => "oid algorithm differs",
+        _ => return None,
+    })
+}
+
+fn check_links_part_order(state: LinksState, parts: &[LinksPart], path: &str) -> LoadResult<()> {
+    use LinksState as State;
+    use PartSlot::{Optional, Required};
+    // F18 §4.7: slots list the admissible range, in display order.
+    enum PartSlot {
+        Optional(u64, u64),
+        Required(u64, u64),
+    }
+    let slots: &[PartSlot] = match state {
+        State::Ok => &[
+            Optional(1, 1),
+            Optional(2, 3),
+            Optional(4, 4),
+            Optional(67, 67),
+        ],
+        State::MovedAuto => &[
+            Required(5, 5),
+            Required(6, 9),
+            Optional(4, 4),
+            Optional(67, 67),
+        ],
+        State::MovedNeedsConfirm => &[Required(10, 21)],
+        State::Ambiguous => &[Required(22, 29)],
+        State::Deleted => &[Required(30, 31), Optional(32, 32), Optional(33, 33)],
+        State::Replaced => &[Required(34, 34), Optional(35, 35)],
+        State::StaleAnchor => &[Required(62, 65), Optional(66, 67)],
+        State::Missing => &[Optional(36, 36), Required(37, 45), Required(46, 46)],
+        State::AbsentInTree => &[Required(47, 48), Optional(49, 49)],
+        State::Pending => &[Required(50, 50), Optional(51, 51)],
+        State::Planned => &[Optional(52, 52)],
+        State::Unverified => &[Required(53, 61), Optional(67, 67)],
+    };
+    let mut index = 0;
+    let invalid = |index| {
+        format!(
+            "{path}.parts[{index}].code: unexpected or missing detail part for {state}",
+            state = state.as_str()
+        )
+    };
+    for slot in slots {
+        let (Optional(first, last) | Required(first, last)) = slot;
+        if parts
+            .get(index)
+            .is_some_and(|part| (*first..=*last).contains(&part.code))
+        {
+            index += 1;
+        } else if matches!(slot, Required(_, _)) {
+            return Err(invalid(index));
+        }
+    }
+    if !matches!(state, State::Deleted | State::Planned)
+        && parts.get(index).is_some_and(|part| part.code == 68)
+    {
+        index += 1;
+        if parts.get(index).is_none_or(|part| part.code != 69) {
+            return Err(invalid(index));
+        }
+        index += 1;
+    }
+    if index != parts.len() {
+        return Err(invalid(index));
+    }
+    Ok(())
 }
 
 /// A checked Loop table. Its last row also supplies the result's round and blocking count.
@@ -883,6 +1175,9 @@ fn load_reads(items: Vec<Json>) -> LoadResult<Vec<String>> {
 
 fn load_body(o: Fields) -> LoadResult<Body> {
     let path = "input.body";
+    if o.get("shape").and_then(Json::as_str) == Some("links") {
+        return load_links_body(&o, path);
+    }
     check_keys(&o, &["shape", "columns", "rows"], path)?;
     let shape = match req_string(&o, "shape", path)?.as_str() {
         "node" => Some(Shape::Node),
@@ -907,6 +1202,115 @@ fn load_body(o: Fields) -> LoadResult<Body> {
             rows,
         }),
         None => Body::loop_result(columns, rows),
+    }
+}
+
+fn load_links_body(o: &Fields, path: &str) -> LoadResult<Body> {
+    check_keys(o, &["shape", "source", "columns", "rows"], path)?;
+    let source = match req_string(o, "source", path)?.as_str() {
+        "standalone-links" => LinksSource::Standalone,
+        "named-links-broken" => LinksSource::NamedBroken,
+        other => return Err(format!("{path}.source: unknown Links source {other:?}")),
+    };
+    if !req_string_array(o, "columns", path)?.is_empty() {
+        return Err(format!(
+            "{path}.columns: Links has no generic table columns"
+        ));
+    }
+    let items = req_array(o, "rows", path)?;
+    let mut rows = Vec::with_capacity(items.len());
+    for (index, item) in items.iter().enumerate() {
+        let row_path = format!("{path}.rows[{index}]");
+        let row = object(item, &row_path)?;
+        check_keys(&row, &["link"], &row_path)?;
+        let link = req_object(&row, "link", &row_path)?;
+        rows.push(load_links_row(&link, &format!("{row_path}.link"))?);
+    }
+    Body::links_result(source, rows)
+}
+
+fn load_links_row(row: &Fields, path: &str) -> LoadResult<LinksRow> {
+    check_keys(
+        row,
+        &[
+            "handle",
+            "state",
+            "path",
+            "resolved_path",
+            "parts",
+            "action",
+        ],
+        path,
+    )?;
+    let handle = req_object(row, "handle", path)?;
+    let handle_path = format!("{path}.handle");
+    check_keys(&handle, &["kind", "id"], &handle_path)?;
+    let id = req_u64(&handle, "id", &handle_path)?;
+    let handle = match req_string(&handle, "kind", &handle_path)?.as_str() {
+        "file" => LinksHandle::File(id),
+        "anchor" => LinksHandle::Anchor(id),
+        other => {
+            return Err(format!(
+                "{handle_path}.kind: unknown Links handle {other:?}"
+            ));
+        }
+    };
+    let state_text = req_string(row, "state", path)?;
+    let Some(state) = LinksState::ALL
+        .into_iter()
+        .find(|state| state.as_str() == state_text)
+    else {
+        return Err(format!("{path}.state: unknown Links state {state_text:?}"));
+    };
+    let underlying = req_string(row, "path", path)?;
+    let resolved_path = opt_string(row, "resolved_path", path)?;
+    let items = req_array(row, "parts", path)?;
+    let mut parts = Vec::with_capacity(items.len());
+    for (index, value) in items.iter().enumerate() {
+        let part_path = format!("{path}.parts[{index}]");
+        let part = object(value, &part_path)?;
+        check_keys(&part, &["code", "text"], &part_path)?;
+        parts.push(LinksPart {
+            code: req_u64(&part, "code", &part_path)?,
+            text: req_string(&part, "text", &part_path)?,
+        });
+    }
+    let action_path = format!("{path}.action");
+    let action = row
+        .get("action")
+        .filter(|value| !value.is_null())
+        .map(|value| load_links_action(value, &action_path))
+        .transpose()?;
+    Ok(LinksRow {
+        handle,
+        state,
+        path: underlying,
+        resolved_path,
+        parts,
+        action,
+    })
+}
+
+fn load_links_action(value: &Json, path: &str) -> LoadResult<LinksAction> {
+    let action = object(value, path)?;
+    let kind = req_string(&action, "kind", path)
+        .map_err(|_| format!("{path}.kind: expected an action tag"))?;
+    match kind.as_str() {
+        "evidence" => {
+            check_keys(&action, &["kind"], path)?;
+            Ok(LinksAction::Evidence)
+        }
+        "sync" => {
+            check_keys(&action, &["kind"], path)?;
+            Ok(LinksAction::Sync)
+        }
+        "confirm-file" => {
+            check_keys(&action, &["kind", "id"], path)?;
+            let id = req_u64(&action, "id", path)
+                .map_err(|_| format!("{path}.id: expected a non-negative integer"))?;
+            Ok(LinksAction::ConfirmFile { id })
+        }
+        other => Err(format!("{path}.kind: unknown Links action {other:?}")),
     }
 }
 

@@ -1,0 +1,5 @@
+branch: lane/links | rev 1412 | 3 rows
+#481  replaced              notes/a.md  re-created with unrelated content (containment 0.03/0.08) | verify #481
+#482  ok                    notes/base.md  accepted guess c0123abcd | confirm: moirai links fix 482 --confirm | moirai links fix 482 --confirm
+a483  stale-anchor          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx..." -> "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx..."  edited 0.84 | was: "ready" | verify a483
+verify #N: moirai file where N --evidence
