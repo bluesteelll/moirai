@@ -164,8 +164,9 @@ Measurement 22 ([AR §8.2] item 22, [60 §5.2]) records, on the owner's Windows 
 (and each candidate source separately) across: a manual wall-clock step of ±1 h, a sleep (S3 or modern standby), a
 hibernation, a Fast Startup shutdown and power-on, and a reboot. It also records the values read by a process running as
 another principal (the Codex elevated-sandbox user where available, V9) to confirm readability. The acceptance rule is
-§4.1: the reboot changes the value and nothing else does. The chosen source fills HOLE(OS-win-boot-source) at WP-81a
-(E2 of PLAN §7).
+§4.1: the reboot changes the value and nothing else does. WP-81a tracks filling HOLE(OS-win-boot-source) with the
+verified source. The M0·B gate at M1 `Vfs` certification requires measurement 22 to verify the Windows source or
+Windows to run in Unknown-boot mode (PLAN §7 E2, R-23 and R-54).
 
 ## 5. Unknown-boot mode (frozen, X-F2)
 
@@ -181,8 +182,9 @@ names the chapter that enforces it.
 | U5 | Its readers stay correct through the validity rules: an invalid record in `(durable_lsn, committed_lsn]` ends the visible log, and the chain check at the reader's replay bound | [F05], [F16] |
 | U6 | Its writers scan to the end of the log, so an acknowledged commit whose publish an OS crash lost is published by its next flush | [F16] phase 2a |
 
-The only loss ([80 §2.7.1]): until an unsandboxed process or any writer runs, such a commit stays invisible to that
-process's readers. A process never switches mode during its life (§4.4).
+If a crash loses the publish of an acknowledged durable group, its data remain preserved. Unknown-boot reads and
+operations using the [F16] P-60 read-only path may serve an older valid log view until boot-change recovery succeeds
+or the next covering flush successfully republishes that group. A process never switches mode during its life (§4.4).
 
 ## 6. Liveness
 
