@@ -67,6 +67,48 @@
       "diagnostics": []
     }
   },
+  "shape-across-named": {
+    "header": {
+      "branch": "main",
+      "rev": { "kind": "seq", "seq": 1203 },
+      "descriptor": {
+        "kind": "across",
+        "pairs": [
+          { "ref": "main", "c8": "c12345678" },
+          { "ref": "lane/a", "c8": "ca1a2b3c4" },
+          { "ref": "lane/b", "c8": "cd5e6f708" }
+        ]
+      },
+      "rows": 9
+    },
+    "reads": [],
+    "body": {
+      "shape": "across",
+      "columns": [],
+      "rows": [
+        { "across": { "id": 3, "name": "exists", "values": [
+          { "ref": "lane/a", "value": { "type": "absent" } },
+          { "ref": "lane/b", "value": { "type": "bool", "bool": true } },
+          { "ref": "main", "value": { "type": "bool", "bool": true } }
+        ] } },
+        { "across": { "id": 3, "name": "label", "values": [
+          { "ref": "lane/a", "value": { "type": "text", "text": "draft", "free": false } },
+          { "ref": "lane/b", "value": { "type": "text", "text": "fresh", "free": false } },
+          { "ref": "main", "value": { "type": "text", "text": "fresh", "free": false } }
+        ] } },
+        { "across": { "id": 12, "name": "title", "values": [
+          { "ref": "lane/a", "value": { "type": "text", "text": "draft", "free": true } },
+          { "ref": "lane/b", "value": { "type": "text", "text": "fresh", "free": true } },
+          { "ref": "main", "value": { "type": "text", "text": "fresh", "free": true } }
+        ] } }
+      ]
+    },
+    "footer": {
+      "live_page": false,
+      "duplicate_rows": 0,
+      "diagnostics": []
+    }
+  },
   "header-diff": {
     "header": {
       "branch": "lane/u06-diff",

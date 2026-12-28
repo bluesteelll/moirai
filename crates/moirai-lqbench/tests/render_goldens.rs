@@ -8,11 +8,11 @@ use std::time::Duration;
 
 use moirai_lqbench::header::{self, PartCounts};
 use moirai_lqbench::input::{
-    self, BlockerReason, BlockerRow, Body, BoundTree, CanonicalPath, CanonicalRoot, ChangeRow,
-    Designation, DiffAspect, DiffChange, DiffContent, DiffDropped, DiffMode, DiffOrigin, DiffRow,
-    DiffSide, Dirty, Files, Flag, Footer, GitCommit, Header, Input, LinksAction, LinksHandle,
-    LinksPart, LinksRow, LinksSource, LinksState, NodeRow, Recompute, ResolvedHead, Row, Shape,
-    ShortRef, Tombstone, TreeAccess, Value as LqValue, View,
+    self, AcrossGroup, AcrossValue, BlockerReason, BlockerRow, Body, BoundTree, CanonicalPath,
+    CanonicalRoot, ChangeRow, Designation, DiffAspect, DiffChange, DiffContent, DiffDropped,
+    DiffMode, DiffOrigin, DiffRow, DiffSide, Dirty, Files, Flag, Footer, GitCommit, Header, Input,
+    LinksAction, LinksHandle, LinksPart, LinksRow, LinksSource, LinksState, NodeRow, Recompute,
+    ResolvedHead, Row, Shape, ShortRef, Tombstone, TreeAccess, Value as LqValue, View,
 };
 use moirai_lqbench::render::{render, render_for_read};
 use moirai_lqbench::shape::{render_body, render_table};
@@ -245,6 +245,366 @@ fn header_composite() {
 #[test]
 fn header_across() {
     check_case("header-across");
+}
+
+#[test]
+fn shape_across_named() {
+    check_case("shape-across-named");
+}
+
+#[test]
+fn across_rejects_malformed_display_input() {
+    use serde_json::json;
+
+    let seed = &cases()["shape-across-named"];
+    let mut witnesses: Vec<(&str, Value, Result<&str, &str>)> = Vec::new();
+    let mut reject = |label, fixture, diagnostic| witnesses.push((label, fixture, Err(diagnostic)));
+
+    let mut fixture = seed.clone();
+    fixture["body"]["columns"] = json!(["unexpected"]);
+    reject(
+        "nonempty columns",
+        fixture,
+        "input.body.columns: Across has no generic table columns",
+    );
+
+    let mut fixture = seed.clone();
+    fixture["body"]["rows"][1] = fixture["body"]["rows"][0].clone();
+    reject(
+        "duplicate group",
+        fixture,
+        "input.body.rows[1].across: duplicate Across group",
+    );
+
+    let mut fixture = seed.clone();
+    fixture["body"]["rows"][0]["across"]["values"]
+        .as_array_mut()
+        .expect("values")
+        .truncate(1);
+    reject(
+        "single ref",
+        fixture,
+        "input.body.rows[0].across.values: Across group requires at least two refs",
+    );
+
+    let mut fixture = seed.clone();
+    let group = &mut fixture["body"]["rows"][0]["across"];
+    group["values"][1]["ref"] = group["values"][0]["ref"].clone();
+    reject(
+        "duplicate ref",
+        fixture,
+        "input.body.rows[0].across.values[1].ref: duplicate Across ref",
+    );
+
+    let mut fixture = seed.clone();
+    fixture["body"]["rows"][0]["across"]["name"] = json!("bad name");
+    reject(
+        "bad name",
+        fixture,
+        "input.body.rows[0].across.name: expected an Across bare token",
+    );
+
+    let mut fixture = seed.clone();
+    fixture["body"]["rows"][0]["across"]["values"][0]["ref"] = json!("bad=ref");
+    reject(
+        "bad ref",
+        fixture,
+        "input.body.rows[0].across.values[0].ref: expected an Across bare token",
+    );
+
+    let mut fixture = seed.clone();
+    fixture["body"]["rows"][0]["across"]["unexpected"] = json!(true);
+    reject(
+        "unknown group key",
+        fixture,
+        "input.body.rows[0].across: unknown key `unexpected`",
+    );
+
+    let mut fixture = seed.clone();
+    fixture["body"]["rows"][0]["across"]["values"][0]["unexpected"] = json!(true);
+    reject(
+        "unknown ref key",
+        fixture,
+        "input.body.rows[0].across.values[0]: unknown key `unexpected`",
+    );
+
+    let nested_f64 = |number: &str| {
+        json!({
+            "type": "list", "list": [{"type": "map", "map": [
+                {"key": "sample", "value": {"type": "f64", "f64": number}}
+            ]}]
+        })
+    };
+    for (label, leaf, diagnostic) in [
+        (
+            "missing bool",
+            json!({"type": "bool"}),
+            "input.body.rows[0].across.values[0].value: required field `bool` must be a boolean",
+        ),
+        (
+            "mistyped bool",
+            json!({"type": "bool", "bool": "true"}),
+            "input.body.rows[0].across.values[0].value: required field `bool` must be a boolean",
+        ),
+        (
+            "missing free",
+            json!({"type": "text", "text": "draft"}),
+            "input.body.rows[0].across.values[0].value: required field `free` must be a boolean",
+        ),
+        (
+            "raw CR",
+            json!({"type": "enum", "enum": "line\rbreak"}),
+            "input.body.rows[0].across.values[0].value: Across value must render on one line",
+        ),
+        (
+            "raw LF",
+            json!({"type": "enum", "enum": "line\nbreak"}),
+            "input.body.rows[0].across.values[0].value: Across value must render on one line",
+        ),
+        (
+            "scalar non-finite value",
+            json!({"type": "f64", "f64": "NaN"}),
+            "input.body.rows[0].across.values[0].value: the non-finite f64 `NaN` is refused",
+        ),
+        (
+            "nested non-finite value",
+            nested_f64("NaN"),
+            "input.body.rows[0].across.values[0].value.list[0].map[0]: the non-finite f64 `NaN` is refused",
+        ),
+    ] {
+        let mut fixture = seed.clone();
+        fixture["body"]["rows"][0]["across"]["values"][0]["value"] = leaf;
+        reject(label, fixture, diagnostic);
+    }
+
+    let mut finite = seed.clone();
+    finite["header"]["rows"] = json!(2);
+    finite["body"]["rows"] = json!([{"across": {"id": 3, "name": "sample", "values": [
+        {"ref": "lane/a", "value": nested_f64("1.5")},
+        {"ref": "main", "value": nested_f64("2.5")}
+    ]}}]);
+    witnesses.push((
+        "finite list/map values",
+        finite,
+        Ok("#3.sample lane/a=[{sample:1.5}] main=[{sample:2.5}] !=\n"),
+    ));
+
+    let mut escaped = seed.clone();
+    escaped["header"]["rows"] = json!(2);
+    escaped["body"]["rows"] = json!([{"across": {"id": 3, "name": "label", "values": [
+        {"ref": "lane/a", "value": {"type": "text", "text": "line\nbreak", "free": false}},
+        {"ref": "main", "value": {"type": "text", "text": "fresh", "free": false}}
+    ]}}]);
+    witnesses.push((
+        "escaped text LF",
+        escaped,
+        Ok("#3.label lane/a=\"line\\nbreak\" main=fresh !=\n"),
+    ));
+
+    let mut failures = Vec::new();
+    for (label, fixture, expected) in witnesses {
+        for (entry, loaded) in [
+            ("load_value", input::load_value(&fixture)),
+            ("load", input::load(&fixture.to_string())),
+        ] {
+            let actual = loaded.map(|input| {
+                let output = render(&input);
+                output.split_once('\n').expect("header line").1.to_owned()
+            });
+            if actual.as_deref().map_err(String::as_str) != expected {
+                failures.push(format!(
+                    "{label}, {entry}: expected {expected:?}, got {actual:?}"
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn across_free_form_table_bytes() {
+    use serde_json::json;
+
+    let columns = ["node", "name", "ref", "value"];
+    let text = |value: &str| LqValue::Text {
+        text: value.into(),
+        free: false,
+    };
+    let mut typed = load_case("header-across");
+    typed.header.rows = 1;
+    typed.body = Body {
+        shape: Shape::Table,
+        columns: columns.map(String::from).to_vec(),
+        rows: vec![Row::Cells(vec![
+            LqValue::Node {
+                id: 3,
+                deleted: false,
+            },
+            text("status"),
+            text("lane/a"),
+            text("in_progress"),
+        ])],
+    };
+
+    let mut fixture = cases()
+        .remove("header-across")
+        .expect("Across header fixture");
+    fixture["header"]["rows"] = json!(1);
+    fixture["body"]["columns"] = json!(columns);
+    fixture["body"]["rows"] = json!([{"cells": [
+        {"type": "node", "node": 3, "deleted": false},
+        {"type": "text", "text": "status", "free": false},
+        {"type": "text", "text": "lane/a", "free": false},
+        {"type": "text", "text": "in_progress", "free": false}
+    ]}]);
+    let serialized = input::load_value(&fixture).expect("ordinary Table under the Across header");
+    let expected = concat!(
+        "branch: lane/u06-across | rev 1203 | across lane/u06-a c1a2b3c4, lane/u06-b d5e6f708 | 1 row\n",
+        "node  name    ref     value\n",
+        "#3    status  lane/a  in_progress\n",
+    );
+    assert_rendered_text("Across projection, typed", &render(&typed), expected);
+    assert_rendered_text(
+        "Across projection, serialized",
+        &render(&serialized),
+        expected,
+    );
+}
+
+fn supplied_across_group<const N: usize>(
+    id: u64,
+    name: &str,
+    values: [(&str, LqValue); N],
+) -> AcrossGroup {
+    AcrossGroup {
+        id,
+        name: name.into(),
+        values: values
+            .into_iter()
+            .map(|(ref_name, value)| AcrossValue {
+                ref_name: ref_name.into(),
+                value,
+            })
+            .collect(),
+    }
+}
+
+#[test]
+fn across_typed_and_serialized_share_golden() {
+    let text = |text: &str, free| LqValue::Text {
+        text: text.into(),
+        free,
+    };
+    let exists = supplied_across_group(
+        3,
+        "exists",
+        [
+            ("lane/a", LqValue::Absent),
+            ("lane/b", LqValue::Bool(true)),
+            ("main", LqValue::Bool(true)),
+        ],
+    );
+    let label = supplied_across_group(
+        3,
+        "label",
+        [
+            ("lane/a", text("draft", false)),
+            ("lane/b", text("fresh", false)),
+            ("main", text("fresh", false)),
+        ],
+    );
+    let title = supplied_across_group(
+        12,
+        "title",
+        [
+            ("lane/a", text("draft", true)),
+            ("lane/b", text("fresh", true)),
+            ("main", text("fresh", true)),
+        ],
+    );
+    let mut typed = Input {
+        header: Header {
+            descriptor: Some(input::Descriptor::Across {
+                pairs: [
+                    ("main", "c12345678"),
+                    ("lane/a", "ca1a2b3c4"),
+                    ("lane/b", "cd5e6f708"),
+                ]
+                .into_iter()
+                .map(|(name, c8)| (name.into(), c8.into()))
+                .collect(),
+            }),
+            ..Header::base("main", 1203, None, 9)
+        },
+        reads: Vec::new(),
+        body: Body::across_result(vec![exists.clone(), label, title]).expect("typed Across"),
+        footer: Footer {
+            live_page: false,
+            duplicate_rows: 0,
+            bodies_dropped: false,
+            diagnostics: Vec::new(),
+        },
+    };
+    let fixture = &cases()["shape-across-named"];
+    let from_value = input::load_value(fixture).expect("Across via load_value");
+    let from_text = input::load(&fixture.to_string()).expect("Across via load");
+    let golden = golden_text("shape-across-named");
+    assert_eq!(typed, from_value);
+    assert_eq!(typed, from_text);
+    for (label, input) in [
+        ("typed", &typed),
+        ("load_value", &from_value),
+        ("load", &from_text),
+    ] {
+        assert_rendered_text(label, &render(input), &golden);
+    }
+    assert_eq!(
+        header::part_counts(&typed.header),
+        PartCounts {
+            base: 32,
+            files: 0,
+            extras: 60,
+            continuation: 0
+        }
+    );
+    assert!(typed.body.columns.is_empty());
+    assert!(typed.body.rows.is_empty());
+    assert_eq!(render_table(&typed.body), "");
+    typed.body.columns.push("unused".into());
+    typed.body.rows.push(Row::Cells(vec![LqValue::Int(1)]));
+    assert_eq!(render_table(&typed.body), "");
+    assert_rendered_text(
+        "typed with generic columns and rows",
+        &render(&typed),
+        &golden,
+    );
+
+    let empty = Body::across_result(Vec::new()).expect("empty Across");
+    assert_eq!(render_body(&empty), "");
+    assert_eq!(
+        Body::across_result(vec![exists.clone(), exists]).expect_err("duplicate Across group"),
+        "input.body.rows[1].across: duplicate Across group",
+    );
+    let nested_f64 = |number| {
+        LqValue::List(vec![LqValue::Map(vec![(
+            "sample".into(),
+            LqValue::F64(number),
+        )])])
+    };
+    let sample =
+        |first| supplied_across_group(3, "sample", [("lane/a", first), ("main", nested_f64(2.5))]);
+    let finite =
+        Body::across_result(vec![sample(nested_f64(1.5))]).expect("finite list/map values");
+    assert_eq!(
+        render_body(&finite),
+        "#3.sample lane/a=[{sample:1.5}] main=[{sample:2.5}] !=\n"
+    );
+    for bad in [LqValue::F64(f64::NAN), nested_f64(f64::INFINITY)] {
+        assert_eq!(
+            Body::across_result(vec![sample(bad)]).expect_err("typed non-finite value"),
+            "input.body.rows[0].across.values[0].value: Across value contains a non-finite f64",
+        );
+    }
 }
 
 #[test]
