@@ -438,3 +438,54 @@ a9 00 83 82 cb fc 54 21 ; query_hash
 01 8f 3c 2e 7a 11 7b 3c 9d 5e 4c 2f 1a 0b 9e 93 ; #93
 01 8f 3c 2e 7a 11 7b 3c 9d 5e 4c 2f 1a 0b 9e 95 ; #95
 %% end
+
+%% case result-node-as-of-omits-derived
+%% source [F13 §3.6] I18′
+%% source [F13 §6.4]
+%% source [50 §3.8]
+%% source [LQ/envelope §3.2], §5.1, §5.3, §7.1 and §7.4
+%% note USE s101 MATCH (t {id: #51}) RETURN t on main at caller tip s102. Default node output, no --recompute.
+%% note The input task at s101 has one open child. The stated counts reach the default historical request before omission.
+%% nodes
+{"id":"#51","kind":"task","status":"open","priority":1,"title":"Check the sample","children_done":0,"children_total":1,"rev":101}
+%% text
+branch: main | rev 101 | as-of (USE s101) | 1 row
+#51 task open P1 "Check the sample"
+%% json
+{"v":1,"branch":"main","rev":101,"commit":"c3f35e0343e8356307bd038b62f98758b434405dbc023eb569dee88d59ccd608a","view":"as-of","use":"s101","cols":["t"],"data":[{"id":"#51","kind":"task","status":"open","priority":1,"title":"Check the sample","rev":101}],"next":null,"dropped":null,"notices":[],"warnings":[],"budget":{"work":7,"work_limit":100,"rows":1,"bytes":96,"mem":256}}
+%% end
+
+%% case result-links-standalone
+%% source [LQ/std §2.8], §2.9
+%% source [LQ/envelope §3], §5.13 and §7
+%% source [F18 §4.4], §§4.6–4.7
+%% source [F19 §4.3] and §8
+%% note CALL links with its optional filter omitted, at main s201, with the supplied eligible attached writer tree.
+%% note Ordered supplied rows: file-only proposal #61, exact move a162, and edited anchor a163. The selected paths are absent, differing and equal respectively.
+%% note a162 supplies the s201 stored selector scope and exact movement token. a163 has available anchor text and an unselected optional start quote.
+%% note The case stipulates a fixed repeated-byte view identity. Its independently stated expected work has a different width from the actual source value.
+%% text
+branch: main | rev 201 | live | 3 rows | files @ standalone (main 3131313)
+#61  moved-needs-confirm   notes/01-copy.md  identical copy | verify #61
+a162  moved-auto            "notes/02 old.md" -> "notes/02 new.md"  file-id | not yet recorded (moirai links sync) | moirai links sync
+a163  stale-anchor          notes/03-edit.md  edited | verify a163
+verify #N: moirai file where N --evidence
+%% json
+{"v":1,"branch":"main","rev":201,"commit":"c2121212121212121212121212121212121212121212121212121212121212121","view":"tip","live":true,"tree":"/moirai-wp22/standalone","cols":["node","anchor","file","path","kind","scope","state","evidence","next"],"data":[{"node":null,"anchor":null,"file":"#61","path":"notes/01-copy.md","kind":null,"scope":null,"state":"moved-needs-confirm","evidence":null,"next":"moirai file where 61 --evidence"},{"node":"#52","anchor":"a162","file":"#62","path":"notes/02 old.md","kind":"range","scope":{"language":"rust","segments":[{"kind":"struct","name":"ClockV2"}],"trait_qualifier":null},"state":"moved-auto","evidence":"file-id","next":"moirai links sync"},{"node":"#53","anchor":"a163","file":"#63","path":"notes/03-edit.md","kind":"range","scope":null,"state":"stale-anchor","evidence":null,"next":"moirai file where a163 --evidence"}],"next":null,"dropped":null,"notices":[],"warnings":[],"budget":{"work":9,"work_limit":1200,"rows":3,"bytes":448,"mem":1152,"fs":21,"fs_limit":96}}
+%% end
+
+%% case result-links-broken-named
+%% source [LQ/std §4.21]
+%% source [LQ/envelope §3], §5.13 and §7.1–§7.4
+%% source [F18 §4.4], §§4.6–4.7
+%% source [F19 §4.3] and §8
+%% note links_broken with default null scope at main s202, with the supplied eligible attached writer tree.
+%% note The resolved row supplies file #64 and full AT edge #54 to #64 with range anchor a164. The edited anchor refines moved-auto to stale-anchor.
+%% note Stored and selected paths differ. Anchor text is available, the optional start quote is unselected, and the resolved action is absent.
+%% note The case stipulates a fixed repeated-byte view identity. The display row uses the matched anchor handle.
+%% text
+branch: main | rev 202 | live | 1 row | files @ named (main 3232323)
+a164  stale-anchor          "guide/old note.md" -> "guide/new note.md"  edited
+%% json
+{"v":1,"branch":"main","rev":202,"commit":"c2222222222222222222222222222222222222222222222222222222222222222","view":"tip","live":true,"tree":"/moirai-wp22/named","cols":["f","a","link_state(a)"],"data":[{"f":"#64","a":{"src":"#54","type":"AT","dst":"#64","anchor":"a164","kind":"range"},"link_state(a)":"stale-anchor"}],"next":null,"dropped":null,"notices":[],"warnings":[],"budget":{"work":16,"work_limit":160,"rows":1,"bytes":192,"mem":768,"fs":4,"fs_limit":64}}
+%% end

@@ -30,7 +30,7 @@ error texts and envelopes), and later the product's LQ-1/LQ-2 (M7) and CLI golde
 | `cases/cast.cases` | 33 | Canonical ASTs ([LQ/canonical-ast §5]) with their binding context, binary encoding (§6), query hash (§7); the portable form of definitions (§8); E117 |
 | `cases/json-ir.cases` | 25 | IR documents of [LQ/json-ir] as input (`%% input-json`): the S-AST each denotes, the output form (§8), the refusals of §5 |
 | `cases/errors-text.cases` | 40 | Located error texts and their JSON envelopes ([LQ/errors §3.2], §4.1); unlocated error texts, warning and notice texts for stated situations (§3.3, §4.2–§4.3, §5) |
-| `cases/envelope.cases` | 26 | Text and JSON renderings of stated results ([LQ/envelope §3]–§7); header and footer lines, including reader-note placement; `TX` result lines (§9); cursor bytes and text (§8); the target-set digest (§9.4) |
+| `cases/envelope.cases` | 29 | Text and JSON renderings of stated results ([LQ/envelope §3]–§7); header and footer lines, including reader-note placement; `TX` result lines (§9); cursor bytes and text (§8); the target-set digest (§9.4) |
 
 `.gitattributes` gives `fixtures/** -text`: every byte of these files is kept as written.
 
