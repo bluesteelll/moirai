@@ -12,8 +12,8 @@ const BARE_MAX: usize = 64;
 /// The byte bound of an escaped quoted value before it is cut (§5.16).
 const QUOTED_LIMIT: usize = 120;
 
-/// The last byte offset a cut quoted value may end at (§5.16).
-const CUT_AT: usize = 117;
+/// The escaped title byte limit on a compact node line (§5.18).
+const COMPACT_TITLE_LIMIT: usize = 40;
 
 /// Whether a text value prints bare: every byte in the charset and 1 to 64 bytes.
 fn is_bare(text: &str) -> bool {
@@ -55,22 +55,31 @@ pub(crate) fn write_marked(escaped: &mut String, text: &str) {
 /// §5.16's quoting: `"` + the value with its escapes + `"`, cut at the last scalar boundary at or before byte
 /// 117 that does not split an escape, with `...` inside the quotes, when the escaped value exceeds 120 bytes.
 pub fn quote(text: &str) -> String {
-    let mut escaped = String::new();
-    let mut cuts: Vec<usize> = vec![0];
+    quote_with_limit(text, QUOTED_LIMIT)
+}
+
+/// The §5.18 compact node title, using §5.16's escaping.
+pub(crate) fn quote_compact_title(text: &str) -> String {
+    quote_with_limit(text, COMPACT_TITLE_LIMIT)
+}
+
+fn quote_with_limit(text: &str, limit: usize) -> String {
+    let mut out = String::from("\"");
+    let mut cut = out.len();
     for character in text.chars() {
-        push_escaped(&mut escaped, character);
-        cuts.push(escaped.len());
+        push_escaped(&mut out, character);
+        let escaped_len = out.len() - 1;
+        if escaped_len > limit {
+            out.truncate(cut);
+            out.push_str("...");
+            break;
+        }
+        if escaped_len <= limit - 3 {
+            cut = out.len();
+        }
     }
-    if escaped.len() <= QUOTED_LIMIT {
-        return format!("\"{escaped}\"");
-    }
-    let cut = cuts
-        .iter()
-        .copied()
-        .filter(|offset| *offset <= CUT_AT)
-        .max()
-        .unwrap_or(0);
-    format!("\"{}...\"", &escaped[..cut])
+    out.push('"');
+    out
 }
 
 /// §5.2's text: bare when the charset and the length allow it, quoted otherwise; a free-text field is always

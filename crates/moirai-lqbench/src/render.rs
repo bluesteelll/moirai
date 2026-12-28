@@ -1,11 +1,14 @@
 //! §2.4's order: the header line, any reader note, the reading echo, the body and the footer block, each line ended
 //! by LF.
 
+use std::fmt::Write as _;
+use std::num::NonZeroU64;
+
 use crate::echo::render_echo;
 use crate::footer::render_footer;
-use crate::header::{render_header, render_reader_note};
-use crate::input::{Input, Rev, Shape, View};
-use crate::shape::render_body_with_child_counts;
+use crate::header::{render_compact_header, render_header, render_reader_note};
+use crate::input::{Input, LoadResult, Rev, Shape, View};
+use crate::shape::{render_body_with_child_counts, render_compact_node_body};
 
 /// Renders one input: the result's bytes, LF-ended.
 pub fn render(input: &Input) -> String {
@@ -17,6 +20,31 @@ pub fn render_for_read(input: &Input, recompute_requested: bool) -> String {
     render_result(input, shows_child_counts(input, recompute_requested))
 }
 
+/// Renders an already selected flat compact node page as LF-ended text (§5.18).
+///
+/// The rows supply their display kind, resolved live status, title and ordinary flags. The suggested limit
+/// is printed as supplied. A wrong shape, nonnode row, mismatched header count or projected-body loss is refused.
+pub fn render_compact_nodes(input: &Input, suggested_limit: NonZeroU64) -> LoadResult<String> {
+    if !matches!(input.body.shape, Shape::Node) {
+        return Err("input.body.shape: compact node text requires the plain node shape".to_owned());
+    }
+    let rows = input.body.rows.len() as u64;
+    if input.header.rows != rows {
+        return Err(format!(
+            "input.header.rows: expected {rows} supplied node rows, got {}",
+            input.header.rows,
+        ));
+    }
+    if input.footer.bodies_dropped {
+        return Err(
+            "input.footer.bodies_dropped: compact node text requires no body loss".to_owned(),
+        );
+    }
+    let body = render_compact_node_body(&input.body.rows)?;
+    let compact = NonZeroU64::new(rows).map(|count| (count, suggested_limit));
+    Ok(render_envelope(input, &body, compact))
+}
+
 fn shows_child_counts(input: &Input, recompute_requested: bool) -> bool {
     !(!recompute_requested
         && matches!(input.header.rev, Rev::Seq(_))
@@ -25,19 +53,30 @@ fn shows_child_counts(input: &Input, recompute_requested: bool) -> bool {
 }
 
 fn render_result(input: &Input, show_child_counts: bool) -> String {
-    let mut out = String::new();
-    out.push_str(&render_header(&input.header));
+    let body = render_body_with_child_counts(&input.body, show_child_counts);
+    render_envelope(input, &body, None)
+}
+
+fn render_envelope(input: &Input, body: &str, compact: Option<(NonZeroU64, NonZeroU64)>) -> String {
+    let mut out = match compact {
+        Some((count, _)) => render_compact_header(&input.header, count),
+        None => render_header(&input.header),
+    };
     out.push('\n');
     if let Some(note) = render_reader_note(&input.header) {
         out.push_str(&note);
         out.push('\n');
     }
     out.push_str(&render_echo(&input.reads));
-    out.push_str(&render_body_with_child_counts(
-        &input.body,
-        show_child_counts,
-    ));
+    out.push_str(body);
     out.push_str(&render_footer(&input.footer));
+    if let Some((count, suggested_limit)) = compact {
+        writeln!(
+            out,
+            "dropped: node keys on {count} rows (use --json or --limit {suggested_limit})"
+        )
+        .expect("writing to a String cannot fail");
+    }
     out
 }
 
