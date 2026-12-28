@@ -1,14 +1,14 @@
-//! The body shapes of §5.3–§5.8 and §5.11–§5.15, at L1 only (WP-71a).
+//! The body shapes of §5.3–§5.8 and §5.10–§5.15, at L1 only (WP-71a).
 
 use std::fmt::Write as _;
 
 use crate::input::{
-    AcrossBody, BlockersBody, Body, ChangesBody, DeletionDisplay, DetailBody, DetailField,
-    DetailRow, DiffBody, DiffChange, DiffDisplayContent, DiffDropped, DropReason, Flag,
-    HistoryBody, HistoryDisplayContent, HistoryPrefix, HistoryRows, LinksAction, LinksBody,
-    NodeRow, Row, Shape, Value, kind_keys,
+    AcrossBody, BlockersBody, Body, ChangesBody, ConflictBody, DeletionDisplay, DetailBody,
+    DetailField, DetailRow, DiffBody, DiffChange, DiffDisplayContent, DiffDropped, DropReason,
+    Flag, HistoryBody, HistoryDisplayContent, HistoryPrefix, HistoryRows, LinksAction, LinksBody,
+    NodeRow, Row, Shape, Value, ViolationBody, kind_keys,
 };
-use crate::value::{quote, render_text, render_value};
+use crate::value::{contains_display_control, quote, render_text, render_value, write_marked};
 
 /// The flags of a node line, in the order §5.3 prints them.
 const FLAG_ORDER: [Flag; 5] = [
@@ -235,6 +235,8 @@ pub(crate) fn render_body_with_child_counts(body: &Body, show_child_counts: bool
         Shape::Diff(diff) => render_diff(diff),
         Shape::History(history) => render_history(history),
         Shape::Across(across) => render_across(across),
+        Shape::Conflict(conflicts) => render_conflicts(conflicts),
+        Shape::Violation(violations) => render_violations(violations),
         Shape::Loop(table) => {
             let mut out = render_table(body);
             let (round, blocking) = table.final_round_and_blocking();
@@ -296,6 +298,64 @@ pub(crate) fn render_body_with_child_counts(body: &Body, show_child_counts: bool
             out
         }
     }
+}
+
+fn write_named_slot(out: &mut String, text: &str, marked: bool) {
+    if marked {
+        write_marked(out, text);
+    } else {
+        out.push_str(text);
+    }
+}
+
+fn render_conflicts(conflicts: &ConflictBody) -> String {
+    let mut out = String::new();
+    for row in &conflicts.rows {
+        let controlled = contains_display_control(&row.key);
+        write_named_slot(&mut out, &row.key, controlled);
+        let _ = writeln!(
+            out,
+            " {} base={} ours={} theirs={} ({} rev {})",
+            row.class, row.base, row.ours, row.theirs, row.commit_kind, row.commit_seq,
+        );
+        if let Some(tx_on) = conflicts
+            .tx_on
+            .as_deref()
+            .filter(|_| row.applicable && !controlled)
+        {
+            let _ = write!(out, "  resolve: TX ON {tx_on} {{ RESOLVE '");
+            for character in row.key.chars() {
+                if matches!(character, '\'' | '\\') {
+                    out.push('\\');
+                }
+                out.push(character);
+            }
+            out.push_str("' TAKE OURS }   (or THEIRS, BASE, VALUE $text)\n");
+        }
+    }
+    out
+}
+
+fn render_violations(violations: &ViolationBody) -> String {
+    let mut out = String::new();
+    let refs = violations.src.as_deref().zip(violations.dst.as_deref());
+    for row in &violations.rows {
+        write_named_slot(&mut out, &row.key, contains_display_control(&row.key));
+        let _ = write!(out, " {} ", row.class);
+        write_named_slot(
+            &mut out,
+            &row.detail,
+            contains_display_control(&row.detail) || row.detail.starts_with('"'),
+        );
+        out.push('\n');
+        if let (Some((src, dst)), Some(statement)) = (refs, row.suggested.as_deref()) {
+            let _ = writeln!(
+                out,
+                "  suggested: {statement}, then moirai merge --continue {src} --into {dst}"
+            );
+        }
+    }
+    out
 }
 
 /// §5.11's named Across body, in the supplied group and ref order.
@@ -559,7 +619,9 @@ pub fn render_table(body: &Body) -> String {
         | Shape::Blockers(_)
         | Shape::Diff(_)
         | Shape::History(_)
-        | Shape::Across(_) => {
+        | Shape::Across(_)
+        | Shape::Conflict(_)
+        | Shape::Violation(_) => {
             return String::new();
         }
         _ => (body.columns.as_slice(), body.rows.as_slice()),

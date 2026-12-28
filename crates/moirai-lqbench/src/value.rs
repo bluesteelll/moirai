@@ -24,10 +24,33 @@ fn is_bare(text: &str) -> bool {
         && bytes.iter().all(|byte| BARE_CHARSET.contains(byte))
 }
 
-/// Whether a character is a C0 control or DEL, the characters §5.16 escapes as `\u{h}`.
-fn is_control(character: char) -> bool {
-    let code = character as u32;
-    code < 0x20 || code == 0x7f
+/// Whether a display slot contains a C0 control or DEL.
+pub(crate) fn contains_display_control(text: &str) -> bool {
+    text.as_bytes().iter().any(u8::is_ascii_control)
+}
+
+fn push_escaped(escaped: &mut String, character: char) {
+    match character {
+        '"' => escaped.push_str("\\\""),
+        '\\' => escaped.push_str("\\\\"),
+        '\r' => escaped.push_str("\\r"),
+        '\n' => escaped.push_str("\\n"),
+        '\t' => escaped.push_str("\\t"),
+        character if character.is_ascii_control() => {
+            let code = character as u32;
+            escaped.push_str(&format!("\\u{{{code:x}}}"));
+        }
+        character => escaped.push(character),
+    }
+}
+
+/// Write one marked key or detail slot without truncation (§5.10).
+pub(crate) fn write_marked(escaped: &mut String, text: &str) {
+    escaped.push('"');
+    for character in text.chars() {
+        push_escaped(escaped, character);
+    }
+    escaped.push('"');
 }
 
 /// §5.16's quoting: `"` + the value with its escapes + `"`, cut at the last scalar boundary at or before byte
@@ -36,18 +59,7 @@ pub fn quote(text: &str) -> String {
     let mut escaped = String::new();
     let mut cuts: Vec<usize> = vec![0];
     for character in text.chars() {
-        match character {
-            '"' => escaped.push_str("\\\""),
-            '\\' => escaped.push_str("\\\\"),
-            '\r' => escaped.push_str("\\r"),
-            '\n' => escaped.push_str("\\n"),
-            '\t' => escaped.push_str("\\t"),
-            character if is_control(character) => {
-                let code = character as u32;
-                escaped.push_str(&format!("\\u{{{code:x}}}"));
-            }
-            character => escaped.push(character),
-        }
+        push_escaped(&mut escaped, character);
         cuts.push(escaped.len());
     }
     if escaped.len() <= QUOTED_LIMIT {

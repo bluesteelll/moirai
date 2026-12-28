@@ -387,6 +387,32 @@
     },
     "footer": {"live_page": false, "duplicate_rows": 0, "diagnostics": []}
   },
+  "shape-conflict-named": {
+    "header":{"branch":"lane/l5np","rev":{"kind":"seq","seq":4471},"rows":1},
+    "reads":[],
+    "body":{
+      "shape":"conflict","columns":["key","node","class","base","ours","theirs","commit","hint"],
+      "context":{"shape":"conflict","tx_on":"lane/l5np"},
+      "rows":[{
+        "cells":[{"type":"text","text":"#91.body","free":false},{"type":"node","node":91,"deleted":false},{"type":"text","text":"TextHunk","free":false},{"type":"text","text":"Pairs are batched per frame.","free":true},{"type":"text","text":"Pairs are batched per archetype.","free":true},{"type":"text","text":"Pairs are batched per grid cell.","free":true},{"type":"revision","revision":4469},{"type":"text","text":"decoy","free":true}],
+        "display":{"shape":"conflict","key":"#91.body","class":"TextHunk","base":{"type":"text","text":"Pairs are batched per frame.","free":true},"ours":{"type":"text","text":"Pairs are batched per archetype.","free":true},"theirs":{"type":"text","text":"Pairs are batched per grid cell.","free":true},"commit_kind":"sync","commit_seq":4469,"applicable":true}
+      }]
+    },
+    "footer":{"live_page":false,"duplicate_rows":0,"diagnostics":[]}
+  },
+  "shape-violation-named": {
+    "header":{"branch":"merge/lane/l10/from/main","rev":{"kind":"seq","seq":4481},"view":{"kind":"staged"},"rows":1},
+    "reads":[],
+    "body":{
+      "shape":"violation","columns":["key","class","detail","suggested"],
+      "context":{"shape":"violation","src":"lane/l10","dst":"main"},
+      "rows":[{
+        "cells":[{"type":"text","text":"edge:#203:blocks:#40","free":false},{"type":"text","text":"DanglingEdge","free":false},{"type":"text","text":"main added #203 BLOCKS #40; lane/l10 deleted #40 (replaced_by #52)","free":true},{"type":"text","text":"TX ON merge/lane/l10/from/main { RESOLVE 'edge:#203:blocks:#40' TAKE REPOINT #52 }","free":true}],
+        "display":{"shape":"violation","key":"edge:#203:blocks:#40","class":"DanglingEdge","detail":"main added #203 BLOCKS #40; lane/l10 deleted #40 (replaced_by #52)","suggested":"TX ON merge/lane/l10/from/main { RESOLVE 'edge:#203:blocks:#40' TAKE REPOINT #52 }"}
+      }]
+    },
+    "footer":{"live_page":false,"duplicate_rows":0,"diagnostics":[]}
+  },
   "shape-changes": {
     "header": { "branch": "lane/report", "rev": { "kind": "seq", "seq": 1508 }, "rows": 2 },
     "reads": [],

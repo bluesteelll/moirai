@@ -1,0 +1,3 @@
+branch: lane/l5np | rev 4471 | 1 row
+#91.body TextHunk base="Pairs are batched per frame." ours="Pairs are batched per archetype." theirs="Pairs are batched per grid cell." (sync rev 4469)
+  resolve: TX ON lane/l5np { RESOLVE '#91.body' TAKE OURS }   (or THEIRS, BASE, VALUE $text)

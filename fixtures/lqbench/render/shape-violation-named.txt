@@ -1,0 +1,3 @@
+branch: merge/lane/l10/from/main | rev 4481 | staged (read-only) | 1 row
+edge:#203:blocks:#40 DanglingEdge main added #203 BLOCKS #40; lane/l10 deleted #40 (replaced_by #52)
+  suggested: TX ON merge/lane/l10/from/main { RESOLVE 'edge:#203:blocks:#40' TAKE REPOINT #52 }, then moirai merge --continue lane/l10 --into main
