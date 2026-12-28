@@ -1469,7 +1469,7 @@ fn deleting_mention_endpoints_preserves_text_and_history() {
     }
 }
 
-/// [F08 §9.6] and EG-057/058/061/062 preserve a UID-normalized historical edge on either endpoint deletion.
+/// [F08 §9.6] and EG-057/058/061/062 preserve the normalized edge and the survivor's derived state.
 #[test]
 fn deleting_either_endpoint_preserves_normalized_symmetric_history() {
     use crate::state::{EdgeKey, EdgeProps, Tomb};
@@ -1524,6 +1524,28 @@ fn deleting_either_endpoint_preserves_normalized_symmetric_history() {
         } else {
             (destination, source, "live source")
         };
+        let expected_identity = (survivor, pair.nodes[&survivor].uid);
+        let survivor_row = |snapshot: crate::api::Snapshot, checkpoint: &str| {
+            let observed = snapshot
+                .nodes
+                .into_iter()
+                .find(|node| node.id == survivor)
+                .unwrap_or_else(|| panic!("{case}: {checkpoint} survivor is in the snapshot"));
+            assert_eq!(
+                (observed.id, observed.node.uid),
+                expected_identity,
+                "{case}: {checkpoint} survivor identity"
+            );
+            assert!(
+                observed.node.live(),
+                "{case}: {checkpoint} survivor is live"
+            );
+            observed
+                .derived
+                .unwrap_or_else(|| panic!("{case}: {checkpoint} survivor derived row is present"))
+        };
+        let before_snapshot = s.st.snapshot("main", Some(parent));
+
         let reason = "Historical endpoint removed";
         let deleted = s.ok(
             tx(vec![Stmt::Delete {
@@ -1569,6 +1591,13 @@ fn deleting_either_endpoint_preserves_normalized_symmetric_history() {
             after.live(survivor),
             before.live(survivor),
             "{case}: unchanged live survivor"
+        );
+
+        let after_snapshot = s.st.snapshot("main", Some(commit));
+        assert_eq!(
+            survivor_row(before_snapshot, "pre-delete"),
+            survivor_row(after_snapshot, "post-delete"),
+            "{case}: unchanged survivor derived row"
         );
     }
 }
