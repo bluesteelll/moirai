@@ -9,10 +9,10 @@ use std::time::Duration;
 use moirai_lqbench::header::{self, PartCounts};
 use moirai_lqbench::input::{
     self, Body, BoundTree, CanonicalPath, CanonicalRoot, Designation, Dirty, Files, Footer,
-    GitCommit, Header, Input, Recompute, ResolvedHead, Row, Shape, ShortRef, TreeAccess,
+    GitCommit, Header, Input, NodeRow, Recompute, ResolvedHead, Row, Shape, ShortRef, TreeAccess,
     Value as LqValue, View,
 };
-use moirai_lqbench::render::render;
+use moirai_lqbench::render::{render, render_for_read};
 use serde_json::{Map, Value};
 
 fn render_dir() -> PathBuf {
@@ -272,6 +272,136 @@ fn shape_node() {
 #[test]
 fn shape_node_extras() {
     check_case("shape-node-extras");
+}
+
+fn asof_task_input() -> Input {
+    Input {
+        header: Header::base(
+            "main",
+            101,
+            Some(View::AsOf {
+                revspec: "s101".to_owned(),
+            }),
+            1,
+        ),
+        reads: Vec::new(),
+        body: Body {
+            shape: Shape::Node,
+            columns: vec!["t".to_owned()],
+            rows: vec![Row::Node(Box::new(NodeRow {
+                id: 51,
+                kind: "task".to_owned(),
+                status: "open".to_owned(),
+                priority: Some(1),
+                severity: None,
+                f_kind: None,
+                round: None,
+                local_id: None,
+                criticality: None,
+                authority: None,
+                title: "Check the sample".to_owned(),
+                keys: vec![
+                    ("parent".to_owned(), "#9".to_owned()),
+                    ("children".to_owned(), "0/1".to_owned()),
+                ],
+                extras: Vec::new(),
+                flags: Vec::new(),
+                tombstone: None,
+                depth: 0,
+            }))],
+        },
+        footer: Footer {
+            live_page: false,
+            duplicate_rows: 0,
+            bodies_dropped: false,
+            diagnostics: Vec::new(),
+        },
+    }
+}
+
+#[test]
+fn shape_node_asof_omits_populated_children() {
+    let mut tip = asof_task_input();
+    tip.header.view = None;
+    assert_rendered_text(
+        "tip keeps populated children",
+        &render_for_read(&tip, false),
+        concat!(
+            "branch: main | rev 101 | 1 row\n",
+            "#51 task open P1 \"Check the sample\" parent:#9 children:0/1\n",
+        ),
+    );
+
+    let past = asof_task_input();
+    assert_rendered_text(
+        "plain as-of omits populated children",
+        &render_for_read(&past, false),
+        concat!(
+            "branch: main | rev 101 | as-of (USE s101) | 1 row\n",
+            "#51 task open P1 \"Check the sample\" parent:#9\n",
+        ),
+    );
+}
+
+#[test]
+fn shape_node_asof_omits_populated_children_with_recompute_report() {
+    let mut past = asof_task_input();
+    past.header.recompute = Some(Recompute::Replayed { nodes: 2, ops: 3 });
+    assert_rendered_text(
+        "plain as-of with report omits populated children",
+        &render_for_read(&past, false),
+        concat!(
+            "branch: main | rev 101 | as-of (USE s101) | 1 row",
+            " | derived recomputed for 2 nodes (3 ops replayed)\n",
+            "#51 task open P1 \"Check the sample\" parent:#9\n",
+        ),
+    );
+}
+
+#[test]
+fn shape_node_asof_keeps_requested_children() {
+    let past = asof_task_input();
+    let expected = concat!(
+        "branch: main | rev 101 | as-of (USE s101) | 1 row\n",
+        "#51 task open P1 \"Check the sample\" parent:#9 children:0/1\n",
+    );
+    assert_rendered_text(
+        "explicit recompute keeps populated children",
+        &render_for_read(&past, true),
+        expected,
+    );
+    assert_rendered_text(
+        "legacy as-of keeps populated children",
+        &render(&past),
+        expected,
+    );
+}
+
+#[test]
+fn shape_node_asof_keeps_projected_children() {
+    let mut past = asof_task_input();
+    past.body.shape = Shape::NodeWithExtras;
+    past.body.columns = vec![
+        "t".to_owned(),
+        "children_done".to_owned(),
+        "children_total".to_owned(),
+    ];
+    let [Row::Node(node)] = past.body.rows.as_mut_slice() else {
+        panic!("one task node");
+    };
+    node.keys = vec![("parent".to_owned(), "#9".to_owned())];
+    node.extras = vec![
+        ("children_done".to_owned(), LqValue::Int(0)),
+        ("children_total".to_owned(), LqValue::Int(1)),
+    ];
+    assert_rendered_text(
+        "plain as-of keeps projected child counts",
+        &render_for_read(&past, false),
+        concat!(
+            "branch: main | rev 101 | as-of (USE s101) | 1 row\n",
+            "#51 task open P1 \"Check the sample\" parent:#9 children_done=0 children_total=1\n",
+        ),
+    );
 }
 
 #[test]
