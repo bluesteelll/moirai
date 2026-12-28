@@ -83,7 +83,7 @@
 | `OS-win-boot-clock` | [OS/clock §2.1], [OS/clock §11]; [OS/mapping-appendix §2.2] | the Windows source of `boot_ns` | measurement 22 (WP-52); due at M1's `Vfs` certification (PLAN §5, R-23) | (a) `QueryInterruptTimePrecise` (the design's choice); (b) `QueryInterruptTime`; (c) `GetTickCount64` × 10^6 |
 | `OS-pfs-gran-probe-k` | [OS/project §4.4]; [OS/mapping-appendix] Holes | the number of distinct stamp mtimes the effective-granularity probe waits for | measurement 15 (WP-55), due before M6 (PLAN §5, R-23, R-54) | 3; 4 |
 | `OS-pfs-gran-probe-budget` | [OS/project §4.4]; [OS/mapping-appendix] Holes | the mono-time budget of that probe | measurement 15 (WP-55), due before M6 (PLAN §5, R-23, R-54) | 50 ms; 100 ms |
-| `OS-share-retry-ms` | [OS/fs §6.3]; used by [F16] P-85 | `total_ms` of `ShareRetry::Bounded` for image-export renames, `packed-refs` and loose-ref replace-renames and the store `config` rename | measurements 8 (WP-54) and 15 (WP-55) | 1,000 ms (the `--retry-ms` default [40 §3.4] gives `file mv`) |
+| `OS-share-retry-ms` | [OS/fs §6.3]; used by [F16] P-85 and [OS/env §5] step 6 | `total_ms` of `ShareRetry::Bounded` for image-export renames, `packed-refs` and loose-ref replace-renames, the store `config` rename, and the clean-up unlinks of the `init` probe | measurements 8 (WP-54) and 15 (WP-55) | 1,000 ms (the `--retry-ms` default [40 §3.4] gives `file mv`) |
 
 ### 2.3 Query language
 
