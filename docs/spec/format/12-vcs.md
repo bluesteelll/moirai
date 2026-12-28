@@ -725,7 +725,7 @@ plan branch a flagged edge, by a plain value (`new`):
 ### 6.6 The key text form
 
 Every text that names a conflict or violation key — `resolve KEY`, `RESOLVE '<key>'`, the `key` column of
-`CALL conflicts()` and `violations()` ([LQ/std]), the `<skey>` of [F19 §10] and [LQ/envelope §5.10] — uses this form:
+`CALL conflicts()` and `violations()` ([LQ/std]) and the `<skey>` of [F19 §10] — uses this canonical form:
 
 ```abnf
 skey          = node-key / edge-key / schema-key / no-key
@@ -755,9 +755,11 @@ NZDIGIT       = %x31-39
   `#N.resolution` for the status key (printed `#N.status`), and `path`, `oid`, `bytes`, `observed_git`, `observed_blob` and
   `relink` for an artifact's observation key (printed `#N.observation`), because each is part of one merge key
   ([F06 §6.1]).
-- **Output** always writes the `#`, the stored names, a `query:` name bare when it matches `plain-name` and back-quoted
-  otherwise (a back-quote doubled), and `-` for a violation without a key. **Input** also accepts a node without `#`, so an
-  argv key needs no quoting for `#` ([80 §4.2] T1): `resolve 91.body`, `resolve edge:203:blocks:40`.
+- **Canonical output** writes the `#`, the stored names, a `query:` name bare when it matches `plain-name` and back-quoted
+  otherwise (a back-quote doubled), and `-` for a violation without a key. [LQ/envelope §5.10] specifies a display-only
+  spelling of this canonical form in the first key position of the named Conflict and Violation shapes.
+  **Input** also accepts a node without `#`, so an argv key needs no quoting for `#` ([80 §4.2] T1): `resolve 91.body`,
+  `resolve edge:203:blocks:40`.
 - The anchor handle `aN` identifies the discriminator of an `at` edge key; it is store-local, like `#N`.
 - The words `existence` and `observation` must not be field names ([F08 §8.2]; open point 17).
 - An input key that parses but names no conflicted key, no violating key (on a staging ref) and no flagged edge (on a work

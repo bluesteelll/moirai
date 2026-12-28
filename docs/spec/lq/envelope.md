@@ -273,10 +273,55 @@ and `"<title>" deleted` with neither. Quote a supplied reason as §5.16 specifie
 MCP `write` as `mcp.write`, a merge as `merge`, an import as `import`, a file verb as `file <verb>`. `log`:
 `rev <seq> <c8> <ref> <actor> <role> <at> <commit kind> "<message>" ops:<n>`.
 
-5.10. **Conflict and violation.** Conflict: `<key> <class> base=<value> ours=<value> theirs=<value> (<commit kind> rev <seq>)`,
-then `  resolve: TX ON <ref> { RESOLVE '<key>' TAKE OURS }   (or THEIRS, BASE, VALUE $text)` ([50 §2.9] Q16). Violation:
-`<key> <class> <detail>`, then `  suggested: <statement>, then moirai merge --continue <src> --into <dst>`. The key's text form
-is [F12]'s conflict key (`#91.body`, `edge:#203:blocks:#40`).
+5.10. **Conflict and violation.** Each first line and each emitted action line ends in one LF. An omitted action contributes
+no bytes. The next row starts immediately after the previous row's last LF, with no blank separator. The lines below use
+the fixed template spaces of [50 §2.9] Q16.
+
+- **Conflict.** `<shown key> <class> base=<value> ours=<value> theirs=<value> (<commit kind> rev <seq>)`. Render each value
+  by §5.2, the commit kind as supplied and the conflict commit's revision sequence as ungrouped decimal. When the row
+  explicitly opts into the recipe, the result has a usable prepared `TX ON` ref, and the canonical key contains no C0 or
+  DEL, append `  resolve: TX ON <ref> { RESOLVE '<key>' TAKE OURS }   (or THEIRS, BASE, VALUE $text)`. The action has two
+  leading spaces and three before `(or`. Use the canonical key in the single-quoted literal, escaping `'` as `\'` and `\`
+  as `\\` ([LQ/std §7]). A public `hint` does not determine applicability or supply action bytes.
+- **Violation.** `<shown key> <class> <shown detail>`. When the row has a usable prepared statement and the result has
+  usable prepared source and destination refs, append
+  `  suggested: <statement>, then moirai merge --continue <src> --into <dst>` with two leading spaces. The statement
+  ends immediately before the template's comma. An unkeyed Violation can emit this action.
+
+The first key position takes the [F12 §6.6] canonical key or `-` for an unkeyed Violation. Show it verbatim except that a
+key containing any C0 control (U+0000–U+001F) or DEL (U+007F) uses the marked form below. Show the required raw Violation
+`detail` verbatim except that a value containing any of those controls or beginning with `"` uses the marked form. The
+first-line template contributes one space before detail. Preserve empty detail and all its boundary spaces in either form.
+
+The marked form encloses the entire value in double quotes, with `"`, `\`, CR, LF and TAB escaped as `\"`, `\\`, `\r`,
+`\n` and `\t` respectively, and other C0 controls and DEL escaped as `\u{h}` with lowercase hexadecimal and no leading
+zeros. Preserve all remaining bytes. This form uses the escape spellings of §5.16 without truncation. The marked spelling applies
+to the display slot. The canonical and public values retain their original bytes.
+
+A supplied action fragment is usable if present, nonempty, free of C0 and DEL, and has neither leading nor trailing ASCII
+space. The supplier prepares each statement and each ref for its individual slot. Insert usable fragments verbatim. Both
+action lines are inert display text.
+
+The typed and JSON-input reference entries take the same private display facts alongside the public rows. Required
+Conflict row facts are the canonical key, class, all three typed values (including any explicit absence), and the conflict
+commit's kind and nonnegative revision sequence. The row can optionally mark the recipe applicable. Required Violation row
+facts are its canonical key or unkeyed state, class, raw detail, and the presence state of the row's `suggested` text with
+its prepared bytes when present. Class and kind are nonempty tokens free of ASCII space, C0 and DEL. Prepared refs are optional
+facts of the result, shared by its rows. The Conflict ref is supplied for its `TX ON` slot; the two Violation refs are
+supplied for their separate continuation slots.
+
+Attach these facts to each row occurrence and keep them attached through filtering, projection and ordering, even for
+equal visible rows. Row-attached facts satisfy this rule directly. The supplied underlying facts survive projection away
+from visible columns. Before emitting any named text for the page, the reference entry checks structure, then completeness,
+then visible-copy agreement, then admission of the required tokens. Wrong shape, a mismatch between the number of supplied
+rows and declared occurrence bindings, or a conflicting occurrence association makes the context inconsistent. If a separate,
+unordered join uses private occurrence IDs, a duplicate or foreign ID is also inconsistent. When structure agrees, missing
+required context or facts are incomplete, including a missing display record for a known declared occurrence. Require any
+matching visible copies to agree in their decoded types, including absence versus presence. Compare `commit` copies by
+revision sequence, and `detail` and `suggested` copies by their underlying UTF-8 bytes when present, before formatting.
+Contradictory visible copies make the context inconsistent. Inconsistent or incomplete context, or an invalid required
+token, fails private input admission with no named text output. Absent or unusable optional action facts on a complete row
+only suppress the action. The public columns, generic rendering and public JSON result have their existing contracts.
 
 5.11. **Across.** As a table for free-form `across()`; the named query `across` prints one line per diverged `(node, name)`:
 `<id>.<name> <ref>=<value> <ref>=<value> !=` ([50 §6.4]), `!=` only when the values differ.
