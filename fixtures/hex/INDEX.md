@@ -394,7 +394,9 @@ item instead; "outside `hex/`" names the fixture family that holds it.
 
 | Item | Fixtures |
 |---|---|
-| 60-pre | every `HEAD` (`format` 1 in both slots), every `SegHdr` and `GitmapHdr` (`format` 1); `hex/head/fatal/format-2.hex` (a newer version refused) |
+| 60-pre | summary; see the next two rows |
+| 60-pre-format | partial: version-1 `HEAD` slots, `SegHdr` and `GitmapHdr` headers, and the newer-version example `hex/head/fatal/format-2.hex` (expected fatal refusal); runtime refusal, no-read, no-write and no-auto-migration evidence is open |
+| 60-pre-migrate | outside `hex/`: `canonical/schema-migrate-v1.cases` (WP-21, [canonical index §25](../canonical/INDEX.md#25-e1-ordinary-migrate-declaration-admission)) |
 | 60-AR-LOCK | `hex/lock/init.hex`, `hex/lock/live.hex`, `hex/unknown-boot/LOCK.hex`; the lock bytes beyond EOF are not file content (§3.4) |
 | 60-AR-HEAD | `hex/head/*.hex`, `hex/head/two-slot/*.hex`, `hex/head/flags/*.hex`, `hex/store-b/HEAD.hex`, `hex/chain/*/HEAD.hex`, `hex/unknown-boot/HEAD.hex`, `hex/decode-only/journal-cursor/HEAD.hex`, `hex/decode-only/nc9-revert/HEAD.hex`, `hex/store-f/HEAD.hex`; `refs_lsn`/`pins_lsn`/`heads_lsn`/`markers_lsn`, `image_cursor` and 17 `seq_ring` entries in `hex/head/two-slot/*.hex`; flag bits 0 (the `new` slots of `hex/head/two-slot/`), 1 (every store-A state after g46), 2 (`flags/readonly.hex`); a reserved bit in `hex/head/fatal/reserved-bit.hex` |
 | 60-AR-HEAD-params | `InitParams` in every `HEAD`; `hex/head/fatal/init-mismatch.hex`; `project_oid_algo` 1 (store A) and 2 (`hex/store-b/HEAD.hex`) |
