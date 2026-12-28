@@ -243,30 +243,33 @@ A composite rev part prints each part without its `<c8>` (JSON `parts` carries t
 ```abnf
 files-part   = files-at / %s"files: no tree bound"
 files-at     = %s"files @ " label " (" git-part [ %s", dirty " count SP age %s" ago" ] ")"
-git-part     = gitbranch SP head7 / %s"detached " head7 / gitbranch %s" unborn" / %s"no git"
+git-part     = gitbranch SP head7 / %s"detached " head7
+             / gitbranch %s" unborn" / %s"no git"
+             / %s"HEAD unreadable" / %s"non-branch HEAD"
+             / %s"ref unprintable" [SP head7]
 head7        = 7LHEX
 age          = count ( %s"s" / %s"m" / %s"h" / %s"d" )
 count        = "0" / NZDIGIT *DIGIT
 label        = <the tree display label of rule 1>
-gitbranch    = <the tree's branch of rule 2>
+gitbranch    = <the ordinary short branch display of rule 2>
 LHEX         = DIGIT / %x61-66
 NZDIGIT      = %x31-39
 SP           = %x20
 ```
 
-1. **The tree display label** ([AR §7.1] as amended by A-M3; [40 §5.1]). Let T be the tree's canonical absolute path
-   ([80 §2.10] P9, P12), M the canonical absolute path of the repository's main worktree, and P the parent directory of M.
-   - If M exists and T begins with P followed by `/`, the label is T without that prefix. The main worktree is labelled by
-     its own directory name.
-   - Otherwise (a tree outside P, or a store with no git repository), the label is T's last two path segments joined by
-     `/`, or its one segment when T has only one below its root prefix (`X:/`, `//server/share/`, `/`).
-   - A label longer than 20 bytes becomes `...` followed by its longest suffix of at most 17 bytes that begins at a
-     scalar-value boundary.
-   - The label's bytes are value bytes, written bare with control characters and ill-formed bytes escaped as §2.5 rule 1
-     says; it is never quoted.
-2. **`gitbranch`**: the tree's checked-out branch without `refs/heads/` ([F18 §3.2] rule 1), cut as the label is, to at
-   most 16 bytes (`...` and at most 13). `detached` when `HEAD` names no branch; `unborn` when the branch has no commit;
-   `no git` for a tree outside every git repository.
+1. **The tree display label** ([AR §7.1], [40 §5.1]). Let T be the tree's canonical absolute path ([80 §2.10] P9, P12), M the canonical absolute path of the repository's main worktree when it exists, and P the parent directory of M when it has a parent. Use the same rule for a tree in the `files` field and another designated tree in the reader note.
+
+   - A tree with zero path components below its canonical root has the exact label `<root>`. This applies to Unix, drive and UNC roots.
+   - For any other T, if P exists, T and P have the same canonical root, and T's complete path components begin with those of P and extend beyond them, join the remaining components with ASCII `/`. The main worktree below its root is labelled by its own directory name. If M is itself a canonical root, it has no parent P.
+   - Otherwise, join T's last two components below its root with ASCII `/`, or use its only component below the root.
+   - Write the label bare. Each ordinary Unicode scalar contributes its UTF-8 bytes as one display atom. Each CR, LF, TAB, other C0 scalar, DEL and each ill-formed UTF-8 byte contributes its complete escape from §2.5 rule 1 as one display atom. A component separator contributes one ASCII slash. Ordinary quote and backslash scalars retain their bytes. The label has no enclosing quotes. The quoted-form eligibility, quote and backslash escapes, and right cut of §2.5 do not apply.
+   - The cap is 20 emitted bytes for the label in the `files` part and 15 emitted bytes for the label after `tree ` in the reader note. Start from the uncapped label independently for each occurrence. If the atoms fit, write all of them. Otherwise write three ASCII dots followed by the longest suffix comprising complete atoms whose total emitted size is at most the cap minus three bytes.
+2. **The Git part.** Use the resolved HEAD and repository facts.
+
+   - For a tree outside every Git repository, write `no git`. For a tree known to be in a Git repository whose HEAD cannot be read, write `HEAD unreadable`.
+   - For a readable symbolic HEAD with an ordinary short branch, use the nonempty valid UTF-8 branch name without the `refs/heads/` prefix ([F18 §3.2] rule 1). The ordinary `gitbranch` display is bare. Write the short name whole if it is at most 16 bytes. Otherwise write three ASCII dots followed by the longest suffix of at most 13 UTF-8 bytes that starts at a Unicode scalar boundary. This short-branch cut uses the short name directly and is independent of rule 1. When the resolved HEAD commit is present, follow `gitbranch` with one ASCII space and `head7`. When the branch has no commit, follow `gitbranch` with the exact suffix ` unborn`.
+   - For HEAD actually detached at a commit, write `detached <head7>`. For a readable symbolic HEAD whose resolved target is outside `refs/heads/`, write `detached <head7>` when the resolved HEAD commit is present. If there is no resolved commit, write `non-branch HEAD`.
+   - For any remaining readable symbolic HEAD with no ordinary short branch to display, write `ref unprintable` and, if the resolved HEAD commit is present, one ASCII space and `head7`. This includes a readable symbolic head ref whose short name is missing, empty or ill-formed UTF-8.
 3. **`head7`**: the first 7 lower-case hexadecimal digits of the tree's `HEAD` commit.
 4. **Dirty**: printed when the tree's dirty row (`TREES`, [F11]) records n > 0 changed paths; `age` is the time since the
    row was written (§2.4).
