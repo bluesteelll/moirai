@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use moirai_lqbench::header::{self, PartCounts};
 use moirai_lqbench::input::{
-    self, Body, BoundTree, CanonicalPath, CanonicalRoot, Designation, Dirty, Files, Footer,
-    GitCommit, Header, Input, LinksAction, LinksHandle, LinksPart, LinksRow, LinksSource,
+    self, Body, BoundTree, CanonicalPath, CanonicalRoot, ChangeRow, Designation, Dirty, Files,
+    Footer, GitCommit, Header, Input, LinksAction, LinksHandle, LinksPart, LinksRow, LinksSource,
     LinksState, NodeRow, Recompute, ResolvedHead, Row, Shape, ShortRef, TreeAccess,
     Value as LqValue, View,
 };
@@ -1311,6 +1311,267 @@ fn links_rejects_unadmitted_action_encoding() {
         );
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn shape_changes() {
+    check_case("shape-changes");
+}
+
+#[test]
+fn shape_delta() {
+    check_case("shape-delta");
+}
+
+fn supplied_change(
+    seq: i64,
+    reference: &str,
+    id: u64,
+    op: &str,
+    aspect: &str,
+    name: Option<&str>,
+    actor: &str,
+) -> ChangeRow {
+    ChangeRow {
+        seq,
+        reference: reference.into(),
+        id,
+        op: op.into(),
+        aspect: aspect.into(),
+        name: name.map(String::from),
+        actor: actor.into(),
+    }
+}
+
+fn typed_changes(seq: u64, rows: Vec<ChangeRow>) -> Input {
+    Input {
+        header: Header::base("lane/report", seq, None, rows.len() as u64),
+        reads: Vec::new(),
+        body: Body::changes_result(rows),
+        footer: Footer {
+            live_page: false,
+            duplicate_rows: 0,
+            bodies_dropped: false,
+            diagnostics: Vec::new(),
+        },
+    }
+}
+
+fn record_changes_text(failures: &mut Vec<String>, label: &str, actual: &str, expected: &str) {
+    if actual != expected {
+        failures.push(format!("{label}: expected {expected:?}, got {actual:?}"));
+    }
+}
+
+fn record_changes_render(
+    failures: &mut Vec<String>,
+    label: &str,
+    input: input::LoadResult<Input>,
+    expected: &str,
+) {
+    match input {
+        Ok(input) => record_changes_text(failures, label, &render(&input), expected),
+        Err(error) => failures.push(format!("{label}: {error}")),
+    }
+}
+
+#[test]
+fn changes_typed_and_serialized_share_goldens() {
+    let changes = typed_changes(
+        1508,
+        vec![
+            supplied_change(1501, "main", 71, "synthetic-op", "status", None, "dev#2"),
+            supplied_change(
+                1502,
+                "lane/notes",
+                72,
+                "+",
+                "field",
+                Some("estimate"),
+                "dev#4",
+            ),
+        ],
+    );
+    let delta = typed_changes(
+        1509,
+        vec![
+            supplied_change(
+                1503,
+                "lane/notes",
+                73,
+                "~",
+                "status",
+                Some("status"),
+                "dev#6",
+            ),
+            supplied_change(
+                1504,
+                "lane/notes",
+                74,
+                "-",
+                "field",
+                Some("draft note"),
+                "dev#6",
+            ),
+            supplied_change(1505, "lane/notes", 75, "~", "field", Some(""), "dev#2"),
+        ],
+    );
+    let table = Body {
+        shape: Shape::Table,
+        columns: vec!["projection".into()],
+        rows: vec![Row::Cells(vec![LqValue::Int(99)])],
+    };
+    let fixtures = cases();
+    let mut failures = Vec::new();
+    for (id, mut typed) in [("shape-changes", changes), ("shape-delta", delta)] {
+        let expected = golden_text(id);
+        record_changes_text(
+            &mut failures,
+            &format!("{id} typed"),
+            &render(&typed),
+            &expected,
+        );
+        record_changes_text(
+            &mut failures,
+            &format!("{id} typed reader"),
+            &render_for_read(&typed, false),
+            &expected,
+        );
+        record_changes_render(
+            &mut failures,
+            &format!("{id} load_value"),
+            input::load_value(&fixtures[id]),
+            &expected,
+        );
+        record_changes_render(
+            &mut failures,
+            &format!("{id} load"),
+            input::load(&fixtures[id].to_string()),
+            &expected,
+        );
+
+        typed.body.columns = table.columns.clone();
+        typed.body.rows = table.rows.clone();
+        record_changes_text(
+            &mut failures,
+            &format!("{id} mutated outer fields"),
+            &render(&typed),
+            &expected,
+        );
+        record_changes_text(
+            &mut failures,
+            &format!("{id} table projection with outer fields"),
+            &moirai_lqbench::shape::render_table(&typed.body),
+            "",
+        );
+        typed.body.columns.clear();
+        typed.body.rows.clear();
+        record_changes_text(
+            &mut failures,
+            &format!("{id} cleared outer fields"),
+            &render(&typed),
+            &expected,
+        );
+        record_changes_text(
+            &mut failures,
+            &format!("{id} table projection without outer fields"),
+            &moirai_lqbench::shape::render_table(&typed.body),
+            "",
+        );
+    }
+
+    let mut omitted = fixtures["shape-changes"].clone();
+    assert_eq!(
+        omitted["body"]["rows"][0]["change"]
+            .as_object_mut()
+            .expect("change")
+            .remove("name"),
+        Some(Value::Null)
+    );
+    let expected = golden_text("shape-changes");
+    record_changes_render(
+        &mut failures,
+        "omitted name via load_value",
+        input::load_value(&omitted),
+        &expected,
+    );
+    record_changes_render(
+        &mut failures,
+        "omitted name via load",
+        input::load(&omitted.to_string()),
+        &expected,
+    );
+
+    let empty = typed_changes(1510, Vec::new());
+    record_changes_text(
+        &mut failures,
+        "empty Changes",
+        &render(&empty),
+        "branch: lane/report | rev 1510 | 0 rows\n",
+    );
+    let mut ordinary = typed_changes(1511, Vec::new());
+    ordinary.header.rows = 1;
+    ordinary.body = table;
+    record_changes_text(
+        &mut failures,
+        "ordinary Table",
+        &render(&ordinary),
+        "branch: lane/report | rev 1511 | 1 row\nprojection\n99\n",
+    );
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn changes_rejects_malformed_display_input() {
+    let mut valid = cases().remove("shape-changes").expect("Changes fixture");
+    let rows = valid["body"]["rows"].as_array_mut().expect("Changes rows");
+    rows.remove(0);
+    valid["header"]["rows"] = serde_json::json!(1);
+    assert!(
+        input::load_value(&valid).is_ok(),
+        "the negative seed row loads"
+    );
+
+    let mut columns = valid.clone();
+    columns["body"]["columns"] = serde_json::json!(["unexpected"]);
+    let mut wrapper = valid.clone();
+    wrapper["body"]["rows"][0] = serde_json::json!({"cells":[]});
+    let mut op = valid.clone();
+    op["body"]["rows"][0]["change"]
+        .as_object_mut()
+        .expect("change")
+        .remove("op");
+    let mut name = valid;
+    name["body"]["rows"][0]["change"]["name"] = Value::Bool(true);
+
+    let mut actual = Vec::new();
+    let mut expected = Vec::new();
+    for (label, fixture, diagnostic) in [
+        (
+            "nonempty columns",
+            columns,
+            "input.body.columns: must be empty for changes",
+        ),
+        (
+            "wrong wrapper",
+            wrapper,
+            "input.body.rows[0]: unknown key `cells`",
+        ),
+        (
+            "missing op",
+            op,
+            "input.body.rows[0].change: required field `op` must be a string",
+        ),
+        (
+            "mistyped name",
+            name,
+            "input.body.rows[0].change: field `name` must be a string or null",
+        ),
+    ] {
+        actual.push((label, input::load_value(&fixture).map(|_| ())));
+        expected.push((label, Err(diagnostic.to_string())));
+    }
+    assert_eq!(actual, expected);
 }
 
 #[test]

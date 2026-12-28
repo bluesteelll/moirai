@@ -345,6 +345,33 @@
     },
     "footer": {"live_page": false, "duplicate_rows": 0, "diagnostics": []}
   },
+  "shape-changes": {
+    "header": { "branch": "lane/report", "rev": { "kind": "seq", "seq": 1508 }, "rows": 2 },
+    "reads": [],
+    "body": {
+      "shape": "changes",
+      "columns": [],
+      "rows": [
+        {"change":{"seq":1501,"ref":"main","id":71,"op":"synthetic-op","aspect":"status","name":null,"actor":"dev#2"}},
+        {"change":{"seq":1502,"ref":"lane/notes","id":72,"op":"+","aspect":"field","name":"estimate","actor":"dev#4"}}
+      ]
+    },
+    "footer": { "live_page": false, "duplicate_rows": 0, "diagnostics": [] }
+  },
+  "shape-delta": {
+    "header": { "branch": "lane/report", "rev": { "kind": "seq", "seq": 1509 }, "rows": 3 },
+    "reads": [],
+    "body": {
+      "shape": "changes",
+      "columns": [],
+      "rows": [
+        {"change":{"seq":1503,"ref":"lane/notes","id":73,"op":"~","aspect":"status","name":"status","actor":"dev#6"}},
+        {"change":{"seq":1504,"ref":"lane/notes","id":74,"op":"-","aspect":"field","name":"draft note","actor":"dev#6"}},
+        {"change":{"seq":1505,"ref":"lane/notes","id":75,"op":"~","aspect":"field","name":"","actor":"dev#2"}}
+      ]
+    },
+    "footer": { "live_page": false, "duplicate_rows": 0, "diagnostics": [] }
+  },
   "shape-tree": {
     "header": {
       "branch": "lane/u06-tree",

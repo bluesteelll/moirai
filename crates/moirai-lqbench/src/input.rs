@@ -300,6 +300,15 @@ pub struct Body {
 }
 
 impl Body {
+    /// Build the shared Changes and Delta text body from supplied display rows.
+    pub fn changes_result(rows: Vec<ChangeRow>) -> Self {
+        Self {
+            shape: Shape::Changes(ChangesBody { rows }),
+            columns: Vec::new(),
+            rows: Vec::new(),
+        }
+    }
+
     /// Build the formatted Links rows from already resolved facts.
     pub fn links_result(source: LinksSource, supplied_rows: Vec<LinksRow>) -> LoadResult<Self> {
         let mut rows = Vec::with_capacity(supplied_rows.len());
@@ -365,6 +374,31 @@ pub enum Shape {
     Detail,
     Loop(LoopTable),
     Links(LinksBody),
+    Changes(ChangesBody),
+}
+
+/// One supplied ordinary node result row for Changes or Delta.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChangeRow {
+    pub seq: i64,
+    pub reference: String,
+    pub id: u64,
+    pub op: String,
+    pub aspect: String,
+    pub name: Option<String>,
+    pub actor: String,
+}
+
+/// The ordered display facts for the Changes shape, without a generic table projection.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChangesBody {
+    rows: Vec<ChangeRow>,
+}
+
+impl ChangesBody {
+    pub(crate) fn rows(&self) -> &[ChangeRow] {
+        &self.rows
+    }
 }
 
 /// The producer of a resolved Links reference result.
@@ -1181,6 +1215,7 @@ fn load_body(o: Fields) -> LoadResult<Body> {
         "tree" => Some(Shape::Tree),
         "detail" => Some(Shape::Detail),
         "loop" => None,
+        "changes" => return load_changes_body(&o, path),
         other => return Err(format!("{path}: unknown shape `{other}`")),
     };
     let columns = req_string_array(&o, "columns", path)?;
@@ -1198,6 +1233,40 @@ fn load_body(o: Fields) -> LoadResult<Body> {
         }),
         None => Body::loop_result(columns, rows),
     }
+}
+
+fn load_changes_body(o: &Fields, path: &str) -> LoadResult<Body> {
+    if !req_string_array(o, "columns", path)?.is_empty() {
+        return Err(format!("{path}.columns: must be empty for changes"));
+    }
+    let items = req_array(o, "rows", path)?;
+    let rows = items
+        .iter()
+        .enumerate()
+        .map(|(index, item)| load_change_row(item, &format!("{path}.rows[{index}]")))
+        .collect::<LoadResult<Vec<_>>>()?;
+    Ok(Body::changes_result(rows))
+}
+
+fn load_change_row(value: &Json, path: &str) -> LoadResult<ChangeRow> {
+    let row = object(value, path)?;
+    check_keys(&row, &["change"], path)?;
+    let change = req_object(&row, "change", path)?;
+    let path = format!("{path}.change");
+    check_keys(
+        &change,
+        &["seq", "ref", "id", "op", "aspect", "name", "actor"],
+        &path,
+    )?;
+    Ok(ChangeRow {
+        seq: req_i64(&change, "seq", &path)?,
+        reference: req_string(&change, "ref", &path)?,
+        id: req_u64(&change, "id", &path)?,
+        op: req_string(&change, "op", &path)?,
+        aspect: req_string(&change, "aspect", &path)?,
+        name: opt_string(&change, "name", &path)?,
+        actor: req_string(&change, "actor", &path)?,
+    })
 }
 
 fn load_links_body(o: &Fields, path: &str) -> LoadResult<Body> {
