@@ -280,12 +280,39 @@ is [F12]'s conflict key (`#91.body`, `edge:#203:blocks:#40`).
 5.12. **Loop.** The table of `std.loop`, then one line: `confirmed blockers in round <r>: <n> -> continue` when `<n>` > 0, else
 `confirmed blockers in round <r>: 0 -> DESIGN APPROVED` ([50 §6.4], [AR §7.6]); `<r>` is the last round listed.
 
-5.13. **Links** ([40 §3.8] as corrected by [LQ/std §2.8] item 2 and §4.21). One line per link: `<handle>  <state>  <path>[ -> <now>]  <detail>
-[ | verify <handle>]` where `<handle>` is the file node `#N` for file rows and the anchor handle `aN` for anchor rows, `<state>`
-the link state padded to 20 bytes, `<detail>` R-16's detail text ([F18]); the `verify` part repeats the line's own handle
-(`verify #815`, `verify a31`; pass 1, A1-48). Then one legend line `verify #N: moirai file where N --evidence` when any line
-carries `verify` ([F19 §4.6] rule 4). The line never prints a command that accepts a guess: its last part is the next command,
-evidence or settle ([41 M6]; `links()`'s `next` column; the A1 re-review's A-m2).
+5.13. **Links** ([F18 §4.7], [LQ/std §2.8] item 2 and [LQ/std §4.21]). For formatted Links text, the producer of standalone
+`CALL links` supplies a display row from each resolved relation row. The producer of named `links_broken` supplies one from
+the presentation facts of its matched file and anchor, with the matched anchor's handle and its combined link state.
+Each producer supplies the display row alongside the result row, independently of the public columns. This handoff is
+internal to formatted text.
+
+A display row supplies the resolved handle (file node `#N` or anchor `aN`), the link state of [F18 §4.4] and §4.7, the
+displayed path and optional displayed `now`, the ordered detail parts, and an optional next action.
+
+For both producers, `<path>` comes from the resolved link's `path` value. As in [API §5.4], `<now>` is present iff there is
+a path the file resolved to and that path differs from the link's `path` value. When present, `<now>` comes from that
+resolved file path. Compare the path values before presentation spelling. Then spell `<path>` and any `<now>` separately
+under §5.2 and §5.16 and supply their display bytes.
+
+Each part arrives in its Links detail spelling, with its substitutions and escaping complete. The producer supplies exactly
+the applicable parts in [F18 §4.7] order, including parts 68 and 69 together when that rule requires them. The formatter
+preserves each part's bytes and boundaries, including a literal ` | ` inside a part.
+
+The optional action carries the existing Links `next` selection for the resolved row. It is an evidence action, the exact
+single-line display bytes of the selected settle command, or absent. On `links_broken` the producer supplies the same action
+selection for the resolved link as `links()` would supply for that link, independently of the named query's projection.
+A selected action can accompany an empty or nonempty detail sequence. The formatter uses the supplied selection and the
+line's own handle for `verify`. A displayed next command never accepts a guess.
+
+Write one LF-ended line per row in §5.17 order as `<handle>  <state>  <path>[ -> <now>]  <detail>[ | <action>]`. Pad the
+state on the right with ASCII spaces to 20 bytes. Write the path values exactly as supplied. Join the parts with ` | ` for
+`<detail>`, retaining the two spaces before it when it is empty. For a selected evidence action, append ` | verify <handle>`.
+For a selected settle action, append ` | ` and the supplied command bytes. When present, parts 68 and 69 stay in `<detail>`
+before either suffix. With no selected action, append no suffix.
+
+After the rows, emit `verify #N: moirai file where N --evidence` followed by LF exactly once iff a row carries the evidence
+suffix. A settle suffix contributes no legend. The legend is part of the Links body and does not count as a row. The existing
+tree-backed equality and no-tree distinction in [LQ/std §4.21] apply.
 
 5.14. **Changes** (`changes`, `delta`). `rev <seq> <ref> <id> <op> <aspect>[ <name>] <actor>`.
 
