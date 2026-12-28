@@ -1,5 +1,4 @@
-//! The renderings of §5.2 and §5.16's quoting and cut (WP-71a, rung 1). `duration` left rung 1, so it has no
-//! variant.
+//! The renderings of §5.2 and §5.16's quoting and cut. Durations use signed millisecond inputs.
 
 use crate::input::Value;
 
@@ -142,6 +141,27 @@ pub fn f64_text(value: f64) -> String {
     }
 }
 
+fn duration_text(milliseconds: i64) -> String {
+    const UNITS: [(u64, &str); 5] = [
+        (604_800_000, "w"),
+        (86_400_000, "d"),
+        (3_600_000, "h"),
+        (60_000, "m"),
+        (1_000, "s"),
+    ];
+    if milliseconds == 0 {
+        return "0ms".to_owned();
+    }
+    let magnitude = milliseconds.unsigned_abs();
+    for (unit, suffix) in UNITS {
+        if magnitude.is_multiple_of(unit) {
+            let sign = if milliseconds < 0 { "-" } else { "" };
+            return format!("{sign}{}{suffix}", magnitude / unit);
+        }
+    }
+    format!("{milliseconds}ms")
+}
+
 /// §5.2's rendering of one value, as a table cell or an extras column prints it: `priority` is the integer here,
 /// and a map prints its entries in the declared key order.
 pub fn render_value(value: &Value) -> String {
@@ -171,6 +191,7 @@ pub fn render_value(value: &Value) -> String {
             anchor_kind,
         } => format!("{src} AT {anchor_id} {anchor_kind}"),
         Value::Int(number) => number.to_string(),
+        Value::Duration(milliseconds) => duration_text(*milliseconds),
         Value::F64(number) => f64_text(*number),
         Value::Bool(flag) => {
             if *flag {
