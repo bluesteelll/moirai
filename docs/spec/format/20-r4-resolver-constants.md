@@ -564,6 +564,20 @@ needs no composition table.
   ([40 §2.4]; [80 §2.11.4] rule 2). Established spelling equivalence applies even when `OsFileId` is absent.
   Distinct entries remain distinct when their file IDs are equal, including hard links.
   Members that do not stat resolve normally.
+- **Ordinary unresolved spelling comparisons.** Use the group's distinct spellings that stat through their own
+  names. Their established directory-entry equivalence gives classes, including singletons. Proven distinctness
+  between two members applies to their classes. An unresolved comparison of a class C is with another class D
+  whose distinctness from C remains unestablished. Equal file IDs or equal content alone supply no spelling relation.
+  Evaluate this rule for a node that reaches §5.4 as `present` after eligibility, status and any existing binding,
+  and whose own path stats successfully. Its class C must have at least one directly unresolved comparator class.
+  Every successful spelling in C and in each directly unresolved comparator class must be locally available under
+  §4.5's classification. A planned spelling or a HEAD-only spelling can supply evidence. A node still `planned`
+  keeps its status result, and a HEAD-only spelling has no node result.
+  For each eligible node in C, if every pair of spellings `x ∈ C, y ∈ D` over C's directly unresolved comparator
+  classes D satisfies `ceq(x, y)`, return `ambiguous (normalization collision)` (state 4, detail 27). Otherwise
+  return `ambiguous (case collision)` (state 4, detail 26). Evaluate each class from its own direct comparisons.
+  This result ends the cascade before twin content matching. It selects no target, performs no binding or spelling
+  update of its own, and leaves anchor state uncomputed ([F18 §4.4]).
 - **Resolution.** For a twin set Z, let c be the file all its members denote. For each member z its recorded contents
   are R(z) = {the blob id at z in τ(H), if z ∈ τ(H)} ∪ {`FILEOBS.last_oid` of z's node in T, if z is a node's path and
   the row exists}. A member **matches** iff c's content equals some value of R(z) (compared as §2.3 prescribes).
@@ -575,6 +589,8 @@ needs no composition table.
 - No link is `ok` on a spelling match alone ([40 §2.4]).
 
 ### 3.6 Spelling differences outside twin sets ([80 §2.11.4] rule 2)
+
+A result from the ordinary unresolved spelling check (§3.5) ends the present-path cascade at §5.4 step 1.
 
 - **Case- or normalization-only difference.** p stats in T, is in no twin set, and T's on-disk spelling of p (every
   component as the directory holds it: a settle's enumeration, `GetFinalPathNameByHandleW` on Windows, or
@@ -776,7 +792,8 @@ with equal size, mtime and creation time; the next settle sees it ([40 §2.6]).
 p is stat-ed only after §4.9's test has passed. When p stats in T, these checks run in this order; the first that decides
 the state ends the file cascade ([40 §4.3] step 1):
 
-1. **Twins** (§3.5), when F's twin-candidate group has at least 2 members.
+1. **Ordinary unresolved spelling comparisons and twins** (§3.5), when F's twin-candidate group has at least 2
+   members. Apply the ordinary unresolved spelling check before twin content matching.
 2. **Cloud-only p** (§4.5): decide from size, mtime and id only.
 3. **Unchanged.** The read or settle tuple equals `FILEOBS(F, T)` → `ok` (the row's state is shown as recorded, so a
    recorded `ambiguous (path reused; original at q)` renders as such), with the spelling detail of §3.6.
@@ -1627,3 +1644,11 @@ normative here; citations of its sections resolve through this map:
     quote span may now cover several lines (§6.1 steps 3 and 4). WP-81a aligns [40 §2.7] step 3. The line-hash array of
     §2.4 was corrected in the same sync: it holds `wh(l)` and the trivial bit per line of `atext(b)`, which is what the
     window steps read.
+41. **Resolved (R-1065, integrated WP-80 Pass 2): ordinary unresolved spelling comparisons** (§3.5, §5.4 step 1).
+    After eligibility, status and any existing binding, a present node with successful own stat and a directly
+    unresolved same-fold class comparison gets the class-relative ambiguity when its class and all its directly
+    unresolved comparator classes are locally available. [40 §§2.4, 4.3] and [80 §2.11.4] rule 2 mirror this rule.
+42. **Open: cloud-only and mixed unresolved spelling comparisons** (§4.5, §5.4). [40 §4.3] step 1 lists its
+    cloud-only check before twin handling. §5.4 lists cloud-only after step 1. Eligibility and precedence for
+    unresolved comparisons involving cloud-only spellings, including mixed local/cloud comparisons, require
+    separate source concordance.
