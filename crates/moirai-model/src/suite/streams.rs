@@ -794,6 +794,32 @@ fn deleting_verdict_with_drop_notify_names_the_task_in_complete_affected() {
             "{case}"
         );
 
+        let complete_task = || {
+            mutation(
+                "tx.set",
+                &[("id", t(&task_id.to_string())), ("done", P::Bool(true))],
+            )
+        };
+        if initially_gated {
+            assert_eq!(
+                (before_task.node.live(), before_task.node.status.as_str()),
+                (true, "open"),
+                "{case}: task is live and open before deletion"
+            );
+            let mut blocked = S { st: s.st.clone() };
+            let refused = blocked.refused(complete_task(), orch(), "E404");
+            assert_eq!((refused.exit, refused.commit), (6, None), "{case}");
+            assert!(
+                refused
+                    .error
+                    .unwrap()
+                    .detail
+                    .contains(&verdict_id.to_string()),
+                "{case}: refusal names the gating verdict"
+            );
+            assert_eq!(main_snapshot(&blocked), before, "{case}");
+        }
+
         let deleted = s.ok(
             mutation(
                 "tx.rm",
@@ -857,6 +883,27 @@ fn deleting_verdict_with_drop_notify_names_the_task_in_complete_affected() {
             stored.affected, expected_affected,
             "{case}: stored affected list"
         );
+
+        if initially_gated {
+            let completed = s.run(complete_task(), orch());
+            assert_eq!(
+                (completed.outcome, completed.exit),
+                (Outcome::Ok, 0),
+                "{case}: completion after verdict deletion: {:?}",
+                completed.error
+            );
+            let completion_commit = completed.commit.expect("the completion commits");
+            assert_ne!(completion_commit, commit, "{case}: a distinct commit");
+            let completed = main_snapshot(&s);
+            assert_eq!(
+                completed.commit,
+                Some(completion_commit),
+                "{case}: completion commit is the tip"
+            );
+            let task = completed.nodes.iter().find(|n| n.id == task_id).unwrap();
+            assert!(task.node.live(), "{case}: completed task survives");
+            assert_eq!(task.node.status, "done", "{case}");
+        }
     }
 }
 
