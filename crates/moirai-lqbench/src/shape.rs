@@ -1,10 +1,10 @@
-//! The body shapes of §5.3–§5.7 and §5.12–§5.14, at L1 only (WP-71a).
+//! The body shapes of §5.3–§5.7 and §5.12–§5.15, at L1 only (WP-71a).
 
 use std::fmt::Write as _;
 
 use crate::input::{
-    Body, ChangesBody, DetailBody, DetailField, DetailRow, DropReason, Flag, LinksAction,
-    LinksBody, NodeRow, Row, Shape, Value, kind_keys,
+    BlockersBody, Body, ChangesBody, DetailBody, DetailField, DetailRow, DropReason, Flag,
+    LinksAction, LinksBody, NodeRow, Row, Shape, Value, kind_keys,
 };
 use crate::value::{quote, render_text, render_value};
 
@@ -33,13 +33,19 @@ fn flag_text(flag: Flag) -> &'static str {
 /// the chapter's order whatever order the input gives them; a key the row's kind does not carry is not printed,
 /// and a key whose value is empty is omitted.
 pub fn render_node_line(row: &NodeRow, with_extras: bool) -> String {
-    render_node_line_with_child_counts(row, with_extras, true)
+    let extras = if with_extras {
+        row.extras.as_slice()
+    } else {
+        &[]
+    };
+    render_node_line_with_child_counts(row, extras, true, false)
 }
 
 fn render_node_line_with_child_counts(
     row: &NodeRow,
-    with_extras: bool,
+    extras: &[(String, Value)],
     show_child_counts: bool,
+    flagged: bool,
 ) -> String {
     let mut parts: Vec<String> = Vec::new();
     let id = row.id;
@@ -87,17 +93,18 @@ fn render_node_line_with_child_counts(
             }
         }
     }
-    if with_extras {
-        for (name, value) in &row.extras {
-            if !matches!(value, Value::Absent) {
-                parts.push(format!("{name}={}", render_value(value)));
-            }
+    for (name, value) in extras {
+        if !matches!(value, Value::Absent) {
+            parts.push(format!("{name}={}", render_value(value)));
         }
     }
     for flag in FLAG_ORDER {
         if row.flags.contains(&flag) {
             parts.push(flag_text(flag).to_string());
         }
+    }
+    if flagged {
+        parts.push("FLAGGED".into());
     }
     if let Some(tombstone) = &row.tombstone {
         let seq = tombstone.seq;
@@ -222,6 +229,7 @@ pub(crate) fn render_body_with_child_counts(body: &Body, show_child_counts: bool
         Shape::Table => render_table(body),
         Shape::Links(links) => render_links(links),
         Shape::Changes(changes) => render_changes(changes),
+        Shape::Blockers(blockers) => render_blockers(blockers, show_child_counts),
         Shape::Loop(table) => {
             let mut out = render_table(body);
             let (round, blocking) = table.final_round_and_blocking();
@@ -242,10 +250,16 @@ pub(crate) fn render_body_with_child_counts(body: &Body, show_child_counts: bool
             let mut out = String::new();
             for row in &body.rows {
                 if let Row::Node(node) = row {
+                    let extras = if with_extras {
+                        node.extras.as_slice()
+                    } else {
+                        &[]
+                    };
                     out.push_str(&render_node_line_with_child_counts(
                         node,
-                        with_extras,
+                        extras,
                         show_child_counts,
+                        false,
                     ));
                     out.push('\n');
                 }
@@ -277,6 +291,41 @@ pub(crate) fn render_body_with_child_counts(body: &Body, show_child_counts: bool
             out
         }
     }
+}
+
+fn render_blockers(blockers: &BlockersBody, show_child_counts: bool) -> String {
+    let mut out = String::new();
+    for row in blockers.rows() {
+        let mut extras = Vec::with_capacity(4);
+        extras.push(("depth".into(), Value::Int(row.depth)));
+        if let Some(via) = row.via() {
+            extras.push(("via".into(), via));
+        }
+        extras.push((
+            "reason".into(),
+            Value::Text {
+                text: row.reason.as_str().into(),
+                free: false,
+            },
+        ));
+        if let Some(name) = &row.elsewhere_ref {
+            extras.push((
+                "elsewhere".into(),
+                Value::Text {
+                    text: name.clone(),
+                    free: false,
+                },
+            ));
+        }
+        out.push_str(&render_node_line_with_child_counts(
+            &row.node,
+            &extras,
+            show_child_counts,
+            row.flagged,
+        ));
+        out.push('\n');
+    }
+    out
 }
 
 fn render_changes(changes: &ChangesBody) -> String {
@@ -355,7 +404,7 @@ fn render_links(links: &LinksBody) -> String {
 pub fn render_table(body: &Body) -> String {
     let (columns, body_rows) = match &body.shape {
         Shape::Loop(table) => table.table(),
-        Shape::Links(_) | Shape::Changes(_) => return String::new(),
+        Shape::Links(_) | Shape::Changes(_) | Shape::Blockers(_) => return String::new(),
         _ => (body.columns.as_slice(), body.rows.as_slice()),
     };
     let mut rows: Vec<Vec<String>> = Vec::new();

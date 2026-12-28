@@ -1,0 +1,2 @@
+branch: lane/blockers | rev 1512 | 1 row
+#303 task deleted P2 "Retired blocker" depth=2 via=#222 reason=direct BLOCKED CONFLICTED SETTLED-ELSEWHERE FLAGGED (rev 1450 c06a1d003 by dev#2 "removed blocker")
