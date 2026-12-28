@@ -235,6 +235,7 @@ the line is rendered, excluded from the byte-identity guarantee, and in JSON und
 
 5.4. **Node with extras.** The node line with each further column as `name=value` (§5.2 rendering) inserted before the flags, in
 column order, absent values omitted ([50 §2.9] Q8 `score=7.412`, Q26 `depth=2 via=#90`). `name` is the column name of §5.5.
+For ordinary text rows of this shape rendered at L0, see §5.18.
 
 5.5. **Table.** A line of column names, then one line per row. Columns are separated by two spaces; every column but the last is
 padded with spaces to the width, in Unicode scalar values, of its widest cell on the page (name line included); no line has
@@ -401,10 +402,14 @@ rule), in the field-block group at its `decl` ([F08 §8.4.2] code 4; [F08 §9.3]
 
 5.18. **Degradation under the byte budget.** A page is rendered at L1 (the full node line). If the rendered result exceeds the
 output byte budget (`query.budget.default.bytes`, 8,000 B, agent maximum 24,000; [50 §5.10]), every node line of the page is
-re-rendered at L0 (`#N kind status "<title cut at 40 B>"`, then the flags), where the 40 B counts the title's escaped
-value as §5.16 escapes it and not its raw bytes: a title whose escaped value is 40 B or fewer prints whole; a longer one
-is cut at the last scalar-value boundary at or before byte 37 that does not split an escape and `...` is appended inside
-the quotes, so the quoted title is at most 42 B. The header gains `dropped <n>`, and the footer a
+re-rendered at L0. The compact line consists of `#N kind status "<title cut at 40 B>"`, then the present projected columns
+for ordinary text rows of the `node with extras` shape, then any flags in §5.3 order. Separate fields with one space.
+Print each present projected column as `name=value` in supplied column order, using §5.4 value rendering. Omit absent
+projected values.
+
+The 40 B counts the title's escaped value as §5.16 escapes it: a title whose escaped value is 40 B or fewer prints whole;
+a longer one is cut at the last scalar-value boundary at or before byte 37 that does not split an escape and `...` is
+appended inside the quotes, so the quoted title is at most 42 B. The header gains `dropped <n>`, and the footer a
 `dropped:` line (§6.2). If it still exceeds the budget, the page is cut to its longest prefix that fits and a cursor is emitted
 ([50 §5.10]: "degrade the row format (L1 → L0), then paginate, exit 0").
 
