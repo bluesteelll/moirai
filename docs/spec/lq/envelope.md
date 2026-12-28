@@ -40,8 +40,7 @@ stderr (§6.5, [LQ/errors §3.1]).
 
 2.4. **Layout of a text result.** In this order, each line ended by LF:
 1. the header line (§3), omitted under `--ids`;
-2. for a result read from a reader tree, R-16's note `reading only: tree on <ref>, branch expects <ref>` ([F18]; ≤ 80 B,
-   [AR §7.1]);
+2. for a file-bearing result read from a reader tree, R-16's note `reading only: tree on <here>, branch expects <there>` ([F18 §4.8], ≤ 79 B within the 80 B limit of [AR §7.1]);
 3. the reading-echo lines (§4), zero or more;
 4. the body: the rows in the result's shape (§5), or the `TX` statement lines (§9);
 5. the footer block (§6).
@@ -63,8 +62,7 @@ descriptor  = across / diff
 rows        = count " row" / count " rows"          ; "row" iff count = 1
 dropped     = "dropped " count
 more        = "more: cursor " cursor                ; cursor: section 8.3
-files       = "files @ " treelabel " (" gitbranch " " head7 [", dirty " count [" " age]] ")"
-            / "files: no tree bound"                ; the reader note is line 2 (section 2.4)
+files = files-part ; see F19, section 4.3
 extra       = search-terms / search-scope / search-tier / recompute / schema / behind / moved
 search-terms = "search: " count " terms"
 search-scope = "titles+abstracts" / "titles+abstracts+bodies"
@@ -72,8 +70,7 @@ search-tier  = "index" / "scan"
 seq, count  = 1*DIGIT                              ; no leading zeros, no grouping
 ```
 
-The remaining names (`ref`, `revspec`, `composite`, `across`, `diff`, `treelabel`, `gitbranch`, `head7`, `age`, `search`,
-`recompute`, `schema`, `behind`, `moved`) are the fields of §3.2.
+The `files-part` production is imported from [F19 §4.3]. The remaining names (`ref`, `revspec`, `composite`, `across`, `diff`, `search`, `recompute`, `schema`, `behind`, `moved`) are the fields of §3.2.
 
 3.2. **Fields.**
 
@@ -88,8 +85,7 @@ The remaining names (`ref`, `revspec`, `composite`, `across`, `diff`, `treelabel
 | `rows` | the number of rows on this page |
 | `dropped` | the number of rows rendered at L0 instead of L1 on this page (§5.18), when > 0 |
 | `more` | the continuation cursor, when the result was paginated ([90 §6.3]) |
-| `files` | for file-bearing results ([AR §7.1]): the tree label, the tree's git branch, the first 7 hex digits of its git `HEAD`, and its dirty row count with the row's age (`<n>s`, `<n>m`, `<n>h` or `<n>d` then ` ago`, the largest unit with a non-zero floor); `files: no tree bound` when no tree is bound |
-| `treelabel`, `gitbranch` | the tree's display label: its path relative to the parent directory of the main worktree, or, for a tree outside it, its last two path components, cut from the left with `...` to ≤ 20 B; the git branch's name cut from the left with `...` to ≤ 16 B ([AR §7.1] header rules, the A1 re-review's A-M3). The canonical path goes only to JSON `tree` and `file where` |
+| `files` | For file-bearing results, use [F19 §4.3] for the tree display label, Git part and optional dirty count and age. For a file-bearing result without an eligible tree use `files: no tree bound` ([F18 §4.8]). The canonical path goes only to JSON `tree` and `file where`. |
 | `search` | three fields printed together on the header line in this order, each preceded by the separator `SEP` of §3.1: `search: <n> terms`, then `titles+abstracts` or `titles+abstracts+bodies`, then `index` (tier 2) or `scan` (tier 1) ([50 §2.9] Q8); they are the `search-terms`, `search-scope` and `search-tier` extras of §3.1, and [F19 §4.2] counts each field with the separator that precedes it |
 | `recompute` | `derived recomputed for <n> nodes (<m> ops reverse-applied)` or `(<m> ops replayed)` ([50 §2.9] Q11) |
 | `schema` | `schema v<n>` on catalog results (`schema()`, `schema_edges()`, `queries()`) |
