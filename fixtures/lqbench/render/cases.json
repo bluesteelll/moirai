@@ -270,6 +270,32 @@
     }
   }
 ,
+  "shape-loop-positive": {
+    "header": { "branch": "lane/loop", "rev": { "kind": "seq", "seq": 1304 }, "rows": 2 },
+    "reads": [],
+    "body": {
+      "shape": "loop",
+      "columns": ["round","raised","confirmed","refuted","blocking"],
+      "rows": [
+        {"cells":[{"type":"int","int":2},{"type":"counter","int":9},{"type":"counter","int":5},{"type":"counter","int":1},{"type":"counter","int":3}]},
+        {"cells":[{"type":"int","int":7},{"type":"counter","int":6},{"type":"counter","int":4},{"type":"counter","int":2},{"type":"counter","int":1}]}
+      ]
+    },
+    "footer": { "live_page": false, "duplicate_rows": 0, "diagnostics": [] }
+  },
+  "shape-loop-zero": {
+    "header": { "branch": "lane/loop", "rev": { "kind": "seq", "seq": 1305 }, "rows": 2 },
+    "reads": [],
+    "body": {
+      "shape": "loop",
+      "columns": ["round","raised","confirmed","refuted","blocking"],
+      "rows": [
+        {"cells":[{"type":"int","int":3},{"type":"counter","int":9},{"type":"counter","int":6},{"type":"counter","int":2},{"type":"counter","int":4}]},
+        {"cells":[{"type":"int","int":12},{"type":"counter","int":8},{"type":"counter","int":3},{"type":"counter","int":2},{"type":"counter","int":0}]}
+      ]
+    },
+    "footer": { "live_page": false, "duplicate_rows": 0, "diagnostics": [] }
+  },
   "shape-tree": {
     "header": {
       "branch": "lane/u06-tree",

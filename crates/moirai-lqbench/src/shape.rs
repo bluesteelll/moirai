@@ -1,4 +1,6 @@
-//! The body shapes of §5.3, §5.4, §5.5, §5.6 and §5.7, at L1 only (WP-71a, rung 1 and rung 2).
+//! The body shapes of §5.3–§5.7 and §5.12, at L1 only (WP-71a).
+
+use std::fmt::Write as _;
 
 use crate::input::{
     Body, DetailBody, DetailField, DetailRow, DropReason, Flag, NodeRow, Row, Shape, Value,
@@ -216,10 +218,25 @@ pub fn render_body(body: &Body) -> String {
 }
 
 pub(crate) fn render_body_with_child_counts(body: &Body, show_child_counts: bool) -> String {
-    match body.shape {
+    match &body.shape {
         Shape::Table => render_table(body),
+        Shape::Loop(table) => {
+            let mut out = render_table(body);
+            let (round, blocking) = table.final_round_and_blocking();
+            let outcome = if blocking == 0 {
+                "DESIGN APPROVED"
+            } else {
+                "continue"
+            };
+            writeln!(
+                out,
+                "confirmed blockers in round {round}: {blocking} -> {outcome}"
+            )
+            .expect("writing to a String cannot fail");
+            out
+        }
         Shape::Node | Shape::NodeWithExtras => {
-            let with_extras = matches!(body.shape, Shape::NodeWithExtras);
+            let with_extras = matches!(&body.shape, Shape::NodeWithExtras);
             let mut out = String::new();
             for row in &body.rows {
                 if let Row::Node(node) = row {
@@ -268,11 +285,15 @@ pub(crate) fn render_body_with_child_counts(body: &Body, show_child_counts: bool
 /// A table with no column name prints no name line, so a body with neither names nor rows prints nothing. A table
 /// body holds cell rows: a node row prints no line, and no rung-1 case carries one.
 pub fn render_table(body: &Body) -> String {
+    let (columns, body_rows) = match &body.shape {
+        Shape::Loop(table) => table.table(),
+        _ => (body.columns.as_slice(), body.rows.as_slice()),
+    };
     let mut rows: Vec<Vec<String>> = Vec::new();
-    if !body.columns.is_empty() {
-        rows.push(body.columns.clone());
+    if !columns.is_empty() {
+        rows.push(columns.to_vec());
     }
-    for row in &body.rows {
+    for row in body_rows {
         if let Row::Cells(cells) = row {
             rows.push(cells.iter().map(render_value).collect());
         }

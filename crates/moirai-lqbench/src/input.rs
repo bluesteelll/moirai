@@ -297,14 +297,83 @@ pub struct Body {
     pub rows: Vec<Row>,
 }
 
+impl Body {
+    /// Build a resolved Loop result from its ordered table of round and finding counts.
+    pub fn loop_result(columns: Vec<String>, rows: Vec<Row>) -> LoadResult<Self> {
+        let headings = ["round", "raised", "confirmed", "refuted", "blocking"];
+        if columns != headings {
+            return Err(
+                "input.body.columns: must be round, raised, confirmed, refuted, blocking".into(),
+            );
+        }
+        if rows.is_empty() {
+            return Err("input.body.rows: must contain a resolved round".into());
+        }
+        for (row_index, row) in rows.iter().enumerate() {
+            let Row::Cells(cells) = row else {
+                return Err(format!("input.body.rows[{row_index}]: must be a cell row"));
+            };
+            if cells.len() != headings.len() {
+                return Err(format!(
+                    "input.body.rows[{row_index}].cells: must contain five integers"
+                ));
+            }
+            if !matches!(cells[0], Value::Int(_)) {
+                return Err(format!(
+                    "input.body.rows[{row_index}].cells[0]: round must be an integer"
+                ));
+            }
+            for (index, cell) in cells.iter().enumerate().skip(1) {
+                if !matches!(cell, Value::Int(count) if *count >= 0) {
+                    return Err(format!(
+                        "input.body.rows[{row_index}].cells[{index}]: count must be a nonnegative integer"
+                    ));
+                }
+            }
+        }
+        Ok(Self {
+            shape: Shape::Loop(LoopTable { columns, rows }),
+            columns: Vec::new(),
+            rows: Vec::new(),
+        })
+    }
+}
+
 /// The shapes this rung renders, at L1 only.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Shape {
     Node,
     NodeWithExtras,
     Table,
     Tree,
     Detail,
+    Loop(LoopTable),
+}
+
+/// A checked Loop table. Its last row also supplies the result's round and blocking count.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LoopTable {
+    columns: Vec<String>,
+    rows: Vec<Row>,
+}
+
+// Checked Loop tables contain only integer cells, for which equality is reflexive.
+impl Eq for LoopTable {}
+
+impl LoopTable {
+    pub(crate) fn table(&self) -> (&[String], &[Row]) {
+        (&self.columns, &self.rows)
+    }
+
+    pub(crate) fn final_round_and_blocking(&self) -> (i64, i64) {
+        let Some(Row::Cells(cells)) = self.rows.last() else {
+            unreachable!("a Loop table has a final cell row");
+        };
+        let [Value::Int(round), _, _, _, Value::Int(blocking)] = cells.as_slice() else {
+            unreachable!("a Loop cell row has five integers");
+        };
+        (*round, *blocking)
+    }
 }
 
 /// One row: a node line's fields, a table row's cells or a detail row.
@@ -816,11 +885,12 @@ fn load_body(o: Fields) -> LoadResult<Body> {
     let path = "input.body";
     check_keys(&o, &["shape", "columns", "rows"], path)?;
     let shape = match req_string(&o, "shape", path)?.as_str() {
-        "node" => Shape::Node,
-        "node-with-extras" => Shape::NodeWithExtras,
-        "table" => Shape::Table,
-        "tree" => Shape::Tree,
-        "detail" => Shape::Detail,
+        "node" => Some(Shape::Node),
+        "node-with-extras" => Some(Shape::NodeWithExtras),
+        "table" => Some(Shape::Table),
+        "tree" => Some(Shape::Tree),
+        "detail" => Some(Shape::Detail),
+        "loop" => None,
         other => return Err(format!("{path}: unknown shape `{other}`")),
     };
     let columns = req_string_array(&o, "columns", path)?;
@@ -830,11 +900,14 @@ fn load_body(o: Fields) -> LoadResult<Body> {
         let item_path = format!("{path}.rows[{index}]");
         rows.push(load_row(item, &item_path)?);
     }
-    Ok(Body {
-        shape,
-        columns,
-        rows,
-    })
+    match shape {
+        Some(shape) => Ok(Body {
+            shape,
+            columns,
+            rows,
+        }),
+        None => Body::loop_result(columns, rows),
+    }
 }
 
 fn load_row(value: &Json, path: &str) -> LoadResult<Row> {

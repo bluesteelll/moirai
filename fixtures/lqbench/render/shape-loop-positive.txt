@@ -1,0 +1,5 @@
+branch: lane/loop | rev 1304 | 2 rows
+round  raised  confirmed  refuted  blocking
+2      9       5          1        3
+7      6       4          2        1
+confirmed blockers in round 7: 1 -> continue

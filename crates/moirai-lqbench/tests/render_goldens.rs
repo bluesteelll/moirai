@@ -440,6 +440,208 @@ fn detail_missing_ids() {
 }
 
 #[test]
+fn shape_loop_positive() {
+    check_case("shape-loop-positive");
+}
+
+#[test]
+fn shape_loop_zero() {
+    check_case("shape-loop-zero");
+}
+
+const LOOP_COLUMNS: [&str; 5] = ["round", "raised", "confirmed", "refuted", "blocking"];
+const LOOP_POSITIVE_ROWS: [[i64; 5]; 2] = [[2, 9, 5, 1, 3], [7, 6, 4, 2, 1]];
+const LOOP_ZERO_ROWS: [[i64; 5]; 2] = [[3, 9, 6, 2, 4], [12, 8, 3, 2, 0]];
+const LOOP_POSITIVE_SUFFIX: &str = "confirmed blockers in round 7: 1 -> continue\n";
+
+fn loop_columns() -> Vec<String> {
+    LOOP_COLUMNS.map(String::from).to_vec()
+}
+
+fn loop_rows(rounds: [[i64; 5]; 2]) -> Vec<Row> {
+    rounds
+        .into_iter()
+        .map(|cells| Row::Cells(cells.map(LqValue::Int).to_vec()))
+        .collect()
+}
+
+fn typed_loop(seq: u64, rounds: [[i64; 5]; 2]) -> Input {
+    Input {
+        header: Header::base("lane/loop", seq, None, 2),
+        reads: Vec::new(),
+        body: Body::loop_result(loop_columns(), loop_rows(rounds)).expect("resolved Loop facts"),
+        footer: Footer {
+            live_page: false,
+            duplicate_rows: 0,
+            bodies_dropped: false,
+            diagnostics: Vec::new(),
+        },
+    }
+}
+
+#[test]
+fn loop_typed_input_matches_goldens() {
+    let fixtures = cases();
+    for (id, seq, rounds) in [
+        ("shape-loop-positive", 1304, LOOP_POSITIVE_ROWS),
+        ("shape-loop-zero", 1305, LOOP_ZERO_ROWS),
+    ] {
+        let typed = typed_loop(seq, rounds);
+        assert_rendered_text(id, &render(&typed), &golden_text(id));
+
+        let fixture = &fixtures[id];
+        let from_text = input::load(&fixture.to_string()).expect("serialized Loop loads");
+        let from_value = input::load_value(fixture).expect("decoded Loop loads");
+        assert_eq!(from_text, from_value);
+        assert_eq!(from_value, typed);
+    }
+}
+
+#[test]
+fn loop_typed_table_and_outcome_stay_together() {
+    let mut typed = typed_loop(1304, LOOP_POSITIVE_ROWS);
+    let golden = golden_text("shape-loop-positive");
+    let table = golden
+        .strip_suffix(LOOP_POSITIVE_SUFFIX)
+        .expect("Loop summary");
+    let table_body = table.split_once('\n').expect("header and table").1;
+    assert_rendered_text("typed Loop", &render(&typed), &golden);
+
+    typed.body.columns = loop_columns();
+    typed.body.rows = loop_rows(LOOP_ZERO_ROWS);
+    assert_rendered_text("typed Loop with outer rows", &render(&typed), &golden);
+    assert_rendered_text(
+        "standalone typed Loop table",
+        &moirai_lqbench::shape::render_table(&typed.body),
+        table_body,
+    );
+
+    typed.body.rows.clear();
+    assert_rendered_text(
+        "typed Loop with cleared outer rows",
+        &render(&typed),
+        &golden,
+    );
+    assert_rendered_text(
+        "standalone typed Loop table with cleared outer rows",
+        &moirai_lqbench::shape::render_table(&typed.body),
+        table_body,
+    );
+}
+
+fn positive_loop_fixture() -> Value {
+    cases()
+        .remove("shape-loop-positive")
+        .expect("positive Loop fixture")
+}
+
+fn assert_loop_error_path(fixture: &Value, path: &str) {
+    let error = input::load_value(fixture).expect_err("malformed Loop is refused");
+    assert_eq!(
+        error.split_once(": ").map(|(actual, _)| actual),
+        Some(path),
+        "{error}"
+    );
+}
+
+#[test]
+fn loop_rejects_wrong_columns() {
+    let mut fixture = positive_loop_fixture();
+    fixture["body"]["columns"]
+        .as_array_mut()
+        .expect("columns")
+        .swap(1, 2);
+    assert_loop_error_path(&fixture, "input.body.columns");
+}
+
+#[test]
+fn loop_rejects_empty_rows() {
+    let mut fixture = positive_loop_fixture();
+    fixture["body"]["rows"] = serde_json::json!([]);
+    assert_loop_error_path(&fixture, "input.body.rows");
+}
+
+#[test]
+fn loop_rejects_non_cell_row() {
+    let mut fixture = positive_loop_fixture();
+    fixture["body"]["rows"][0] = cases()["shape-tree"]["body"]["rows"][0].clone();
+    assert_loop_error_path(&fixture, "input.body.rows[0]");
+}
+
+#[test]
+fn loop_rejects_wrong_cell_count() {
+    let mut fixture = positive_loop_fixture();
+    fixture["body"]["rows"][1]["cells"]
+        .as_array_mut()
+        .expect("cells")
+        .pop();
+    assert_loop_error_path(&fixture, "input.body.rows[1].cells");
+}
+
+#[test]
+fn loop_rejects_absent_round() {
+    let mut fixture = positive_loop_fixture();
+    fixture["body"]["rows"][1]["cells"][0] = serde_json::json!({"type": "absent"});
+    assert_loop_error_path(&fixture, "input.body.rows[1].cells[0]");
+}
+
+#[test]
+fn loop_rejects_negative_blocking() {
+    let mut fixture = positive_loop_fixture();
+    fixture["body"]["rows"][1]["cells"][4]["int"] = serde_json::json!(-1);
+    assert_loop_error_path(&fixture, "input.body.rows[1].cells[4]");
+}
+
+#[test]
+fn loop_rejects_noninteger_blocking() {
+    let mut fixture = positive_loop_fixture();
+    fixture["body"]["rows"][1]["cells"][4] = serde_json::json!({"type": "bool", "bool": true});
+    assert_loop_error_path(&fixture, "input.body.rows[1].cells[4]");
+}
+
+#[test]
+fn loop_keeps_generic_decode_and_table_routes() {
+    let fixture = positive_loop_fixture();
+    let mut table = fixture.clone();
+    table["body"]["shape"] = serde_json::json!("table");
+    let mut table = input::load_value(&table).expect("generic Table with Loop headings");
+    assert_eq!(table.body.shape, Shape::Table);
+    let golden = golden_text("shape-loop-positive");
+    let table_text = golden
+        .strip_suffix(LOOP_POSITIVE_SUFFIX)
+        .expect("Loop summary");
+    assert_rendered_text(
+        "generic Table with Loop headings",
+        &render(&table),
+        table_text,
+    );
+    table.body.rows.clear();
+    let header_and_columns = table_text.split_inclusive('\n').take(2).collect::<String>();
+    assert_rendered_text(
+        "generic Table with cleared rows",
+        &render(&table),
+        &header_and_columns,
+    );
+
+    let mut missing = fixture.clone();
+    missing["body"]
+        .as_object_mut()
+        .expect("body")
+        .remove("rows");
+    let error = input::load_value(&missing).expect_err("required rows are refused");
+    assert_eq!(error, "input.body: required field `rows` must be an array");
+
+    let mut unknown = fixture.clone();
+    unknown["body"]["unexpected"] = Value::Null;
+    let error = input::load_value(&unknown).expect_err("unknown body key is refused");
+    assert_eq!(error, "input.body: unknown key `unexpected`");
+
+    let mut mistyped = fixture;
+    mistyped["body"]["rows"][1]["cells"][4]["int"] = serde_json::json!("1");
+    assert_loop_error_path(&mistyped, "input.body.rows[1].cells[4]");
+}
+
+#[test]
 fn shape_tree() {
     check_case("shape-tree");
 }
