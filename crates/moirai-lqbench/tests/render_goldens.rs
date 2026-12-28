@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::num::NonZeroU64;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -16,7 +17,7 @@ use moirai_lqbench::input::{
     Recompute, ResolvedHead, Row, Shape, ShortRef, Tombstone, TreeAccess, Value as LqValue, View,
     ViolationFacts,
 };
-use moirai_lqbench::render::{render, render_for_read};
+use moirai_lqbench::render::{render, render_compact_nodes, render_for_read};
 use moirai_lqbench::shape::{render_body, render_table};
 use serde_json::{Map, Value, json};
 
@@ -834,6 +835,298 @@ fn duration_literals_reject_malformed_inputs() {
 #[test]
 fn shape_node() {
     check_case("shape-node");
+}
+
+fn compact_node(id: u64, kind: &str, status: &str, title: &str) -> NodeRow {
+    NodeRow {
+        id,
+        kind: kind.to_owned(),
+        status: status.to_owned(),
+        priority: None,
+        severity: None,
+        f_kind: None,
+        round: None,
+        local_id: None,
+        criticality: None,
+        authority: None,
+        title: title.to_owned(),
+        keys: Vec::new(),
+        extras: Vec::new(),
+        flags: Vec::new(),
+        tombstone: None,
+        depth: 0,
+    }
+}
+
+fn compact_node_input(nodes: Vec<NodeRow>) -> Input {
+    Input {
+        header: Header::base("main", 7, None, nodes.len() as u64),
+        reads: Vec::new(),
+        body: Body {
+            shape: Shape::Node,
+            columns: Vec::new(),
+            rows: nodes
+                .into_iter()
+                .map(|node| Row::Node(Box::new(node)))
+                .collect(),
+        },
+        footer: Footer {
+            live_page: false,
+            duplicate_rows: 0,
+            bodies_dropped: false,
+            diagnostics: Vec::new(),
+        },
+    }
+}
+
+fn compact_node_pages() -> (Input, Value) {
+    let rows = [
+        (51, "task", "open", "Sort sample cards"),
+        (20, "finding", "confirmed", "A duplicate card"),
+        (42, "rule", "active", "Use one deck"),
+        (13, "artifact", "present", "samples/cards.txt"),
+        (8, "task", "cancelled", "Retired card"),
+        (12, "doc", "current", "Sample notes"),
+        (9, "note", "active", "Use blank cards"),
+        (14, "decision", "accepted", "Keep two piles"),
+        (17, "question", "open", "How many cards?"),
+        (16, "verdict", "accepted", "Deck reviewed"),
+        (18, "measurement", "current", "Count cards"),
+        (11, "run", "green", "Sample run"),
+        (10, "lane", "measuring", "Sample lane"),
+        (15, "area", "active", "Sample area"),
+        (71, "checklist", "reviewed", "Review the sample"),
+    ];
+    let mut typed_rows: Vec<_> = rows
+        .iter()
+        .map(|&(id, kind, status, title)| compact_node(id, kind, status, title))
+        .collect();
+    let mut wire_rows: Vec<_> = rows
+        .iter()
+        .map(|&(id, kind, status, title)| {
+            json!({"node":{
+                "id":id, "kind":kind, "status":status, "title":title,
+                "keys":[], "extras":[], "flags":[], "depth":0
+            }})
+        })
+        .collect();
+
+    let task_keys = [
+        ("parent", "#9"),
+        ("labels", "sample"),
+        ("lease", "sample-holder(synthetic-lease)"),
+        ("children", "1/2"),
+    ];
+    let task = &mut typed_rows[0];
+    task.priority = Some(2);
+    task.authority = Some("owner".to_owned());
+    task.keys = task_keys
+        .iter()
+        .map(|&(name, value)| (name.to_owned(), value.to_owned()))
+        .collect();
+    task.flags = vec![
+        Flag::Conflicted,
+        Flag::Blocked,
+        Flag::Suspect,
+        Flag::Blocked,
+    ];
+    let wire_task = &mut wire_rows[0]["node"];
+    wire_task["priority"] = json!(2);
+    wire_task["authority"] = json!("owner");
+    wire_task["keys"] = json!(task_keys.map(|(name, value)| json!({"name":name, "value":value})));
+    wire_task["flags"] = json!(["CONFLICTED", "BLOCKED", "SUSPECT", "BLOCKED"]);
+
+    let finding = &mut typed_rows[1];
+    finding.severity = Some("important".to_owned());
+    finding.f_kind = Some("correctness".to_owned());
+    finding.round = Some(2);
+    finding.local_id = Some("I1".to_owned());
+    finding.criticality = Some("critical".to_owned());
+    finding.keys = vec![("about".to_owned(), "#51".to_owned())];
+    let wire_finding = &mut wire_rows[1]["node"];
+    wire_finding["severity"] = json!("important");
+    wire_finding["f_kind"] = json!("correctness");
+    wire_finding["round"] = json!(2);
+    wire_finding["local_id"] = json!("I1");
+    wire_finding["criticality"] = json!("critical");
+    wire_finding["keys"] = json!([{"name":"about", "value":"#51"}]);
+
+    typed_rows[3].keys = vec![("state".to_owned(), "stale-anchor".to_owned())];
+    wire_rows[3]["node"]["keys"] = json!([{"name":"state", "value":"stale-anchor"}]);
+    typed_rows[4].tombstone = Some(Tombstone {
+        seq: 6,
+        c8: "0123abcd".to_owned(),
+        actor: "sample-agent".to_owned(),
+        reason: "Clean up the sample".to_owned(),
+        replacement: Some("#51".to_owned()),
+    });
+    wire_rows[4]["node"]["tombstone"] = json!({
+        "seq":6, "c8":"0123abcd", "actor":"sample-agent",
+        "reason":"Clean up the sample", "replacement":"#51"
+    });
+
+    let mut typed = compact_node_input(typed_rows);
+    typed.header.schema = Some(2);
+    typed.reads = vec!["sample T cards | r7".to_owned()];
+    typed.footer.diagnostics = vec![input::Diagnostic {
+        code: "N01".to_owned(),
+        class: input::DiagClass::Notice,
+        message: "sample notice".to_owned(),
+        detail: Vec::new(),
+        count: None,
+    }];
+    let wire = json!({
+        "header": {"branch":"main", "rev":{"kind":"seq", "seq":7}, "rows":15, "schema":2},
+        "reads": ["sample T cards | r7"],
+        "body": {"shape":"node", "columns":[], "rows":wire_rows},
+        "footer": {"live_page":false, "duplicate_rows":0, "diagnostics":[
+            {"code":"N01", "class":"N", "message":"sample notice", "detail":[]}
+        ]}
+    });
+    (typed, wire)
+}
+
+#[test]
+fn compact_node_envelope_keeps_status_flags_and_order() {
+    let (typed, wire) = compact_node_pages();
+    let loaded = input::load(&wire.to_string()).expect("synthetic compact page loads");
+    assert_eq!(typed, loaded);
+    let header = "branch: main | rev 7 | 15 rows | dropped 15 | schema v2\n";
+    let echo = "reads: sample T cards | r7\n";
+    let rows = concat!(
+        "#51 task open \"Sort sample cards\" BLOCKED SUSPECT CONFLICTED\n",
+        "#20 finding confirmed \"A duplicate card\"\n",
+        "#42 rule active \"Use one deck\"\n",
+        "#13 artifact present \"samples/cards.txt\"\n",
+        "#8 task deleted \"Retired card\"\n",
+        "#12 doc current \"Sample notes\"\n",
+        "#9 note active \"Use blank cards\"\n",
+        "#14 decision accepted \"Keep two piles\"\n",
+        "#17 question open \"How many cards?\"\n",
+        "#16 verdict accepted \"Deck reviewed\"\n",
+        "#18 measurement current \"Count cards\"\n",
+        "#11 run green \"Sample run\"\n",
+        "#10 lane measuring \"Sample lane\"\n",
+        "#15 area active \"Sample area\"\n",
+        "#71 checklist reviewed \"Review the sample\"\n",
+    );
+    let footer = concat!(
+        "N01: sample notice\n",
+        "dropped: node keys on 15 rows (use --json or --limit 3)\n",
+    );
+    let expected = format!("{header}{echo}{rows}{footer}");
+    let mut differences = Vec::new();
+    for (route, input) in [("typed", &typed), ("loaded", &loaded)] {
+        let ordinary = render(input);
+        assert!(
+            ordinary.contains(" lease:sample-holder(synthetic-lease) "),
+            "{route} L1 lease"
+        );
+        assert!(
+            ordinary.contains(" state:stale-anchor\n"),
+            "{route} L1 state"
+        );
+        let text = render_compact_nodes(input, NonZeroU64::new(3).unwrap())
+            .unwrap_or_else(|error| panic!("{route} compact page: {error}"));
+        let lines: Vec<_> = text.split_inclusive('\n').collect();
+        let actual_rows = lines.get(2..17).unwrap_or_default().concat();
+        let actual_footer = lines.get(17..).unwrap_or_default().concat();
+        for (part, actual, expected) in [
+            ("header", lines.first().copied().unwrap_or_default(), header),
+            ("echo", lines.get(1).copied().unwrap_or_default(), echo),
+            ("rows", actual_rows.as_str(), rows),
+            ("footer", actual_footer.as_str(), footer),
+            ("envelope", text.as_str(), expected.as_str()),
+        ] {
+            if actual != expected {
+                differences.push(format!(
+                    "{route} {part}: expected {expected:?}, got {actual:?}"
+                ));
+            }
+        }
+    }
+    assert!(differences.is_empty(), "{}", differences.join("\n"));
+}
+
+#[test]
+fn compact_node_titles_use_whole_escaped_tokens() {
+    let cases = [
+        (
+            format!("{}\n", "a".repeat(38)),
+            format!("{}\\n", "a".repeat(38)),
+        ),
+        ("b".repeat(41), format!("{}...", "b".repeat(37))),
+        (
+            format!("{}éabc", "c".repeat(36)),
+            format!("{}...", "c".repeat(36)),
+        ),
+        (
+            format!("{}\u{1b}", "d".repeat(35)),
+            format!("{}...", "d".repeat(35)),
+        ),
+        (
+            format!("{}\u{1b}abcd", "e".repeat(31)),
+            format!("{}\\u{{1b}}...", "e".repeat(31)),
+        ),
+        (String::new(), String::new()),
+        (
+            "a\"b\\c\r\n\t".to_owned(),
+            "a\\\"b\\\\c\\r\\n\\t".to_owned(),
+        ),
+    ];
+    let mut rows = Vec::new();
+    let mut expected = Vec::new();
+    for (index, (title, escaped)) in cases.iter().enumerate() {
+        let id = (index + 1) as u64;
+        rows.push(compact_node(id, "task", "open", title));
+        expected.push(format!("#{id} task open \"{escaped}\"\n"));
+    }
+    let input = compact_node_input(rows);
+    let text = render_compact_nodes(&input, NonZeroU64::MIN).expect("ordinary title page renders");
+    let actual: Vec<_> = text
+        .split_inclusive('\n')
+        .skip(1)
+        .take(cases.len())
+        .collect();
+    assert_eq!(actual, expected);
+}
+
+#[test]
+fn compact_node_structure_and_l1_compatibility() {
+    let mut task = compact_node(1, "task", "open", "Sample");
+    task.priority = Some(2);
+    let ordinary = compact_node_input(vec![task]);
+    let l1 = "branch: main | rev 7 | 1 row\n#1 task open P2 \"Sample\"\n";
+    assert_eq!(render(&ordinary), l1);
+    assert_eq!(render_for_read(&ordinary, false), l1);
+    assert_eq!(render_for_read(&ordinary, true), l1);
+
+    let empty = compact_node_input(Vec::new());
+    let empty_text =
+        render_compact_nodes(&empty, NonZeroU64::MIN).expect("empty node page renders");
+    assert_eq!(empty_text, "branch: main | rev 7 | 0 rows\n");
+    assert_eq!(empty_text, render(&empty));
+
+    let mut wrong_shape = ordinary.clone();
+    wrong_shape.body.shape = Shape::NodeWithExtras;
+    let mut wrong_row = ordinary.clone();
+    wrong_row.body.rows[0] = Row::Cells(Vec::new());
+    let mut wrong_count = ordinary.clone();
+    wrong_count.header.rows = 2;
+    let mut bodies_dropped = ordinary;
+    bodies_dropped.footer.bodies_dropped = true;
+    let mut admitted = Vec::new();
+    for (case, input) in [
+        ("wrong shape", wrong_shape),
+        ("nonnode row", wrong_row),
+        ("row count mismatch", wrong_count),
+        ("projected bodies dropped", bodies_dropped),
+    ] {
+        if render_compact_nodes(&input, NonZeroU64::MIN).is_ok() {
+            admitted.push(case);
+        }
+    }
+    assert!(admitted.is_empty(), "ordinary success for {admitted:?}");
 }
 
 #[test]
