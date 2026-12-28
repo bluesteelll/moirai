@@ -629,6 +629,208 @@ fn values_quoting() {
     check_case("values-quoting");
 }
 
+fn duration_document(shape: &str, columns: &[&str], rows: Vec<Value>) -> Value {
+    json!({
+        "header": {"branch":"main", "rev":{"kind":"seq", "seq":7}, "rows":rows.len()},
+        "reads": [],
+        "body": {"shape":shape, "columns":columns, "rows":rows},
+        "footer": {"live_page":false, "duplicate_rows":0, "diagnostics":[]}
+    })
+}
+
+fn duration_cell(milliseconds: i64) -> Value {
+    json!({"type":"duration", "duration":milliseconds})
+}
+
+fn duration_table(cells: impl IntoIterator<Item = Value>) -> Value {
+    let rows = cells
+        .into_iter()
+        .map(|cell| json!({"cells":[cell]}))
+        .collect();
+    duration_document("table", &["elapsed"], rows)
+}
+
+fn typed_duration_input(body: Body) -> Input {
+    Input {
+        header: Header::base("main", 7, None, body.rows.len() as u64),
+        reads: Vec::new(),
+        body,
+        footer: Footer {
+            live_page: false,
+            duplicate_rows: 0,
+            bodies_dropped: false,
+            diagnostics: Vec::new(),
+        },
+    }
+}
+
+fn typed_duration_table(cells: impl IntoIterator<Item = LqValue>) -> Input {
+    typed_duration_input(Body {
+        shape: Shape::Table,
+        columns: vec!["elapsed".to_owned()],
+        rows: cells
+            .into_iter()
+            .map(|cell| Row::Cells(vec![cell]))
+            .collect(),
+    })
+}
+
+fn assert_duration_text(label: &str, input: &Input, expected: &str) {
+    assert_rendered_text(label, &render(input), expected);
+    assert_rendered_text(label, &render_for_read(input, false), expected);
+}
+
+fn assert_duration_wire_text(label: &str, fixture: &Value, expected: &str) {
+    let from_text = input::load(&fixture.to_string())
+        .unwrap_or_else(|error| panic!("{label}, text loader: {error}"));
+    let from_value =
+        input::load_value(fixture).unwrap_or_else(|error| panic!("{label}, value loader: {error}"));
+    assert_eq!(from_text, from_value, "{label}");
+    assert_duration_text(label, &from_text, expected);
+    assert_duration_text(label, &from_value, expected);
+}
+
+#[test]
+fn duration_values_render_ordinary_table() {
+    let milliseconds = [
+        604_800_000,
+        86_400_000,
+        3_600_000,
+        5_400_000,
+        60_000,
+        90_000,
+        1_500,
+        -5_400_000,
+        -1_500,
+        0,
+        i64::MIN,
+        i64::MAX,
+    ];
+    let expected = concat!(
+        "branch: main | rev 7 | 12 rows\n",
+        "elapsed\n1w\n1d\n1h\n90m\n1m\n90s\n1500ms\n-90m\n-1500ms\n0ms\n",
+        "-9223372036854775808ms\n9223372036854775807ms\n",
+    );
+    let fixture = duration_table(milliseconds.map(duration_cell));
+    assert_duration_wire_text("ordinary duration table", &fixture, expected);
+    let typed = typed_duration_table(milliseconds.map(LqValue::Duration));
+    assert_duration_text("typed ordinary duration table", &typed, expected);
+}
+
+#[test]
+fn duration_values_render_in_collections_and_extras() {
+    let nested = duration_table([json!({"type":"map", "map":[
+        {"key":"z", "value":{"type":"list", "list":[duration_cell(90_000), duration_cell(-1_500)]}},
+        {"key":"a", "value":{"type":"set", "list":[duration_cell(0), duration_cell(-5_400_000)]}}
+    ]})]);
+    let expected_table = "branch: main | rev 7 | 1 row\nelapsed\n{z:[90s,-1500ms],a:[0ms,-90m]}\n";
+    assert_duration_wire_text("nested duration table", &nested, expected_table);
+    let typed = typed_duration_table([LqValue::Map(vec![
+        (
+            "z".to_owned(),
+            LqValue::List(vec![LqValue::Duration(90_000), LqValue::Duration(-1_500)]),
+        ),
+        (
+            "a".to_owned(),
+            LqValue::List(vec![LqValue::Duration(0), LqValue::Duration(-5_400_000)]),
+        ),
+    ])]);
+    assert_duration_text("typed nested duration table", &typed, expected_table);
+
+    let node = duration_document(
+        "node-with-extras",
+        &[],
+        vec![json!({"node":{
+            "id":5, "kind":"task", "status":"open", "priority":1, "title":"Sample",
+            "keys":[], "extras":[{"name":"elapsed", "value":duration_cell(-5_400_000)}],
+            "flags":[], "depth":0
+        }})],
+    );
+    let expected_node = "branch: main | rev 7 | 1 row\n#5 task open P1 \"Sample\" elapsed=-90m\n";
+    assert_duration_wire_text("node duration extra", &node, expected_node);
+    let typed = typed_duration_input(Body {
+        shape: Shape::NodeWithExtras,
+        columns: Vec::new(),
+        rows: vec![Row::Node(Box::new(NodeRow {
+            id: 5,
+            kind: "task".to_owned(),
+            status: "open".to_owned(),
+            priority: Some(1),
+            severity: None,
+            f_kind: None,
+            round: None,
+            local_id: None,
+            criticality: None,
+            authority: None,
+            title: "Sample".to_owned(),
+            keys: Vec::new(),
+            extras: vec![("elapsed".to_owned(), LqValue::Duration(-5_400_000))],
+            flags: Vec::new(),
+            tombstone: None,
+            depth: 0,
+        }))],
+    });
+    assert_duration_text("typed node duration extra", &typed, expected_node);
+}
+
+#[test]
+fn duration_literals_reject_malformed_inputs() {
+    let numbers = duration_table([
+        json!({"type":"int", "int":-1_500}),
+        json!({"type":"counter", "int":1_500}),
+    ]);
+    let expected_numbers = "branch: main | rev 7 | 2 rows\nelapsed\n-1500\n1500\n";
+    assert_duration_wire_text("int and counter controls", &numbers, expected_numbers);
+
+    let integer = "required field `duration` must be an integer";
+    let cases = [
+        ("missing", r#"{"type":"duration"}"#, integer),
+        ("string", r#"{"type":"duration","duration":"1"}"#, integer),
+        ("null", r#"{"type":"duration","duration":null}"#, integer),
+        ("boolean", r#"{"type":"duration","duration":true}"#, integer),
+        ("array", r#"{"type":"duration","duration":[]}"#, integer),
+        ("object", r#"{"type":"duration","duration":{}}"#, integer),
+        ("decimal", r#"{"type":"duration","duration":1.0}"#, integer),
+        ("exponent", r#"{"type":"duration","duration":1e3}"#, integer),
+        (
+            "above i64 max",
+            r#"{"type":"duration","duration":9223372036854775808}"#,
+            integer,
+        ),
+        (
+            "below i64 min",
+            r#"{"type":"duration","duration":-9223372036854775809}"#,
+            integer,
+        ),
+        (
+            "extra key",
+            r#"{"type":"duration","duration":1,"other":0}"#,
+            "unknown key `other`",
+        ),
+        ("bare scalar", "1", "must be an object"),
+    ];
+    let template = duration_table([json!("CELL")]).to_string();
+    for (label, cell, diagnostic) in cases {
+        let text = template.replacen(r#""CELL""#, cell, 1);
+        let fixture = serde_json::from_str(&text).expect("ordinary table test document is JSON");
+        let expected = format!("input.body.rows[0].cells[0]: {diagnostic}");
+        assert_eq!(
+            input::load(&text),
+            Err(expected.clone()),
+            "{label}, text loader"
+        );
+        assert_eq!(
+            input::load_value(&fixture),
+            Err(expected),
+            "{label}, value loader"
+        );
+    }
+
+    let zero = duration_table([duration_cell(0)]);
+    let expected_zero = "branch: main | rev 7 | 1 row\nelapsed\n0ms\n";
+    assert_duration_wire_text("valid zero duration control", &zero, expected_zero);
+}
+
 #[test]
 fn shape_node() {
     check_case("shape-node");
@@ -962,6 +1164,13 @@ fn loop_rejects_noninteger_blocking() {
     let mut fixture = positive_loop_fixture();
     fixture["body"]["rows"][1]["cells"][4] = serde_json::json!({"type": "bool", "bool": true});
     assert_loop_error_path(&fixture, "input.body.rows[1].cells[4]");
+
+    fixture["body"]["rows"][1]["cells"][4] = duration_cell(1_000);
+    let error = input::load_value(&fixture).expect_err("Loop counts must be integers");
+    assert_eq!(
+        error,
+        "input.body.rows[1].cells[4]: count must be a nonnegative integer"
+    );
 }
 
 #[test]
