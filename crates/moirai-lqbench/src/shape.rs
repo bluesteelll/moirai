@@ -1,10 +1,11 @@
-//! The body shapes of §5.3–§5.7 and §5.12–§5.15, at L1 only (WP-71a).
+//! The body shapes of §5.3–§5.8 and §5.12–§5.15, at L1 only (WP-71a).
 
 use std::fmt::Write as _;
 
 use crate::input::{
-    BlockersBody, Body, ChangesBody, DetailBody, DetailField, DetailRow, DropReason, Flag,
-    LinksAction, LinksBody, NodeRow, Row, Shape, Value, kind_keys,
+    BlockersBody, Body, ChangesBody, DetailBody, DetailField, DetailRow, DiffBody,
+    DiffDisplayContent, DiffDropped, DropReason, Flag, LinksAction, LinksBody, NodeRow, Row, Shape,
+    Value, kind_keys,
 };
 use crate::value::{quote, render_text, render_value};
 
@@ -230,6 +231,7 @@ pub(crate) fn render_body_with_child_counts(body: &Body, show_child_counts: bool
         Shape::Links(links) => render_links(links),
         Shape::Changes(changes) => render_changes(changes),
         Shape::Blockers(blockers) => render_blockers(blockers, show_child_counts),
+        Shape::Diff(diff) => render_diff(diff),
         Shape::Loop(table) => {
             let mut out = render_table(body);
             let (round, blocking) = table.final_round_and_blocking();
@@ -291,6 +293,69 @@ pub(crate) fn render_body_with_child_counts(body: &Body, show_child_counts: bool
             out
         }
     }
+}
+
+fn render_diff(diff: &DiffBody) -> String {
+    use DiffDisplayContent as Content;
+
+    let mut out = String::new();
+    for row in diff.rows() {
+        write!(
+            out,
+            "{} #{} {} {}",
+            row.change.marker(),
+            row.id,
+            row.kind,
+            row.aspect.label()
+        )
+        .expect("writing to a String cannot fail");
+        if let Some(name) = &row.name {
+            write!(out, " {name}").expect("writing to a String cannot fail");
+        }
+        match &row.content {
+            Content::Values { before, after } => write!(out, " {before}->{after}"),
+            Content::Created { title } => write!(out, " {title} created"),
+            Content::Deleted {
+                title,
+                reason,
+                replacement,
+            } => {
+                write!(
+                    out,
+                    " {title} deleted ({reason}, replaced_by #{replacement})"
+                )
+            }
+            Content::BodyCounts {
+                lines,
+                added,
+                removed,
+            } => {
+                write!(out, " {lines} lines +{added} -{removed}")
+            }
+            Content::BodyDropped(DiffDropped::Before | DiffDropped::After | DiffDropped::Both) => {
+                out.push_str(" body dropped");
+                Ok(())
+            }
+            Content::Edge {
+                edge_type,
+                target,
+                added,
+            } => {
+                let verb = if *added { "added" } else { "removed" };
+                write!(out, " {edge_type} #{target} {verb}")
+            }
+        }
+        .expect("writing to a String cannot fail");
+        if let Some(side) = row.side {
+            write!(out, " [{}]", side.label()).expect("writing to a String cannot fail");
+        }
+        if let Some(origin) = &row.origin {
+            write!(out, " rev {} {}", origin.seq, origin.actor)
+                .expect("writing to a String cannot fail");
+        }
+        out.push('\n');
+    }
+    out
 }
 
 fn render_blockers(blockers: &BlockersBody, show_child_counts: bool) -> String {
@@ -404,7 +469,9 @@ fn render_links(links: &LinksBody) -> String {
 pub fn render_table(body: &Body) -> String {
     let (columns, body_rows) = match &body.shape {
         Shape::Loop(table) => table.table(),
-        Shape::Links(_) | Shape::Changes(_) | Shape::Blockers(_) => return String::new(),
+        Shape::Links(_) | Shape::Changes(_) | Shape::Blockers(_) | Shape::Diff(_) => {
+            return String::new();
+        }
         _ => (body.columns.as_slice(), body.rows.as_slice()),
     };
     let mut rows: Vec<Vec<String>> = Vec::new();
