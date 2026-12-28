@@ -31,6 +31,14 @@ fn flag_text(flag: Flag) -> &'static str {
 /// the chapter's order whatever order the input gives them; a key the row's kind does not carry is not printed,
 /// and a key whose value is empty is omitted.
 pub fn render_node_line(row: &NodeRow, with_extras: bool) -> String {
+    render_node_line_with_child_counts(row, with_extras, true)
+}
+
+fn render_node_line_with_child_counts(
+    row: &NodeRow,
+    with_extras: bool,
+    show_child_counts: bool,
+) -> String {
     let mut parts: Vec<String> = Vec::new();
     let id = row.id;
     parts.push(format!("#{id}"));
@@ -67,6 +75,9 @@ pub fn render_node_line(row: &NodeRow, with_extras: bool) -> String {
     }
     parts.push(quote(&row.title));
     for name in kind_keys(&row.kind) {
+        if !show_child_counts && *name == "children" {
+            continue;
+        }
         for (key, value) in &row.keys {
             if key == name && !value.is_empty() {
                 parts.push(format!("{name}:{value}"));
@@ -201,6 +212,10 @@ fn scalars(text: &str) -> usize {
 
 /// The body of a result: the rows in the result's shape, each line ended by LF.
 pub fn render_body(body: &Body) -> String {
+    render_body_with_child_counts(body, true)
+}
+
+pub(crate) fn render_body_with_child_counts(body: &Body, show_child_counts: bool) -> String {
     match body.shape {
         Shape::Table => render_table(body),
         Shape::Node | Shape::NodeWithExtras => {
@@ -208,7 +223,11 @@ pub fn render_body(body: &Body) -> String {
             let mut out = String::new();
             for row in &body.rows {
                 if let Row::Node(node) = row {
-                    out.push_str(&render_node_line(node, with_extras));
+                    out.push_str(&render_node_line_with_child_counts(
+                        node,
+                        with_extras,
+                        show_child_counts,
+                    ));
                     out.push('\n');
                 }
             }
