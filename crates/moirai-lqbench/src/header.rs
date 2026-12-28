@@ -3,6 +3,7 @@
 
 use std::borrow::Cow;
 use std::fmt::Write as _;
+use std::num::NonZeroU64;
 
 use crate::input::{
     BoundTree, CanonicalPath, Descriptor, Designation, Dirty, Files, GitCommit, Header, Lca,
@@ -55,15 +56,20 @@ pub fn base_limit(header: &Header) -> usize {
 
 /// The header line, without its LF.
 pub fn render_header(header: &Header) -> String {
-    fields(header).0
+    fields(header, None).0
+}
+
+/// The header of a nonempty compact node page, without its LF.
+pub(crate) fn render_compact_header(header: &Header, dropped: NonZeroU64) -> String {
+    fields(header, Some(dropped)).0
 }
 
 /// The per-part byte counts of the header line.
 pub fn part_counts(header: &Header) -> PartCounts {
-    fields(header).1
+    fields(header, None).1
 }
 
-fn fields(header: &Header) -> (String, PartCounts) {
+fn fields(header: &Header, dropped: Option<NonZeroU64>) -> (String, PartCounts) {
     let mut counts = PartCounts::default();
     let mut line = String::new();
     let branch = &header.branch;
@@ -92,6 +98,9 @@ fn fields(header: &Header) -> (String, PartCounts) {
     }
     let rows = rows_text(header.rows);
     push_field(&mut line, &mut counts.base, &rows);
+    if let Some(count) = dropped {
+        write!(line, "{SEP}dropped {count}").expect("writing to a String cannot fail");
+    }
     match &header.files {
         Files::Fileless => {}
         Files::Unbound => push_field(&mut line, &mut counts.files, "files: no tree bound"),
