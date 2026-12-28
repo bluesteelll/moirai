@@ -263,6 +263,10 @@ changed; `<name>` is omitted when it equals the aspect (`status`); `<what>` is `
 `<T> <id> added|removed` for edges; `[<side>]` (`ours`, `theirs`, `both`) only for three-dot ranges; `rev <seq> <actor>` is the
 last commit's, absent in `DRY`.
 
+For existence deletions, print `"<title>" deleted ("<reason>", replaced_by <id>)` with both annotations,
+`"<title>" deleted ("<reason>")` with only a reason, `"<title>" deleted (replaced_by <id>)` with only a replacement,
+and `"<title>" deleted` with neither. Quote a supplied reason as §5.16 specifies, including an empty reason as `""`.
+
 5.9. **History** (`history`, `log`). `history`: `rev <seq> <c8> <ref> <actor> <role> <at> <op> <aspect>[ <name>] <what>
 "<message>" via <origin>` ([50 §2.9] Q14), where `<op>` is `+`, `-`, `~`, `<what>` as §5.8 (for a create, the kind), and
 `<origin>` renders F10's `stmt_origin`/`stmt_sym` ([F06]): a named mutation as its name (`tx.complete`), a free `TX` as `tx`, an
@@ -682,3 +686,6 @@ target-set digest and every text of this chapter are decided here, with no measu
     one part per effective direction, `right` then `left` (endpoints swapped) then `both`, and its readings follow that
     order (§4.3, §4.4). §9.2 cites the replay rule's sources ([AR §6.4], [50 §3.10] item 8) and records that [50 §2.9] Q20's
     `DERIVED_FROM` from a finding does not bind ([F08 §9.6]); the example becomes `CITES` at WP-81a.
+12. **Optional deletion annotations (R-1066).** [50 §2.9] Q13 shows both annotations, and [LQ/std §2.11] allows
+    each annotation to be absent. §5.8 omits an absent annotation and omits the parenthesized group when both are
+    absent. §5.9 uses the same deletion text.
