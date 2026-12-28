@@ -1,12 +1,17 @@
 //! The golden harness of WP-71a rung 1: one test per case id, the index check, and the header part limits of
 //! F19 §4.2 checked on both the renderer and the goldens.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use moirai_lqbench::header::{self, PartCounts};
-use moirai_lqbench::input::{self, Input};
+use moirai_lqbench::input::{
+    self, Body, BoundTree, CanonicalPath, CanonicalRoot, Designation, Dirty, Files, Footer,
+    GitCommit, Header, Input, Recompute, ResolvedHead, Row, Shape, ShortRef, TreeAccess,
+    Value as LqValue, View,
+};
 use moirai_lqbench::render::render;
 use serde_json::{Map, Value};
 
@@ -64,6 +69,10 @@ fn check_case(id: &str) {
     let input = load_case(id);
     let got = render(&input);
     let want = golden_text(id);
+    assert_rendered_text(id, &got, &want);
+}
+
+fn assert_rendered_text(id: &str, got: &str, want: &str) {
     if got == want {
         return;
     }
@@ -76,8 +85,8 @@ fn check_case(id: &str) {
         }
         offset += 1;
     }
-    let want_line = line_at(&want, offset);
-    let got_line = line_at(&got, offset);
+    let want_line = line_at(want, offset);
+    let got_line = line_at(got, offset);
     let message = format!("case `{id}` differs at byte {offset}");
     panic!("{message}\n  golden: {want_line}\n  render: {got_line}");
 }
@@ -303,4 +312,915 @@ fn detail_missing_ids() {
 #[test]
 fn shape_tree() {
     check_case("shape-tree");
+}
+
+struct FixtureCase {
+    id: &'static str,
+    files: usize,
+    note: Option<usize>,
+    bytes: usize,
+    lines: usize,
+}
+
+const READER_FIXTURES: [FixtureCase; 5] = [
+    FixtureCase {
+        id: "reader-header-expected-ref",
+        files: 50,
+        note: Some(79),
+        bytes: 276,
+        lines: 5,
+    },
+    FixtureCase {
+        id: "reader-header-other-tree",
+        files: 42,
+        note: Some(74),
+        bytes: 263,
+        lines: 5,
+    },
+    FixtureCase {
+        id: "reader-header-no-designated-tree",
+        files: 33,
+        note: Some(57),
+        bytes: 237,
+        lines: 5,
+    },
+    FixtureCase {
+        id: "reader-header-no-expected-ref",
+        files: 57,
+        note: Some(68),
+        bytes: 272,
+        lines: 5,
+    },
+    FixtureCase {
+        id: "reader-header-writer",
+        files: 50,
+        note: None,
+        bytes: 196,
+        lines: 4,
+    },
+];
+
+const HEAD_ONE: GitCommit = GitCommit::Bytes20([
+    0x7c, 0x1e, 0x0a, 0x41, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11,
+    0x11, 0x11, 0x11, 0x11,
+]);
+const HEAD_TWO: GitCommit = GitCommit::Bytes20([
+    0xb7, 0x2d, 0x6a, 0x12, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22,
+    0x22, 0x22, 0x22, 0x22,
+]);
+const HEAD_THREE: GitCommit = GitCommit::Bytes20([
+    0xc3, 0xb7, 0xea, 0x23, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33,
+    0x33, 0x33, 0x33, 0x33,
+]);
+
+const READ: &str = "b BLOCKS #51 (written #51 BLOCKED_BY b) | b must finish before #51 starts";
+const ECHO_AND_TABLE: &str = concat!(
+    "reads: b BLOCKS #51 (written #51 BLOCKED_BY b) | b must finish before #51 starts\n",
+    "b.id  b.status\n",
+    "#89   open\n",
+);
+
+fn canonical(root: CanonicalRoot, components: &[&[u8]]) -> CanonicalPath {
+    CanonicalPath {
+        root,
+        components: components
+            .iter()
+            .map(|component| component.to_vec())
+            .collect(),
+    }
+}
+
+fn unix(components: &[&[u8]]) -> CanonicalPath {
+    canonical(CanonicalRoot::Unix, components)
+}
+
+fn unc(share: &[u8]) -> CanonicalRoot {
+    CanonicalRoot::Unc {
+        server: b"host".to_vec(),
+        share: share.to_vec(),
+    }
+}
+
+fn main_tree() -> CanonicalPath {
+    unix(&[b"fixture", b"repo", b"main"])
+}
+
+fn lane_tree() -> CanonicalPath {
+    unix(&[b"fixture", b"repo", b"lanes", b"reader"])
+}
+
+fn short_ref(name: &str) -> ShortRef {
+    ShortRef::new(name.to_owned()).expect("the synthetic short ref is nonempty")
+}
+
+fn designated(expected: Option<&str>) -> TreeAccess {
+    TreeAccess::Reader(Designation::Selected {
+        expected: expected.map(short_ref),
+    })
+}
+
+fn branch(name: &str, commit: Option<GitCommit>) -> ResolvedHead {
+    ResolvedHead::Branch {
+        name: short_ref(name),
+        commit,
+    }
+}
+
+fn bound(selected: CanonicalPath, head: ResolvedHead, access: TreeAccess) -> BoundTree {
+    BoundTree {
+        selected,
+        main: None,
+        head,
+        dirty: Dirty::Clean,
+        access,
+    }
+}
+
+fn reader(head: ResolvedHead) -> BoundTree {
+    bound(
+        unix(&[b"outside", b"watch"]),
+        head,
+        TreeAccess::Reader(Designation::None),
+    )
+}
+
+fn table_input(rows: u64, files: Files) -> Input {
+    let mut header = Header::base("main", 4201, Some(View::Live), rows);
+    header.files = files;
+    Input {
+        header,
+        reads: Vec::new(),
+        body: Body {
+            shape: Shape::Table,
+            columns: Vec::new(),
+            rows: Vec::new(),
+        },
+        footer: Footer {
+            live_page: false,
+            duplicate_rows: 0,
+            bodies_dropped: false,
+            diagnostics: Vec::new(),
+        },
+    }
+}
+
+fn echo_input(files: Files) -> Input {
+    let mut input = table_input(1, files);
+    input.reads.push(READ.to_owned());
+    input.body.columns = vec!["b.id".to_owned(), "b.status".to_owned()];
+    input.body.rows = vec![Row::Cells(vec![
+        LqValue::Node {
+            id: 89,
+            deleted: false,
+        },
+        LqValue::Enum("open".to_owned()),
+    ])];
+    input
+}
+
+fn assert_parts(id: &str, input: &Input, base: usize, files: usize, extras: usize) {
+    let expected = PartCounts {
+        base,
+        files,
+        extras,
+        continuation: 0,
+    };
+    assert_eq!(
+        header::part_counts(&input.header),
+        expected,
+        "{id}: header parts"
+    );
+}
+
+fn envelope_source(name: &str) -> String {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/lq")
+        .join(name);
+    let bytes = fs::read(&path).unwrap_or_else(|error| panic!("{path:?} is readable: {error}"));
+    let source =
+        String::from_utf8(bytes).unwrap_or_else(|error| panic!("{path:?} is UTF-8: {error}"));
+    assert!(
+        source.ends_with('\n') && !source.contains('\r'),
+        "{path:?} uses LF"
+    );
+    source
+}
+
+fn envelope_cases(source: &str) -> BTreeMap<&str, Option<&str>> {
+    let mut cases: BTreeMap<&str, Option<&str>> = BTreeMap::new();
+    let mut current = None;
+    let mut in_block = false;
+    let mut text_start = None;
+    let mut offset = 0;
+    for line in source.split_inclusive('\n') {
+        let start = offset;
+        offset += line.len();
+        let line = line.strip_suffix('\n').expect("envelope line has its LF");
+        let Some(directive) = line.strip_prefix("%% ") else {
+            assert!(
+                current.is_none() || in_block,
+                "unframed case line at byte {start}"
+            );
+            continue;
+        };
+        if let Some(text_start) = text_start.take() {
+            let id = current.expect("text belongs to an envelope case");
+            let previous = cases
+                .get_mut(id)
+                .expect("the open envelope case has a record");
+            assert!(previous.is_none(), "duplicate text block for `{id}`");
+            *previous = Some(&source[text_start..start]);
+        }
+        let (name, value) = match directive.split_once(' ') {
+            Some((name, value)) => (name, Some(value)),
+            None => (directive, None),
+        };
+        in_block = false;
+        match name {
+            "case" => {
+                assert!(current.is_none(), "nested case at byte {start}");
+                let id = value.expect("case directive has an ID");
+                let mut bytes = id.bytes();
+                assert!(
+                    bytes
+                        .next()
+                        .is_some_and(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+                        && bytes.all(|byte| byte.is_ascii_lowercase()
+                            || byte.is_ascii_digit()
+                            || matches!(byte, b'.' | b'-')),
+                    "malformed envelope case ID: {id:?}"
+                );
+                assert!(
+                    cases.insert(id, None).is_none(),
+                    "duplicate envelope case `{id}`"
+                );
+                current = Some(id);
+            }
+            "end" => {
+                assert!(
+                    current.take().is_some() && value.is_none(),
+                    "unmatched end at byte {start}"
+                );
+            }
+            _ => {
+                assert!(current.is_some(), "unframed directive at byte {start}");
+                assert!(
+                    !name.is_empty()
+                        && name
+                            .bytes()
+                            .all(|byte| byte.is_ascii_lowercase() || byte == b'-'),
+                    "malformed directive at byte {start}"
+                );
+                in_block = matches!(
+                    name,
+                    "input"
+                        | "input-json"
+                        | "input-hex"
+                        | "tokens"
+                        | "sast"
+                        | "cast"
+                        | "encoding"
+                        | "portable"
+                        | "json-ir"
+                        | "reads"
+                        | "nodes"
+                        | "text"
+                        | "json"
+                        | "hex"
+                );
+                assert!(
+                    !in_block || value.is_none(),
+                    "block directive has a value at byte {start}"
+                );
+                if name == "text" {
+                    text_start = Some(offset);
+                }
+            }
+        }
+    }
+    assert!(current.is_none(), "unclosed envelope case");
+    cases
+}
+
+fn fixture_text<'a>(cases: &BTreeMap<&str, Option<&'a str>>, id: &str) -> &'a str {
+    cases
+        .get(id)
+        .unwrap_or_else(|| panic!("missing envelope fixture case `{id}`"))
+        .unwrap_or_else(|| panic!("missing text block for envelope fixture case `{id}`"))
+}
+
+fn check_reader_fixture(case: &FixtureCase, mut selected: BoundTree) {
+    let source = envelope_source("cases/envelope.cases");
+    let cases = envelope_cases(&source);
+    let expected = fixture_text(&cases, case.id);
+    selected.main = Some(main_tree());
+    let input = echo_input(Files::Bound(Box::new(selected)));
+    assert_rendered_text(case.id, &render(&input), expected);
+    assert_parts(case.id, &input, 38, case.files, 0);
+}
+
+#[test]
+fn reader_header_expected_ref() {
+    check_reader_fixture(
+        &READER_FIXTURES[0],
+        bound(
+            lane_tree(),
+            branch("users/abcdefghijklmnopq", Some(HEAD_ONE)),
+            designated(Some("release/rstuvwxyz01234567")),
+        ),
+    );
+}
+
+#[test]
+fn reader_header_other_tree() {
+    let other = unix(&[b"elsewhere", b"long-parent", "long-Ωabcdefghijk".as_bytes()]);
+    check_reader_fixture(
+        &READER_FIXTURES[1],
+        bound(
+            lane_tree(),
+            ResolvedHead::Detached(HEAD_TWO),
+            TreeAccess::Reader(Designation::Other(other)),
+        ),
+    );
+}
+
+#[test]
+fn reader_header_no_designated_tree() {
+    check_reader_fixture(
+        &READER_FIXTURES[2],
+        bound(
+            unix(&[b"outside", b"scratch", b"watch"]),
+            ResolvedHead::OutsideGit,
+            TreeAccess::Reader(Designation::None),
+        ),
+    );
+}
+
+#[test]
+fn reader_header_no_expected_ref() {
+    check_reader_fixture(
+        &READER_FIXTURES[3],
+        bound(
+            unix(&[
+                b"fixture",
+                b"repo",
+                b"long-parent",
+                "branch-Ωqrstuvwxyz012345".as_bytes(),
+            ]),
+            branch("topic/long-Ωabcdefghijklmnop", Some(HEAD_THREE)),
+            designated(None),
+        ),
+    );
+}
+
+#[test]
+fn reader_header_writer() {
+    check_reader_fixture(
+        &READER_FIXTURES[4],
+        bound(
+            lane_tree(),
+            branch("users/abcdefghijklmnopq", Some(HEAD_ONE)),
+            TreeAccess::Writer,
+        ),
+    );
+}
+
+#[test]
+fn reader_header_fixture_cases_and_limits() {
+    let source = envelope_source("cases/envelope.cases");
+    let cases = envelope_cases(&source);
+    let index = envelope_source("INDEX.md");
+    let mut index_rows = index.lines().filter_map(|line| {
+        let mut cells = line.strip_prefix('|')?.split('|');
+        if cells.next()?.trim() == "`cases/envelope.cases`" {
+            Some(cells.next().expect("envelope case count cell").trim())
+        } else {
+            None
+        }
+    });
+    let count_text = index_rows.next().expect("envelope case count in the index");
+    assert!(
+        count_text.bytes().all(|byte| byte.is_ascii_digit()),
+        "index count is decimal"
+    );
+    let count = count_text
+        .parse::<usize>()
+        .expect("valid envelope case count");
+    assert!(index_rows.next().is_none(), "duplicate envelope index row");
+    assert_eq!(cases.len(), count, "envelope index case count");
+    for id in ["header-lines", "header-staged", "result-table-echo-cypher"] {
+        assert!(cases.contains_key(id), "missing legacy envelope case {id}");
+    }
+    let missing: Vec<_> = READER_FIXTURES
+        .iter()
+        .filter_map(|case| (!cases.contains_key(case.id)).then_some(case.id))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "missing envelope fixture cases: {}",
+        missing.join(", ")
+    );
+    for case in &READER_FIXTURES {
+        let id = case.id;
+        let text = fixture_text(&cases, id);
+        assert!(
+            text.bytes().all(|byte| matches!(byte, b'\n' | b' '..=b'~')),
+            "{id}: printable ASCII and LF"
+        );
+        assert!(text.ends_with('\n'), "{id}: final LF");
+        assert_eq!(text.len(), case.bytes, "{id}: bytes");
+        assert_eq!(
+            text.split_inclusive('\n').count(),
+            case.lines,
+            "{id}: LF-ended lines"
+        );
+        let mut lines = text.split_terminator('\n');
+        let first = lines.next().expect("fixture header");
+        let second = lines.next().expect("fixture second line");
+        let parts = PartCounts {
+            base: 38,
+            files: case.files,
+            extras: 0,
+            continuation: 0,
+        };
+        assert_eq!(derive_parts(first), parts, "{id}: expected header parts");
+        assert!(
+            parts.base <= header::BASE_LIMIT && parts.files <= header::FILES_LIMIT,
+            "{id}: header limits"
+        );
+        if let Some(note) = case.note {
+            assert!(
+                second.starts_with("reading only: tree on "),
+                "{id}: note on line 2"
+            );
+            assert!(note <= 79, "{id}: note within its limit");
+            assert_eq!(second.len(), note, "{id}: note width");
+        } else {
+            assert_eq!(
+                second.strip_prefix("reads: "),
+                Some(READ),
+                "{id}: echo on line 2"
+            );
+        }
+    }
+}
+
+fn check_witness(
+    id: &str,
+    tree: BoundTree,
+    files: &str,
+    here: &str,
+    there: &str,
+    widths: [usize; 3],
+) {
+    let [files_bytes, note_bytes, full_bytes] = widths;
+    let input = table_input(0, Files::Bound(Box::new(tree)));
+    let note = format!("reading only: tree on {here}, branch expects {there}");
+    let expected = format!("branch: main | rev 4201 | live | 0 rows | {files}\n{note}\n");
+    assert_eq!(note.len(), note_bytes, "{id}: expected note width");
+    assert_eq!(expected.len(), full_bytes, "{id}: expected result width");
+    let actual = render(&input);
+    assert_rendered_text(id, &actual, &expected);
+    assert_parts(id, &input, 39, files_bytes, 0);
+}
+
+#[test]
+fn files_header_counts_and_orders_trailing_extras() {
+    let mut tree = bound(
+        lane_tree(),
+        ResolvedHead::Detached(HEAD_TWO),
+        TreeAccess::Writer,
+    );
+    tree.main = Some(main_tree());
+    let mut input = echo_input(Files::Bound(Box::new(tree)));
+    input.header.branch = "lane/w".to_owned();
+    input.header.schema = Some(3);
+    input.header.behind = Some(9);
+    let expected = concat!(
+        "branch: lane/w | rev 4201 | live | 1 row | files @ lanes/reader (detached b72d6a1)",
+        " | schema v3 | behind main 9",
+    );
+    let line = header::render_header(&input.header);
+    assert_rendered_text("schema and behind", &line, expected);
+    assert_parts("schema and behind", &input, 40, 42, 28);
+
+    input.header.schema = None;
+    input.header.behind = None;
+    input.header.recompute = Some(Recompute::Replayed { nodes: 2, ops: 2 });
+    let expected = concat!(
+        "branch: lane/w | rev 4201 | live | 1 row | files @ lanes/reader (detached b72d6a1)",
+        " | derived recomputed for 2 nodes (2 ops replayed)",
+    );
+    let line = header::render_header(&input.header);
+    assert_rendered_text("recompute only", &line, expected);
+    assert_parts("recompute only", &input, 40, 42, 50);
+}
+
+#[test]
+fn files_header_distinguishes_fileless_and_unbound() {
+    let mut all = cases();
+    let mut json = all
+        .remove("header-base")
+        .expect("header-base JSON corpus case");
+    let loaded = input::load_value(&json).expect("header-base loads");
+    assert_rendered_text(
+        "header-base JSON",
+        &render(&loaded),
+        &golden_text("header-base"),
+    );
+    assert_eq!(
+        header::part_counts(&loaded.header).files,
+        0,
+        "header-base JSON files charge"
+    );
+
+    json["header"]["files"] = Value::String("no tree bound".to_owned());
+    assert_eq!(
+        input::load_value(&json).expect_err("the closed JSON header rejects files"),
+        "input.header: unknown key `files`"
+    );
+
+    let examples = [
+        (
+            "fileless",
+            Files::Fileless,
+            "branch: main | rev 4201 | live | 1 row",
+            0,
+        ),
+        (
+            "unbound",
+            Files::Unbound,
+            "branch: main | rev 4201 | live | 1 row | files: no tree bound",
+            23,
+        ),
+    ];
+    for (id, files, line, bytes) in examples {
+        let input = echo_input(files);
+        let expected = format!("{line}\n{ECHO_AND_TABLE}");
+        assert_rendered_text(id, &render(&input), &expected);
+        assert_parts(id, &input, 38, bytes, 0);
+    }
+}
+
+#[test]
+fn files_header_uses_canonical_component_labels() {
+    let drive = CanonicalRoot::Drive(b'X');
+    let drive_main = canonical(drive.clone(), &[b"repo", b"main"]);
+    let unc_main = canonical(unc(b"share"), &[b"repo", b"main"]);
+    let cases = [
+        ("main itself", main_tree(), Some(main_tree()), "main", 24),
+        ("peer", lane_tree(), Some(main_tree()), "lanes/reader", 32),
+        (
+            "component mismatch",
+            unix(&[b"base", b"repo-tools", b"work"]),
+            Some(unix(&[b"base", b"repo", b"main"])),
+            "repo-tools/work",
+            35,
+        ),
+        (
+            "no main",
+            unix(&[b"some", b"project", b"nested", b"work"]),
+            None,
+            "nested/work",
+            31,
+        ),
+        (
+            "same drive",
+            canonical(drive.clone(), &[b"repo", b"lanes", b"a", b"b"]),
+            Some(drive_main.clone()),
+            "lanes/a/b",
+            29,
+        ),
+        (
+            "another drive",
+            canonical(CanonicalRoot::Drive(b'Y'), &[b"solo"]),
+            Some(drive_main),
+            "solo",
+            24,
+        ),
+        (
+            "same UNC share",
+            canonical(unc(b"share"), &[b"repo", b"lanes", b"a", b"b"]),
+            Some(unc_main.clone()),
+            "lanes/a/b",
+            29,
+        ),
+        (
+            "another UNC share",
+            canonical(unc(b"other"), &[b"repo", b"lanes", b"a", b"b"]),
+            Some(unc_main),
+            "a/b",
+            23,
+        ),
+    ];
+    for (id, selected, main, label, bytes) in cases {
+        let mut tree = bound(selected, ResolvedHead::OutsideGit, TreeAccess::Writer);
+        tree.main = main;
+        let input = table_input(0, Files::Bound(Box::new(tree)));
+        let expected =
+            format!("branch: main | rev 4201 | live | 0 rows | files @ {label} (no git)");
+        assert_rendered_text(id, &header::render_header(&input.header), &expected);
+        assert_parts(id, &input, 39, bytes, 0);
+    }
+
+    for (kind, root) in [
+        ("Unix", CanonicalRoot::Unix),
+        ("drive", drive),
+        ("UNC", unc(b"share")),
+    ] {
+        let path = canonical(root, &[]);
+        let mut selected = reader(ResolvedHead::OutsideGit);
+        selected.selected = path.clone();
+        check_witness(
+            &format!("S11 {kind}"),
+            selected,
+            "files @ <root> (no git)",
+            "no git",
+            "a bound tree",
+            [26, 57, 124],
+        );
+        let mut other = reader(ResolvedHead::OutsideGit);
+        other.access = TreeAccess::Reader(Designation::Other(path));
+        check_witness(
+            &format!("S12 {kind}"),
+            other,
+            "files @ outside/watch (no git)",
+            "no git",
+            "tree <root>",
+            [33, 56, 130],
+        );
+    }
+
+    for (id, main, label, widths) in [
+        ("S13", unix(&[]), "project/watch", [33, 57, 131]),
+        ("S14", unix(&[b"main"]), "site/project/watch", [38, 57, 136]),
+    ] {
+        let mut tree = reader(ResolvedHead::OutsideGit);
+        tree.selected = unix(&[b"site", b"project", b"watch"]);
+        tree.main = Some(main);
+        check_witness(
+            id,
+            tree,
+            &format!("files @ {label} (no git)"),
+            "no git",
+            "a bound tree",
+            widths,
+        );
+    }
+}
+
+fn capped_label_reader(component: &[u8]) -> BoundTree {
+    let other = canonical(CanonicalRoot::Drive(b'X'), &[component]);
+    bound(
+        unix(&[component]),
+        branch("abcdefghijklmnopqrst", Some(HEAD_ONE)),
+        TreeAccess::Reader(Designation::Other(other)),
+    )
+}
+
+#[test]
+fn files_header_renders_unborn_and_dirty_age() {
+    let mut tree = bound(
+        unix(&[b"bare"]),
+        branch("topic/long", None),
+        designated(Some("release/next")),
+    );
+    let check = |id: &str, tree, field: &str, bytes| {
+        let input = echo_input(Files::Bound(Box::new(tree)));
+        let expected = format!(
+            "branch: main | rev 4201 | live | 1 row | {field}\n\
+             reading only: tree on topic/long, branch expects release/next\n\
+             {ECHO_AND_TABLE}"
+        );
+        assert_rendered_text(id, &render(&input), &expected);
+        assert_parts(id, &input, 38, bytes, 0);
+    };
+    for (millis, age) in [
+        (0, "0s"),
+        (999, "0s"),
+        (1000, "1s"),
+        (59_999, "59s"),
+        (60_000, "1m"),
+        (3_599_999, "59m"),
+        (3_600_000, "1h"),
+        (86_399_999, "23h"),
+        (86_400_000, "1d"),
+    ] {
+        tree.dirty = Dirty::from_row(Some((17, Duration::from_millis(millis))));
+        let field = format!("files @ bare (topic/long unborn, dirty 17 {age} ago)");
+        check(age, tree.clone(), &field, 50 + age.len());
+    }
+    for (id, row) in [
+        ("absent dirty row", None),
+        ("zero dirty count", Some((0, Duration::from_secs(60)))),
+    ] {
+        tree.dirty = Dirty::from_row(row);
+        check(id, tree.clone(), "files @ bare (topic/long unborn)", 35);
+    }
+
+    let mut tree = capped_label_reader(b"abcdefghi0123456789\xff");
+    tree.dirty = Dirty::from_row(Some((12_345, Duration::from_secs(123 * 86_400))));
+    check_witness(
+        "S17",
+        tree.clone(),
+        r"files @ ...ghi0123456789\xff (...hijklmnopqrst 7c1e0a4, dirty 12345 123d ago)",
+        "abcdefghijklmnopqrst",
+        r"tree ...23456789\xff",
+        [80, 79, 200],
+    );
+    tree.dirty = Dirty::from_row(Some((123_456, Duration::from_secs(1234 * 86_400))));
+    check_witness(
+        "wide dirty count and age",
+        tree,
+        r"files @ ...ghi0123456789\xff (...hijklmnopqrst 7c1e0a4, dirty 123456 1234d ago)",
+        "abcdefghijklmnopqrst",
+        r"tree ...23456789\xff",
+        [82, 79, 202],
+    );
+}
+
+#[test]
+fn files_header_escapes_bare_labels() {
+    let tree = bound(
+        unix(&[b"a\t\xff"]),
+        ResolvedHead::OutsideGit,
+        TreeAccess::Reader(Designation::Other(unix(&[b"z\n\x7f"]))),
+    );
+    let input = echo_input(Files::Bound(Box::new(tree)));
+    let note = r"reading only: tree on no git, branch expects tree z\n\u{7f}";
+    assert_eq!(note.len(), 59);
+    let expected = format!(
+        "branch: main | rev 4201 | live | 1 row | files @ a\\t\\xff (no git)\n{note}\n{ECHO_AND_TABLE}"
+    );
+    assert_rendered_text("escaped echo", &render(&input), &expected);
+    assert_parts("escaped echo", &input, 38, 27, 0);
+
+    let cases: [(&str, &[u8], &str, usize); 3] = [
+        ("Unicode scalar", "Ω".as_bytes(), "Ω", 22),
+        (
+            "literal quote and backslash",
+            b"\"\\\r\x01",
+            "\"\\\\r\\u{1}",
+            29,
+        ),
+        ("literal field delimiter", b"x | y", "x | y", 25),
+    ];
+    for (id, component, label, bytes) in cases {
+        let tree = bound(
+            unix(&[component]),
+            ResolvedHead::OutsideGit,
+            TreeAccess::Writer,
+        );
+        let input = table_input(0, Files::Bound(Box::new(tree)));
+        let expected =
+            format!("branch: main | rev 4201 | live | 0 rows | files @ {label} (no git)\n");
+        assert_rendered_text(id, &render(&input), &expected);
+        assert_parts(id, &input, 39, bytes, 0);
+    }
+
+    let witnesses = [
+        (
+            "S16",
+            b"abcdefghi0123456789\xff".as_slice(),
+            r"files @ ...ghi0123456789\xff (...hijklmnopqrst 7c1e0a4)",
+            r"tree ...23456789\xff",
+            [58, 79, 178],
+        ),
+        (
+            "S18",
+            b"abcdefghijklmn\xff0123456789",
+            r"files @ ...lmn\xff0123456789 (...hijklmnopqrst 7c1e0a4)",
+            "tree ...0123456789",
+            [58, 77, 176],
+        ),
+        (
+            "S19",
+            b"abcdefgh\x7f0123456789abcd",
+            "files @ ...0123456789abcd (...hijklmnopqrst 7c1e0a4)",
+            "tree ...23456789abcd",
+            [55, 79, 175],
+        ),
+        (
+            "S20",
+            "abcdefghΩ0123456789abcdef".as_bytes(),
+            "files @ ...0123456789abcdef (...hijklmnopqrst 7c1e0a4)",
+            "tree ...456789abcdef",
+            [57, 79, 177],
+        ),
+    ];
+    for (id, component, files, there, widths) in witnesses {
+        let tree = capped_label_reader(component);
+        check_witness(id, tree, files, "abcdefghijklmnopqrst", there, widths);
+    }
+}
+
+#[test]
+fn files_header_distinguishes_resolved_head_states() {
+    let mut wide = [0x11; 32];
+    wide[..4].copy_from_slice(&[0x7c, 0x1e, 0x0a, 0x41]);
+    let cases = [
+        (
+            "S01",
+            ResolvedHead::Unreadable,
+            "files @ outside/watch (HEAD unreadable)",
+            "no git",
+            [42, 57, 140],
+        ),
+        (
+            "S02",
+            ResolvedHead::NonBranch(Some(HEAD_ONE)),
+            "files @ outside/watch (detached 7c1e0a4)",
+            "non-branch HEAD",
+            [43, 66, 150],
+        ),
+        (
+            "S03",
+            ResolvedHead::NonBranch(None),
+            "files @ outside/watch (non-branch HEAD)",
+            "non-branch HEAD",
+            [42, 66, 149],
+        ),
+        (
+            "S04",
+            ResolvedHead::Unprintable(Some(HEAD_ONE)),
+            "files @ outside/watch (ref unprintable 7c1e0a4)",
+            "ref unprintable",
+            [50, 66, 157],
+        ),
+        (
+            "S05/S06 (the same resolved class)",
+            ResolvedHead::Unprintable(None),
+            "files @ outside/watch (ref unprintable)",
+            "ref unprintable",
+            [42, 66, 149],
+        ),
+        (
+            "S07 (20 bytes)",
+            ResolvedHead::Detached(HEAD_ONE),
+            "files @ outside/watch (detached 7c1e0a4)",
+            "detached 7c1e0a4",
+            [43, 67, 151],
+        ),
+        (
+            "S07 (32 bytes)",
+            ResolvedHead::Detached(GitCommit::Bytes32(wide)),
+            "files @ outside/watch (detached 7c1e0a4)",
+            "detached 7c1e0a4",
+            [43, 67, 151],
+        ),
+        (
+            "S08",
+            branch("topic", None),
+            "files @ outside/watch (topic unborn)",
+            "topic",
+            [39, 56, 136],
+        ),
+        (
+            "S09",
+            ResolvedHead::OutsideGit,
+            "files @ outside/watch (no git)",
+            "no git",
+            [33, 57, 131],
+        ),
+    ];
+    for (id, head, files, here, widths) in cases {
+        check_witness(id, reader(head), files, here, "a bound tree", widths);
+    }
+}
+
+#[test]
+fn files_header_distinguishes_selected_reader_lines() {
+    let mut tree = reader(ResolvedHead::OutsideGit);
+    tree.access = designated(None);
+    check_witness(
+        "S10",
+        tree.clone(),
+        "files @ outside/watch (no git)",
+        "no git",
+        "a no-git line",
+        [33, 58, 132],
+    );
+    tree.head = ResolvedHead::Unreadable;
+    check_witness(
+        "selected in Git with unreadable HEAD",
+        tree,
+        "files @ outside/watch (HEAD unreadable)",
+        "no git",
+        "a git line",
+        [42, 55, 138],
+    );
+}
+
+#[test]
+fn files_header_cuts_ref_slots_independently() {
+    let mut tree = reader(branch("abcdefghijklmΩabcdefghijkl", Some(HEAD_ONE)));
+    tree.access = designated(Some("nopqrstuvwxyzΩ0123456789abcdef"));
+    check_witness(
+        "S15",
+        tree,
+        "files @ outside/watch (...abcdefghijkl 7c1e0a4)",
+        "...klmΩabcdefghijkl",
+        "...0123456789abcdef",
+        [50, 78, 169],
+    );
 }
