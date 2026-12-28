@@ -24,7 +24,8 @@
 //!     token stream of [LQ/lexical §11], compared byte for byte; `%% sast`, the S-expression of [LQ/canonical-ast
 //!     §4.2], compared by §4.1; `%% reads`, the reading-echo lines of [LQ/envelope §4.2], in order; `%% cast`, the
 //!     C-AST's S-expression of §4.3 in the case's context; `%% encoding`, its bytes (§6) in hex; `%% portable`, the
-//!     stored text of the definition (§8.1).
+//!     stored text of the definition (§8.1). The body of `%% nodes` supplies store facts for the renderer and is
+//!     skipped by the model.
 //!   - Renderings are read and not checked, since the model has no rendering and no JSON code (PLAN §2.2): `%% text`
 //!     and `%% json` (the text and JSON forms of a result or an error: the reference renderer's, WP-71a, and the
 //!     product's), `%% json-ir` (the JSON IR output form), `%% hex` (the bytes of an envelope structure such as a
@@ -442,6 +443,7 @@ struct Block {
     explain_id: Option<String>,
     cursor_hash: Option<String>,
     portable: Option<String>,
+    nodes: bool,
     /// A rendering no model code produces was stated: `%% text`, `%% json`, `%% json-ir`, `%% hex` or `%% transport`.
     renders: bool,
     /// The byte block `%% hex` was stated (at most one of it and `%% encoding`, [LQ/canonical-ast §9]).
@@ -628,6 +630,7 @@ fn read_blocks(text: &str) -> Result<Vec<Block>, String> {
             "cast" => b.cast = Some(joined),
             "encoding" => b.encoding = Some(joined),
             "portable" => b.portable = Some(joined),
+            "nodes" => b.nodes = true,
             // The text and JSON renderings of a result or an error, the JSON IR output form and the bytes of an
             // envelope structure: the reference renderer's (WP-71a), the JSON IR converter's and the product's. The
             // model has no rendering and no JSON code (PLAN §2.2).
@@ -641,6 +644,7 @@ fn read_blocks(text: &str) -> Result<Vec<Block>, String> {
     for (i, line) in text.lines().enumerate() {
         let Some(d) = line.strip_prefix("%% ") else {
             match &mut body {
+                Some(("nodes", _)) => {}
                 Some((_, lines)) => lines.push(line),
                 None if line.trim().is_empty() || (cur.is_none() && line.starts_with('#')) => {}
                 None => return Err(format!("line {}: text outside a case's blocks", i + 1)),
@@ -688,6 +692,12 @@ fn read_blocks(text: &str) -> Result<Vec<Block>, String> {
             "cursor-query-hash" => b.cursor_hash = one(&b.cursor_hash)?,
             // The source name of an error's text rendering: `argv`, `stdin`, `query` or `file <name>`.
             "transport" => b.renders = true,
+            "nodes" if d == "nodes" => {
+                if b.nodes {
+                    return Err(format!("line {}: a second %% {k}", i + 1));
+                }
+                body = Some((k, Vec::new()));
+            }
             "input" | "input-hex" | "input-json" | "tokens" | "sast" | "reads" | "cast"
             | "encoding" | "portable" | "json-ir" | "text" | "json" | "hex" => {
                 let given = match k {
@@ -1239,9 +1249,11 @@ fn the_runner_reads_case_files() {
                  %% portable\nDEFINE QUERY q() AS {{ MATCH (t {{id: #u:018f3c2e7a117b3c9d5e4c2f1a0b9e51}}) RETURN t }}\n\
                  %% end\n\
                  %% case error-text\n%% entry read\n%% transport argv\n%% context branch main\n%% context rev 4480\n\
+                 %% nodes\nopaque store facts\n%%ordinary body text\n\
                  %% input\nMATCH (t) RETURN t;\n%% error E005 1:19 spec\n%% text\nerror[E005 one_statement]: …\n\
                  %% json\n{{\"v\":1}}\n%% end\n\
-                 %% case rendering\n%% note a result for a stated situation\n%% text\nbranch: main | rev 4480 | 0 rows\n\
+                 %% case rendering\n%% note a result for a stated situation\n%% nodes\n\
+                 %% text\nbranch: main | rev 4480 | 0 rows\n\
                  %% json\n{{\"v\":1}}\n%% end\n\
                  %% case digest\n%% hash blake3_256 0..1 first 16 = 00000000000000000000000000000000\n%% hex\n\
                  00 ; one byte\n%% end\n"
@@ -1265,15 +1277,21 @@ fn the_runner_reads_case_files() {
             "%% case wrong-id\n%% entry read\n%% context schema core\n%% input\n\
              MATCH (t:task) WHERE t.status = 'open' AND t.priority <= 1 RETURN t ORDER BY t.priority LIMIT 5\n\
              %% explain-id q:00000000\n%% end\n\
-             %% case no-input\n%% tokens\nEOF -\n%% end\n",
+             %% case no-input\n%% tokens\nEOF -\n%% end\n\
+             %% case nodes-only\n%% nodes\nopaque store facts\n%% end\n",
         );
         let failures = run_cases(&dir).unwrap_err();
-        assert_eq!(failures.len(), 2, "{failures:?}");
+        assert_eq!(failures.len(), 3, "{failures:?}");
         assert!(
             failures[0].contains("EXPLAIN id q:dd40959e"),
             "{failures:?}"
         );
         assert!(failures[1].contains("case no-input"), "{failures:?}");
+        assert!(
+            failures[2].contains("case nodes-only ")
+                && failures[2].ends_with("no %% input, %% input-file or %% input-hex"),
+            "{failures:?}"
+        );
         let _ = std::fs::remove_file(dir.join("cases/d.cases"));
         write(
             "cases/b.cases",
@@ -1282,15 +1300,25 @@ fn the_runner_reads_case_files() {
         let failures = run_cases(&dir).unwrap_err();
         assert_eq!(failures.len(), 1);
         assert!(failures[0].contains("case wrong"), "{failures:?}");
-        write(
-            "cases/b.cases",
-            "%% case new\n%% entry read\n%% future thing\n%% input\nRETURN 1 AS x\n%% end\n",
-        );
-        let failures = run_cases(&dir).unwrap_err();
-        assert!(
-            failures[0].contains("unknown directive %% future"),
-            "{failures:?}"
-        );
+        for (contents, expected) in [
+            (
+                "%% case duplicate\n%% nodes\n%% nodes\n%% end\n",
+                "line 3: a second %% nodes",
+            ),
+            (
+                "%% case new\n%% nodes\nopaque store facts\n%% future thing\n%% end\n",
+                "line 4: unknown directive %% future",
+            ),
+            (
+                "%% case inline\n%% nodes unexpected\n%% end\n",
+                "line 2: unknown directive %% nodes",
+            ),
+        ] {
+            write("cases/b.cases", contents);
+            let failures = run_cases(&dir).unwrap_err();
+            assert_eq!(failures.len(), 1, "{failures:?}");
+            assert!(failures[0].ends_with(expected), "{failures:?}");
+        }
     });
     let _ = std::fs::remove_dir_all(&dir);
     if let Err(panic) = result {
