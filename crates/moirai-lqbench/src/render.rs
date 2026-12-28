@@ -14,11 +14,14 @@ pub fn render(input: &Input) -> String {
 
 /// Renders a typed read invocation. The recomputation request and any header report are independent.
 pub fn render_for_read(input: &Input, recompute_requested: bool) -> String {
-    let omit_child_counts = !recompute_requested
+    render_result(input, shows_child_counts(input, recompute_requested))
+}
+
+fn shows_child_counts(input: &Input, recompute_requested: bool) -> bool {
+    !(!recompute_requested
         && matches!(input.header.rev, Rev::Seq(_))
         && matches!(input.header.view, Some(View::AsOf { .. }))
-        && input.body.shape == Shape::Node;
-    render_result(input, !omit_child_counts)
+        && input.body.shape == Shape::Node)
 }
 
 fn render_result(input: &Input, show_child_counts: bool) -> String {
@@ -90,3 +93,6 @@ mod tests {
         assert_eq!(lines, expected);
     }
 }
+
+#[cfg(test)]
+mod wp22;
