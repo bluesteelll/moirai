@@ -578,14 +578,21 @@ needs no composition table.
   return `ambiguous (case collision)` (state 4, detail 26). Evaluate each class from its own direct comparisons.
   This result ends the cascade before twin content matching. It selects no target, performs no binding or spelling
   update of its own, and leaves anchor state uncomputed ([F18 §4.4]).
+- **Cloud-only spellings in an unresolved comparison.** If C has a directly unresolved comparator class and any
+  successful spelling in C or in any of its directly unresolved comparator classes is cloud-only (§4.5), the
+  ordinary unresolved spelling check produces no state, target, binding or spelling update. Continue to the twin
+  check if a twin set applies, otherwise to the remaining present-path checks (§5.4).
 - **Resolution.** For a twin set Z, let c be the file all its members denote. For each member z its recorded contents
   are R(z) = {the blob id at z in τ(H), if z ∈ τ(H)} ∪ {`FILEOBS.last_oid` of z's node in T, if z is a node's path and
   the row exists}. A member **matches** iff c's content equals some value of R(z) (compared as §2.3 prescribes).
-  - Exactly one member matches: it resolves normally (the cascade continues for it as a present path). Every other
-    member that is a node's path is `missing (not representable on this OS)` and runs no evidence source.
-  - No member or several members match: every member that is a node's path is `ambiguous (normalization collision)`
-    if all members of Z are pairwise `ceq`, else `ambiguous (case collision)`.
-  - c's content is Unavailable: every member that is a node's path is `unverified` with that reason.
+  Apply these outcomes to the node reaching the twin check using the content permitted for its evaluation. For
+  a cloud-only p the content match is `Unavailable(cloud-only)` (§4.5), even when a local member has content
+  available for its own evaluation.
+  - Exactly one member matches: the evaluated node continues normally as a present path if it is that member.
+    Otherwise it is `missing (not representable on this OS)` and runs no evidence source.
+  - No member or several members match: the evaluated node is `ambiguous (normalization collision)` if all members
+    of Z are pairwise `ceq`, else `ambiguous (case collision)`.
+  - c's content is Unavailable: the evaluated node is `unverified` with that reason.
 - No link is `ok` on a spelling match alone ([40 §2.4]).
 
 ### 3.6 Spelling differences outside twin sets ([80 §2.11.4] rule 2)
@@ -594,11 +601,13 @@ A result from the ordinary unresolved spelling check (§3.5) ends the present-pa
 
 - **Case- or normalization-only difference.** p stats in T, is in no twin set, and T's on-disk spelling of p (every
   component as the directory holds it: a settle's enumeration, `GetFinalPathNameByHandleW` on Windows, or
-  `FILEOBS.path_seen` when the read tuple equals the row, §5.2) differs from p bytewise: the link is `ok` with the
-  detail `spelling differs on disk`, and nothing is written.
+  `FILEOBS.path_seen` when the read tuple equals the row, §5.2) differs from p bytewise. If the present-path checks give
+  `ok`, render the detail `spelling differs on disk`. The detail makes no spelling write and does not determine the
+  file state. The unchanged check (§5.4 step 3) retains a recorded path-reuse ambiguity and its detail.
 - **git/case.** At a settle in a writer tree only: when p ∉ τ(H) and exactly one path q ∈ τ(H) has `fold_v1(q) =
-  fold_v1(p)`, q ≠ p, and q denotes the same file as p in T, the settle re-binds to q with provenance `git/case` ([F18]
-  R-17). Two or more such q: no re-bind (the twin rule applies to them).
+  fold_v1(p)`, q ≠ p, and q and p are established to resolve to the same sequence of directory entries in T (§3.5),
+  the settle re-binds to q with provenance `git/case` ([F18] R-17). Two or more such q: no re-bind (the twin rule
+  applies to them).
 - **Normalization rule.** p is absent; its parent directory D = `dirname(p)` exists; D is normalization-sensitive
   (`VolumeCaps` not normalization-insensitive, and on Linux no casefold flag on D). Let E be the entries e of D with
   `ceq(e, basename(p))`, `e ≠ basename(p)`, and `D/e` unbound (§4.2):
@@ -650,7 +659,8 @@ The matcher has git's semantics over `.gitignore` files, `.git/info/exclude` and
 - **Linux**: no entry is cloud-only.
 
 A cloud-only entry is never a candidate. For a cloud-only p, the resolver decides from size, mtime and id only; every
-answer that needs content is `Unavailable(cloud-only)` ([40 §4.3] step 1).
+answer that needs content is `Unavailable(cloud-only)` ([40 §4.3] step 1). When an established twin check applies to
+p, §5.4 places it before the cloud-only metadata step.
 
 ### 4.6 Trash locations ([80 §2.11.4] rule 5)
 
@@ -793,10 +803,12 @@ p is stat-ed only after §4.9's test has passed. When p stats in T, these checks
 the state ends the file cascade ([40 §4.3] step 1):
 
 1. **Ordinary unresolved spelling comparisons and twins** (§3.5), when F's twin-candidate group has at least 2
-   members. Apply the ordinary unresolved spelling check before twin content matching.
+   members. Apply the ordinary unresolved spelling check first. If it produces no result, apply the established
+   twin check when applicable, before continuing to step 2.
 2. **Cloud-only p** (§4.5): decide from size, mtime and id only.
 3. **Unchanged.** The read or settle tuple equals `FILEOBS(F, T)` → `ok` (the row's state is shown as recorded, so a
-   recorded `ambiguous (path reused; original at q)` renders as such), with the spelling detail of §3.6.
+   recorded `ambiguous (path reused; original at q)` renders as such). Apply the spelling detail of §3.6 only to an
+   `ok` result.
 4. At a **settle**, when `FILEOBS(F, T)` exists and the tuple differs:
    1. the `replaced` test (§5.4.1);
    2. the path-reuse check (§5.4.2);
@@ -1648,7 +1660,8 @@ normative here; citations of its sections resolve through this map:
     After eligibility, status and any existing binding, a present node with successful own stat and a directly
     unresolved same-fold class comparison gets the class-relative ambiguity when its class and all its directly
     unresolved comparator classes are locally available. [40 §§2.4, 4.3] and [80 §2.11.4] rule 2 mirror this rule.
-42. **Open: cloud-only and mixed unresolved spelling comparisons** (§4.5, §5.4). [40 §4.3] step 1 lists its
-    cloud-only check before twin handling. §5.4 lists cloud-only after step 1. Eligibility and precedence for
-    unresolved comparisons involving cloud-only spellings, including mixed local/cloud comparisons, require
-    separate source concordance.
+42. **Resolved (R-1068, WP-81a): cloud-only and mixed unresolved spelling comparisons** (§§3.5, 4.5, 5.4).
+    After the R-1065 ordinary check, an applicable established twin check precedes the cloud-only metadata step.
+    A successful cloud-only spelling in the evaluated class or a directly unresolved comparator class leaves the
+    ordinary unresolved comparison without a result. [40 §4.3] step 1 and [80 §2.11.4] rule 2 mirror this order
+    and fallthrough.

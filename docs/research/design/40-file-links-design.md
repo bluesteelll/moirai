@@ -306,7 +306,7 @@ Session scratchpads are refused as link targets by default. They are session-sco
     path and have a directly unresolved comparator class in the same-fold group. All successful spellings in its class
     and its directly unresolved comparator classes must be locally available. When all the direct unresolved cross-class
     pairs satisfy `ceq`, return `ambiguous (normalization collision)`. Otherwise return `ambiguous (case collision)`.
-  - **A case-only or normalization-only difference on disk is not a move.** On a case-insensitive directory, stat of the stored spelling succeeds and enumeration returns another spelling [M, 13 §1.4]. Outside a twin set the link is `ok` with the detail `spelling differs on disk (A.rs)`. On a normalization-sensitive directory (NTFS, Linux without casefold), a missing path with exactly one NFC-equal entry is `ok (normalization differs on disk)`, and two such entries are `ambiguous (normalization collision)` ([80 §2.11.4] rule 2). Git keeps the old spelling in its index, HEAD and new worktrees under `core.ignorecase=true` [M, 41 §1], so recording the disk spelling would make every other tree re-bind it back. A case change is recorded only when τ(HEAD) of a writer tree spells the new case (a committed `git mv -f`; provenance `git/case`) or through `file mv`.
+  - **A case-only or normalization-only difference on disk is not a move.** On a case-insensitive directory, stat of the stored spelling succeeds and enumeration returns another spelling [M, 13 §1.4]. Outside a twin set, an established equivalent spelling supplies the detail `spelling differs on disk (A.rs)` only when the present-path checks independently give `ok` (§4.3 step 1, [F20 §§3.6, 5.4]). The unchanged check preserves the recorded state, including any path-reuse ambiguity. On a normalization-sensitive directory (NTFS, Linux without casefold), a missing path with exactly one NFC-equal entry is `ok (normalization differs on disk)`, and two such entries are `ambiguous (normalization collision)` ([80 §2.11.4] rule 2). Git keeps the old spelling in its index, HEAD and new worktrees under `core.ignorecase=true` [M, 41 §1], so recording the disk spelling would make every other tree re-bind it back. A case change is recorded only when τ(HEAD) of a writer tree spells the new case (a committed `git mv -f`; provenance `git/case`) or through `file mv`.
   - On a case-sensitive directory (Linux, macOS with a case-sensitive volume, or a case-sensitive NTFS directory), `a.rs` and `A.rs` are different names and the normal rules apply.
 - **Reparse points.** A link names the link itself. Resolution never follows a symlink or junction out of the root.
 - **Hard links.** Two paths share one file id. File-id evidence (E3) excludes paths already bound to another node.
@@ -873,13 +873,18 @@ Inputs:
 1. STAT p   (reads: GetFileAttributesExW, 17-67 µs [M 13 §1.7]; settles: directory enumeration with
              FileIdExtdDirectoryInfo, 12-22 µs per entry warm [M 09 §8]; per OS [80 §2.11.1]: statx (+ one
              name_to_handle_at for identity) and getdents64 on Linux, lstat and getattrlistbulk on macOS)
-   cloud-only entry (§4.6) → decide from size, mtime and id only; content-dependent answers unverified(cloud-only)
-   present → ordinary unresolved spelling comparison ([F20 §3.5]) → return its qualified ambiguity when it decides
-           → twin set (§2.4): only the twin whose content is on disk resolves; the others
-             missing (not representable on this OS); no match or several → ambiguous (case/normalization collision)
-           → case- or normalization-only difference under the directory's equivalence → ok ("spelling differs on disk")
+   present → ordinary unresolved spelling comparison ([F20 §3.5]) → return its qualified ambiguity when it decides;
+             a successful cloud-only spelling in the evaluated class or a directly unresolved comparator class
+             leaves that comparison without a result
+           → twin set (§2.4; [F20 §3.5]): a sole match at p continues; a sole match at another spelling →
+             missing (not representable on this OS); no match or several → ambiguous (case/normalization collision);
+             unavailable content → unverified with that reason (cloud-only for a cloud-only p)
+           → cloud-only p (§4.6) → decide from size, mtime and id only; content-dependent answers unverified(cloud-only)
            → stat quadruple equals FILEOBS → ok (FILEOBS.state may carry ambiguous(path reused), shown as such)
            → else ok, content changed if oid(p) ∉ {o, last_oid}  (hash only when anchors need the bytes, or at settle)
+           [Present-path spelling detail outside twin sets ([F20 §3.6]): a different spelling established under the
+            directory's equivalence adds "spelling differs on disk" only to an independently decided ok. Retain the
+            recorded state when the unchanged check applies ([F20 §5.4]); the spelling detail writes nothing.]
            → settle only: REPLACED test (§4.4)
            → settle only: file id ≠ FILEOBS.file_id → one OpenFileById(FILEOBS.file_id) (0.24-0.57 ms; macOS: fsgetpath;
              Linux: DIRMAP frontier, a hit counting only with the stored handle digest, else unverified(budget);
