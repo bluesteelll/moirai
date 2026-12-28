@@ -520,7 +520,7 @@ A verdict never carries `blocks` (X5): `gates` constrains `complete` (exit 6 wit
 | I37′ | At merge, `parent` moves are applied and the implied I5′ edges re-derived before any precedence edge is checked. |
 | I38′ | Every field of a commit's canonical form (§4.6) has exactly one carrier in the image (§5b.4 table); the importer recomputes every native commit id from the trailers plus the tree diff against the first parent, for every commit kind including `sync`. |
 | I39′ | A tombstone file carries every out-edge the store retains for the dead node (flagged structural edges marked `flagged`, historical edges as-is), so `has_dangling` and the reverse index after import equal the exporting store's. |
-| I40′ | Body bytes survive export and import exactly; the only normalisation a body ever receives is CRLF → LF in the store at write time, never in the image codec. |
+| I40′ | The canonical image codec preserves body bytes exactly on export and import; the only normalisation of supplied body text is the conversion of each CRLF pair and each lone CR to one LF in the store at write time (§5b.2 rule 7). |
 | I41′ | Staging refs exist per `(dst, src)` pair; a staged merge or sync of one pair never blocks another pair. |
 | I42′ | A commit's `affected` list names every node whose value of any derived predicate (including `unblocked`) changed, or the commit carries `affected_complete = 0` and as-of derivation recomputes instead of trusting it ([50] F15, F16). |
 | I43′ | A commit's unhashed `append_hlc` is monotonic in `seq` order (checked on append) ([50] F14). |
