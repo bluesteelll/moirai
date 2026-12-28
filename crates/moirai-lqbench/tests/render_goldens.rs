@@ -9,14 +9,16 @@ use std::time::Duration;
 use moirai_lqbench::header::{self, PartCounts};
 use moirai_lqbench::input::{
     self, AcrossGroup, AcrossValue, BlockerReason, BlockerRow, Body, BoundTree, CanonicalPath,
-    CanonicalRoot, ChangeRow, Designation, DiffAspect, DiffChange, DiffContent, DiffDropped,
-    DiffMode, DiffOrigin, DiffRow, DiffSide, Dirty, Files, Flag, Footer, GitCommit, Header, Input,
-    LinksAction, LinksHandle, LinksPart, LinksRow, LinksSource, LinksState, NodeRow, Recompute,
-    ResolvedHead, Row, Shape, ShortRef, Tombstone, TreeAccess, Value as LqValue, View,
+    CanonicalRoot, ChangeRow, ConflictFacts, Designation, DiffAspect, DiffChange, DiffContent,
+    DiffDropped, DiffMode, DiffOrigin, DiffRow, DiffSide, Dirty, Files, Flag, Footer, GitCommit,
+    Header, Input, LinksAction, LinksHandle, LinksPart, LinksRow, LinksSource, LinksState,
+    NamedDisplayContext, NamedDisplayFacts, NamedDisplayKind, NamedDisplayOccurrence, NodeRow,
+    Recompute, ResolvedHead, Row, Shape, ShortRef, Tombstone, TreeAccess, Value as LqValue, View,
+    ViolationFacts,
 };
 use moirai_lqbench::render::{render, render_for_read};
 use moirai_lqbench::shape::{render_body, render_table};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 fn render_dir() -> PathBuf {
     let root = env!("CARGO_MANIFEST_DIR");
@@ -1672,6 +1674,1642 @@ fn links_rejects_unadmitted_action_encoding() {
             input::load_value(&fixture).map(|value| value.body),
         );
     }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn shape_conflict_named() {
+    check_case("shape-conflict-named");
+}
+
+#[test]
+fn shape_violation_named() {
+    check_case("shape-violation-named");
+}
+
+fn named_cell(value: &Value) -> LqValue {
+    match value["type"].as_str().expect("fixture cell tag") {
+        "absent" => LqValue::Absent,
+        "text" => LqValue::Text {
+            text: value["text"].as_str().unwrap().into(),
+            free: value["free"].as_bool().unwrap(),
+        },
+        "node" => LqValue::Node {
+            id: value["node"].as_u64().unwrap(),
+            deleted: value["deleted"].as_bool().unwrap(),
+        },
+        "revision" => LqValue::Revision(value["revision"].as_u64().unwrap()),
+        "commit" => LqValue::Commit(value["commit"].as_str().unwrap().into()),
+        "int" => LqValue::Int(value["int"].as_i64().unwrap()),
+        other => panic!("unexpected fixture cell tag {other}"),
+    }
+}
+
+fn named_text(value: &Value) -> Option<String> {
+    value.as_str().map(String::from)
+}
+
+fn named_kind(value: &Value) -> NamedDisplayKind {
+    match value.as_str() {
+        Some("conflict") => NamedDisplayKind::Conflict,
+        Some("violation") => NamedDisplayKind::Violation,
+        other => panic!("unexpected typed fixture kind {other:?}"),
+    }
+}
+
+fn named_typed_facts(value: &Value) -> Option<NamedDisplayFacts> {
+    if value.is_null() {
+        return None;
+    }
+    let display = match named_kind(&value["shape"]) {
+        NamedDisplayKind::Conflict => {
+            let operand = |key| {
+                value
+                    .get(key)
+                    .filter(|cell| !cell.is_null())
+                    .map(named_cell)
+            };
+            NamedDisplayFacts::Conflict(Box::new(ConflictFacts {
+                key: named_text(&value["key"]),
+                class: named_text(&value["class"]),
+                base: operand("base"),
+                ours: operand("ours"),
+                theirs: operand("theirs"),
+                commit_kind: named_text(&value["commit_kind"]),
+                commit_seq: value["commit_seq"].as_u64(),
+                applicable: value["applicable"].as_bool(),
+            }))
+        }
+        NamedDisplayKind::Violation => NamedDisplayFacts::Violation(ViolationFacts {
+            key: named_text(&value["key"]),
+            class: named_text(&value["class"]),
+            detail: named_text(&value["detail"]),
+            suggested: value.get("suggested").map(named_text),
+        }),
+    };
+    Some(display)
+}
+
+fn named_typed_context(value: &Value) -> Option<NamedDisplayContext> {
+    if value.is_null() {
+        return None;
+    }
+    let bound_rows = value["bound_rows"].as_u64();
+    let context = match named_kind(&value["shape"]) {
+        NamedDisplayKind::Conflict => NamedDisplayContext::Conflict {
+            bound_rows,
+            tx_on: named_text(&value["tx_on"]),
+        },
+        NamedDisplayKind::Violation => NamedDisplayContext::Violation {
+            bound_rows,
+            src: named_text(&value["src"]),
+            dst: named_text(&value["dst"]),
+        },
+    };
+    Some(context)
+}
+
+fn named_columns(body: &Value) -> Vec<String> {
+    body["columns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|column| column.as_str().unwrap().into())
+        .collect()
+}
+
+fn named_cells(cells: &Value) -> Vec<LqValue> {
+    cells.as_array().unwrap().iter().map(named_cell).collect()
+}
+
+fn named_typed_body(body: &Value) -> input::LoadResult<Body> {
+    let occurrences = body["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| NamedDisplayOccurrence {
+            cells: named_cells(&row["cells"]),
+            display: named_typed_facts(&row["display"]),
+        })
+        .collect();
+    Body::named_display_result(
+        named_kind(&body["shape"]),
+        named_columns(body),
+        occurrences,
+        named_typed_context(&body["context"]),
+    )
+}
+
+fn named_typed_input(document: &Value, body: Body) -> Input {
+    let header = &document["header"];
+    let view = match header["view"]["kind"].as_str() {
+        None => None,
+        Some("staged") => Some(View::Staged),
+        other => panic!("unexpected named fixture view {other:?}"),
+    };
+    Input {
+        header: Header::base(
+            header["branch"].as_str().unwrap(),
+            header["rev"]["seq"].as_u64().unwrap(),
+            view,
+            header["rows"].as_u64().unwrap(),
+        ),
+        reads: Vec::new(),
+        body,
+        footer: Footer {
+            live_page: false,
+            duplicate_rows: 0,
+            bodies_dropped: false,
+            diagnostics: Vec::new(),
+        },
+    }
+}
+
+fn named_doc(kind: &str, columns: &[&str], rows: Vec<Value>, context: Value) -> Value {
+    json!({
+        "header":{"branch":"synthetic/display","rev":{"kind":"seq","seq":90},"rows":rows.len()},
+        "reads":[],
+        "body":{"shape":kind,"columns":columns,"rows":rows,"context":context},
+        "footer":{"live_page":false,"duplicate_rows":0,"diagnostics":[]}
+    })
+}
+
+fn named_text_cell(text: &str, free: bool) -> Value {
+    json!({"type":"text","text":text,"free":free})
+}
+
+fn named_conflict(key: &str, seq: u64, applicable: Option<bool>, cells: Vec<Value>) -> Value {
+    json!({
+        "cells": cells,
+        "display": {
+            "shape":"conflict", "key":key, "class":"TextHunk", "commit_kind":"sync",
+            "commit_seq":seq, "applicable":applicable, "base":{"type":"absent"},
+            "ours":{"type":"absent"}, "theirs":{"type":"absent"}
+        },
+    })
+}
+
+fn named_violation(key: &str, detail: &str, suggested: Option<&str>, cells: Vec<Value>) -> Value {
+    json!({
+        "cells": cells,
+        "display": {
+            "shape":"violation", "key":key, "class":"QueryInvalid",
+            "detail":detail, "suggested":suggested
+        },
+    })
+}
+
+fn named_envelope(branch: &str, count: usize, body: &str) -> String {
+    let rows = if count == 1 { "row" } else { "rows" };
+    format!("branch: {branch} | rev 90 | {count} {rows}\n{body}")
+}
+
+fn named_first_difference(actual: &str, expected: &str) -> Option<usize> {
+    if actual == expected {
+        return None;
+    }
+    let diff = actual
+        .bytes()
+        .zip(expected.bytes())
+        .position(|(left, right)| left != right);
+    Some(diff.unwrap_or(actual.len().min(expected.len())))
+}
+
+fn observe_named_route(
+    failures: &mut Vec<String>,
+    label: &str,
+    route: &str,
+    result: input::LoadResult<Input>,
+    expected: Result<&str, &str>,
+) {
+    let (error, output) = match result {
+        Ok(input) => (None, render(&input)),
+        Err(error) => (Some(error), String::new()),
+    };
+    let expected_error = expected.err();
+    let expected_output = expected.unwrap_or_default();
+    let first_difference = named_first_difference(&output, expected_output);
+    let qualified = format!("{label}|{route}");
+    println!(
+        "{qualified}|admission={:?}|bytes={}|final_lf={}|first_difference={first_difference:?}",
+        error.as_deref().unwrap_or("ok"),
+        output.len(),
+        output.ends_with('\n'),
+    );
+    if error.as_deref() != expected_error {
+        failures.push(format!(
+            "{qualified}: expected admission {expected_error:?}, got {error:?}"
+        ));
+    }
+    if let Some(at) = first_difference {
+        failures.push(format!(
+            "{qualified}: first differing byte or length at {at}, expected {expected_output:?}, got {output:?}"
+        ));
+    }
+}
+
+fn observe_named(
+    failures: &mut Vec<String>,
+    label: &str,
+    document: &Value,
+    expected: Result<&str, &str>,
+) {
+    observe_named_route(
+        failures,
+        label,
+        "typed",
+        named_typed_body(&document["body"]).map(|body| named_typed_input(document, body)),
+        expected,
+    );
+    observe_named_wire(failures, label, document, expected);
+}
+
+fn observe_named_wire(
+    failures: &mut Vec<String>,
+    label: &str,
+    document: &Value,
+    expected: Result<&str, &str>,
+) {
+    for (route, result) in [
+        ("load_value", input::load_value(document)),
+        ("load", input::load(&document.to_string())),
+    ] {
+        observe_named_route(failures, label, route, result, expected);
+    }
+}
+
+fn observe_named_body(failures: &mut Vec<String>, label: &str, document: &Value, body: &str) {
+    let branch = document["header"]["branch"].as_str().unwrap();
+    let rows = document["header"]["rows"].as_u64().unwrap() as usize;
+    observe_named(
+        failures,
+        label,
+        document,
+        Ok(&named_envelope(branch, rows, body)),
+    );
+}
+
+fn named_fixture(id: &str) -> Value {
+    cases().remove(id).expect("named golden fixture")
+}
+
+const CONFLICT_REVERSED: &str = r###"#9.body TextHunk base=- ours=- theirs=- (sync rev 31)
+  resolve: TX ON lane/review { RESOLVE '#9.body' TAKE OURS }   (or THEIRS, BASE, VALUE $text)
+#9.body TextHunk base=- ours=- theirs=- (sync rev 12)
+  resolve: TX ON lane/review { RESOLVE '#9.body' TAKE OURS }   (or THEIRS, BASE, VALUE $text)
+"###;
+
+const CONFLICT_DISTINCT: &str = r###"#4.body TextHunk base=- ours="x y" theirs=- (sync rev 41)
+  resolve: TX ON "lane/review\n" { RESOLVE '#4.body' TAKE OURS }   (or THEIRS, BASE, VALUE $text)
+#6.body TextHunk base="first\nsecond" ours="\"ours\"" theirs=- (sync rev 7)
+  resolve: TX ON "lane/review\n" { RESOLVE '#6.body' TAKE OURS }   (or THEIRS, BASE, VALUE $text)
+"###;
+
+const CONFLICT_KEY_PAIR: &str = r###""query:`a\r\n\t\u{0}\u{1f}\u{7f}b`" TextHunk base=- ours=- theirs=- (sync rev 7)
+query:`a\r\n\t\u{0}\u{1f}\u{7f}b` TextHunk base=- ours=- theirs=- (sync rev 8)
+  resolve: TX ON lane/a { RESOLVE 'query:`a\\r\\n\\t\\u{0}\\u{1f}\\u{7f}b`' TAKE OURS }   (or THEIRS, BASE, VALUE $text)
+"###;
+
+const CONFLICT_AWKWARD_KEYS: &str = r###"query:`O'Brien\Q"red"`` review` TextHunk base=- ours=- theirs=- (sync rev 7)
+  resolve: TX ON "lane/review one" { RESOLVE 'query:`O\'Brien\\Q"red"`` review`' TAKE OURS }   (or THEIRS, BASE, VALUE $text)
+"query:`O'Brien\\Q\n\"red\"`` review`" TextHunk base=- ours=- theirs=- (sync rev 7)
+"###;
+
+const VIOLATION_DETAILS: &str = r###"- QueryInvalid "Invalid query query:`a\r\n\t\u{0}\u{1b}\u{7f}b`"
+  suggested: TX ON stage/review { RESOLVE '#4.body' TAKE OURS }, then moirai merge --continue lane/review --into main
+- QueryInvalid Invalid query query:`a\r\n\t\u{0}\u{1b}\u{7f}b`
+- QueryInvalid "\"Invalid query query:`a\\r\\n\\t\\u{0}\\u{1b}\\u{7f}b`\""
+"###;
+
+const VIOLATION_WHITESPACE: &str =
+    "- QueryInvalid  note \n- QueryInvalid \n- QueryInvalid  \"quoted\"\n- QueryInvalid   \n";
+
+const VIOLATION_KEY_PAIR: &str = r###""query:`a\r\n\t\u{0}\u{1f}\u{7f}b`" QueryInvalid First.
+query:`a\r\n\t\u{0}\u{1f}\u{7f}b` QueryInvalid Second.
+"###;
+
+const VIOLATION_PREPARED: &str = r###"- QueryInvalid The supplied text says "review"; literal marker \n.
+  suggested: TX ON "stage/review\n" { RESOLVE '#4.body' TAKE OURS }, then moirai merge --continue 'lane/review one' --into "team's main"
+query:note QueryInvalid No statement.
+"###;
+
+const CONFLICT_RECIPE_TAIL: &str = "' TAKE OURS }   (or THEIRS, BASE, VALUE $text)\n";
+const VIOLATION_STATEMENT: &str = "TX ON stage/review { RESOLVE '#4.body' TAKE OURS }";
+const CONTROLLED_KEY: &str = "query:`a\r\n\t\0\u{1f}\u{7f}b`";
+const LITERAL_KEY: &str = r"query:`a\r\n\t\u{0}\u{1f}\u{7f}b`";
+const CONTROL_ESCAPES: &[(char, &str)] = &[
+    ('\0', r"\u{0}"),
+    ('\x01', r"\u{1}"),
+    ('\x02', r"\u{2}"),
+    ('\x03', r"\u{3}"),
+    ('\x04', r"\u{4}"),
+    ('\x05', r"\u{5}"),
+    ('\x06', r"\u{6}"),
+    ('\x07', r"\u{7}"),
+    ('\x08', r"\u{8}"),
+    ('\t', r"\t"),
+    ('\n', r"\n"),
+    ('\x0b', r"\u{b}"),
+    ('\x0c', r"\u{c}"),
+    ('\r', r"\r"),
+    ('\x0e', r"\u{e}"),
+    ('\x0f', r"\u{f}"),
+    ('\x10', r"\u{10}"),
+    ('\x11', r"\u{11}"),
+    ('\x12', r"\u{12}"),
+    ('\x13', r"\u{13}"),
+    ('\x14', r"\u{14}"),
+    ('\x15', r"\u{15}"),
+    ('\x16', r"\u{16}"),
+    ('\x17', r"\u{17}"),
+    ('\x18', r"\u{18}"),
+    ('\x19', r"\u{19}"),
+    ('\x1a', r"\u{1a}"),
+    ('\x1b', r"\u{1b}"),
+    ('\x1c', r"\u{1c}"),
+    ('\x1d', r"\u{1d}"),
+    ('\x1e', r"\u{1e}"),
+    ('\x1f', r"\u{1f}"),
+    ('\x7f', r"\u{7f}"),
+];
+const UNUSABLE_FRAGMENTS: &[&str] = &[
+    "",
+    " ",
+    " first",
+    "last ",
+    "in\tternal",
+    "in\nternal",
+    "in\rternal",
+    "in\x1bternal",
+    "in\x7fternal",
+];
+
+fn remove_named_field(value: &mut Value, key: &str) {
+    value.as_object_mut().expect("fixture object").remove(key);
+}
+
+fn without_named_column(document: &mut Value, column: &str) {
+    let columns = document["body"]["columns"].as_array_mut().unwrap();
+    let index = columns.iter().position(|name| name == column).unwrap();
+    columns.remove(index);
+    for row in document["body"]["rows"].as_array_mut().unwrap() {
+        row["cells"].as_array_mut().unwrap().remove(index);
+    }
+}
+
+fn named_conflict_pair(columns: &[&str]) -> Value {
+    let mut rows = [12, 31].map(|seq| {
+        let cells = columns
+            .iter()
+            .map(|column| match *column {
+                "key" => named_text_cell("#9.body", false),
+                "class" => named_text_cell("TextHunk", false),
+                "base" | "ours" | "theirs" => json!({"type":"absent"}),
+                other => panic!("unexpected fixture column {other}"),
+            })
+            .collect();
+        named_conflict("#9.body", seq, Some(true), cells)
+    });
+    rows.reverse();
+    named_doc(
+        "conflict",
+        columns,
+        rows.into(),
+        json!({"shape":"conflict","tx_on":"lane/review"}),
+    )
+}
+
+fn named_fixture_lines(text: &str, indices: &[usize]) -> String {
+    let lines: Vec<_> = text.split_inclusive('\n').collect();
+    indices.iter().map(|index| lines[*index]).collect()
+}
+
+#[test]
+fn named_conflict_typed_and_wire_display() {
+    let mut failures = Vec::new();
+    let id = "shape-conflict-named";
+    observe_named(
+        &mut failures,
+        "q16/conflict",
+        &named_fixture(id),
+        Ok(&golden_text(id)),
+    );
+
+    let pair = named_conflict_pair(&["key", "class", "base", "ours", "theirs"]);
+    observe_named_body(
+        &mut failures,
+        "conflict/equal-reversed",
+        &pair,
+        CONFLICT_REVERSED,
+    );
+
+    let quoted_ref = r#""lane/review\n""#;
+    let base_6 = named_text_cell("first\nsecond", true);
+    let ours_6 = named_text_cell("\"ours\"", true);
+    let ours_4 = named_text_cell("x y", true);
+    let absent = || json!({"type":"absent"});
+    let mut row_6 = named_conflict(
+        "#6.body",
+        7,
+        Some(true),
+        vec![
+            named_text_cell("#6.body", false),
+            base_6.clone(),
+            ours_6.clone(),
+            absent(),
+            json!({"type":"revision","revision":7}),
+            named_text_cell("decoy", true),
+        ],
+    );
+    row_6["display"]["base"] = base_6;
+    row_6["display"]["ours"] = ours_6;
+    let mut row_4 = named_conflict(
+        "#4.body",
+        41,
+        Some(true),
+        vec![
+            named_text_cell("#4.body", false),
+            absent(),
+            ours_4.clone(),
+            absent(),
+            json!({"type":"revision","revision":41}),
+            named_text_cell("decoy", true),
+        ],
+    );
+    row_4["display"]["ours"] = ours_4;
+    let mut distinct = named_doc(
+        "conflict",
+        &["key", "base", "ours", "theirs", "commit", "hint"],
+        vec![row_6, row_4].into_iter().rev().collect(),
+        json!({"shape":"conflict","tx_on":quoted_ref}),
+    );
+    observe_named_body(
+        &mut failures,
+        "conflict/distinct-with-commit",
+        &distinct,
+        CONFLICT_DISTINCT,
+    );
+    without_named_column(&mut distinct, "commit");
+    observe_named_body(
+        &mut failures,
+        "conflict/distinct-projected",
+        &distinct,
+        CONFLICT_DISTINCT,
+    );
+
+    let mut header_ref = distinct.clone();
+    header_ref["header"]["branch"] = "synthetic/other".into();
+    observe_named_body(
+        &mut failures,
+        "conflict/independent-header-ref",
+        &header_ref,
+        CONFLICT_DISTINCT,
+    );
+
+    let omit_second_action = named_fixture_lines(CONFLICT_DISTINCT, &[0, 1, 2]);
+    let first_lines = named_fixture_lines(CONFLICT_DISTINCT, &[0, 2]);
+    for marker in [None, Some(Value::Null), Some(false.into())] {
+        let mut document = distinct.clone();
+        let display = &mut document["body"]["rows"][1]["display"];
+        if let Some(marker) = &marker {
+            display["applicable"] = marker.clone();
+        } else {
+            remove_named_field(display, "applicable");
+        }
+        observe_named_body(
+            &mut failures,
+            &format!("conflict/mark-second-{marker:?}"),
+            &document,
+            &omit_second_action,
+        );
+    }
+    let mut neither = distinct.clone();
+    for row in neither["body"]["rows"].as_array_mut().unwrap() {
+        remove_named_field(&mut row["display"], "applicable");
+    }
+    observe_named_body(
+        &mut failures,
+        "conflict/neither-applicable",
+        &neither,
+        &first_lines,
+    );
+    for fragment in [None, Some(Value::Null)].into_iter().chain(
+        UNUSABLE_FRAGMENTS
+            .iter()
+            .map(|fragment| Some(json!(fragment))),
+    ) {
+        let mut document = distinct.clone();
+        let context = &mut document["body"]["context"];
+        if let Some(fragment) = &fragment {
+            context["tx_on"] = fragment.clone();
+        } else {
+            remove_named_field(context, "tx_on");
+        }
+        observe_named_body(
+            &mut failures,
+            &format!("conflict/tx-on-{fragment:?}"),
+            &document,
+            &first_lines,
+        );
+    }
+    let unicode_ref = "\u{a0}\"lane/review one\\n\"\u{a0}";
+    let mut document = distinct.clone();
+    document["body"]["context"]["tx_on"] = unicode_ref.into();
+    observe_named_body(
+        &mut failures,
+        "conflict/ascii-only-fragment-boundary",
+        &document,
+        &CONFLICT_DISTINCT.replace(quoted_ref, unicode_ref),
+    );
+
+    for (label, keys, tx_on, revisions, want) in [
+        (
+            "raw-and-literal-key",
+            [CONTROLLED_KEY, LITERAL_KEY],
+            "lane/a",
+            [7, 8],
+            CONFLICT_KEY_PAIR,
+        ),
+        (
+            "awkward-keys",
+            [
+                r#"query:`O'Brien\Q"red"`` review`"#,
+                "query:`O'Brien\\Q\n\"red\"`` review`",
+            ],
+            "\"lane/review one\"",
+            [7, 7],
+            CONFLICT_AWKWARD_KEYS,
+        ),
+    ] {
+        let rows = keys
+            .into_iter()
+            .zip(revisions)
+            .map(|(key, seq)| {
+                named_conflict(key, seq, Some(true), vec![named_text_cell(key, false)])
+            })
+            .collect();
+        let fixture = named_doc(
+            "conflict",
+            &["key"],
+            rows,
+            json!({"shape":"conflict","tx_on":tx_on}),
+        );
+        observe_named_body(&mut failures, label, &fixture, want);
+    }
+
+    for &(control, escape) in CONTROL_ESCAPES {
+        let key = format!("query:`a{control}b`");
+        let fixture = named_doc(
+            "conflict",
+            &[],
+            vec![named_conflict(&key, 7, Some(true), vec![])],
+            json!({"shape":"conflict","tx_on":"lane/a"}),
+        );
+        let want = format!("\"query:`a{escape}b`\" TextHunk base=- ours=- theirs=- (sync rev 7)\n");
+        observe_named_body(
+            &mut failures,
+            &format!("conflict/control-u+{:04x}", control as u32),
+            &fixture,
+            &want,
+        );
+    }
+    let long = "x".repeat(130);
+    let key = format!("query:`{long}\n\u{e9}`");
+    let fixture = named_doc(
+        "conflict",
+        &[],
+        vec![named_conflict(&key, 7, Some(true), vec![])],
+        json!({"shape":"conflict","tx_on":"lane/a"}),
+    );
+    let want =
+        format!("\"query:`{long}\\n\u{e9}`\" TextHunk base=- ours=- theirs=- (sync rev 7)\n");
+    observe_named_body(&mut failures, "conflict/untruncated-key", &fixture, &want);
+
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn named_violation_typed_and_wire_display() {
+    let mut failures = Vec::new();
+    let id = "shape-violation-named";
+    observe_named(
+        &mut failures,
+        "q16/violation",
+        &named_fixture(id),
+        Ok(&golden_text(id)),
+    );
+
+    let context = json!({"shape":"violation","src":"lane/review","dst":"main"});
+    let details = [
+        "Invalid query query:`a\r\n\t\0\x1b\x7fb`",
+        r"Invalid query query:`a\r\n\t\u{0}\u{1b}\u{7f}b`",
+        r#""Invalid query query:`a\r\n\t\u{0}\u{1b}\u{7f}b`""#,
+    ];
+    let rows = details
+        .into_iter()
+        .enumerate()
+        .map(|(index, detail)| {
+            let suggested = (index == 0).then_some(VIOLATION_STATEMENT);
+            let suggestion_cell =
+                suggested.map_or(json!({"type":"absent"}), |text| named_text_cell(text, true));
+            named_violation(
+                "-",
+                detail,
+                suggested,
+                vec![named_text_cell(detail, true), suggestion_cell],
+            )
+        })
+        .collect();
+    let document = named_doc("violation", &["detail", "suggested"], rows, context.clone());
+    for (label, removed) in [
+        ("visible", &[][..]),
+        ("detail-projected", &["detail"][..]),
+        ("suggestion-projected", &["suggested"][..]),
+        ("both-projected", &["detail", "suggested"][..]),
+    ] {
+        let mut projection = document.clone();
+        for column in removed {
+            without_named_column(&mut projection, column);
+        }
+        observe_named_body(&mut failures, label, &projection, VIOLATION_DETAILS);
+    }
+
+    let rows = [" note ", "", " \"quoted\"", "  "]
+        .into_iter()
+        .map(|detail| named_violation("-", detail, None, vec![]))
+        .collect();
+    let document = named_doc("violation", &[], rows, json!({"shape":"violation"}));
+    observe_named_body(
+        &mut failures,
+        "violation/whitespace",
+        &document,
+        VIOLATION_WHITESPACE,
+    );
+
+    let document = named_doc(
+        "violation",
+        &["key"],
+        vec![
+            named_violation(
+                CONTROLLED_KEY,
+                "First.",
+                None,
+                vec![named_text_cell(CONTROLLED_KEY, false)],
+            ),
+            named_violation(
+                LITERAL_KEY,
+                "Second.",
+                None,
+                vec![named_text_cell(LITERAL_KEY, false)],
+            ),
+        ],
+        context.clone(),
+    );
+    observe_named_body(
+        &mut failures,
+        "violation/key-pair",
+        &document,
+        VIOLATION_KEY_PAIR,
+    );
+    let controlled_action = named_doc(
+        "violation",
+        &[],
+        vec![named_violation(
+            CONTROLLED_KEY,
+            "First.",
+            Some(VIOLATION_STATEMENT),
+            vec![],
+        )],
+        context.clone(),
+    );
+    let control_want = named_fixture_lines(VIOLATION_KEY_PAIR, &[0])
+        + &named_fixture_lines(VIOLATION_DETAILS, &[1]);
+    observe_named_body(
+        &mut failures,
+        "violation/controlled-key-with-statement",
+        &controlled_action,
+        &control_want,
+    );
+
+    let statement = r#"TX ON "stage/review\n" { RESOLVE '#4.body' TAKE OURS }"#;
+    let src = "'lane/review one'";
+    let dst = "\"team's main\"";
+    let mut prepared = named_doc(
+        "violation",
+        &["suggested"],
+        vec![
+            named_violation(
+                "-",
+                r#"The supplied text says "review"; literal marker \n."#,
+                Some(statement),
+                vec![named_text_cell(statement, true)],
+            ),
+            named_violation(
+                "query:note",
+                "No statement.",
+                None,
+                vec![json!({"type":"absent"})],
+            ),
+        ],
+        json!({"shape":"violation","src":src,"dst":dst}),
+    );
+    observe_named_body(
+        &mut failures,
+        "violation/prepared-selected",
+        &prepared,
+        VIOLATION_PREPARED,
+    );
+    let mut projected = prepared.clone();
+    without_named_column(&mut projected, "suggested");
+    observe_named_body(
+        &mut failures,
+        "violation/prepared-projected",
+        &projected,
+        VIOLATION_PREPARED,
+    );
+    let no_action = named_fixture_lines(VIOLATION_PREPARED, &[0, 2]);
+    for slot in ["src", "dst", "suggested"] {
+        for fragment in [None, Some(Value::Null)].into_iter().chain(
+            UNUSABLE_FRAGMENTS
+                .iter()
+                .map(|fragment| Some(json!(fragment))),
+        ) {
+            let mut probe = prepared.clone();
+            if slot == "suggested" {
+                let value = fragment.clone().unwrap_or(Value::Null);
+                probe["body"]["rows"][0]["cells"][0] = value
+                    .as_str()
+                    .map_or(json!({"type":"absent"}), |text| named_text_cell(text, true));
+                probe["body"]["rows"][0]["display"]["suggested"] = value;
+            } else if let Some(fragment) = &fragment {
+                probe["body"]["context"][slot] = fragment.clone();
+            } else {
+                remove_named_field(&mut probe["body"]["context"], slot);
+            }
+            observe_named_body(
+                &mut failures,
+                &format!("violation/{slot}-{fragment:?}"),
+                &probe,
+                &no_action,
+            );
+        }
+
+        let old = match slot {
+            "src" => src,
+            "dst" => dst,
+            _ => statement,
+        };
+        let unicode_fragment = format!("\u{a0}{old}\u{a0}");
+        let mut probe = prepared.clone();
+        if slot == "suggested" {
+            probe["body"]["rows"][0]["cells"][0] = named_text_cell(&unicode_fragment, true);
+            probe["body"]["rows"][0]["display"]["suggested"] = unicode_fragment.clone().into();
+        } else {
+            probe["body"]["context"][slot] = unicode_fragment.clone().into();
+        }
+        observe_named_body(
+            &mut failures,
+            &format!("violation/ascii-only-{slot}"),
+            &probe,
+            &VIOLATION_PREPARED.replace(old, &unicode_fragment),
+        );
+    }
+    let mut no_refs = prepared.clone();
+    no_refs["body"]["context"] = json!({"shape":"violation"});
+    observe_named_body(&mut failures, "violation/no-refs", &no_refs, &no_action);
+
+    prepared["body"]["rows"][1]["display"]["suggested"] = statement.into();
+    prepared["body"]["rows"][1]["cells"][0] = named_text_cell(statement, true);
+    let repeated_action = named_fixture_lines(VIOLATION_PREPARED, &[0, 1, 2, 1]);
+    observe_named_body(
+        &mut failures,
+        "violation/suggestion-on-both",
+        &prepared,
+        &repeated_action,
+    );
+
+    for &(control, escape) in CONTROL_ESCAPES {
+        let key = format!("query:`a{control}b`");
+        let detail = format!("a{control}b");
+        let fixture = named_doc(
+            "violation",
+            &[],
+            vec![named_violation(&key, &detail, None, vec![])],
+            context.clone(),
+        );
+        let want = format!("\"query:`a{escape}b`\" QueryInvalid \"a{escape}b\"\n");
+        observe_named_body(
+            &mut failures,
+            &format!("violation/control-u+{:04x}", control as u32),
+            &fixture,
+            &want,
+        );
+    }
+    let long = "x".repeat(130);
+    let detail = format!("{long}\n\u{e9}");
+    let key = format!("query:`{detail}`");
+    let fixture = named_doc(
+        "violation",
+        &[],
+        vec![
+            named_violation("-", &detail, None, vec![]),
+            named_violation(&key, "Long key.", None, vec![]),
+        ],
+        context,
+    );
+    let want = format!(
+        "- QueryInvalid \"{long}\\n\u{e9}\"\n\"query:`{long}\\n\u{e9}`\" QueryInvalid Long key.\n"
+    );
+    observe_named_body(
+        &mut failures,
+        "violation/untruncated-detail-and-key",
+        &fixture,
+        &want,
+    );
+
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+const NAMED_INCONSISTENT: &str = "input.body: inconsistent named display context";
+const NAMED_INCOMPLETE: &str = "input.body: incomplete named display context";
+const NAMED_INVALID: &str = "input.body: invalid required named display fact";
+
+fn named_admission_page(kind: &str) -> Value {
+    let rows = if kind == "conflict" {
+        [("#4.body", 41), ("#6.body", 7)]
+            .into_iter()
+            .map(|(key, seq)| {
+                named_conflict(
+                    key,
+                    seq,
+                    None,
+                    vec![
+                        named_text_cell(key, false),
+                        named_text_cell("TextHunk", false),
+                    ],
+                )
+            })
+            .collect()
+    } else {
+        ["a", "b"]
+            .into_iter()
+            .map(|detail| {
+                named_violation(
+                    "-",
+                    detail,
+                    None,
+                    vec![
+                        named_text_cell("-", false),
+                        named_text_cell("QueryInvalid", false),
+                    ],
+                )
+            })
+            .collect()
+    };
+    named_doc(kind, &["key", "class"], rows, json!({"shape":kind}))
+}
+
+fn named_wire_syntax(failures: &mut Vec<String>, kind: &str, opposite: &str) {
+    let fixture = named_fixture(&format!("shape-{kind}-named"));
+    for (carrier, path) in [
+        ("context", "input.body.context"),
+        ("display", "input.body.rows[0].display"),
+    ] {
+        for tag in [
+            None,
+            Some(Value::Null),
+            Some(7.into()),
+            Some("table".into()),
+            Some("".into()),
+            Some("Conflict".into()),
+        ] {
+            let mut probe = fixture.clone();
+            let slot = if carrier == "context" {
+                &mut probe["body"]["context"]
+            } else {
+                &mut probe["body"]["rows"][0]["display"]
+            };
+            let expected = match &tag {
+                Some(value) => {
+                    slot["shape"] = value.clone();
+                    if value.is_string() {
+                        format!("{path}.shape: expected conflict or violation")
+                    } else {
+                        format!("{path}: required field `shape` must be a string")
+                    }
+                }
+                None => {
+                    remove_named_field(slot, "shape");
+                    format!("{path}: required field `shape` must be a string")
+                }
+            };
+            observe_named_wire(
+                failures,
+                &format!("{kind}/{carrier}/tag-{tag:?}"),
+                &probe,
+                Err(&expected),
+            );
+        }
+        let mut probe = fixture.clone();
+        let slot = if carrier == "context" {
+            &mut probe["body"]["context"]
+        } else {
+            &mut probe["body"]["rows"][0]["display"]
+        };
+        *slot = 7.into();
+        let expected = format!("{path}: must be an object");
+        observe_named_wire(
+            failures,
+            &format!("{kind}/{carrier}/nonobject"),
+            &probe,
+            Err(&expected),
+        );
+    }
+
+    let mut extra_display_key = fixture.clone();
+    let (key, value) = if kind == "conflict" {
+        ("suggested", json!("prepared statement"))
+    } else {
+        ("applicable", json!(true))
+    };
+    extra_display_key["body"]["rows"][0]["display"][key] = value;
+    let expected = format!("input.body.rows[0].display: unknown key `{key}`");
+    observe_named_wire(
+        failures,
+        &format!("{kind}/display/extra-{key}"),
+        &extra_display_key,
+        Err(&expected),
+    );
+
+    let mut probe = named_admission_page(kind);
+    remove_named_field(&mut probe["body"]["rows"][0], "display");
+    probe["body"]["rows"][1]["display"]["shape"] = Value::Null;
+    observe_named_wire(
+        failures,
+        &format!("{kind}/later-malformed-tag"),
+        &probe,
+        Err("input.body.rows[1].display: required field `shape` must be a string"),
+    );
+
+    probe["body"]["context"]["shape"] = "bad tag".into();
+    observe_named_wire(
+        failures,
+        &format!("{kind}/context-decoded-before-rows"),
+        &probe,
+        Err("input.body.context.shape: expected conflict or violation"),
+    );
+
+    let mut probe = fixture.clone();
+    probe["body"]["context"] = json!({"shape":opposite,"unrecognized":true});
+    observe_named_wire(
+        failures,
+        &format!("{kind}/opposite-carrier-checks-own-keys"),
+        &probe,
+        Err("input.body.context: unknown key `unrecognized`"),
+    );
+    let mut probe = fixture;
+    probe["body"]["context"]["bound_rows"] = (-1).into();
+    observe_named_wire(
+        failures,
+        &format!("{kind}/wire-count-type"),
+        &probe,
+        Err("input.body.context: field `bound_rows` must be a non-negative integer or null"),
+    );
+}
+
+fn named_admission_order(failures: &mut Vec<String>, kind: &str, opposite: &str) {
+    let page = named_admission_page(kind);
+    let mut zero = named_doc(kind, &[], vec![], json!({"shape":kind}));
+    observe_named_body(failures, &format!("{kind}/empty-complete"), &zero, "");
+    remove_named_field(&mut zero["body"], "context");
+    observe_named(
+        failures,
+        &format!("{kind}/empty-missing-context"),
+        &zero,
+        Err(NAMED_INCOMPLETE),
+    );
+
+    let mut missing = page.clone();
+    remove_named_field(&mut missing["body"]["rows"][0], "display");
+    for (tag, count, label) in [
+        (None, None, "structure-missing-record"),
+        (
+            Some(opposite),
+            None,
+            "structure-earlier-missing-later-other-tag",
+        ),
+        (None, Some(1), "structure-earlier-missing-count-one"),
+        (None, Some(3), "structure-earlier-missing-count-three"),
+    ] {
+        let mut probe = missing.clone();
+        if let Some(tag) = tag {
+            probe["body"]["rows"][1]["display"] =
+                named_admission_page(tag)["body"]["rows"][1]["display"].clone();
+        }
+        if let Some(count) = count {
+            probe["body"]["context"]["bound_rows"] = count.into();
+        }
+        let error = if tag.is_some() || count.is_some() {
+            NAMED_INCONSISTENT
+        } else {
+            NAMED_INCOMPLETE
+        };
+        observe_named(failures, &format!("{kind}/{label}"), &probe, Err(error));
+    }
+    let mut wrong_arity = page.clone();
+    remove_named_field(&mut wrong_arity["body"], "context");
+    wrong_arity["body"]["rows"][1]["cells"] = json!([]);
+    observe_named(
+        failures,
+        &format!("{kind}/arity-before-missing-context"),
+        &wrong_arity,
+        Err(NAMED_INCONSISTENT),
+    );
+
+    let mut probe = page.clone();
+    probe["body"]["rows"][0]["cells"][1] = named_text_cell("Other", false);
+    let required = if kind == "conflict" {
+        "commit_seq"
+    } else {
+        "detail"
+    };
+    remove_named_field(&mut probe["body"]["rows"][1]["display"], required);
+    observe_named(
+        failures,
+        &format!("{kind}/completeness-before-agreement"),
+        &probe,
+        Err(NAMED_INCOMPLETE),
+    );
+    let mut filled = probe.clone();
+    filled["body"]["rows"][1]["display"][required] =
+        page["body"]["rows"][1]["display"][required].clone();
+    observe_named(
+        failures,
+        &format!("{kind}/completeness-control-agreement"),
+        &filled,
+        Err(NAMED_INCONSISTENT),
+    );
+    probe["body"]["rows"][0]["cells"][1] = page["body"]["rows"][0]["cells"][1].clone();
+    observe_named(
+        failures,
+        &format!("{kind}/completeness-control-missing"),
+        &probe,
+        Err(NAMED_INCOMPLETE),
+    );
+
+    let mut probe = page.clone();
+    probe["body"]["rows"][0]["display"]["class"] = "bad class".into();
+    probe["body"]["rows"][0]["cells"][1] = named_text_cell("bad class", false);
+    probe["body"]["rows"][1]["cells"][1] = named_text_cell("Other", false);
+    observe_named(
+        failures,
+        &format!("{kind}/agreement-before-tokens"),
+        &probe,
+        Err(NAMED_INCONSISTENT),
+    );
+    let mut corrected = probe.clone();
+    corrected["body"]["rows"][1]["cells"][1] = page["body"]["rows"][1]["cells"][1].clone();
+    observe_named(
+        failures,
+        &format!("{kind}/agreement-control-token"),
+        &corrected,
+        Err(NAMED_INVALID),
+    );
+    probe["body"]["rows"][0] = page["body"]["rows"][0].clone();
+    observe_named(
+        failures,
+        &format!("{kind}/agreement-control-disagreement"),
+        &probe,
+        Err(NAMED_INCONSISTENT),
+    );
+
+    let mut probe = page;
+    probe["body"]["context"]["bound_rows"] = 2.into();
+    probe["body"]["rows"][1]["display"] = Value::Null;
+    observe_named(
+        failures,
+        &format!("{kind}/counted-last-record-missing"),
+        &probe,
+        Err(NAMED_INCOMPLETE),
+    );
+}
+
+#[test]
+fn named_conflict_violation_private_admission() {
+    let absent = || json!({"type":"absent"});
+    let integer = || json!({"type":"int","int":41});
+    let mut failures = Vec::new();
+    for (kind, opposite, required) in [
+        (
+            "conflict",
+            "violation",
+            &[
+                "key",
+                "class",
+                "base",
+                "ours",
+                "theirs",
+                "commit_kind",
+                "commit_seq",
+            ][..],
+        ),
+        (
+            "violation",
+            "conflict",
+            &["key", "class", "detail", "suggested"][..],
+        ),
+    ] {
+        let id = format!("shape-{kind}-named");
+        let primary = named_fixture(&id);
+        observe_named(
+            &mut failures,
+            &format!("{kind}/complete-sentinel"),
+            &primary,
+            Ok(&golden_text(&id)),
+        );
+        named_wire_syntax(&mut failures, kind, opposite);
+        named_admission_order(&mut failures, kind, opposite);
+        for carrier in ["context", "display"] {
+            for omitted in [true, false] {
+                let mut probe = primary.clone();
+                let parent = if carrier == "context" {
+                    &mut probe["body"]
+                } else {
+                    &mut probe["body"]["rows"][0]
+                };
+                if omitted {
+                    remove_named_field(parent, carrier);
+                } else {
+                    parent[carrier] = Value::Null;
+                }
+                observe_named(
+                    &mut failures,
+                    &format!("{kind}/{carrier}/missing-{omitted}"),
+                    &probe,
+                    Err(NAMED_INCOMPLETE),
+                );
+            }
+        }
+        let other_id = format!("shape-{opposite}-named");
+        let other = named_fixture(&other_id);
+        for carrier in ["context", "display"] {
+            let mut probe = primary.clone();
+            if carrier == "context" {
+                probe["body"]["context"] = other["body"]["context"].clone();
+            } else {
+                probe["body"]["rows"][0]["display"] = other["body"]["rows"][0]["display"].clone();
+            }
+            observe_named(
+                &mut failures,
+                &format!("{kind}/coherent-other-{carrier}"),
+                &probe,
+                Err(NAMED_INCONSISTENT),
+            );
+        }
+        for &fact in required {
+            for projected in [false, true] {
+                let mut probe = primary.clone();
+                if projected {
+                    probe["body"]["columns"] = json!([]);
+                    probe["body"]["rows"][0]["cells"] = json!([]);
+                }
+                remove_named_field(&mut probe["body"]["rows"][0]["display"], fact);
+                observe_named(
+                    &mut failures,
+                    &format!("{kind}/missing-{fact}/projected-{projected}"),
+                    &probe,
+                    Err(NAMED_INCOMPLETE),
+                );
+            }
+        }
+        for column in ["key", "class"] {
+            let mut probe = primary.clone();
+            let index = probe["body"]["columns"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .position(|name| name == column)
+                .unwrap();
+            probe["body"]["rows"][0]["cells"][index] = named_text_cell("Other", false);
+            observe_named(
+                &mut failures,
+                &format!("{kind}/disagree-{column}"),
+                &probe,
+                Err(NAMED_INCONSISTENT),
+            );
+        }
+        for token in ["", "bad token", "bad\x1btoken", "bad\x7ftoken"] {
+            for slot in if kind == "conflict" {
+                &["class", "commit_kind"][..]
+            } else {
+                &["class"][..]
+            } {
+                let mut probe = primary.clone();
+                probe["body"]["columns"] = json!([]);
+                probe["body"]["rows"][0]["cells"] = json!([]);
+                probe["body"]["rows"][0]["display"][slot] = token.into();
+                observe_named(
+                    &mut failures,
+                    &format!("{kind}/invalid-{slot}-{token:?}"),
+                    &probe,
+                    Err(NAMED_INVALID),
+                );
+            }
+        }
+    }
+
+    let conflict = named_fixture("shape-conflict-named");
+    for (index, cell) in [
+        (3, named_text_cell("other base", true)),
+        (4, absent()),
+        (5, integer()),
+        (6, json!({"type":"revision","revision":4471})),
+        (6, json!({"type":"commit","commit":"4469"})),
+        (6, absent()),
+    ] {
+        let mut probe = conflict.clone();
+        probe["body"]["rows"][0]["cells"][index] = cell.clone();
+        observe_named(
+            &mut failures,
+            &format!("conflict/visible-cell-{index}-{cell}"),
+            &probe,
+            Err(NAMED_INCONSISTENT),
+        );
+    }
+    let commit_disagrees = named_doc(
+        "conflict",
+        &["commit"],
+        vec![named_conflict(
+            "#4.body",
+            41,
+            None,
+            vec![json!({"type":"revision","revision":42})],
+        )],
+        json!({"shape":"conflict"}),
+    );
+    observe_named(
+        &mut failures,
+        "conflict/agreement-only-rev-42",
+        &commit_disagrees,
+        Err(NAMED_INCONSISTENT),
+    );
+    let detail_disagrees = named_doc(
+        "violation",
+        &["detail"],
+        vec![named_violation(
+            "-",
+            "x\n",
+            None,
+            vec![named_text_cell(r#""x\n""#, true)],
+        )],
+        json!({"shape":"violation"}),
+    );
+    observe_named(
+        &mut failures,
+        "violation/agreement-only-raw-detail",
+        &detail_disagrees,
+        Err(NAMED_INCONSISTENT),
+    );
+
+    let mut repeated = named_admission_page("conflict");
+    repeated["body"]["columns"] = json!(["key", "class", "key"]);
+    repeated["body"]["rows"][0]["cells"]
+        .as_array_mut()
+        .unwrap()
+        .push(named_text_cell("#4.body", true));
+    repeated["body"]["rows"][1]["cells"]
+        .as_array_mut()
+        .unwrap()
+        .push(named_text_cell("#4.body", true));
+    observe_named(
+        &mut failures,
+        "conflict/repeated-column-last-row",
+        &repeated,
+        Err(NAMED_INCONSISTENT),
+    );
+    repeated["body"]["rows"][1]["cells"][2] = named_text_cell("#6.body", true);
+    observe_named_body(
+        &mut failures,
+        "conflict/repeated-column-agrees-ignoring-free",
+        &repeated,
+        "#4.body TextHunk base=- ours=- theirs=- (sync rev 41)\n#6.body TextHunk base=- ours=- theirs=- (sync rev 7)\n",
+    );
+
+    for cell in [
+        integer(),
+        named_text_cell("x\r", true),
+        named_text_cell("x\n ", true),
+    ] {
+        let mut probe = detail_disagrees.clone();
+        probe["body"]["rows"][0]["cells"][0] = cell.clone();
+        observe_named(
+            &mut failures,
+            &format!("violation/detail-copy-{cell}"),
+            &probe,
+            Err(NAMED_INCONSISTENT),
+        );
+    }
+    for (suggested, cell) in [
+        (Some("present"), named_text_cell("presenT", true)),
+        (Some("present"), absent()),
+        (None, named_text_cell("present", true)),
+        (Some(""), absent()),
+        (None, named_text_cell("", true)),
+    ] {
+        let probe = named_doc(
+            "violation",
+            &["suggested"],
+            vec![named_violation("-", "x", suggested, vec![cell.clone()])],
+            json!({"shape":"violation"}),
+        );
+        observe_named(
+            &mut failures,
+            &format!("violation/suggested-{suggested:?}-{cell}"),
+            &probe,
+            Err(NAMED_INCONSISTENT),
+        );
+    }
+    let missing_statement = named_doc(
+        "violation",
+        &["suggested"],
+        vec![named_violation("-", "x", None, vec![absent()])],
+        json!({"shape":"violation"}),
+    );
+    observe_named_body(
+        &mut failures,
+        "violation/explicit-null-suggested",
+        &missing_statement,
+        "- QueryInvalid x\n",
+    );
+
+    let reserved_key = named_doc(
+        "conflict",
+        &["key"],
+        vec![named_conflict(
+            "-",
+            41,
+            None,
+            vec![named_text_cell("-", false)],
+        )],
+        json!({"shape":"conflict"}),
+    );
+    observe_named(
+        &mut failures,
+        "conflict/reserved-violation-key",
+        &reserved_key,
+        Err(NAMED_INVALID),
+    );
+
+    let count_page = named_conflict_pair(&["key"]);
+    for count in [1, 2, 3] {
+        let mut probe = count_page.clone();
+        probe["body"]["context"]["bound_rows"] = count.into();
+        let label = format!("conflict/equal-rows-count-{count}");
+        if count == 2 {
+            observe_named_body(&mut failures, &label, &probe, CONFLICT_REVERSED);
+        } else {
+            observe_named(&mut failures, &label, &probe, Err(NAMED_INCONSISTENT));
+        }
+    }
+
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+fn named_projection(document: &Value) -> Value {
+    let body = &document["body"];
+    let rows: Vec<_> = body["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["cells"].clone())
+        .collect();
+    json!({"columns":body["columns"],"rows":rows})
+}
+
+fn observe_named_projection(
+    failures: &mut Vec<String>,
+    label: &str,
+    documents: [&Value; 2],
+    projection_pin: &Value,
+    typed_pin: &Body,
+    table_text: &str,
+) {
+    for (variant, supplied) in ["original", "private-change"].into_iter().zip(documents) {
+        let label = format!("{label}/{variant}");
+        let projection = named_projection(supplied);
+        let projection_bytes = projection.to_string();
+        let expected_bytes = projection_pin.to_string();
+        if projection != *projection_pin || projection_bytes != expected_bytes {
+            failures.push(format!(
+                "{label}: projection {projection_bytes} differs from {expected_bytes}"
+            ));
+        }
+        let rows: Vec<_> = projection["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|cells| json!({"cells":cells}))
+            .collect();
+        let mut document = supplied.clone();
+        document["body"] = json!({"shape":"table","columns":projection["columns"],"rows":rows});
+        let expected = named_envelope(
+            document["header"]["branch"].as_str().unwrap(),
+            rows.len(),
+            table_text,
+        );
+        let typed_body = Body {
+            shape: Shape::Table,
+            columns: named_columns(&projection),
+            rows: projection["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|cells| Row::Cells(named_cells(cells)))
+                .collect(),
+        };
+        for (route, result) in [
+            ("typed-table", Ok(named_typed_input(&document, typed_body))),
+            ("load-value-table", input::load_value(&document)),
+            ("load-table", input::load(&document.to_string())),
+        ] {
+            if result.as_ref().is_ok_and(|input| input.body != *typed_pin) {
+                failures.push(format!(
+                    "{label}|{route}: decoded table does not match the typed pin"
+                ));
+            }
+            observe_named_route(failures, &label, route, result, Ok(&expected));
+        }
+
+        let mut sealed = named_typed_body(&supplied["body"]).expect("checked named fixture");
+        let body_text = render_body(&sealed);
+        sealed.columns.clone_from(&typed_pin.columns);
+        sealed.rows.clone_from(&typed_pin.rows);
+        if !render_table(&sealed).is_empty() || render_body(&sealed) != body_text {
+            failures.push(format!(
+                "{label}: sealed body used mutable generic backing fields"
+            ));
+        }
+    }
+}
+
+#[test]
+fn named_conflict_violation_projection_invariance() {
+    let mut failures = Vec::new();
+    let conflict = named_conflict_pair(&["key"]);
+    let mut conflict_changed = conflict.clone();
+    conflict_changed["body"]["rows"][0]["display"]["commit_kind"] = "apply".into();
+    conflict_changed["body"]["rows"][0]["display"]["applicable"] = false.into();
+    conflict_changed["body"]["context"]["tx_on"] = "lane/changed".into();
+    observe_named_body(
+        &mut failures,
+        "conflict/projection-original",
+        &conflict,
+        CONFLICT_REVERSED,
+    );
+    let conflict_want = format!(
+        "#9.body TextHunk base=- ours=- theirs=- (apply rev 31)\n\
+         #9.body TextHunk base=- ours=- theirs=- (sync rev 12)\n  \
+         resolve: TX ON lane/changed {{ RESOLVE '#9.body{CONFLICT_RECIPE_TAIL}",
+    );
+    observe_named_body(
+        &mut failures,
+        "conflict/projection-changed",
+        &conflict_changed,
+        &conflict_want,
+    );
+    let conflict_pin = json!({"columns":["key"],"rows":[
+        [{"type":"text","text":"#9.body","free":false}],
+        [{"type":"text","text":"#9.body","free":false}]
+    ]});
+    let key = LqValue::Text {
+        text: "#9.body".into(),
+        free: false,
+    };
+    let conflict_typed_pin = Body {
+        shape: Shape::Table,
+        columns: vec!["key".into()],
+        rows: vec![Row::Cells(vec![key.clone()]), Row::Cells(vec![key])],
+    };
+    observe_named_projection(
+        &mut failures,
+        "conflict/projection",
+        [&conflict, &conflict_changed],
+        &conflict_pin,
+        &conflict_typed_pin,
+        "key\n#9.body\n#9.body\n",
+    );
+
+    let rows = [
+        ("x\n", None),
+        ("x\\n", Some("")),
+        ("z", Some(VIOLATION_STATEMENT)),
+    ]
+    .into_iter()
+    .map(|(detail, statement)| {
+        let cell = statement.map_or(json!({"type":"absent"}), |text| named_text_cell(text, true));
+        named_violation(
+            "-",
+            detail,
+            statement,
+            vec![named_text_cell(detail, true), cell],
+        )
+    })
+    .collect();
+    let violation = named_doc(
+        "violation",
+        &["detail", "suggested"],
+        rows,
+        json!({"shape":"violation","src":"lane/review","dst":"main"}),
+    );
+    let mut violation_changed = violation.clone();
+    remove_named_field(&mut violation_changed["body"]["context"], "dst");
+    let violation_first_lines = "- QueryInvalid \"x\\n\"\n- QueryInvalid x\\n\n- QueryInvalid z\n";
+    let violation_want = format!(
+        "{violation_first_lines}  suggested: {VIOLATION_STATEMENT}, then moirai merge --continue lane/review --into main\n",
+    );
+    observe_named_body(
+        &mut failures,
+        "violation/projection-original",
+        &violation,
+        &violation_want,
+    );
+    observe_named_body(
+        &mut failures,
+        "violation/projection-no-dst",
+        &violation_changed,
+        violation_first_lines,
+    );
+    let violation_pin = json!({"columns":["detail","suggested"],"rows":[
+        [{"type":"text","text":"x\n","free":true},{"type":"absent"}],
+        [{"type":"text","text":"x\\n","free":true},{"type":"text","text":"","free":true}],
+        [{"type":"text","text":"z","free":true},{"type":"text","text":"TX ON stage/review { RESOLVE '#4.body' TAKE OURS }","free":true}]
+    ]});
+    let text = |value: &str| LqValue::Text {
+        text: value.into(),
+        free: true,
+    };
+    let violation_typed_pin = Body {
+        shape: Shape::Table,
+        columns: vec!["detail".into(), "suggested".into()],
+        rows: vec![
+            Row::Cells(vec![text("x\n"), LqValue::Absent]),
+            Row::Cells(vec![text("x\\n"), text("")]),
+            Row::Cells(vec![text("z"), text(VIOLATION_STATEMENT)]),
+        ],
+    };
+    let violation_table = concat!(
+        "detail  suggested\n",
+        "\"x\\n\"   -\n",
+        "\"x\\\\n\"  \"\"\n",
+        "\"z\"     \"TX ON stage/review { RESOLVE '#4.body' TAKE OURS }\"\n",
+    );
+    observe_named_projection(
+        &mut failures,
+        "violation/projection",
+        [&violation, &violation_changed],
+        &violation_pin,
+        &violation_typed_pin,
+        violation_table,
+    );
+
+    let mut document = named_fixture("echo-placement");
+    let footer = named_fixture("footer-diagnostics");
+    let only_body = named_fixture("shape-conflict-named");
+    document["body"] = only_body["body"].clone();
+    document["footer"] = footer["footer"].clone();
+    let echo = golden_text("echo-placement");
+    let conflict_golden = golden_text("shape-conflict-named");
+    let footer_golden = golden_text("footer-diagnostics");
+    let envelope_want = format!(
+        "{}{}{}",
+        named_fixture_lines(&echo, &[0, 1, 2]),
+        conflict_golden.split_once('\n').unwrap().1,
+        footer_golden.split_once('\n').unwrap().1,
+    );
+    observe_named_wire(
+        &mut failures,
+        "named/header-echo-footer",
+        &document,
+        Ok(&envelope_want),
+    );
+
+    let mut typed = load_case("echo-placement");
+    typed.footer = load_case("footer-diagnostics").footer;
+    typed.body = named_typed_body(&document["body"]).expect("typed envelope body");
+    let read = render_for_read(&typed, false);
+    if read != envelope_want {
+        failures.push(format!(
+            "named/header-echo-footer|render_for_read: {read:?} differs from {envelope_want:?}"
+        ));
+    }
+    observe_named_route(
+        &mut failures,
+        "named/header-echo-footer",
+        "typed",
+        Ok(typed),
+        Ok(&envelope_want),
+    );
+
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 

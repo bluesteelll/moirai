@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use serde_json::{Map, Value as Json};
 
-use crate::value::render_value;
+use crate::value::{contains_display_control, render_value};
 
 /// The loader's refusal: the path and the reason, in one line.
 pub type LoadError = String;
@@ -426,6 +426,28 @@ impl Body {
         })
     }
 
+    /// Admit row-attached facts for ordinary Conflict or Violation reference text.
+    pub fn named_display_result(
+        kind: NamedDisplayKind,
+        columns: Vec<String>,
+        occurrences: Vec<NamedDisplayOccurrence>,
+        context: Option<NamedDisplayContext>,
+    ) -> LoadResult<Self> {
+        check_named_structure(kind, &columns, &occurrences, context.as_ref())?;
+        check_named_completeness(&occurrences, context.as_ref())?;
+        check_named_agreement(&columns, &occurrences)?;
+        check_named_tokens(&occurrences)?;
+
+        let shape = context
+            .expect("checked complete context")
+            .seal(occurrences)?;
+        Ok(Self {
+            shape,
+            columns: Vec::new(),
+            rows: Vec::new(),
+        })
+    }
+
     /// Build ordered History text rows from resolved display facts.
     pub fn history_result(supplied_rows: Vec<HistoryRow>) -> LoadResult<Self> {
         let rows = supplied_rows
@@ -514,6 +536,348 @@ pub enum Shape {
     History(HistoryBody),
     Blockers(BlockersBody),
     Across(AcrossBody),
+    Conflict(ConflictBody),
+    Violation(ViolationBody),
+}
+
+const INCONSISTENT_NAMED_DISPLAY: &str = "input.body: inconsistent named display context";
+const INCOMPLETE_NAMED_DISPLAY: &str = "input.body: incomplete named display context";
+const INVALID_NAMED_DISPLAY_FACT: &str = "input.body: invalid required named display fact";
+
+/// The kind selected for ordinary reference text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NamedDisplayKind {
+    Conflict,
+    Violation,
+}
+
+impl NamedDisplayKind {
+    fn from_wire(tag: &str) -> Option<Self> {
+        match tag {
+            "conflict" => Some(Self::Conflict),
+            "violation" => Some(Self::Violation),
+            _ => None,
+        }
+    }
+}
+
+/// One supplied occurrence and its visible cells in column order.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NamedDisplayOccurrence {
+    pub cells: Vec<Value>,
+    pub display: Option<NamedDisplayFacts>,
+}
+
+/// Prepared fragments for the result, shared by every row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NamedDisplayContext {
+    Conflict {
+        bound_rows: Option<u64>,
+        tx_on: Option<String>,
+    },
+    Violation {
+        bound_rows: Option<u64>,
+        src: Option<String>,
+        dst: Option<String>,
+    },
+}
+
+impl NamedDisplayContext {
+    fn kind(&self) -> NamedDisplayKind {
+        match self {
+            Self::Conflict { .. } => NamedDisplayKind::Conflict,
+            Self::Violation { .. } => NamedDisplayKind::Violation,
+        }
+    }
+
+    fn bound_rows(&self) -> Option<u64> {
+        match self {
+            Self::Conflict { bound_rows, .. } | Self::Violation { bound_rows, .. } => *bound_rows,
+        }
+    }
+
+    fn seal(self, occurrences: Vec<NamedDisplayOccurrence>) -> LoadResult<Shape> {
+        let facts = occurrences
+            .into_iter()
+            .map(|row| row.display.expect("checked complete display"));
+        match self {
+            Self::Conflict { tx_on, .. } => {
+                let rows = facts
+                    .enumerate()
+                    .map(|(index, display)| {
+                        let NamedDisplayFacts::Conflict(display) = display else {
+                            unreachable!("checked Conflict tag")
+                        };
+                        display.seal(index)
+                    })
+                    .collect::<LoadResult<_>>()?;
+                Ok(Shape::Conflict(ConflictBody {
+                    rows,
+                    tx_on: usable_fragment(tx_on),
+                }))
+            }
+            Self::Violation { src, dst, .. } => {
+                let rows = facts
+                    .map(|display| {
+                        let NamedDisplayFacts::Violation(display) = display else {
+                            unreachable!("checked Violation tag")
+                        };
+                        display.seal()
+                    })
+                    .collect();
+                Ok(Shape::Violation(ViolationBody {
+                    rows,
+                    src: usable_fragment(src),
+                    dst: usable_fragment(dst),
+                }))
+            }
+        }
+    }
+}
+
+/// The private facts attached to an individual occurrence before admission.
+#[derive(Clone, Debug, PartialEq)]
+pub enum NamedDisplayFacts {
+    Conflict(Box<ConflictFacts>),
+    Violation(ViolationFacts),
+}
+
+impl NamedDisplayFacts {
+    fn kind(&self) -> NamedDisplayKind {
+        match self {
+            Self::Conflict(_) => NamedDisplayKind::Conflict,
+            Self::Violation(_) => NamedDisplayKind::Violation,
+        }
+    }
+
+    fn is_complete(&self) -> bool {
+        match self {
+            Self::Conflict(facts) => {
+                facts.key.is_some()
+                    && facts.class.is_some()
+                    && facts.base.is_some()
+                    && facts.ours.is_some()
+                    && facts.theirs.is_some()
+                    && facts.commit_kind.is_some()
+                    && facts.commit_seq.is_some()
+            }
+            Self::Violation(facts) => {
+                facts.key.is_some()
+                    && facts.class.is_some()
+                    && facts.detail.is_some()
+                    && facts.suggested.is_some()
+            }
+        }
+    }
+
+    fn agrees(&self, column: &str, cell: &Value) -> bool {
+        match self {
+            Self::Conflict(facts) => match column {
+                "key" => agrees_text(cell, facts.key.as_deref()),
+                "class" => agrees_text(cell, facts.class.as_deref()),
+                "base" => facts.base.as_ref() == Some(cell),
+                "ours" => facts.ours.as_ref() == Some(cell),
+                "theirs" => facts.theirs.as_ref() == Some(cell),
+                "commit" => matches!(cell, Value::Revision(seq) if Some(*seq) == facts.commit_seq),
+                _ => true,
+            },
+            Self::Violation(facts) => match column {
+                "key" => agrees_text(cell, facts.key.as_deref()),
+                "class" => agrees_text(cell, facts.class.as_deref()),
+                "detail" => agrees_text(cell, facts.detail.as_deref()),
+                "suggested" => match facts.suggested.as_ref() {
+                    Some(None) => matches!(cell, Value::Absent),
+                    Some(Some(text)) => agrees_text(cell, Some(text)),
+                    None => false,
+                },
+                _ => true,
+            },
+        }
+    }
+
+    fn tokens_are_valid(&self) -> bool {
+        match self {
+            Self::Conflict(facts) => {
+                facts.key.as_deref() != Some("-")
+                    && facts.class.as_deref().is_some_and(is_named_token)
+                    && facts.commit_kind.as_deref().is_some_and(is_named_token)
+            }
+            Self::Violation(facts) => facts.class.as_deref().is_some_and(is_named_token),
+        }
+    }
+}
+
+fn agrees_text(cell: &Value, raw: Option<&str>) -> bool {
+    matches!(cell, Value::Text { text, .. } if Some(text.as_str()) == raw)
+}
+
+fn is_named_token(text: &str) -> bool {
+    !text.is_empty() && !text.contains(' ') && !contains_display_control(text)
+}
+
+fn usable_fragment(text: Option<String>) -> Option<String> {
+    text.filter(|piece| {
+        !piece.is_empty()
+            && !piece.starts_with(' ')
+            && !piece.ends_with(' ')
+            && !contains_display_control(piece)
+    })
+}
+
+fn check_named_structure(
+    kind: NamedDisplayKind,
+    columns: &[String],
+    rows: &[NamedDisplayOccurrence],
+    context: Option<&NamedDisplayContext>,
+) -> LoadResult<()> {
+    if context.is_some_and(|context| {
+        context.kind() != kind
+            || context
+                .bound_rows()
+                .is_some_and(|count| count != rows.len() as u64)
+    }) || rows.iter().any(|row| {
+        row.cells.len() != columns.len()
+            || row
+                .display
+                .as_ref()
+                .is_some_and(|display| display.kind() != kind)
+    }) {
+        return Err(INCONSISTENT_NAMED_DISPLAY.into());
+    }
+    Ok(())
+}
+
+fn check_named_completeness(
+    rows: &[NamedDisplayOccurrence],
+    context: Option<&NamedDisplayContext>,
+) -> LoadResult<()> {
+    if context.is_none()
+        || rows.iter().any(|row| {
+            !row.display
+                .as_ref()
+                .is_some_and(NamedDisplayFacts::is_complete)
+        })
+    {
+        return Err(INCOMPLETE_NAMED_DISPLAY.into());
+    }
+    Ok(())
+}
+
+fn check_named_agreement(columns: &[String], rows: &[NamedDisplayOccurrence]) -> LoadResult<()> {
+    for row in rows {
+        let display = row.display.as_ref().expect("checked complete display");
+        if !columns
+            .iter()
+            .zip(&row.cells)
+            .all(|(column, cell)| display.agrees(column, cell))
+        {
+            return Err(INCONSISTENT_NAMED_DISPLAY.into());
+        }
+    }
+    Ok(())
+}
+
+fn check_named_tokens(rows: &[NamedDisplayOccurrence]) -> LoadResult<()> {
+    if rows.iter().any(|row| {
+        !row.display
+            .as_ref()
+            .expect("checked complete display")
+            .tokens_are_valid()
+    }) {
+        return Err(INVALID_NAMED_DISPLAY_FACT.into());
+    }
+    Ok(())
+}
+
+/// Supplied Conflict facts, including explicitly absent operands.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ConflictFacts {
+    pub key: Option<String>,
+    pub class: Option<String>,
+    pub base: Option<Value>,
+    pub ours: Option<Value>,
+    pub theirs: Option<Value>,
+    pub commit_kind: Option<String>,
+    pub commit_seq: Option<u64>,
+    pub applicable: Option<bool>,
+}
+
+impl ConflictFacts {
+    fn seal(self, index: usize) -> LoadResult<ConflictDisplayRow> {
+        let path = format!("input.body.rows[{index}].display");
+        let operand = |value: Option<Value>, slot| {
+            display_value_leaf(
+                &value.expect("checked complete operand"),
+                &format!("{path}.{slot}"),
+                "Conflict",
+            )
+        };
+        Ok(ConflictDisplayRow {
+            key: self.key.expect("checked complete key"),
+            class: self.class.expect("checked complete class"),
+            base: operand(self.base, "base")?,
+            ours: operand(self.ours, "ours")?,
+            theirs: operand(self.theirs, "theirs")?,
+            commit_kind: self.commit_kind.expect("checked complete kind"),
+            commit_seq: self.commit_seq.expect("checked complete sequence"),
+            applicable: self.applicable == Some(true),
+        })
+    }
+}
+
+/// Supplied Violation facts. A key of "-" is unkeyed. Some(None) is an explicitly absent suggestion.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ViolationFacts {
+    pub key: Option<String>,
+    pub class: Option<String>,
+    pub detail: Option<String>,
+    pub suggested: Option<Option<String>>,
+}
+
+impl ViolationFacts {
+    fn seal(self) -> ViolationDisplayRow {
+        ViolationDisplayRow {
+            key: self.key.expect("checked complete key"),
+            class: self.class.expect("checked complete class"),
+            detail: self.detail.expect("checked complete detail"),
+            suggested: usable_fragment(self.suggested.expect("checked complete suggested state")),
+        }
+    }
+}
+
+/// Checked Conflict rows in supplied occurrence order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConflictBody {
+    pub(crate) rows: Vec<ConflictDisplayRow>,
+    pub(crate) tx_on: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ConflictDisplayRow {
+    pub(crate) key: String,
+    pub(crate) class: String,
+    pub(crate) base: String,
+    pub(crate) ours: String,
+    pub(crate) theirs: String,
+    pub(crate) commit_kind: String,
+    pub(crate) commit_seq: u64,
+    pub(crate) applicable: bool,
+}
+
+/// Checked Violation rows in supplied occurrence order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ViolationBody {
+    pub(crate) rows: Vec<ViolationDisplayRow>,
+    pub(crate) src: Option<String>,
+    pub(crate) dst: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ViolationDisplayRow {
+    pub(crate) key: String,
+    pub(crate) class: String,
+    pub(crate) detail: String,
+    pub(crate) suggested: Option<String>,
 }
 
 /// One resolved Across display group, in supplied ref order.
@@ -2062,6 +2426,13 @@ fn load_reads(items: Vec<Json>) -> LoadResult<Vec<String>> {
 
 fn load_body(o: Fields) -> LoadResult<Body> {
     let path = "input.body";
+    if let Some(kind) = o
+        .get("shape")
+        .and_then(Json::as_str)
+        .and_then(NamedDisplayKind::from_wire)
+    {
+        return load_named_display_body(&o, kind, path);
+    }
     if o.get("shape").and_then(Json::as_str) == Some("links") {
         return load_links_body(&o, path);
     }
@@ -2100,6 +2471,136 @@ fn load_body(o: Fields) -> LoadResult<Body> {
         }),
         None => Body::loop_result(columns, rows),
     }
+}
+
+fn load_named_display_body(o: &Fields, kind: NamedDisplayKind, path: &str) -> LoadResult<Body> {
+    check_keys(o, &["shape", "columns", "rows", "context"], path)?;
+    let context = load_named_context(o.get("context"), &format!("{path}.context"))?;
+    let columns = req_string_array(o, "columns", path)?;
+    let occurrences = req_array(o, "rows", path)?
+        .iter()
+        .enumerate()
+        .map(|(index, item)| load_named_occurrence(item, &format!("{path}.rows[{index}]")))
+        .collect::<LoadResult<_>>()?;
+    Body::named_display_result(kind, columns, occurrences, context)
+}
+
+fn load_named_occurrence(value: &Json, path: &str) -> LoadResult<NamedDisplayOccurrence> {
+    let row = object(value, path)?;
+    check_keys(&row, &["cells", "display"], path)?;
+    let cells = req_array(&row, "cells", path)?
+        .iter()
+        .enumerate()
+        .map(|(index, cell)| load_value_cell(cell, &format!("{path}.cells[{index}]")))
+        .collect::<LoadResult<_>>()?;
+    let display = load_named_facts(row.get("display"), &format!("{path}.display"))?;
+    Ok(NamedDisplayOccurrence { cells, display })
+}
+
+fn load_named_carrier(
+    value: Option<&Json>,
+    path: &str,
+) -> LoadResult<Option<(NamedDisplayKind, Fields)>> {
+    let Some(value) = value.filter(|value| !value.is_null()) else {
+        return Ok(None);
+    };
+    let carrier = object(value, path)?;
+    let tag = req_string(&carrier, "shape", path)?;
+    let kind = NamedDisplayKind::from_wire(&tag)
+        .ok_or_else(|| format!("{path}.shape: expected conflict or violation"))?;
+    Ok(Some((kind, carrier)))
+}
+
+fn load_named_context(value: Option<&Json>, path: &str) -> LoadResult<Option<NamedDisplayContext>> {
+    let Some((kind, carrier)) = load_named_carrier(value, path)? else {
+        return Ok(None);
+    };
+    let context = match kind {
+        NamedDisplayKind::Conflict => {
+            check_keys(&carrier, &["shape", "bound_rows", "tx_on"], path)?;
+            NamedDisplayContext::Conflict {
+                bound_rows: opt_u64(&carrier, "bound_rows", path)?,
+                tx_on: opt_string(&carrier, "tx_on", path)?,
+            }
+        }
+        NamedDisplayKind::Violation => {
+            check_keys(&carrier, &["shape", "bound_rows", "src", "dst"], path)?;
+            NamedDisplayContext::Violation {
+                bound_rows: opt_u64(&carrier, "bound_rows", path)?,
+                src: opt_string(&carrier, "src", path)?,
+                dst: opt_string(&carrier, "dst", path)?,
+            }
+        }
+    };
+    Ok(Some(context))
+}
+
+fn load_named_facts(value: Option<&Json>, path: &str) -> LoadResult<Option<NamedDisplayFacts>> {
+    let Some((kind, carrier)) = load_named_carrier(value, path)? else {
+        return Ok(None);
+    };
+    let facts = match kind {
+        NamedDisplayKind::Conflict => {
+            check_keys(
+                &carrier,
+                &[
+                    "shape",
+                    "key",
+                    "class",
+                    "base",
+                    "ours",
+                    "theirs",
+                    "commit_kind",
+                    "commit_seq",
+                    "applicable",
+                ],
+                path,
+            )?;
+            let operand = |key| {
+                carrier
+                    .get(key)
+                    .filter(|value| !value.is_null())
+                    .map(|value| load_value_cell(value, &format!("{path}.{key}")))
+                    .transpose()
+            };
+            let applicable = carrier
+                .get("applicable")
+                .filter(|value| !value.is_null())
+                .map(|value| {
+                    value
+                        .as_bool()
+                        .ok_or_else(|| mistyped(path, "applicable", "a boolean"))
+                })
+                .transpose()?;
+            NamedDisplayFacts::Conflict(Box::new(ConflictFacts {
+                key: opt_string(&carrier, "key", path)?,
+                class: opt_string(&carrier, "class", path)?,
+                base: operand("base")?,
+                ours: operand("ours")?,
+                theirs: operand("theirs")?,
+                commit_kind: opt_string(&carrier, "commit_kind", path)?,
+                commit_seq: opt_u64(&carrier, "commit_seq", path)?,
+                applicable,
+            }))
+        }
+        NamedDisplayKind::Violation => {
+            check_keys(
+                &carrier,
+                &["shape", "key", "class", "detail", "suggested"],
+                path,
+            )?;
+            NamedDisplayFacts::Violation(ViolationFacts {
+                key: opt_string(&carrier, "key", path)?,
+                class: opt_string(&carrier, "class", path)?,
+                detail: opt_string(&carrier, "detail", path)?,
+                suggested: carrier
+                    .contains_key("suggested")
+                    .then(|| opt_string(&carrier, "suggested", path))
+                    .transpose()?,
+            })
+        }
+    };
+    Ok(Some(facts))
 }
 
 fn load_across_body(o: &Fields, path: &str) -> LoadResult<Body> {
