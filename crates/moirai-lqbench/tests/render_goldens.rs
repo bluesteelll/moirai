@@ -8,10 +8,10 @@ use std::time::Duration;
 
 use moirai_lqbench::header::{self, PartCounts};
 use moirai_lqbench::input::{
-    self, Body, BoundTree, CanonicalPath, CanonicalRoot, ChangeRow, Designation, Dirty, Files,
-    Footer, GitCommit, Header, Input, LinksAction, LinksHandle, LinksPart, LinksRow, LinksSource,
-    LinksState, NodeRow, Recompute, ResolvedHead, Row, Shape, ShortRef, TreeAccess,
-    Value as LqValue, View,
+    self, BlockerReason, BlockerRow, Body, BoundTree, CanonicalPath, CanonicalRoot, ChangeRow,
+    Designation, Dirty, Files, Flag, Footer, GitCommit, Header, Input, LinksAction, LinksHandle,
+    LinksPart, LinksRow, LinksSource, LinksState, NodeRow, Recompute, ResolvedHead, Row, Shape,
+    ShortRef, Tombstone, TreeAccess, Value as LqValue, View,
 };
 use moirai_lqbench::render::{render, render_for_read};
 use serde_json::{Map, Value};
@@ -1572,6 +1572,430 @@ fn changes_rejects_malformed_display_input() {
         expected.push((label, Err(diagnostic.to_string())));
     }
     assert_eq!(actual, expected);
+}
+
+#[test]
+fn shape_blockers_resolved_extras() {
+    check_case("shape-blockers-resolved-extras");
+}
+
+#[test]
+fn shape_blockers_flagged() {
+    check_case("shape-blockers-flagged");
+}
+
+fn blocker_node(id: u64, status: &str, priority: u64, title: &str, flags: Vec<Flag>) -> NodeRow {
+    NodeRow {
+        id,
+        kind: "task".into(),
+        status: status.into(),
+        priority: Some(priority),
+        severity: None,
+        f_kind: None,
+        round: None,
+        local_id: None,
+        criticality: None,
+        authority: None,
+        title: title.into(),
+        keys: Vec::new(),
+        extras: Vec::new(),
+        flags,
+        tombstone: None,
+        depth: 0,
+    }
+}
+
+fn resolved_blockers() -> [BlockerRow; 2] {
+    [
+        BlockerRow {
+            node: blocker_node(301, "open", 2, "Check the cache", vec![Flag::Suspect]),
+            depth: 1,
+            via: None,
+            reason: BlockerReason::Direct,
+            flagged: false,
+            elsewhere_ref: None,
+        },
+        BlockerRow {
+            node: blocker_node(
+                302,
+                "in_progress",
+                3,
+                "Wait for review",
+                vec![Flag::SettledElsewhere, Flag::Conflicted],
+            ),
+            depth: 2,
+            via: Some(LqValue::Node {
+                id: 221,
+                deleted: false,
+            }),
+            reason: BlockerReason::Inherited,
+            flagged: false,
+            elsewhere_ref: Some("lane/Release+Fix".into()),
+        },
+    ]
+}
+
+fn flagged_blocker() -> BlockerRow {
+    let mut node = blocker_node(
+        303,
+        "open",
+        2,
+        "Retired blocker",
+        vec![Flag::SettledElsewhere, Flag::Conflicted, Flag::Blocked],
+    );
+    node.tombstone = Some(Tombstone {
+        seq: 1450,
+        c8: "c06a1d003".into(),
+        actor: "dev#2".into(),
+        reason: "removed blocker".into(),
+        replacement: None,
+    });
+    BlockerRow {
+        node,
+        depth: 2,
+        via: Some(LqValue::Node {
+            id: 222,
+            deleted: false,
+        }),
+        reason: BlockerReason::Direct,
+        flagged: true,
+        elsewhere_ref: None,
+    }
+}
+
+fn typed_blockers(seq: u64, rows: Vec<BlockerRow>) -> Input {
+    Input {
+        header: Header::base("lane/blockers", seq, None, rows.len() as u64),
+        reads: Vec::new(),
+        body: Body::blockers_result(rows).expect("resolved Blockers facts"),
+        footer: Footer {
+            live_page: false,
+            duplicate_rows: 0,
+            bodies_dropped: false,
+            diagnostics: Vec::new(),
+        },
+    }
+}
+
+fn record_blockers_text(failures: &mut Vec<String>, label: &str, actual: &str, expected: &str) {
+    if actual != expected {
+        failures.push(format!("{label}: expected {expected:?}, got {actual:?}"));
+    }
+}
+
+fn record_blockers_render(
+    failures: &mut Vec<String>,
+    label: &str,
+    value: input::LoadResult<Input>,
+    expected: &str,
+) {
+    match value {
+        Ok(input) => record_blockers_text(failures, label, &render(&input), expected),
+        Err(error) => failures.push(format!("{label}: {error}")),
+    }
+}
+
+#[test]
+fn blockers_typed_and_serialized_share_goldens() {
+    fn require_eq<T: Eq>() {}
+    require_eq::<Shape>();
+
+    let fixtures = cases();
+    let mut failures = Vec::new();
+    for (id, mut typed) in [
+        (
+            "shape-blockers-resolved-extras",
+            typed_blockers(1511, resolved_blockers().to_vec()),
+        ),
+        (
+            "shape-blockers-flagged",
+            typed_blockers(1512, vec![flagged_blocker()]),
+        ),
+    ] {
+        let expected = golden_text(id);
+        assert_eq!(typed, typed.clone());
+        record_blockers_text(
+            &mut failures,
+            &format!("{id} typed"),
+            &render(&typed),
+            &expected,
+        );
+        record_blockers_render(
+            &mut failures,
+            &format!("{id} load_value"),
+            input::load_value(&fixtures[id]),
+            &expected,
+        );
+        record_blockers_render(
+            &mut failures,
+            &format!("{id} load"),
+            input::load(&fixtures[id].to_string()),
+            &expected,
+        );
+        typed.body.columns = vec!["conflicting".into()];
+        typed.body.rows = vec![Row::Cells(vec![LqValue::Int(99)])];
+        record_blockers_text(
+            &mut failures,
+            &format!("{id} filled outer fields"),
+            &render(&typed),
+            &expected,
+        );
+        assert_eq!(moirai_lqbench::shape::render_table(&typed.body), "");
+        typed.body.columns.clear();
+        typed.body.rows.clear();
+        record_blockers_text(
+            &mut failures,
+            &format!("{id} cleared outer fields"),
+            &render(&typed),
+            &expected,
+        );
+        assert_eq!(moirai_lqbench::shape::render_table(&typed.body), "");
+    }
+
+    let no_via_expected = concat!(
+        "branch: lane/blockers | rev 1512 | 1 row\n",
+        "#303 task deleted P2 \"Retired blocker\" depth=2 reason=inherited BLOCKED CONFLICTED SETTLED-ELSEWHERE FLAGGED (rev 1450 c06a1d003 by dev#2 \"removed blocker\")\n",
+    );
+    assert_eq!(no_via_expected.len(), 198);
+    let mut typed_no_via = flagged_blocker();
+    typed_no_via.via = None;
+    typed_no_via.reason = BlockerReason::Inherited;
+    record_blockers_text(
+        &mut failures,
+        "inherited without via typed",
+        &render(&typed_blockers(1512, vec![typed_no_via])),
+        no_via_expected,
+    );
+    let mut no_via = fixtures["shape-blockers-flagged"].clone();
+    no_via["body"]["rows"][0]["blocker"]["via"] = Value::Null;
+    no_via["body"]["rows"][0]["blocker"]["reason"] = serde_json::json!("inherited");
+    no_via["body"]["rows"][0]["blocker"]
+        .as_object_mut()
+        .expect("blocker")
+        .remove("elsewhere_ref");
+    record_blockers_render(
+        &mut failures,
+        "inherited without via load_value",
+        input::load_value(&no_via),
+        no_via_expected,
+    );
+    record_blockers_render(
+        &mut failures,
+        "inherited without via load",
+        input::load(&no_via.to_string()),
+        no_via_expected,
+    );
+
+    let expected = golden_text("shape-blockers-resolved-extras");
+    let [first, second] = resolved_blockers();
+    let mut generic_first = first.node.clone();
+    generic_first.extras = vec![
+        ("depth".into(), LqValue::Int(1)),
+        (
+            "reason".into(),
+            LqValue::Text {
+                text: "direct".into(),
+                free: false,
+            },
+        ),
+    ];
+    let mut generic_second = second.node.clone();
+    generic_second.extras = vec![
+        ("depth".into(), LqValue::Int(2)),
+        (
+            "via".into(),
+            LqValue::Node {
+                id: 221,
+                deleted: false,
+            },
+        ),
+        (
+            "reason".into(),
+            LqValue::Text {
+                text: "inherited".into(),
+                free: false,
+            },
+        ),
+        (
+            "elsewhere".into(),
+            LqValue::Text {
+                text: "lane/Release+Fix".into(),
+                free: false,
+            },
+        ),
+    ];
+    let mut generic = typed_blockers(1511, Vec::new());
+    generic.header.rows = 2;
+    generic.body = Body {
+        shape: Shape::NodeWithExtras,
+        columns: Vec::new(),
+        rows: vec![
+            Row::Node(Box::new(generic_first)),
+            Row::Node(Box::new(generic_second)),
+        ],
+    };
+    record_blockers_text(
+        &mut failures,
+        "ordinary NodeWithExtras",
+        &render(&generic),
+        &expected,
+    );
+
+    let mut lines = expected.split_inclusive('\n');
+    let header = lines.next().expect("header");
+    let first_line = lines.next().expect("first row");
+    let second_line = lines.next().expect("second row");
+    assert_eq!(lines.next(), None);
+    record_blockers_text(
+        &mut failures,
+        "reversed Blockers rows",
+        &render(&typed_blockers(1511, vec![second, first])),
+        &format!("{header}{second_line}{first_line}"),
+    );
+    let empty = typed_blockers(1513, Vec::new());
+    record_blockers_text(
+        &mut failures,
+        "empty Blockers",
+        &render(&empty),
+        "branch: lane/blockers | rev 1513 | 0 rows\n",
+    );
+    assert_eq!(moirai_lqbench::shape::render_body(&empty.body), "");
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+fn record_blocker_refusal(
+    failures: &mut Vec<String>,
+    label: &str,
+    expected: &str,
+    outcome: input::LoadResult<Body>,
+) {
+    match outcome {
+        Err(error) if error == expected => {}
+        Err(error) => failures.push(format!("{label}: expected {expected:?}, got {error:?}")),
+        Ok(body) => {
+            let admitted = match body.shape {
+                Shape::Blockers(_) => "Blockers",
+                Shape::Table if body.columns.is_empty() && body.rows.is_empty() => "empty Table",
+                _ => "another shape",
+            };
+            failures.push(format!(
+                "{label}: expected {expected:?}, got Ok({admitted})"
+            ));
+        }
+    }
+}
+
+#[test]
+fn blockers_rejects_out_of_slice_input() {
+    use serde_json::json;
+    const NO_EXTRAS: &str =
+        "input.body.rows[0].blocker.node.extras: Blockers requires empty node extras";
+    const NODE_VIA: &str = "input.body.rows[0].blocker.via: Blockers via must be a node";
+
+    let mut valid = cases()
+        .remove("shape-blockers-resolved-extras")
+        .expect("Blockers fixture");
+    valid["body"]["rows"]
+        .as_array_mut()
+        .expect("rows")
+        .truncate(1);
+    valid["header"]["rows"] = json!(1);
+    assert!(
+        input::load_value(&valid).is_ok(),
+        "the negative seed row loads"
+    );
+
+    let mut columns = valid.clone();
+    columns["body"]["columns"] = json!(["unexpected"]);
+    let mut wrapper = valid.clone();
+    wrapper["body"]["rows"][0] = json!({"cells":[]});
+    let mut depth = valid.clone();
+    depth["body"]["rows"][0]["blocker"]["depth"] = json!("1");
+    let mut reason = valid.clone();
+    reason["body"]["rows"][0]["blocker"]["reason"] = json!("other");
+    let mut flagged = valid.clone();
+    flagged["body"]["rows"][0]["blocker"]["flagged"] = json!(1);
+    let mut extras = valid.clone();
+    extras["body"]["rows"][0]["blocker"]["node"]["extras"] = json!([
+        {"name":"weight", "value":{"type":"int","int":1}}
+    ]);
+    let mut via = valid.clone();
+    via["body"]["rows"][0]["blocker"]["via"] = json!({"type":"int","int":221});
+    let mut elsewhere = valid;
+    elsewhere["body"]["rows"][0]["blocker"]["elsewhere_ref"] = json!(true);
+
+    let mut failures = Vec::new();
+    for (label, fixture, diagnostic) in [
+        (
+            "nonempty columns",
+            columns,
+            "input.body.columns: Blockers has no generic table columns",
+        ),
+        (
+            "wrong wrapper",
+            wrapper,
+            "input.body.rows[0]: unknown key `cells`",
+        ),
+        (
+            "string depth",
+            depth,
+            "input.body.rows[0].blocker: required field `depth` must be an integer",
+        ),
+        (
+            "unknown reason",
+            reason,
+            "input.body.rows[0].blocker.reason: expected direct or inherited",
+        ),
+        (
+            "numeric flagged",
+            flagged,
+            "input.body.rows[0].blocker: required field `flagged` must be a boolean",
+        ),
+        ("nonempty extras", extras, NO_EXTRAS),
+        ("integer via", via, NODE_VIA),
+        (
+            "boolean elsewhere ref",
+            elsewhere,
+            "input.body.rows[0].blocker: field `elsewhere_ref` must be a string or null",
+        ),
+    ] {
+        record_blocker_refusal(
+            &mut failures,
+            &format!("{label} load_value"),
+            diagnostic,
+            input::load_value(&fixture).map(|input| input.body),
+        );
+        record_blocker_refusal(
+            &mut failures,
+            &format!("{label} load"),
+            diagnostic,
+            input::load(&fixture.to_string()).map(|input| input.body),
+        );
+    }
+
+    let [seed, _] = resolved_blockers();
+    let mut nan_extra = seed.clone();
+    nan_extra
+        .node
+        .extras
+        .push(("weight".into(), LqValue::F64(f64::NAN)));
+    let mut nan_via = seed.clone();
+    nan_via.via = Some(LqValue::F64(f64::NAN));
+    let mut reflexive_via = seed;
+    reflexive_via.via = Some(LqValue::Int(221));
+    for (label, row, diagnostic) in [
+        ("typed NaN extra", nan_extra, NO_EXTRAS),
+        ("typed NaN via", nan_via, NODE_VIA),
+        ("typed integer via", reflexive_via, NODE_VIA),
+    ] {
+        record_blocker_refusal(
+            &mut failures,
+            label,
+            diagnostic,
+            Body::blockers_result(vec![row]),
+        );
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 #[test]

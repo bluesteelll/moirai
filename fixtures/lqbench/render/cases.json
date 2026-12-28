@@ -372,6 +372,29 @@
     },
     "footer": { "live_page": false, "duplicate_rows": 0, "diagnostics": [] }
   },
+  "shape-blockers-resolved-extras": {
+    "header": { "branch": "lane/blockers", "rev": { "kind": "seq", "seq": 1511 }, "rows": 2 },
+    "reads": [],
+    "body": {
+      "shape": "blockers", "columns": [],
+      "rows": [
+        {"blocker":{"node":{"id":301,"kind":"task","status":"open","priority":2,"title":"Check the cache","keys":[],"extras":[],"flags":["SUSPECT"],"depth":0},"depth":1,"reason":"direct","flagged":false}},
+        {"blocker":{"node":{"id":302,"kind":"task","status":"in_progress","priority":3,"title":"Wait for review","keys":[],"extras":[],"flags":["SETTLED-ELSEWHERE","CONFLICTED"],"depth":0},"depth":2,"via":{"type":"node","node":221,"deleted":false},"reason":"inherited","flagged":false,"elsewhere_ref":"lane/Release+Fix"}}
+      ]
+    },
+    "footer": { "live_page": false, "duplicate_rows": 0, "diagnostics": [] }
+  },
+  "shape-blockers-flagged": {
+    "header": { "branch": "lane/blockers", "rev": { "kind": "seq", "seq": 1512 }, "rows": 1 },
+    "reads": [],
+    "body": {
+      "shape": "blockers", "columns": [],
+      "rows": [
+        {"blocker":{"node":{"id":303,"kind":"task","status":"open","priority":2,"title":"Retired blocker","keys":[],"extras":[],"flags":["SETTLED-ELSEWHERE","CONFLICTED","BLOCKED"],"depth":0,"tombstone":{"seq":1450,"c8":"c06a1d003","actor":"dev#2","reason":"removed blocker"}},"depth":2,"via":{"type":"node","node":222,"deleted":false},"reason":"direct","flagged":true,"elsewhere_ref":null}}
+      ]
+    },
+    "footer": { "live_page": false, "duplicate_rows": 0, "diagnostics": [] }
+  },
   "shape-tree": {
     "header": {
       "branch": "lane/u06-tree",

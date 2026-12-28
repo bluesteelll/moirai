@@ -300,6 +300,40 @@ pub struct Body {
 }
 
 impl Body {
+    /// Build named Blockers text from upstream resolved display facts.
+    pub fn blockers_result(supplied_rows: Vec<BlockerRow>) -> LoadResult<Self> {
+        let mut rows = Vec::with_capacity(supplied_rows.len());
+        for (index, row) in supplied_rows.into_iter().enumerate() {
+            if !row.node.extras.is_empty() {
+                return Err(format!(
+                    "input.body.rows[{index}].blocker.node.extras: Blockers requires empty node extras"
+                ));
+            }
+            let via = match row.via {
+                None => None,
+                Some(Value::Node { id, deleted }) => Some(BlockerVia { id, deleted }),
+                Some(_) => {
+                    return Err(format!(
+                        "input.body.rows[{index}].blocker.via: Blockers via must be a node"
+                    ));
+                }
+            };
+            rows.push(BlockerDisplayRow {
+                node: row.node,
+                depth: row.depth,
+                via,
+                reason: row.reason,
+                flagged: row.flagged,
+                elsewhere_ref: row.elsewhere_ref,
+            });
+        }
+        Ok(Self {
+            shape: Shape::Blockers(BlockersBody { rows }),
+            columns: Vec::new(),
+            rows: Vec::new(),
+        })
+    }
+
     /// Build the shared Changes and Delta text body from supplied display rows.
     pub fn changes_result(rows: Vec<ChangeRow>) -> Self {
         Self {
@@ -375,6 +409,75 @@ pub enum Shape {
     Loop(LoopTable),
     Links(LinksBody),
     Changes(ChangesBody),
+    Blockers(BlockersBody),
+}
+
+/// One supplied blocker and its already-resolved display extras.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BlockerRow {
+    pub node: NodeRow,
+    pub depth: i64,
+    pub via: Option<Value>,
+    pub reason: BlockerReason,
+    pub flagged: bool,
+    pub elsewhere_ref: Option<String>,
+}
+
+/// The closed display label for a Blockers result row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BlockerReason {
+    Direct,
+    Inherited,
+}
+
+impl BlockerReason {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Direct => "direct",
+            Self::Inherited => "inherited",
+        }
+    }
+}
+
+/// Checked named Blockers rows, without a generic table projection.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BlockersBody {
+    rows: Vec<BlockerDisplayRow>,
+}
+
+// Checked nodes have empty extras, and the separate via field stores only a node identifier and
+// deletion marker. No non-reflexive Value reaches this payload.
+impl Eq for BlockersBody {}
+
+impl BlockersBody {
+    pub(crate) fn rows(&self) -> &[BlockerDisplayRow] {
+        &self.rows
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct BlockerDisplayRow {
+    pub(crate) node: NodeRow,
+    pub(crate) depth: i64,
+    via: Option<BlockerVia>,
+    pub(crate) reason: BlockerReason,
+    pub(crate) flagged: bool,
+    pub(crate) elsewhere_ref: Option<String>,
+}
+
+impl BlockerDisplayRow {
+    pub(crate) fn via(&self) -> Option<Value> {
+        self.via.map(|via| Value::Node {
+            id: via.id,
+            deleted: via.deleted,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct BlockerVia {
+    id: u64,
+    deleted: bool,
 }
 
 /// One supplied ordinary node result row for Changes or Delta.
@@ -1216,6 +1319,7 @@ fn load_body(o: Fields) -> LoadResult<Body> {
         "detail" => Some(Shape::Detail),
         "loop" => None,
         "changes" => return load_changes_body(&o, path),
+        "blockers" => return load_blockers_body(&o, path),
         other => return Err(format!("{path}: unknown shape `{other}`")),
     };
     let columns = req_string_array(&o, "columns", path)?;
@@ -1233,6 +1337,53 @@ fn load_body(o: Fields) -> LoadResult<Body> {
         }),
         None => Body::loop_result(columns, rows),
     }
+}
+
+fn load_blockers_body(o: &Fields, path: &str) -> LoadResult<Body> {
+    if !req_string_array(o, "columns", path)?.is_empty() {
+        return Err(format!(
+            "{path}.columns: Blockers has no generic table columns"
+        ));
+    }
+    let items = req_array(o, "rows", path)?;
+    let rows = items
+        .iter()
+        .enumerate()
+        .map(|(index, item)| load_blocker_row(item, &format!("{path}.rows[{index}]")))
+        .collect::<LoadResult<Vec<_>>>()?;
+    Body::blockers_result(rows)
+}
+
+fn load_blocker_row(value: &Json, path: &str) -> LoadResult<BlockerRow> {
+    let row = object(value, path)?;
+    check_keys(&row, &["blocker"], path)?;
+    let blocker = req_object(&row, "blocker", path)?;
+    let path = format!("{path}.blocker");
+    check_keys(
+        &blocker,
+        &["node", "depth", "via", "reason", "flagged", "elsewhere_ref"],
+        &path,
+    )?;
+    let node = load_node_row(req_object(&blocker, "node", &path)?)?;
+    let depth = req_i64(&blocker, "depth", &path)?;
+    let via = blocker
+        .get("via")
+        .filter(|value| !value.is_null())
+        .map(|value| load_value_cell(value, &format!("{path}.via")))
+        .transpose()?;
+    let reason = match req_string(&blocker, "reason", &path)?.as_str() {
+        "direct" => BlockerReason::Direct,
+        "inherited" => BlockerReason::Inherited,
+        _ => return Err(format!("{path}.reason: expected direct or inherited")),
+    };
+    Ok(BlockerRow {
+        node,
+        depth,
+        via,
+        reason,
+        flagged: req_bool(&blocker, "flagged", &path)?,
+        elsewhere_ref: opt_string(&blocker, "elsewhere_ref", &path)?,
+    })
 }
 
 fn load_changes_body(o: &Fields, path: &str) -> LoadResult<Body> {
