@@ -4292,3 +4292,585 @@ fn history_log_typed_and_serialized_share_goldens() {
         );
     }
 }
+
+struct DeletionShape {
+    fixture: &'static str,
+    key: &'static str,
+    operation_key: &'static str,
+    complete_reason: &'static str,
+    replacement: u64,
+    guard_error: &'static str,
+    expected: [&'static str; 6],
+}
+
+const DIFF_DELETION: DeletionShape = DeletionShape {
+    fixture: "shape-diff-three-dot",
+    key: "diff",
+    operation_key: "change",
+    complete_reason: "superseded in lane",
+    replacement: 420,
+    guard_error: "Diff content does not match aspect and change",
+    expected: [
+        concat!(
+            "branch: lane/diff | rev 1511 | diff left...right (LCA rev 1490 c0a1b2c3d) | 1 row\n",
+            "- #419 task exists \"Old reader\" deleted [theirs] rev 1503 dev#4\n",
+        ),
+        concat!(
+            "branch: lane/diff | rev 1511 | diff left...right (LCA rev 1490 c0a1b2c3d) | 1 row\n",
+            "- #419 task exists \"Old reader\" deleted (\"retired \\\"lane\\\"\\\\note\\ncafé\") [theirs] rev 1503 dev#4\n",
+        ),
+        concat!(
+            "branch: lane/diff | rev 1511 | diff left...right (LCA rev 1490 c0a1b2c3d) | 1 row\n",
+            "- #419 task exists \"Old reader\" deleted (replaced_by #420) [theirs] rev 1503 dev#4\n",
+        ),
+        concat!(
+            "branch: lane/diff | rev 1511 | diff left...right (LCA rev 1490 c0a1b2c3d) | 1 row\n",
+            "- #419 task exists \"Old reader\" deleted (\"\") [theirs] rev 1503 dev#4\n",
+        ),
+        concat!(
+            "branch: lane/diff | rev 1511 | diff left...right (LCA rev 1490 c0a1b2c3d) | 1 row\n",
+            "- #419 task exists \"Old reader\" deleted (\"\", replaced_by #420) [theirs] rev 1503 dev#4\n",
+        ),
+        concat!(
+            "branch: lane/diff | rev 1511 | diff left...right (LCA rev 1490 c0a1b2c3d) | 1 row\n",
+            "- #419 task exists \"Old reader\" deleted (\"superseded in lane\", replaced_by #420) [theirs] rev 1503 dev#4\n",
+        ),
+    ],
+};
+
+const HISTORY_DELETION: DeletionShape = DeletionShape {
+    fixture: "shape-history-named",
+    key: "history",
+    operation_key: "op",
+    complete_reason: "obsolete",
+    replacement: 18,
+    guard_error: "History content does not match aspect and operation",
+    expected: [
+        concat!(
+            "branch: lane/hist | rev 930 | 1 row\n",
+            "rev 920 c0123abcd lane/hist dev#2 developer 2026-03-04T10:00Z - exists \"old\" deleted \"retire\" via file rm\n",
+        ),
+        concat!(
+            "branch: lane/hist | rev 930 | 1 row\n",
+            "rev 920 c0123abcd lane/hist dev#2 developer 2026-03-04T10:00Z - exists \"old\" deleted (\"retired \\\"lane\\\"\\\\note\\ncafé\") \"retire\" via file rm\n",
+        ),
+        concat!(
+            "branch: lane/hist | rev 930 | 1 row\n",
+            "rev 920 c0123abcd lane/hist dev#2 developer 2026-03-04T10:00Z - exists \"old\" deleted (replaced_by #18) \"retire\" via file rm\n",
+        ),
+        concat!(
+            "branch: lane/hist | rev 930 | 1 row\n",
+            "rev 920 c0123abcd lane/hist dev#2 developer 2026-03-04T10:00Z - exists \"old\" deleted (\"\") \"retire\" via file rm\n",
+        ),
+        concat!(
+            "branch: lane/hist | rev 930 | 1 row\n",
+            "rev 920 c0123abcd lane/hist dev#2 developer 2026-03-04T10:00Z - exists \"old\" deleted (\"\", replaced_by #18) \"retire\" via file rm\n",
+        ),
+        concat!(
+            "branch: lane/hist | rev 930 | 1 row\n",
+            "rev 920 c0123abcd lane/hist dev#2 developer 2026-03-04T10:00Z - exists \"old\" deleted (\"obsolete\", replaced_by #18) \"retire\" via file rm\n",
+        ),
+    ],
+};
+
+const ESCAPED_DELETION_REASON: &str = "retired \"lane\"\\note\ncafé";
+
+#[derive(Clone, Copy)]
+struct DeletionCase {
+    name: &'static str,
+    reason: Option<&'static str>,
+    replacement: Option<u64>,
+    expected: &'static str,
+}
+
+impl DeletionShape {
+    fn cases(&self) -> [DeletionCase; 6] {
+        let annotations = [
+            ("neither", None, None),
+            ("escaped-reason-only", Some(ESCAPED_DELETION_REASON), None),
+            ("replacement-only", None, Some(self.replacement)),
+            ("empty-reason-only", Some(""), None),
+            (
+                "empty-reason-and-replacement",
+                Some(""),
+                Some(self.replacement),
+            ),
+            (
+                "complete",
+                Some(self.complete_reason),
+                Some(self.replacement),
+            ),
+        ];
+        std::array::from_fn(|index| {
+            let (name, reason, replacement) = annotations[index];
+            DeletionCase {
+                name,
+                reason,
+                replacement,
+                expected: self.expected[index],
+            }
+        })
+    }
+
+    fn complete_wire(&self) -> Value {
+        let mut fixture = cases().remove(self.fixture).expect("deletion fixture");
+        let row = fixture["body"]["rows"]
+            .as_array()
+            .expect("deletion fixture rows")
+            .iter()
+            .find(|row| row[self.key]["what"]["kind"] == "deleted")
+            .expect("deletion fixture row")
+            .clone();
+        fixture["header"]["rows"] = Value::from(1);
+        fixture["body"]["rows"] = Value::Array(vec![row]);
+        fixture
+    }
+
+    fn what<'a>(&self, fixture: &'a mut Value) -> &'a mut Map<String, Value> {
+        fixture["body"]["rows"][0][self.key]["what"]
+            .as_object_mut()
+            .expect("deletion fixture what object")
+    }
+
+    fn label(&self, case: &str, encoding: &str, route: &str) -> String {
+        format!("{}|{case}|{encoding}|{route}", self.key)
+    }
+
+    fn error(&self, message: &str) -> String {
+        format!("input.body.rows[0].{}.what: {message}", self.key)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum AnnotationField {
+    Omitted,
+    Null,
+    Supplied,
+}
+
+impl AnnotationField {
+    fn apply(self, what: &mut Map<String, Value>, key: &str, value: Option<impl Into<Value>>) {
+        match self {
+            Self::Omitted => {
+                what.remove(key);
+            }
+            Self::Null => {
+                what.insert(key.into(), Value::Null);
+            }
+            Self::Supplied => {
+                what.insert(key.into(), value.expect("supplied annotation").into());
+            }
+        }
+    }
+}
+
+impl DeletionCase {
+    fn wire_encodings(&self) -> &'static [(&'static str, AnnotationField, AnnotationField)] {
+        use AnnotationField::{Null, Omitted, Supplied};
+
+        match (self.reason, self.replacement) {
+            (None, None) => &[
+                ("both-omitted", Omitted, Omitted),
+                ("both-null", Null, Null),
+                ("reason-omitted", Omitted, Null),
+                ("replacement-omitted", Null, Omitted),
+            ],
+            (Some(_), None) => &[
+                ("replacement-omitted", Supplied, Omitted),
+                ("replacement-null", Supplied, Null),
+            ],
+            (None, Some(_)) => &[
+                ("reason-omitted", Omitted, Supplied),
+                ("reason-null", Null, Supplied),
+            ],
+            (Some(_), Some(_)) => &[("both-supplied", Supplied, Supplied)],
+        }
+    }
+}
+
+#[derive(Default)]
+struct DeletionLedger {
+    failures: usize,
+    rows: Vec<String>,
+}
+
+impl DeletionLedger {
+    fn record(&mut self, label: &str, matched: bool, outcome: &str) {
+        let status = if matched { "ok" } else { "FAILED" };
+        self.failures += usize::from(!matched);
+        self.rows
+            .push(format!("deletion-annotation|{label}|{status}|{outcome}"));
+    }
+
+    fn render(&mut self, label: &str, result: input::LoadResult<Input>, expected: &str) {
+        match result {
+            Ok(input) => {
+                let actual = render(&input);
+                if actual == expected {
+                    self.record(label, true, "exact bytes");
+                } else {
+                    let actual_bytes = actual.as_bytes();
+                    let expected_bytes = expected.as_bytes();
+                    let offset = actual_bytes
+                        .iter()
+                        .zip(expected_bytes)
+                        .position(|(actual, expected)| actual != expected)
+                        .unwrap_or(actual_bytes.len().min(expected_bytes.len()));
+                    self.record(
+                        label,
+                        false,
+                        &format!(
+                            "byte {offset}, expected length {}, actual length {}: expected {:?}, actual {:?}",
+                            expected_bytes.len(),
+                            actual_bytes.len(),
+                            line_at(expected, offset),
+                            line_at(&actual, offset),
+                        ),
+                    );
+                }
+            }
+            Err(error) => self.record(label, false, &format!("admission error: {error}")),
+        }
+    }
+
+    fn refuse<T>(&mut self, label: &str, result: input::LoadResult<T>, expected: &str) {
+        match result {
+            Err(error) if error == expected => self.record(label, true, &error),
+            Err(error) => self.record(label, false, &format!("expected {expected}, got {error}")),
+            Ok(_) => self.record(label, false, &format!("expected {expected}, admitted")),
+        }
+    }
+
+    fn finish(self) {
+        for row in self.rows {
+            println!("{row}");
+        }
+        assert_eq!(self.failures, 0, "deletion annotation outcomes differ");
+    }
+}
+
+fn deletion_wire_routes(
+    value: &Value,
+    text: &str,
+) -> [(&'static str, input::LoadResult<Input>); 2] {
+    [
+        ("load_value", input::load_value(value)),
+        ("load", input::load(text)),
+    ]
+}
+
+fn check_serialized_deletion(shape: &DeletionShape) {
+    let complete = shape.complete_wire();
+    let mut ledger = DeletionLedger::default();
+    for case in shape.cases() {
+        for &(encoding, reason, replacement) in case.wire_encodings() {
+            let mut witness = complete.clone();
+            let what = shape.what(&mut witness);
+            reason.apply(what, "reason", case.reason);
+            replacement.apply(what, "replacement", case.replacement);
+            for (route, result) in deletion_wire_routes(&witness, &witness.to_string()) {
+                let label = shape.label(case.name, encoding, route);
+                ledger.render(&label, result, case.expected);
+            }
+        }
+    }
+    ledger.finish();
+}
+
+#[test]
+fn diff_deletion_annotations_serialized_bytes() {
+    check_serialized_deletion(&DIFF_DELETION);
+}
+
+#[test]
+fn history_deletion_annotations_serialized_bytes() {
+    check_serialized_deletion(&HISTORY_DELETION);
+}
+
+struct DeletionGuard {
+    name: &'static str,
+    aspect: DiffAspect,
+    operation: DiffChange,
+    wire_aspect: &'static str,
+    diff_change: &'static str,
+    history_operation: &'static str,
+}
+
+const DELETION_GUARDS: [DeletionGuard; 3] = [
+    DeletionGuard {
+        name: "exists-added",
+        aspect: DiffAspect::Exists,
+        operation: DiffChange::Added,
+        wire_aspect: "exists",
+        diff_change: "added",
+        history_operation: "+",
+    },
+    DeletionGuard {
+        name: "exists-changed",
+        aspect: DiffAspect::Exists,
+        operation: DiffChange::Changed,
+        wire_aspect: "exists",
+        diff_change: "changed",
+        history_operation: "~",
+    },
+    DeletionGuard {
+        name: "field-removed",
+        aspect: DiffAspect::Field,
+        operation: DiffChange::Removed,
+        wire_aspect: "field",
+        diff_change: "removed",
+        history_operation: "-",
+    },
+];
+
+const BAD_DELETION_REASON: &str = "field `reason` must be a string or null";
+const BAD_DELETION_REPLACEMENT: &str = "field `replacement` must be a non-negative integer or null";
+const BAD_DELETION_TITLE: &str = "required field `title` must be a string";
+
+#[test]
+fn diff_history_deletion_annotations_reject_malformed_json() {
+    let mut ledger = DeletionLedger::default();
+    for shape in [&DIFF_DELETION, &HISTORY_DELETION] {
+        let complete = shape.complete_wire();
+        for (case, field, value, message) in [
+            (
+                "reason-number",
+                "reason",
+                Some(Value::from(1)),
+                BAD_DELETION_REASON,
+            ),
+            (
+                "reason-bool",
+                "reason",
+                Some(Value::from(true)),
+                BAD_DELETION_REASON,
+            ),
+            (
+                "replacement-negative",
+                "replacement",
+                Some(Value::from(-1)),
+                BAD_DELETION_REPLACEMENT,
+            ),
+            (
+                "replacement-fraction",
+                "replacement",
+                Some(Value::from(1.5)),
+                BAD_DELETION_REPLACEMENT,
+            ),
+            (
+                "replacement-string",
+                "replacement",
+                Some(Value::from("1")),
+                BAD_DELETION_REPLACEMENT,
+            ),
+            ("title-omitted", "title", None, BAD_DELETION_TITLE),
+            ("title-null", "title", Some(Value::Null), BAD_DELETION_TITLE),
+            (
+                "unknown-key",
+                "replaced_by",
+                Some(Value::from(shape.replacement)),
+                "unknown key `replaced_by`",
+            ),
+        ] {
+            let mut witness = complete.clone();
+            let what = shape.what(&mut witness);
+            if let Some(value) = value {
+                what.insert(field.into(), value);
+            } else {
+                what.remove(field);
+            }
+            for (route, result) in deletion_wire_routes(&witness, &witness.to_string()) {
+                ledger.refuse(
+                    &shape.label(case, "malformed-field", route),
+                    result,
+                    &shape.error(message),
+                );
+            }
+        }
+
+        let overflow = complete.to_string().replacen(
+            &format!("\"replacement\":{}", shape.replacement),
+            "\"replacement\":18446744073709551616",
+            1,
+        );
+        let label = |route| shape.label("replacement-overflow", "malformed-field", route);
+        match serde_json::from_str::<Value>(&overflow) {
+            Ok(parsed) => {
+                let replacement = &parsed["body"]["rows"][0][shape.key]["what"]["replacement"];
+                ledger.record(
+                    &label("serde_json"),
+                    replacement.is_number() && replacement.as_u64().is_none(),
+                    &format!(
+                        "raw token 18446744073709551616 parsed as {replacement}, as_u64={:?}",
+                        replacement.as_u64()
+                    ),
+                );
+                ledger.refuse(
+                    &label("load_value"),
+                    input::load_value(&parsed),
+                    &shape.error(BAD_DELETION_REPLACEMENT),
+                );
+            }
+            Err(error) => ledger.record(
+                &label("serde_json"),
+                false,
+                &format!("parse error: {error}"),
+            ),
+        }
+        ledger.refuse(
+            &label("load"),
+            input::load(&overflow),
+            &shape.error(BAD_DELETION_REPLACEMENT),
+        );
+
+        let mut reason_only = complete;
+        let what = shape.what(&mut reason_only);
+        what.insert("reason".into(), Value::from(ESCAPED_DELETION_REASON));
+        what.remove("replacement");
+        for guard in &DELETION_GUARDS {
+            let mut witness = reason_only.clone();
+            let row = &mut witness["body"]["rows"][0][shape.key];
+            row["aspect"] = Value::from(guard.wire_aspect);
+            row[shape.operation_key] = Value::from(if shape.key == "diff" {
+                guard.diff_change
+            } else {
+                guard.history_operation
+            });
+            for (route, result) in deletion_wire_routes(&witness, &witness.to_string()) {
+                ledger.refuse(
+                    &shape.label(guard.name, "replacement-omitted", route),
+                    result,
+                    &shape.error(shape.guard_error),
+                );
+            }
+        }
+    }
+    ledger.finish();
+}
+
+fn check_typed_deletion<C: PartialEq>(
+    shape: &DeletionShape,
+    legacy: C,
+    optional_content: impl Fn(DeletionCase) -> C,
+    build: impl Fn(DiffAspect, DiffChange, C) -> input::LoadResult<Body>,
+) {
+    let mut template = load_case(shape.fixture);
+    template.header.rows = 1;
+    let with_body = |body| Input {
+        body,
+        ..template.clone()
+    };
+    let mut ledger = DeletionLedger::default();
+    let cases = shape.cases();
+    let (complete, optional_cases) = cases.split_last().expect("complete deletion case");
+    for &case in optional_cases {
+        let body = build(
+            DiffAspect::Exists,
+            DiffChange::Removed,
+            optional_content(case),
+        );
+        ledger.render(
+            &shape.label(case.name, "optional-carrier", "typed"),
+            body.map(&with_body),
+            case.expected,
+        );
+    }
+
+    let optional = optional_content(*complete);
+    ledger.record(
+        &shape.label(complete.name, "public-content", "typed"),
+        legacy != optional,
+        "public variants are distinct",
+    );
+    let legacy_body = build(DiffAspect::Exists, DiffChange::Removed, legacy);
+    let optional_body = build(DiffAspect::Exists, DiffChange::Removed, optional);
+    ledger.record(
+        &shape.label(complete.name, "sealed-body", "typed"),
+        matches!((&legacy_body, &optional_body), (Ok(legacy), Ok(optional)) if legacy == optional),
+        "both carriers lower to equal bodies",
+    );
+    for (carrier, body) in [
+        ("legacy-carrier", legacy_body),
+        ("optional-carrier", optional_body),
+    ] {
+        ledger.render(
+            &shape.label(complete.name, carrier, "typed"),
+            body.map(&with_body),
+            complete.expected,
+        );
+    }
+
+    for guard in &DELETION_GUARDS {
+        ledger.refuse(
+            &shape.label(guard.name, "optional-carrier", "typed"),
+            build(guard.aspect, guard.operation, optional_content(cases[1])),
+            &shape.error(shape.guard_error),
+        );
+    }
+    ledger.finish();
+}
+
+#[test]
+fn diff_deletion_annotations_typed_bytes() {
+    let shape = &DIFF_DELETION;
+    check_typed_deletion(
+        shape,
+        DiffContent::Deleted {
+            title: "Old reader".into(),
+            reason: shape.complete_reason.into(),
+            replacement: shape.replacement,
+        },
+        |case| DiffContent::DeletedWithOptionalAnnotations {
+            title: "Old reader".into(),
+            reason: case.reason.map(str::to_owned),
+            replacement: case.replacement,
+        },
+        |aspect, change, content| {
+            let mut row = diff_row(change, 419, "task", aspect, content);
+            row.side = Some(DiffSide::Theirs);
+            row.origin = Some(DiffOrigin {
+                seq: 1503,
+                actor: "dev#4".into(),
+            });
+            Body::diff_result(DiffMode::ThreeDot, vec![row])
+        },
+    );
+}
+
+#[test]
+fn history_deletion_annotations_typed_bytes() {
+    use input::HistoryContent;
+
+    let shape = &HISTORY_DELETION;
+    check_typed_deletion(
+        shape,
+        HistoryContent::Deleted {
+            title: "old".into(),
+            reason: shape.complete_reason.into(),
+            replacement: shape.replacement,
+        },
+        |case| HistoryContent::DeletedWithOptionalAnnotations {
+            title: "old".into(),
+            reason: case.reason.map(str::to_owned),
+            replacement: case.replacement,
+        },
+        |aspect, op, content| {
+            Body::history_result(vec![input::HistoryRow {
+                prefix: history_log_test_prefix(
+                    920,
+                    "c0123abcd",
+                    "lane/hist",
+                    "dev#2",
+                    "developer",
+                    "10:00",
+                ),
+                op,
+                aspect,
+                name: None,
+                content,
+                message: "retire".into(),
+                via: "file rm".into(),
+            }])
+        },
+    );
+}

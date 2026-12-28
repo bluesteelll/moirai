@@ -654,6 +654,11 @@ pub enum DiffContent {
         reason: String,
         replacement: u64,
     },
+    DeletedWithOptionalAnnotations {
+        title: String,
+        reason: Option<String>,
+        replacement: Option<u64>,
+    },
     BodyCounts {
         lines: u64,
         added: u64,
@@ -703,6 +708,26 @@ pub(crate) struct DiffDisplayRow {
     pub(crate) origin: Option<DiffOrigin>,
 }
 
+/// Prepared deletion text shared by ordinary Diff and History.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DeletionDisplay {
+    pub(crate) title: String,
+    pub(crate) reason: Option<String>,
+    pub(crate) replacement: Option<u64>,
+}
+
+impl DeletionDisplay {
+    fn new(title: &str, reason: Option<&str>, replacement: Option<u64>) -> Self {
+        use crate::value::quote;
+
+        Self {
+            title: quote(title),
+            reason: reason.map(quote),
+            replacement,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum DiffDisplayContent {
     Values {
@@ -712,11 +737,7 @@ pub(crate) enum DiffDisplayContent {
     Created {
         title: String,
     },
-    Deleted {
-        title: String,
-        reason: String,
-        replacement: u64,
-    },
+    Deleted(DeletionDisplay),
     BodyCounts {
         lines: u64,
         added: u64,
@@ -760,11 +781,24 @@ impl DiffRow {
                     reason,
                     replacement,
                 },
-            ) => DiffDisplayContent::Deleted {
-                title: quote(&title),
-                reason: quote(&reason),
+            ) => DiffDisplayContent::Deleted(DeletionDisplay::new(
+                &title,
+                Some(&reason),
+                Some(replacement),
+            )),
+            (
+                DiffAspect::Exists,
+                DiffChange::Removed,
+                DiffContent::DeletedWithOptionalAnnotations {
+                    title,
+                    reason,
+                    replacement,
+                },
+            ) => DiffDisplayContent::Deleted(DeletionDisplay::new(
+                &title,
+                reason.as_deref(),
                 replacement,
-            },
+            )),
             (
                 DiffAspect::Body,
                 _,
@@ -877,7 +911,8 @@ impl HistoryPrefix {
     }
 }
 
-/// One resolved History change. A deletion carries both annotations.
+/// One resolved History change. `Deleted` carries both annotations.
+/// `DeletedWithOptionalAnnotations` allows either annotation to be absent.
 #[derive(Clone, Debug, PartialEq)]
 pub enum HistoryContent {
     Values {
@@ -891,6 +926,11 @@ pub enum HistoryContent {
         title: String,
         reason: String,
         replacement: u64,
+    },
+    DeletedWithOptionalAnnotations {
+        title: String,
+        reason: Option<String>,
+        replacement: Option<u64>,
     },
     BodyCounts {
         lines: u64,
@@ -963,11 +1003,7 @@ pub(crate) enum HistoryDisplayContent {
     Created {
         node_kind: String,
     },
-    Deleted {
-        title: String,
-        reason: String,
-        replacement: u64,
-    },
+    Deleted(DeletionDisplay),
     BodyCounts {
         lines: u64,
         added: u64,
@@ -1034,11 +1070,24 @@ impl HistoryRow {
                     reason,
                     replacement,
                 },
-            ) => HistoryDisplayContent::Deleted {
-                title: quote(&title),
-                reason: quote(&reason),
+            ) => HistoryDisplayContent::Deleted(DeletionDisplay::new(
+                &title,
+                Some(&reason),
+                Some(replacement),
+            )),
+            (
+                DiffAspect::Exists,
+                DiffChange::Removed,
+                HistoryContent::DeletedWithOptionalAnnotations {
+                    title,
+                    reason,
+                    replacement,
+                },
+            ) => HistoryDisplayContent::Deleted(DeletionDisplay::new(
+                &title,
+                reason.as_deref(),
                 replacement,
-            },
+            )),
             (
                 DiffAspect::Body,
                 _,
@@ -2192,10 +2241,10 @@ fn load_diff_content(what: &Fields, path: &str) -> LoadResult<DiffContent> {
         }
         "deleted" => {
             check_keys(what, &["kind", "title", "reason", "replacement"], path)?;
-            Ok(DiffContent::Deleted {
+            Ok(DiffContent::DeletedWithOptionalAnnotations {
                 title: req_string(what, "title", path)?,
-                reason: req_string(what, "reason", path)?,
-                replacement: req_u64(what, "replacement", path)?,
+                reason: opt_string(what, "reason", path)?,
+                replacement: opt_u64(what, "replacement", path)?,
             })
         }
         "body-counts" => {
@@ -2311,10 +2360,10 @@ fn load_history_content(what: &Fields, path: &str) -> LoadResult<HistoryContent>
         }
         "deleted" => {
             check_keys(what, &["kind", "title", "reason", "replacement"], path)?;
-            Ok(HistoryContent::Deleted {
+            Ok(HistoryContent::DeletedWithOptionalAnnotations {
                 title: req_string(what, "title", path)?,
-                reason: req_string(what, "reason", path)?,
-                replacement: req_u64(what, "replacement", path)?,
+                reason: opt_string(what, "reason", path)?,
+                replacement: opt_u64(what, "replacement", path)?,
             })
         }
         "body-counts" => {

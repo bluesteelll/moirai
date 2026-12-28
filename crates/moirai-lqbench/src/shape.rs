@@ -3,10 +3,10 @@
 use std::fmt::Write as _;
 
 use crate::input::{
-    AcrossBody, BlockersBody, Body, ChangesBody, DetailBody, DetailField, DetailRow, DiffBody,
-    DiffChange, DiffDisplayContent, DiffDropped, DropReason, Flag, HistoryBody,
-    HistoryDisplayContent, HistoryPrefix, HistoryRows, LinksAction, LinksBody, NodeRow, Row, Shape,
-    Value, kind_keys,
+    AcrossBody, BlockersBody, Body, ChangesBody, DeletionDisplay, DetailBody, DetailField,
+    DetailRow, DiffBody, DiffChange, DiffDisplayContent, DiffDropped, DropReason, Flag,
+    HistoryBody, HistoryDisplayContent, HistoryPrefix, HistoryRows, LinksAction, LinksBody,
+    NodeRow, Row, Shape, Value, kind_keys,
 };
 use crate::value::{quote, render_text, render_value};
 
@@ -326,6 +326,18 @@ fn write_history_prefix(out: &mut String, prefix: &HistoryPrefix) {
     .expect("writing to a String cannot fail");
 }
 
+fn write_deletion(out: &mut String, deletion: &DeletionDisplay) -> std::fmt::Result {
+    write!(out, " {} deleted", deletion.title)?;
+    match (deletion.reason.as_deref(), deletion.replacement) {
+        (Some(reason), Some(replacement)) => {
+            write!(out, " ({reason}, replaced_by #{replacement})")
+        }
+        (Some(reason), None) => write!(out, " ({reason})"),
+        (None, Some(replacement)) => write!(out, " (replaced_by #{replacement})"),
+        (None, None) => Ok(()),
+    }
+}
+
 fn render_history(body: &HistoryBody) -> String {
     use HistoryDisplayContent as Content;
 
@@ -342,14 +354,7 @@ fn render_history(body: &HistoryBody) -> String {
                 match &row.content {
                     Content::Values { before, after } => write!(out, " {before}->{after}"),
                     Content::Created { node_kind } => write!(out, " {node_kind}"),
-                    Content::Deleted {
-                        title,
-                        reason,
-                        replacement,
-                    } => write!(
-                        out,
-                        " {title} deleted ({reason}, replaced_by #{replacement})"
-                    ),
+                    Content::Deleted(deletion) => write_deletion(&mut out, deletion),
                     Content::BodyCounts {
                         lines,
                         added,
@@ -404,16 +409,7 @@ fn render_diff(diff: &DiffBody) -> String {
         match &row.content {
             Content::Values { before, after } => write!(out, " {before}->{after}"),
             Content::Created { title } => write!(out, " {title} created"),
-            Content::Deleted {
-                title,
-                reason,
-                replacement,
-            } => {
-                write!(
-                    out,
-                    " {title} deleted ({reason}, replaced_by #{replacement})"
-                )
-            }
+            Content::Deleted(deletion) => write_deletion(&mut out, deletion),
             Content::BodyCounts {
                 lines,
                 added,
