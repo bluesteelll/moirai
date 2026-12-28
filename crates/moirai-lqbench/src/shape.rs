@@ -1,9 +1,9 @@
-//! The body shapes of §5.3–§5.8 and §5.12–§5.15, at L1 only (WP-71a).
+//! The body shapes of §5.3–§5.8 and §5.11–§5.15, at L1 only (WP-71a).
 
 use std::fmt::Write as _;
 
 use crate::input::{
-    BlockersBody, Body, ChangesBody, DetailBody, DetailField, DetailRow, DiffBody,
+    AcrossBody, BlockersBody, Body, ChangesBody, DetailBody, DetailField, DetailRow, DiffBody,
     DiffDisplayContent, DiffDropped, DropReason, Flag, LinksAction, LinksBody, NodeRow, Row, Shape,
     Value, kind_keys,
 };
@@ -232,6 +232,7 @@ pub(crate) fn render_body_with_child_counts(body: &Body, show_child_counts: bool
         Shape::Changes(changes) => render_changes(changes),
         Shape::Blockers(blockers) => render_blockers(blockers, show_child_counts),
         Shape::Diff(diff) => render_diff(diff),
+        Shape::Across(across) => render_across(across),
         Shape::Loop(table) => {
             let mut out = render_table(body);
             let (round, blocking) = table.final_round_and_blocking();
@@ -293,6 +294,19 @@ pub(crate) fn render_body_with_child_counts(body: &Body, show_child_counts: bool
             out
         }
     }
+}
+
+/// §5.11's named Across body, in the supplied group and ref order.
+fn render_across(across: &AcrossBody) -> String {
+    let mut out = String::new();
+    for group in across.groups() {
+        write!(out, "#{}.{}", group.id, group.name).expect("writing to a String cannot fail");
+        for (ref_name, value) in &group.values {
+            write!(out, " {ref_name}={value}").expect("writing to a String cannot fail");
+        }
+        out.push_str(" !=\n");
+    }
+    out
 }
 
 fn render_diff(diff: &DiffBody) -> String {
@@ -469,7 +483,11 @@ fn render_links(links: &LinksBody) -> String {
 pub fn render_table(body: &Body) -> String {
     let (columns, body_rows) = match &body.shape {
         Shape::Loop(table) => table.table(),
-        Shape::Links(_) | Shape::Changes(_) | Shape::Blockers(_) | Shape::Diff(_) => {
+        Shape::Links(_)
+        | Shape::Changes(_)
+        | Shape::Blockers(_)
+        | Shape::Diff(_)
+        | Shape::Across(_) => {
             return String::new();
         }
         _ => (body.columns.as_slice(), body.rows.as_slice()),
