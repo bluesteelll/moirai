@@ -2005,7 +2005,7 @@ pub struct Tombstone {
     pub replacement: Option<String>,
 }
 
-/// A value of §5.2; `duration` left rung 1, so it has no variant.
+/// A value of §5.2; durations are signed millisecond counts.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Value {
     Node {
@@ -2024,6 +2024,7 @@ pub enum Value {
         anchor_kind: String,
     },
     Int(i64),
+    Duration(i64),
     F64(f64),
     Bool(bool),
     Absent,
@@ -3435,6 +3436,10 @@ fn load_value_cell(value: &Json, path: &str) -> LoadResult<Value> {
         "int" | "counter" => {
             check_keys(&o, &["type", "int"], path)?;
             Ok(Value::Int(req_i64(&o, "int", path)?))
+        }
+        "duration" => {
+            check_keys(&o, &["type", "duration"], path)?;
+            Ok(Value::Duration(req_i64(&o, "duration", path)?))
         }
         "f64" => {
             check_keys(&o, &["type", "f64"], path)?;
