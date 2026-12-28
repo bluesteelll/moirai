@@ -654,5 +654,38 @@
       ]
     },
     "footer": {"live_page":false,"duplicate_rows":0,"diagnostics":[]}
+  },
+  "shape-history-named": {
+    "header": {"branch":"lane/hist","rev":{"kind":"seq","seq":930},"rows":9},
+    "reads": [],
+    "body": {
+      "shape": "history",
+      "columns": [],
+      "rows": [
+        {"history":{"seq":928,"c8":"ca1b2c3d4","ref":"lane/hist","actor":"dev#2","role":"developer","at":"2026-03-04T11:03Z","op":"~","aspect":"status","name":"status","what":{"kind":"values","before":{"type":"enum","enum":"open"},"after":{"type":"enum","enum":"done"}},"message":"complete","via":"tx.complete"}},
+        {"history":{"seq":927,"c8":"cde45abcd","ref":"lane/hist","actor":"dev#2","role":"developer","at":"2026-03-04T10:50Z","op":"~","aspect":"field","name":"path","what":{"kind":"values","before":{"type":"text","text":"old/notes","free":false},"after":{"type":"text","text":"new/notes","free":false}},"message":"move","via":"file mv"}},
+        {"history":{"seq":926,"c8":"cb1b2c3d4","ref":"main","actor":"dev#1","role":"developer","at":"2026-03-04T10:41Z","op":"+","aspect":"exists","what":{"kind":"created","node_kind":"task"},"message":"draft\nitem","via":"tx.add"}},
+        {"history":{"seq":925,"c8":"cc1b2c3d4","ref":"lane/hist","actor":"dev#2","role":"developer","at":"2026-03-04T10:24Z","op":"~","aspect":"field","name":"title","what":{"kind":"values","before":{"type":"text","text":"old","free":false},"after":{"type":"text","text":"new","free":false}},"message":"revise","via":"tx"}},
+        {"history":{"seq":924,"c8":"cd1b2c3d4","ref":"lane/hist","actor":"dev#2","role":"developer","at":"2026-03-04T10:18Z","op":"~","aspect":"body","what":{"kind":"body-counts","lines":8,"added":2,"removed":1},"message":"update","via":"mcp.write"}},
+        {"history":{"seq":923,"c8":"ce1b2c3d4","ref":"lane/hist","actor":"dev#2","role":"developer","at":"2026-03-04T10:12Z","op":"~","aspect":"body","what":{"kind":"body-dropped"},"message":"trim","via":"tx"}},
+        {"history":{"seq":922,"c8":"cf1b2c3d4","ref":"lane/hist","actor":"dev#2","role":"developer","at":"2026-03-04T10:07Z","op":"-","aspect":"edge","what":{"kind":"edge","edge_type":"BLOCKS","target":17},"message":"unlink","via":"merge"}},
+        {"history":{"seq":921,"c8":"c0012abcd","ref":"lane/hist","actor":"dev#2","role":"developer","at":"2026-03-04T10:04Z","op":"+","aspect":"edge","what":{"kind":"edge","edge_type":"BLOCKS","target":19},"message":"link","via":"tx"}},
+        {"history":{"seq":920,"c8":"c0123abcd","ref":"lane/hist","actor":"dev#2","role":"developer","at":"2026-03-04T10:00Z","op":"-","aspect":"exists","what":{"kind":"deleted","title":"old","reason":"obsolete","replacement":18},"message":"retire","via":"file rm"}}
+      ]
+    },
+    "footer": {"live_page":false,"duplicate_rows":0,"diagnostics":[]}
+  },
+  "shape-log-named": {
+    "header": {"branch":"main","rev":{"kind":"seq","seq":945},"rows":2},
+    "reads": [],
+    "body": {
+      "shape": "log",
+      "columns": [],
+      "rows": [
+        {"log":{"seq":941,"c8":"c0a1b2c3d","ref":"main","actor":"gate#1","role":"orchestrator","at":"2026-03-04T12:05Z","kind":"merge","message":"merge\"lane\"","ops":12}},
+        {"log":{"seq":940,"c8":"c0a1b2c3e","ref":"lane/hist","actor":"dev#2","role":"developer","at":"2026-03-04T12:00Z","kind":"ordinary","message":"commit","ops":1}}
+      ]
+    },
+    "footer": {"live_page":false,"duplicate_rows":0,"diagnostics":[]}
   }
 }

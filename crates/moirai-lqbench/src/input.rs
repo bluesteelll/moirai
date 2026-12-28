@@ -426,6 +426,38 @@ impl Body {
         })
     }
 
+    /// Build ordered History text rows from resolved display facts.
+    pub fn history_result(supplied_rows: Vec<HistoryRow>) -> LoadResult<Self> {
+        let rows = supplied_rows
+            .into_iter()
+            .enumerate()
+            .map(|(index, row)| row.into_display(&format!("input.body.rows[{index}].history")))
+            .collect::<LoadResult<Vec<_>>>()?;
+        Ok(Self {
+            shape: Shape::History(HistoryBody {
+                rows: HistoryRows::History(rows),
+            }),
+            columns: Vec::new(),
+            rows: Vec::new(),
+        })
+    }
+
+    /// Build ordered Log text rows from resolved display facts.
+    pub fn log_result(supplied_rows: Vec<LogRow>) -> LoadResult<Self> {
+        let rows = supplied_rows
+            .into_iter()
+            .enumerate()
+            .map(|(index, row)| row.into_display(&format!("input.body.rows[{index}].log")))
+            .collect::<LoadResult<Vec<_>>>()?;
+        Ok(Self {
+            shape: Shape::History(HistoryBody {
+                rows: HistoryRows::Log(rows),
+            }),
+            columns: Vec::new(),
+            rows: Vec::new(),
+        })
+    }
+
     /// Build a resolved Loop result from its ordered table of round and finding counts.
     pub fn loop_result(columns: Vec<String>, rows: Vec<Row>) -> LoadResult<Self> {
         let headings = ["round", "raised", "confirmed", "refuted", "blocking"];
@@ -479,6 +511,7 @@ pub enum Shape {
     Links(LinksBody),
     Changes(ChangesBody),
     Diff(DiffBody),
+    History(HistoryBody),
     Blockers(BlockersBody),
     Across(AcrossBody),
 }
@@ -710,8 +743,8 @@ impl DiffRow {
         let content = match (self.aspect, self.change, self.content) {
             (DiffAspect::Field | DiffAspect::Status, _, DiffContent::Values { before, after }) => {
                 DiffDisplayContent::Values {
-                    before: diff_value_leaf(&before, &format!("{path}.what.before"))?,
-                    after: diff_value_leaf(&after, &format!("{path}.what.after"))?,
+                    before: display_value_leaf(&before, &format!("{path}.what.before"), "Diff")?,
+                    after: display_value_leaf(&after, &format!("{path}.what.after"), "Diff")?,
                 }
             }
             (DiffAspect::Exists, DiffChange::Added, DiffContent::Created { title }) => {
@@ -783,14 +816,14 @@ impl DiffRow {
     }
 }
 
-fn diff_value_leaf(value: &Value, path: &str) -> LoadResult<String> {
+fn display_value_leaf(value: &Value, path: &str, shape: &str) -> LoadResult<String> {
     if !value_is_finite(value) {
         return Err(format!("{path}: non-finite f64 is refused"));
     }
     let text = crate::value::render_value(value);
     if text.contains(['\n', '\r']) {
         return Err(format!(
-            "{path}: Diff value renders an unescaped line ending"
+            "{path}: {shape} value renders an unescaped line ending"
         ));
     }
     Ok(text)
@@ -802,6 +835,286 @@ fn value_is_finite(value: &Value) -> bool {
         Value::List(items) => items.iter().all(value_is_finite),
         Value::Map(items) => items.iter().all(|(_, value)| value_is_finite(value)),
         _ => true,
+    }
+}
+
+/// Row-level revision display facts shared by History and Log.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HistoryPrefix {
+    pub seq: u64,
+    pub c8: String,
+    pub ref_name: String,
+    pub actor: String,
+    pub role: String,
+    pub at: String,
+}
+
+impl HistoryPrefix {
+    fn check(&self, path: &str) -> LoadResult<()> {
+        if !self.c8.strip_prefix('c').is_some_and(|hex| {
+            hex.len() == 8
+                && hex
+                    .bytes()
+                    .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+        }) {
+            return Err(format!(
+                "{path}.c8: expected c and eight lower-case hex digits"
+            ));
+        }
+        let at = self.at.as_bytes();
+        if at.len() != 17
+            || !at.iter().enumerate().all(|(index, byte)| match index {
+                4 | 7 => *byte == b'-',
+                10 => *byte == b'T',
+                13 => *byte == b':',
+                16 => *byte == b'Z',
+                _ => byte.is_ascii_digit(),
+            })
+        {
+            return Err(format!("{path}.at: expected YYYY-MM-DDTHH:MMZ"));
+        }
+        Ok(())
+    }
+}
+
+/// One resolved History change. A deletion carries both annotations.
+#[derive(Clone, Debug, PartialEq)]
+pub enum HistoryContent {
+    Values {
+        before: Value,
+        after: Value,
+    },
+    Created {
+        node_kind: String,
+    },
+    Deleted {
+        title: String,
+        reason: String,
+        replacement: u64,
+    },
+    BodyCounts {
+        lines: u64,
+        added: u64,
+        removed: u64,
+    },
+    BodyDropped,
+    Edge {
+        edge_type: String,
+        target: u64,
+    },
+}
+
+/// Resolved facts for one History row.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HistoryRow {
+    pub prefix: HistoryPrefix,
+    pub op: DiffChange,
+    pub aspect: DiffAspect,
+    pub name: Option<String>,
+    pub content: HistoryContent,
+    pub message: String,
+    pub via: String,
+}
+
+/// Resolved facts for one Log row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LogRow {
+    pub prefix: HistoryPrefix,
+    pub kind: String,
+    pub message: String,
+    pub ops: u64,
+}
+
+/// A sealed, ordered payload for the History shape shared by History and Log.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HistoryBody {
+    rows: HistoryRows,
+}
+
+impl HistoryBody {
+    pub(crate) fn rows(&self) -> &HistoryRows {
+        &self.rows
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum HistoryRows {
+    History(Vec<HistoryDisplayRow>),
+    Log(Vec<LogDisplayRow>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct HistoryDisplayRow {
+    pub(crate) prefix: HistoryPrefix,
+    pub(crate) op: DiffChange,
+    pub(crate) aspect: DiffAspect,
+    pub(crate) name: Option<String>,
+    pub(crate) content: HistoryDisplayContent,
+    pub(crate) message: String,
+    pub(crate) via: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum HistoryDisplayContent {
+    Values {
+        before: String,
+        after: String,
+    },
+    Created {
+        node_kind: String,
+    },
+    Deleted {
+        title: String,
+        reason: String,
+        replacement: u64,
+    },
+    BodyCounts {
+        lines: u64,
+        added: u64,
+        removed: u64,
+    },
+    BodyDropped,
+    Edge {
+        edge_type: String,
+        target: u64,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct LogDisplayRow {
+    pub(crate) prefix: HistoryPrefix,
+    pub(crate) kind: String,
+    pub(crate) message: String,
+    pub(crate) ops: u64,
+}
+
+impl HistoryRow {
+    fn into_display(self, path: &str) -> LoadResult<HistoryDisplayRow> {
+        use crate::value::{quote, render_text};
+
+        self.prefix.check(path)?;
+        if self.via.is_empty() || self.via.chars().any(char::is_control) {
+            return Err(format!(
+                "{path}.via: expected nonempty display text without controls"
+            ));
+        }
+        let content = match (self.aspect, self.op, self.content) {
+            (
+                DiffAspect::Field | DiffAspect::Status,
+                _,
+                HistoryContent::Values {
+                    mut before,
+                    mut after,
+                },
+            ) => {
+                if self.aspect == DiffAspect::Field
+                    && self.name.as_deref().is_some_and(history_free_text_field)
+                {
+                    for operand in [&mut before, &mut after] {
+                        if let Value::Text { free, .. } = operand {
+                            *free = true;
+                        }
+                    }
+                }
+                HistoryDisplayContent::Values {
+                    before: display_value_leaf(&before, &format!("{path}.what.before"), "History")?,
+                    after: display_value_leaf(&after, &format!("{path}.what.after"), "History")?,
+                }
+            }
+            (DiffAspect::Exists, DiffChange::Added, HistoryContent::Created { node_kind }) => {
+                HistoryDisplayContent::Created {
+                    node_kind: render_text(&node_kind, false),
+                }
+            }
+            (
+                DiffAspect::Exists,
+                DiffChange::Removed,
+                HistoryContent::Deleted {
+                    title,
+                    reason,
+                    replacement,
+                },
+            ) => HistoryDisplayContent::Deleted {
+                title: quote(&title),
+                reason: quote(&reason),
+                replacement,
+            },
+            (
+                DiffAspect::Body,
+                _,
+                HistoryContent::BodyCounts {
+                    lines,
+                    added,
+                    removed,
+                },
+            ) => HistoryDisplayContent::BodyCounts {
+                lines,
+                added,
+                removed,
+            },
+            (DiffAspect::Body, _, HistoryContent::BodyDropped) => {
+                HistoryDisplayContent::BodyDropped
+            }
+            (
+                DiffAspect::Edge,
+                DiffChange::Added | DiffChange::Removed,
+                HistoryContent::Edge { edge_type, target },
+            ) => HistoryDisplayContent::Edge {
+                edge_type: render_text(&edge_type, false),
+                target,
+            },
+            _ => {
+                return Err(format!(
+                    "{path}.what: History content does not match aspect and operation"
+                ));
+            }
+        };
+        Ok(HistoryDisplayRow {
+            prefix: self.prefix,
+            op: self.op,
+            aspect: self.aspect,
+            name: self
+                .name
+                .filter(|name| name != self.aspect.label())
+                .map(|name| render_text(&name, false)),
+            content,
+            message: quote(&self.message),
+            via: self.via,
+        })
+    }
+}
+
+fn history_free_text_field(name: &str) -> bool {
+    name.ends_with("_quote")
+        || matches!(
+            name,
+            "title"
+                | "abstract"
+                | "body"
+                | "text"
+                | "message"
+                | "summary"
+                | "reason"
+                | "failure_scenario"
+                | "answer"
+        )
+}
+
+impl LogRow {
+    fn into_display(self, path: &str) -> LoadResult<LogDisplayRow> {
+        self.prefix.check(path)?;
+        if !matches!(
+            self.kind.as_str(),
+            "ordinary" | "merge" | "sync" | "revert" | "cherry-pick" | "checkpoint"
+        ) {
+            return Err(format!("{path}.kind: expected an F06 commit kind"));
+        }
+        Ok(LogDisplayRow {
+            prefix: self.prefix,
+            kind: self.kind,
+            message: crate::value::quote(&self.message),
+            ops: self.ops,
+        })
     }
 }
 
@@ -1717,6 +2030,10 @@ fn load_body(o: Fields) -> LoadResult<Body> {
         "across" => return load_across_body(&o, path),
         "changes" => return load_changes_body(&o, path),
         "blockers" => return load_blockers_body(&o, path),
+        "history" => {
+            return Body::history_result(load_history_rows(&o, path, "history", load_history_row)?);
+        }
+        "log" => return Body::log_result(load_history_rows(&o, path, "log", load_log_row)?),
         other => return Err(format!("{path}: unknown shape `{other}`")),
     };
     let columns = req_string_array(&o, "columns", path)?;
@@ -1808,18 +2125,7 @@ fn load_diff_row(value: &Json, path: &str) -> LoadResult<DiffRow> {
         "changed" => DiffChange::Changed,
         _ => return Err(format!("{path}.change: expected added, removed or changed")),
     };
-    let aspect = match req_string(&diff, "aspect", &path)?.as_str() {
-        "field" => DiffAspect::Field,
-        "status" => DiffAspect::Status,
-        "exists" => DiffAspect::Exists,
-        "body" => DiffAspect::Body,
-        "edge" => DiffAspect::Edge,
-        _ => {
-            return Err(format!(
-                "{path}.aspect: expected field, status, exists, body or edge"
-            ));
-        }
-    };
+    let aspect = load_display_aspect(&diff, &path)?;
     let side = match opt_string(&diff, "side", &path)?.as_deref() {
         None => None,
         Some("ours") => Some(DiffSide::Ours),
@@ -1844,6 +2150,22 @@ fn load_diff_row(value: &Json, path: &str) -> LoadResult<DiffRow> {
     })
 }
 
+fn load_display_aspect(row: &Fields, path: &str) -> LoadResult<DiffAspect> {
+    let aspect = match req_string(row, "aspect", path)?.as_str() {
+        "field" => DiffAspect::Field,
+        "status" => DiffAspect::Status,
+        "exists" => DiffAspect::Exists,
+        "body" => DiffAspect::Body,
+        "edge" => DiffAspect::Edge,
+        _ => {
+            return Err(format!(
+                "{path}.aspect: expected field, status, exists, body or edge"
+            ));
+        }
+    };
+    Ok(aspect)
+}
+
 fn load_diff_origin(value: &Json, path: &str) -> LoadResult<DiffOrigin> {
     let origin = object(value, path)?;
     check_keys(&origin, &["seq", "actor"], path)?;
@@ -1858,8 +2180,8 @@ fn load_diff_content(what: &Fields, path: &str) -> LoadResult<DiffContent> {
         "values" => {
             check_keys(what, &["kind", "before", "after"], path)?;
             Ok(DiffContent::Values {
-                before: load_diff_operand(what, "before", path)?,
-                after: load_diff_operand(what, "after", path)?,
+                before: load_display_operand(what, "before", path)?,
+                after: load_display_operand(what, "after", path)?,
             })
         }
         "created" => {
@@ -1905,11 +2227,133 @@ fn load_diff_content(what: &Fields, path: &str) -> LoadResult<DiffContent> {
     }
 }
 
-fn load_diff_operand(o: &Fields, key: &str, path: &str) -> LoadResult<Value> {
+fn load_display_operand(o: &Fields, key: &str, path: &str) -> LoadResult<Value> {
     let operand = o
         .get(key)
         .ok_or_else(|| required(path, key, "a typed value"))?;
     load_value_cell(operand, &format!("{path}.{key}"))
+}
+
+fn load_history_rows<T>(
+    o: &Fields,
+    path: &str,
+    shape: &str,
+    load: fn(&Fields, &str) -> LoadResult<T>,
+) -> LoadResult<Vec<T>> {
+    if !req_string_array(o, "columns", path)?.is_empty() {
+        return Err(format!(
+            "{path}.columns: {shape} has no generic table columns"
+        ));
+    }
+    req_array(o, "rows", path)?
+        .iter()
+        .enumerate()
+        .map(|(index, item)| {
+            let path = format!("{path}.rows[{index}]");
+            let row = object(item, &path)?;
+            check_keys(&row, &[shape], &path)?;
+            load(&req_object(&row, shape, &path)?, &format!("{path}.{shape}"))
+        })
+        .collect()
+}
+
+fn load_history_prefix(row: &Fields, path: &str) -> LoadResult<HistoryPrefix> {
+    Ok(HistoryPrefix {
+        seq: req_u64(row, "seq", path)?,
+        c8: req_string(row, "c8", path)?,
+        ref_name: req_string(row, "ref", path)?,
+        actor: req_string(row, "actor", path)?,
+        role: req_string(row, "role", path)?,
+        at: req_string(row, "at", path)?,
+    })
+}
+
+fn load_history_row(row: &Fields, path: &str) -> LoadResult<HistoryRow> {
+    check_keys(
+        row,
+        &[
+            "seq", "c8", "ref", "actor", "role", "at", "op", "aspect", "name", "what", "message",
+            "via",
+        ],
+        path,
+    )?;
+    let op = match req_string(row, "op", path)?.as_str() {
+        "+" => DiffChange::Added,
+        "-" => DiffChange::Removed,
+        "~" => DiffChange::Changed,
+        _ => return Err(format!("{path}.op: expected +, - or ~")),
+    };
+    Ok(HistoryRow {
+        prefix: load_history_prefix(row, path)?,
+        op,
+        aspect: load_display_aspect(row, path)?,
+        name: opt_string(row, "name", path)?,
+        content: load_history_content(&req_object(row, "what", path)?, &format!("{path}.what"))?,
+        message: req_string(row, "message", path)?,
+        via: req_string(row, "via", path)?,
+    })
+}
+
+fn load_history_content(what: &Fields, path: &str) -> LoadResult<HistoryContent> {
+    match req_string(what, "kind", path)?.as_str() {
+        "values" => {
+            check_keys(what, &["kind", "before", "after"], path)?;
+            Ok(HistoryContent::Values {
+                before: load_display_operand(what, "before", path)?,
+                after: load_display_operand(what, "after", path)?,
+            })
+        }
+        "created" => {
+            check_keys(what, &["kind", "node_kind"], path)?;
+            Ok(HistoryContent::Created {
+                node_kind: req_string(what, "node_kind", path)?,
+            })
+        }
+        "deleted" => {
+            check_keys(what, &["kind", "title", "reason", "replacement"], path)?;
+            Ok(HistoryContent::Deleted {
+                title: req_string(what, "title", path)?,
+                reason: req_string(what, "reason", path)?,
+                replacement: req_u64(what, "replacement", path)?,
+            })
+        }
+        "body-counts" => {
+            check_keys(what, &["kind", "lines", "added", "removed"], path)?;
+            Ok(HistoryContent::BodyCounts {
+                lines: req_u64(what, "lines", path)?,
+                added: req_u64(what, "added", path)?,
+                removed: req_u64(what, "removed", path)?,
+            })
+        }
+        "body-dropped" => {
+            check_keys(what, &["kind"], path)?;
+            Ok(HistoryContent::BodyDropped)
+        }
+        "edge" => {
+            check_keys(what, &["kind", "edge_type", "target"], path)?;
+            Ok(HistoryContent::Edge {
+                edge_type: req_string(what, "edge_type", path)?,
+                target: req_u64(what, "target", path)?,
+            })
+        }
+        _ => Err(format!("{path}.kind: unknown History content kind")),
+    }
+}
+
+fn load_log_row(row: &Fields, path: &str) -> LoadResult<LogRow> {
+    check_keys(
+        row,
+        &[
+            "seq", "c8", "ref", "actor", "role", "at", "kind", "message", "ops",
+        ],
+        path,
+    )?;
+    Ok(LogRow {
+        prefix: load_history_prefix(row, path)?,
+        kind: req_string(row, "kind", path)?,
+        message: req_string(row, "message", path)?,
+        ops: req_u64(row, "ops", path)?,
+    })
 }
 
 fn load_blockers_body(o: &Fields, path: &str) -> LoadResult<Body> {

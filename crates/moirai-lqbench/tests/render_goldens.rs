@@ -3712,3 +3712,583 @@ fn diff_rejects_malformed_display_input() {
     }
     assert!(checks.is_empty(), "{}", checks.join("\n"));
 }
+
+fn assert_history_log_bytes(label: &str, input: &Input, expected: &str) {
+    assert_rendered_text(label, &render(input), expected);
+    assert_rendered_text(label, &render_for_read(input, false), expected);
+    let (_, body) = expected.split_once('\n').expect("header has a final LF");
+    assert_rendered_text(label, &render_body(&input.body), body);
+}
+
+#[test]
+fn shape_history_named() {
+    let id = "shape-history-named";
+    check_case(id);
+    assert_history_log_bytes(id, &load_case(id), &golden_text(id));
+}
+
+#[test]
+fn shape_log_named() {
+    let id = "shape-log-named";
+    check_case(id);
+    assert_history_log_bytes(id, &load_case(id), &golden_text(id));
+}
+
+#[test]
+fn history_log_rejects_malformed_display_input() {
+    use serde_json::json;
+
+    let all = cases();
+    let history = &all["shape-history-named"];
+    let log = &all["shape-log-named"];
+    let check = |fixture: &Value, path: &str| {
+        let expected = format!("{path}:");
+        for result in [
+            input::load_value(fixture),
+            input::load(&fixture.to_string()),
+        ] {
+            let error = result.expect_err("malformed named result must be refused");
+            assert!(
+                error.starts_with(&expected),
+                "expected {expected}, got {error}"
+            );
+        }
+    };
+    for (field, bad) in [
+        ("c8", json!("ca1b2c3d")),
+        ("c8", json!("cA1b2c3d4")),
+        ("at", json!("2026-03-04T11:03:00Z")),
+        ("at", json!("2026-03-04T11:03")),
+        ("via", json!("tx\rnext")),
+        ("via", json!("tx\nnext")),
+        ("via", json!("")),
+        ("what", json!({"kind": "created", "node_kind": "task"})),
+    ] {
+        let mut fixture = history.clone();
+        fixture["body"]["rows"][0]["history"][field] = bad;
+        check(&fixture, &format!("input.body.rows[0].history.{field}"));
+    }
+
+    for (id, fixture) in [("history", history), ("log", log)] {
+        let mut with_column = fixture.clone();
+        with_column["body"]["columns"] = json!(["seq"]);
+        check(&with_column, "input.body.columns");
+
+        let mut wrong_wrapper = fixture.clone();
+        let other = if id == "history" { log } else { history };
+        wrong_wrapper["body"]["rows"][0] = other["body"]["rows"][0].clone();
+        check(&wrong_wrapper, "input.body.rows[0]");
+
+        let mut foreign_key = fixture.clone();
+        foreign_key["body"]["rows"][0][id]["foreign"] = json!(true);
+        check(&foreign_key, &format!("input.body.rows[0].{id}"));
+    }
+
+    for bad in [
+        "invalid-kind",
+        "ordinary\n",
+        "or\rdinary",
+        " ordinary",
+        "ordinary ",
+        "Merge",
+    ] {
+        let mut fixture = log.clone();
+        fixture["body"]["rows"][0]["log"]["kind"] = json!(bad);
+        for result in [
+            input::load_value(&fixture),
+            input::load(&fixture.to_string()),
+        ] {
+            assert_eq!(
+                result.expect_err("invalid Log kind"),
+                "input.body.rows[0].log.kind: expected an F06 commit kind",
+            );
+        }
+    }
+}
+
+const HISTORY_LOG_TABLE: &str = concat!(
+    "branch: lane/hist | rev 930 | 1 row\n",
+    "seq  commit\n",
+    "928  ca1b2c3d4\n",
+);
+
+#[test]
+fn history_log_free_form_table_bytes() {
+    use serde_json::json;
+
+    let typed = Input {
+        header: Header::base("lane/hist", 930, None, 1),
+        reads: Vec::new(),
+        body: Body {
+            shape: Shape::Table,
+            columns: vec!["seq".into(), "commit".into()],
+            rows: vec![Row::Cells(vec![
+                LqValue::Revision(928),
+                LqValue::Commit("ca1b2c3d4".into()),
+            ])],
+        },
+        footer: Footer {
+            live_page: false,
+            duplicate_rows: 0,
+            bodies_dropped: false,
+            diagnostics: Vec::new(),
+        },
+    };
+    let fixture = json!({
+        "header": {"branch": "lane/hist", "rev": {"kind": "seq", "seq": 930}, "rows": 1},
+        "reads": [],
+        "body": {"shape": "table", "columns": ["seq", "commit"], "rows": [{"cells": [
+            {"type": "revision", "revision": 928},
+            {"type": "commit", "commit": "ca1b2c3d4"}
+        ]}]},
+        "footer": {"live_page": false, "duplicate_rows": 0, "diagnostics": []}
+    });
+    let serialized = input::load_value(&fixture).expect("ordinary Table loads");
+    assert_eq!(typed, serialized);
+    for (label, input) in [("typed Table", &typed), ("serialized Table", &serialized)] {
+        assert_history_log_bytes(label, input, HISTORY_LOG_TABLE);
+    }
+}
+
+const HISTORY_UNSORTED: &str = concat!(
+    "branch: lane/hist | rev 930 | 7 rows\n",
+    "rev 922 cf1b2c3d4 lane/hist dev#2 developer 2026-03-04T10:07Z - edge BLOCKS #17 removed \"unlink\" via merge\n",
+    "rev 928 ca1b2c3d4 lane/hist dev#2 developer 2026-03-04T11:03Z ~ status open->done \"complete\" via tx.complete\n",
+    "rev 925 cc1b2c3d4 lane/hist dev#2 developer 2026-03-04T10:24Z ~ field title \"old\"->\"new\" \"revise\" via tx\n",
+);
+
+const LOG_UNSORTED: &str = concat!(
+    "branch: main | rev 945 | 7 rows\n",
+    "rev 940 c0a1b2c3e lane/hist dev#2 developer 2026-03-04T12:00Z ordinary \"commit\" ops:1\n",
+    "rev 943 c0a1b2c3f main dev#1 developer 2026-03-04T12:09Z ordinary \"other\" ops:3\n",
+    "rev 941 c0a1b2c3d main gate#1 orchestrator 2026-03-04T12:05Z merge \"merge\\\"lane\\\"\" ops:12\n",
+);
+
+const HISTORY_TIED: &str = concat!(
+    "branch: lane/hist | rev 930 | 2 rows\n",
+    "rev 928 ca1b2c3d4 lane/hist dev#2 developer 2026-03-04T11:03Z ~ status open->done \"complete\" via tx.complete\n",
+    "rev 928 cde45abcd lane/hist dev#2 developer 2026-03-04T10:50Z ~ field path old/notes->new/notes \"move\" via file mv\n",
+);
+
+const LOG_TIED: &str = concat!(
+    "branch: main | rev 945 | 2 rows\n",
+    "rev 941 c0a1b2c3d main gate#1 orchestrator 2026-03-04T12:05Z merge \"merge\\\"lane\\\"\" ops:12\n",
+    "rev 941 c0a1b2c3e lane/hist dev#2 developer 2026-03-04T12:00Z ordinary \"commit\" ops:1\n",
+);
+
+const HISTORY_EMPTY: &str = "branch: lane/hist | rev 930 | 0 rows\n";
+const LOG_EMPTY: &str = "branch: main | rev 945 | 0 rows\n";
+
+#[test]
+fn history_log_preserves_supplied_order_and_header_count() {
+    use serde_json::json;
+
+    let all = cases();
+    let history = &all["shape-history-named"];
+    let log = &all["shape-log-named"];
+    let history_rows = &history["body"]["rows"];
+    let log_rows = &log["body"]["rows"];
+    let mut other = log_rows[1].clone();
+    other["log"]["seq"] = json!(943);
+    other["log"]["c8"] = json!("c0a1b2c3f");
+    other["log"]["ref"] = json!("main");
+    other["log"]["actor"] = json!("dev#1");
+    other["log"]["at"] = json!("2026-03-04T12:09Z");
+    other["log"]["message"] = json!("other");
+    other["log"]["ops"] = json!(3);
+    let mut history_tied = history_rows[1].clone();
+    history_tied["history"]["seq"] = json!(928);
+    let mut log_tied = log_rows[1].clone();
+    log_tied["log"]["seq"] = json!(941);
+
+    for (fixture, count, rows, expected) in [
+        (
+            history,
+            7,
+            json!([history_rows[6], history_rows[0], history_rows[3]]),
+            HISTORY_UNSORTED,
+        ),
+        (
+            log,
+            7,
+            json!([log_rows[1], other, log_rows[0]]),
+            LOG_UNSORTED,
+        ),
+        (
+            history,
+            2,
+            json!([history_rows[0], history_tied]),
+            HISTORY_TIED,
+        ),
+        (log, 2, json!([log_rows[0], log_tied]), LOG_TIED),
+        (history, 0, json!([]), HISTORY_EMPTY),
+        (log, 0, json!([]), LOG_EMPTY),
+    ] {
+        let mut fixture = fixture.clone();
+        fixture["header"]["rows"] = json!(count);
+        fixture["body"]["rows"] = rows;
+        let input = input::load_value(&fixture).expect("named result loads");
+        assert_history_log_bytes("fixture order and header count", &input, expected);
+    }
+}
+
+fn history_log_test_prefix(
+    seq: u64,
+    c8: &str,
+    ref_name: &str,
+    actor: &str,
+    role: &str,
+    time: &str,
+) -> input::HistoryPrefix {
+    input::HistoryPrefix {
+        seq,
+        c8: c8.into(),
+        ref_name: ref_name.into(),
+        actor: actor.into(),
+        role: role.into(),
+        at: format!("2026-03-04T{time}Z"),
+    }
+}
+
+fn history_log_test_input(header: Header, body: Body) -> Input {
+    Input {
+        header,
+        reads: Vec::new(),
+        body,
+        footer: Footer {
+            live_page: false,
+            duplicate_rows: 0,
+            bodies_dropped: false,
+            diagnostics: Vec::new(),
+        },
+    }
+}
+
+fn typed_history_rows() -> Vec<input::HistoryRow> {
+    use DiffAspect::{Body, Edge, Exists, Field, Status};
+    use DiffChange::{Added, Changed, Removed};
+    use input::HistoryContent as Content;
+
+    let lane =
+        |seq, c8, time| history_log_test_prefix(seq, c8, "lane/hist", "dev#2", "developer", time);
+    let text = |value: &str| LqValue::Text {
+        text: value.into(),
+        free: false,
+    };
+    [
+        (
+            lane(928, "ca1b2c3d4", "11:03"),
+            Changed,
+            Status,
+            Some("status"),
+            Content::Values {
+                before: LqValue::Enum("open".into()),
+                after: LqValue::Enum("done".into()),
+            },
+            "complete",
+            "tx.complete",
+        ),
+        (
+            lane(927, "cde45abcd", "10:50"),
+            Changed,
+            Field,
+            Some("path"),
+            Content::Values {
+                before: text("old/notes"),
+                after: text("new/notes"),
+            },
+            "move",
+            "file mv",
+        ),
+        (
+            history_log_test_prefix(926, "cb1b2c3d4", "main", "dev#1", "developer", "10:41"),
+            Added,
+            Exists,
+            None,
+            Content::Created {
+                node_kind: "task".into(),
+            },
+            "draft\nitem",
+            "tx.add",
+        ),
+        (
+            lane(925, "cc1b2c3d4", "10:24"),
+            Changed,
+            Field,
+            Some("title"),
+            Content::Values {
+                before: text("old"),
+                after: text("new"),
+            },
+            "revise",
+            "tx",
+        ),
+        (
+            lane(924, "cd1b2c3d4", "10:18"),
+            Changed,
+            Body,
+            None,
+            Content::BodyCounts {
+                lines: 8,
+                added: 2,
+                removed: 1,
+            },
+            "update",
+            "mcp.write",
+        ),
+        (
+            lane(923, "ce1b2c3d4", "10:12"),
+            Changed,
+            Body,
+            None,
+            Content::BodyDropped,
+            "trim",
+            "tx",
+        ),
+        (
+            lane(922, "cf1b2c3d4", "10:07"),
+            Removed,
+            Edge,
+            None,
+            Content::Edge {
+                edge_type: "BLOCKS".into(),
+                target: 17,
+            },
+            "unlink",
+            "merge",
+        ),
+        (
+            lane(921, "c0012abcd", "10:04"),
+            Added,
+            Edge,
+            None,
+            Content::Edge {
+                edge_type: "BLOCKS".into(),
+                target: 19,
+            },
+            "link",
+            "tx",
+        ),
+        (
+            lane(920, "c0123abcd", "10:00"),
+            Removed,
+            Exists,
+            None,
+            Content::Deleted {
+                title: "old".into(),
+                reason: "obsolete".into(),
+                replacement: 18,
+            },
+            "retire",
+            "file rm",
+        ),
+    ]
+    .into_iter()
+    .map(
+        |(prefix, op, aspect, name, content, message, via)| input::HistoryRow {
+            prefix,
+            op,
+            aspect,
+            name: name.map(str::to_owned),
+            content,
+            message: message.into(),
+            via: via.into(),
+        },
+    )
+    .collect()
+}
+
+fn typed_log_rows() -> [input::LogRow; 2] {
+    [
+        input::LogRow {
+            prefix: history_log_test_prefix(
+                941,
+                "c0a1b2c3d",
+                "main",
+                "gate#1",
+                "orchestrator",
+                "12:05",
+            ),
+            kind: "merge".into(),
+            message: "merge\"lane\"".into(),
+            ops: 12,
+        },
+        input::LogRow {
+            prefix: history_log_test_prefix(
+                940,
+                "c0a1b2c3e",
+                "lane/hist",
+                "dev#2",
+                "developer",
+                "12:00",
+            ),
+            kind: "ordinary".into(),
+            message: "commit".into(),
+            ops: 1,
+        },
+    ]
+}
+
+#[test]
+fn history_log_typed_and_serialized_share_goldens() {
+    use serde_json::json;
+
+    let history = typed_history_rows();
+    let log = typed_log_rows();
+    let history_header = |rows| Header::base("lane/hist", 930, None, rows);
+    let log_header = |rows| Header::base("main", 945, None, rows);
+    let make_history = |count, rows| {
+        history_log_test_input(
+            history_header(count),
+            Body::history_result(rows).expect("typed History"),
+        )
+    };
+    let make_log = |count, rows| {
+        history_log_test_input(
+            log_header(count),
+            Body::log_result(rows).expect("typed Log"),
+        )
+    };
+    let all = cases();
+    let table = Body {
+        shape: Shape::Table,
+        columns: vec!["seq".into(), "commit".into()],
+        rows: vec![Row::Cells(vec![
+            LqValue::Revision(928),
+            LqValue::Commit("ca1b2c3d4".into()),
+        ])],
+    };
+    for (id, mut typed) in [
+        ("shape-history-named", make_history(9, history.clone())),
+        ("shape-log-named", make_log(2, log.to_vec())),
+    ] {
+        let fixture = &all[id];
+        let by_value = input::load_value(fixture).expect("load_value admits named result");
+        let by_text = input::load(&fixture.to_string()).expect("load admits named result");
+        let golden = golden_text(id);
+        assert_eq!(typed, by_value);
+        assert_eq!(typed, by_text);
+        for input in [&typed, &by_value, &by_text] {
+            assert_history_log_bytes(id, input, &golden);
+        }
+        assert!(typed.body.columns.is_empty());
+        assert!(typed.body.rows.is_empty());
+        typed.body.columns.clone_from(&table.columns);
+        typed.body.rows.clone_from(&table.rows);
+        assert_eq!(render_table(&typed.body), "");
+        assert_history_log_bytes(id, &typed, &golden);
+    }
+    assert_eq!(render_table(&table), "seq  commit\n928  ca1b2c3d4\n");
+    let table_input = history_log_test_input(history_header(1), table);
+    assert_history_log_bytes("typed ordinary Table", &table_input, HISTORY_LOG_TABLE);
+
+    let mut history_tied = history[1].clone();
+    history_tied.prefix.seq = 928;
+    let mut log_tied = log[1].clone();
+    log_tied.prefix.seq = 941;
+    let log_other = input::LogRow {
+        prefix: history_log_test_prefix(943, "c0a1b2c3f", "main", "dev#1", "developer", "12:09"),
+        kind: "ordinary".into(),
+        message: "other".into(),
+        ops: 3,
+    };
+    for (input, expected) in [
+        (
+            make_history(
+                7,
+                vec![history[6].clone(), history[0].clone(), history[3].clone()],
+            ),
+            HISTORY_UNSORTED,
+        ),
+        (
+            make_log(7, vec![log[1].clone(), log_other, log[0].clone()]),
+            LOG_UNSORTED,
+        ),
+        (
+            make_history(2, vec![history[0].clone(), history_tied]),
+            HISTORY_TIED,
+        ),
+        (make_log(2, vec![log[0].clone(), log_tied]), LOG_TIED),
+        (make_history(0, Vec::new()), HISTORY_EMPTY),
+        (make_log(0, Vec::new()), LOG_EMPTY),
+    ] {
+        assert_history_log_bytes("typed order and header count", &input, expected);
+    }
+
+    let kinds = [
+        "ordinary",
+        "merge",
+        "sync",
+        "revert",
+        "cherry-pick",
+        "checkpoint",
+    ];
+    let mut kind_fixture = all["shape-log-named"].clone();
+    kind_fixture["header"]["rows"] = json!(6);
+    let fixture_sample = kind_fixture["body"]["rows"][1].clone();
+    let typed_kinds = kinds
+        .iter()
+        .map(|kind| input::LogRow {
+            kind: (*kind).into(),
+            ..log[1].clone()
+        })
+        .collect();
+    kind_fixture["body"]["rows"] = json!(kinds.map(|kind| {
+        let mut row = fixture_sample.clone();
+        row["log"]["kind"] = json!(kind);
+        row
+    }));
+    let expected = concat!(
+        "branch: main | rev 945 | 6 rows\n",
+        "rev 940 c0a1b2c3e lane/hist dev#2 developer 2026-03-04T12:00Z ordinary \"commit\" ops:1\n",
+        "rev 940 c0a1b2c3e lane/hist dev#2 developer 2026-03-04T12:00Z merge \"commit\" ops:1\n",
+        "rev 940 c0a1b2c3e lane/hist dev#2 developer 2026-03-04T12:00Z sync \"commit\" ops:1\n",
+        "rev 940 c0a1b2c3e lane/hist dev#2 developer 2026-03-04T12:00Z revert \"commit\" ops:1\n",
+        "rev 940 c0a1b2c3e lane/hist dev#2 developer 2026-03-04T12:00Z cherry-pick \"commit\" ops:1\n",
+        "rev 940 c0a1b2c3e lane/hist dev#2 developer 2026-03-04T12:00Z checkpoint \"commit\" ops:1\n",
+    );
+    for input in [
+        make_log(6, typed_kinds),
+        input::load_value(&kind_fixture).expect("fixture Log kinds"),
+        input::load(&kind_fixture.to_string()).expect("serialized Log kinds"),
+    ] {
+        assert_history_log_bytes("all F06 kinds", &input, expected);
+    }
+
+    for kind in [
+        "invalid-kind",
+        "ordinary\n",
+        "or\rdinary",
+        " ordinary",
+        "ordinary ",
+        "Merge",
+    ] {
+        let bad = input::LogRow {
+            kind: kind.into(),
+            ..log[1].clone()
+        };
+        assert_eq!(
+            Body::log_result(vec![bad]).expect_err("invalid typed Log kind"),
+            "input.body.rows[0].log.kind: expected an F06 commit kind",
+        );
+    }
+    for (before, error) in [
+        (LqValue::F64(f64::INFINITY), "non-finite f64 is refused"),
+        (
+            LqValue::Enum("open\nextra".into()),
+            "History value renders an unescaped line ending",
+        ),
+    ] {
+        let row = input::HistoryRow {
+            content: input::HistoryContent::Values {
+                before,
+                after: LqValue::Enum("done".into()),
+            },
+            ..history[0].clone()
+        };
+        assert_eq!(
+            Body::history_result(vec![row]).expect_err("invalid typed History operand"),
+            format!("input.body.rows[0].history.what.before: {error}"),
+        );
+    }
+}

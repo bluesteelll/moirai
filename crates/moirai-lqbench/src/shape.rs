@@ -4,7 +4,8 @@ use std::fmt::Write as _;
 
 use crate::input::{
     AcrossBody, BlockersBody, Body, ChangesBody, DetailBody, DetailField, DetailRow, DiffBody,
-    DiffDisplayContent, DiffDropped, DropReason, Flag, LinksAction, LinksBody, NodeRow, Row, Shape,
+    DiffChange, DiffDisplayContent, DiffDropped, DropReason, Flag, HistoryBody,
+    HistoryDisplayContent, HistoryPrefix, HistoryRows, LinksAction, LinksBody, NodeRow, Row, Shape,
     Value, kind_keys,
 };
 use crate::value::{quote, render_text, render_value};
@@ -232,6 +233,7 @@ pub(crate) fn render_body_with_child_counts(body: &Body, show_child_counts: bool
         Shape::Changes(changes) => render_changes(changes),
         Shape::Blockers(blockers) => render_blockers(blockers, show_child_counts),
         Shape::Diff(diff) => render_diff(diff),
+        Shape::History(history) => render_history(history),
         Shape::Across(across) => render_across(across),
         Shape::Loop(table) => {
             let mut out = render_table(body);
@@ -305,6 +307,79 @@ fn render_across(across: &AcrossBody) -> String {
             write!(out, " {ref_name}={value}").expect("writing to a String cannot fail");
         }
         out.push_str(" !=\n");
+    }
+    out
+}
+
+/// §5.9's revision prefix, supplied independently from the envelope view.
+fn write_history_prefix(out: &mut String, prefix: &HistoryPrefix) {
+    write!(
+        out,
+        "rev {} {} {} {} {} {}",
+        prefix.seq,
+        prefix.c8,
+        render_text(&prefix.ref_name, false),
+        render_text(&prefix.actor, false),
+        render_text(&prefix.role, false),
+        prefix.at,
+    )
+    .expect("writing to a String cannot fail");
+}
+
+fn render_history(body: &HistoryBody) -> String {
+    use HistoryDisplayContent as Content;
+
+    let mut out = String::new();
+    match body.rows() {
+        HistoryRows::History(rows) => {
+            for row in rows {
+                write_history_prefix(&mut out, &row.prefix);
+                write!(out, " {} {}", row.op.marker(), row.aspect.label())
+                    .expect("writing to a String cannot fail");
+                if let Some(name) = &row.name {
+                    write!(out, " {name}").expect("writing to a String cannot fail");
+                }
+                match &row.content {
+                    Content::Values { before, after } => write!(out, " {before}->{after}"),
+                    Content::Created { node_kind } => write!(out, " {node_kind}"),
+                    Content::Deleted {
+                        title,
+                        reason,
+                        replacement,
+                    } => write!(
+                        out,
+                        " {title} deleted ({reason}, replaced_by #{replacement})"
+                    ),
+                    Content::BodyCounts {
+                        lines,
+                        added,
+                        removed,
+                    } => write!(out, " {lines} lines +{added} -{removed}"),
+                    Content::BodyDropped => {
+                        out.push_str(" body dropped");
+                        Ok(())
+                    }
+                    Content::Edge { edge_type, target } => {
+                        let verb = if row.op == DiffChange::Added {
+                            "added"
+                        } else {
+                            "removed"
+                        };
+                        write!(out, " {edge_type} #{target} {verb}")
+                    }
+                }
+                .expect("writing to a String cannot fail");
+                writeln!(out, " {} via {}", row.message, row.via)
+                    .expect("writing to a String cannot fail");
+            }
+        }
+        HistoryRows::Log(rows) => {
+            for row in rows {
+                write_history_prefix(&mut out, &row.prefix);
+                writeln!(out, " {} {} ops:{}", row.kind, row.message, row.ops)
+                    .expect("writing to a String cannot fail");
+            }
+        }
     }
     out
 }
@@ -487,6 +562,7 @@ pub fn render_table(body: &Body) -> String {
         | Shape::Changes(_)
         | Shape::Blockers(_)
         | Shape::Diff(_)
+        | Shape::History(_)
         | Shape::Across(_) => {
             return String::new();
         }
