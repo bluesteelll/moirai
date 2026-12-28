@@ -1,0 +1,5 @@
+branch: lane/loop | rev 1305 | 2 rows
+round  raised  confirmed  refuted  blocking
+3      9       6          2        4
+12     8       3          2        0
+confirmed blockers in round 12: 0 -> DESIGN APPROVED
