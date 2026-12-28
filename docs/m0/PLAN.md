@@ -266,7 +266,7 @@ part, then WP-21, then WP-20, then WP-22's `gt10/` part.
 |---|---|---|---|---|
 | WP-20 | `hex/**.hex`: every record kind, op, value type, section and sealed header. `LOCK`/`HEAD`, a torn slot, the 9 two-slot states, Unknown-boot, and chain cases (first group, chained group, `Noop` pad, wrong-position same-epoch record, lazy tail). Compressed payloads: codec byte `none` cases decode fully; frames of a real codec carry payloads the M0 oracle treats as opaque (§6.2 R3). `INDEX.md` maps each [60 §2.5] row to its fixtures. `xtask hex` is generic: hex, labels, and `{xxh3_64 a..b}`, `{blake3_256 a..b}` and `{len a..b}` directives, with no knowledge of any structure. | E3 (WP-95 decodes and re-encodes every one) | 1.5–2 | WP-11–14 |
 | WP-21 | `canonical/` and `r4/` first. `canonical/`: byte stream, `changeset_digest` and `commit_id` for ordinary, merge, sync, revert, cherry-pick, foreign and import-checkpoint commits; anchor full and hash-only giving the same id; normalisation; key order. `r4/`: derivations, predecessor order, P1–P12, `fold_v1`, the scanner constructs of [F21 §8]. After WP-15: `carrier/`, one exported commit per kind; `moi/`, every node kind, tombstone, conflicts, ledger, block strings, body edge cases, file and root nodes, anchors (full, hash-only, text-unavailable), query file, schema, meta, refs, superset inputs, `ImageParse` negatives. | E3: WP-91 reproduces every id, and WP-95's ABNF check passes every `moi/` and `carrier/` file. Carrier fixtures are frozen for M5. | 1–1.5 | WP-12, WP-14, WP-14b; WP-15 for `moi/`, `carrier/` |
-| WP-22 | `lq/`: the 47 conformance fixtures re-authored as token/AST streams or error codes, the 44 [50] code blocks, the ten §2.9 mistakes, error and envelope goldens. `gt10/`: the node-40 table on one branch and across branches, the [AR §7.6] walk-through, the counter merge. Register-incident expectations go to `/private/gt10/`. | GT10; E1 (the owner verifies the core set); E5 | 0.75–1.25 | WP-19 (`lq/`); WP-14 (`gt10/`) |
+| WP-22 | `lq/`: the 47 conformance fixtures re-authored as token/AST streams or error codes, the 44 [50] code blocks, the ten §2.9 mistakes, error and envelope goldens. `gt10/`: the node-40 table on one branch and across branches, the [AR §7.6] walk-through, the counter merge. Register-incident expectations go to `/private/gt10/`. | GT10; E1 (the owner verifies the core set); E5 | 0.75–1.25 | WP-19 (`lq/` source); WP-71a (paired execution of the three named `lq/` envelope cases only); WP-14 (`gt10/`) |
 | WP-20b | After the fill: fixtures for every filled hole (codec bytes and frames, store-parameter values in `HEAD`, the R-14 layout, `DOCLEN` and `FTSSTAT` as `derived-optional` sections; R-23), and again after each later fill, by that fill's deadline (WP-81a) | WP-95b's E3 re-run | 0.25–0.5 | WP-81a |
 
 #### Item 2: Logical `Store` API (lane A, R-SPEC-F)
@@ -375,6 +375,20 @@ Shared rules for the model:
 | WP-95b | R-ORA | After the fill: the decoder for the filled holes; E3 re-run (decode, byte-identical re-encode, ABNF check, WP-91's commit ids); again after each later fill, by that fill's deadline (WP-81a) | E3 at the tag, and after each later fill | 0.25–0.5 | WP-81a, WP-20b |
 
 #### Item 10: LQ-Bench, GT13 (lane B, R-BENCH)
+
+**WP-71a pre-tag reference JSON.** R-BENCH provides a reusable reference-only `--json v1` success-envelope writer in
+`moirai-lqbench`, outside the Model, and the WP-22 runner path that calls both the reference text renderer and this
+writer. This slice covers only `result-node-as-of-omits-derived`, `result-links-standalone` and
+`result-links-broken-named` in `fixtures/lq/cases/envelope.cases`, with the shared envelope and value fields those cases
+use ([LQ/envelope §7], [F19 §8]). It takes the supplied earlier-view node facts and default request for I18′ and the
+resolved facts for the existing standalone and named Links projections.
+
+R-FIX independently writes the stated facts and expected outputs under WP-22. The runner builds its inputs from the
+stated facts and supplies the facts before any selection or omission that the case checks. It holds the expected outputs
+fixed, compares the full actual text and the actual compact, LF-ended JSON-only output, and compares every JSON byte
+outside the supplied budget values, including the budget keys and their order
+([`fixtures/lq/INDEX.md` §2.3](../../fixtures/lq/INDEX.md#23-how-a-harness-uses-the-cases)). Paired execution of these
+three cases is due before `format-v1`, with named results available to the E1 review.
 
 | WP | Outputs | Acceptance | u | Deps |
 |---|---|---|---|---|
