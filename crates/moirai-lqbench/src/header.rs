@@ -1,7 +1,13 @@
 //! The header line of a text result: the fields of LQ/envelope §3.1-§3.3 with the per-part byte counts of
 //! F19 §4.2. The composite rev part, the descriptor and the three extras are counted in the extras part.
 
-use crate::input::{Descriptor, Header, Lca, Recompute, Rev, RevPart, SetOp, View};
+use std::borrow::Cow;
+use std::fmt::Write as _;
+
+use crate::input::{
+    BoundTree, CanonicalPath, Descriptor, Designation, Dirty, Files, GitCommit, Header, Lca,
+    Recompute, ResolvedHead, Rev, RevPart, SetOp, ShortRef, TreeAccess, View,
+};
 
 /// The separator between two header fields.
 pub const SEP: &str = " | ";
@@ -86,6 +92,11 @@ fn fields(header: &Header) -> (String, PartCounts) {
     }
     let rows = rows_text(header.rows);
     push_field(&mut line, &mut counts.base, &rows);
+    match &header.files {
+        Files::Fileless => {}
+        Files::Unbound => push_field(&mut line, &mut counts.files, "files: no tree bound"),
+        Files::Bound(tree) => push_field(&mut line, &mut counts.files, &files_text(tree)),
+    }
     if let Some(recompute) = &header.recompute {
         let text = recompute_text(recompute);
         push_field(&mut line, &mut counts.extras, &text);
@@ -179,6 +190,169 @@ fn recompute_text(recompute: &Recompute) -> String {
     format!("derived recomputed for {nodes} nodes ({ops} ops {spelling})")
 }
 
+/// F19 §4.3's files field for a bound tree.
+fn files_text(tree: &BoundTree) -> String {
+    let label = tree_label(&tree.selected, tree.main.as_ref(), 20);
+    let git = git_text(&tree.head);
+    let mut field = format!("files @ {label} ({git}");
+    if let Dirty::Changed { count, age } = tree.dirty {
+        let age = age_text(age.as_secs());
+        write!(field, ", dirty {count} {age} ago").expect("writing to a String succeeds");
+    }
+    field.push(')');
+    field
+}
+
+/// F18 §4.8's separate line for a bound reader, without its LF.
+pub(crate) fn render_reader_note(header: &Header) -> Option<String> {
+    let Files::Bound(tree) = &header.files else {
+        return None;
+    };
+    let TreeAccess::Reader(designation) = &tree.access else {
+        return None;
+    };
+    let here = match &tree.head {
+        ResolvedHead::OutsideGit | ResolvedHead::Unreadable => Cow::Borrowed("no git"),
+        ResolvedHead::Branch { name, .. } => cut_ref(name, 20),
+        ResolvedHead::Detached(commit) => Cow::Owned(format!("detached {}", head7(commit))),
+        ResolvedHead::NonBranch(_) => Cow::Borrowed("non-branch HEAD"),
+        ResolvedHead::Unprintable(_) => Cow::Borrowed("ref unprintable"),
+    };
+    let there = match designation {
+        Designation::None => Cow::Borrowed("a bound tree"),
+        Designation::Other(other) => {
+            let label = tree_label(other, tree.main.as_ref(), 15);
+            Cow::Owned(format!("tree {label}"))
+        }
+        Designation::Selected {
+            expected: Some(name),
+        } => cut_ref(name, 20),
+        Designation::Selected { expected: None } => {
+            if tree.head == ResolvedHead::OutsideGit {
+                Cow::Borrowed("a no-git line")
+            } else {
+                Cow::Borrowed("a git line")
+            }
+        }
+    };
+    Some(format!(
+        "reading only: tree on {here}, branch expects {there}"
+    ))
+}
+
+fn git_text(head: &ResolvedHead) -> Cow<'static, str> {
+    match head {
+        ResolvedHead::OutsideGit => Cow::Borrowed("no git"),
+        ResolvedHead::Unreadable => Cow::Borrowed("HEAD unreadable"),
+        ResolvedHead::Branch { name, commit } => {
+            let branch = cut_ref(name, 16);
+            match commit {
+                Some(commit) => Cow::Owned(format!("{branch} {}", head7(commit))),
+                None => Cow::Owned(format!("{branch} unborn")),
+            }
+        }
+        ResolvedHead::Detached(commit) | ResolvedHead::NonBranch(Some(commit)) => {
+            Cow::Owned(format!("detached {}", head7(commit)))
+        }
+        ResolvedHead::NonBranch(None) => Cow::Borrowed("non-branch HEAD"),
+        ResolvedHead::Unprintable(Some(commit)) => {
+            Cow::Owned(format!("ref unprintable {}", head7(commit)))
+        }
+        ResolvedHead::Unprintable(None) => Cow::Borrowed("ref unprintable"),
+    }
+}
+
+fn head7(commit: &GitCommit) -> String {
+    let bytes: &[u8] = match commit {
+        GitCommit::Bytes20(bytes) => bytes,
+        GitCommit::Bytes32(bytes) => bytes,
+    };
+    format!(
+        "{:02x}{:02x}{:02x}{:x}",
+        bytes[0],
+        bytes[1],
+        bytes[2],
+        bytes[3] >> 4
+    )
+}
+
+fn cut_ref(name: &ShortRef, cap: usize) -> Cow<'_, str> {
+    let name = name.as_str();
+    if name.len() <= cap {
+        Cow::Borrowed(name)
+    } else {
+        let start = name.ceil_char_boundary(name.len() - (cap - 3));
+        Cow::Owned(format!("...{}", &name[start..]))
+    }
+}
+
+fn age_text(seconds: u64) -> String {
+    for (unit, seconds_per_unit) in [('d', 86_400), ('h', 3_600), ('m', 60)] {
+        let whole = seconds / seconds_per_unit;
+        if whole > 0 {
+            return format!("{whole}{unit}");
+        }
+    }
+    format!("{seconds}s")
+}
+
+fn label_components<'a>(tree: &'a CanonicalPath, main: Option<&CanonicalPath>) -> &'a [Vec<u8>] {
+    if let Some(main) = main
+        && tree.root == main.root
+        && let Some((_, parent)) = main.components.split_last()
+        && let Some(rest) = tree.components.strip_prefix(parent)
+        && !rest.is_empty()
+    {
+        return rest;
+    }
+    &tree.components[tree.components.len().saturating_sub(2)..]
+}
+
+fn tree_label(tree: &CanonicalPath, main: Option<&CanonicalPath>, cap: usize) -> String {
+    if tree.components.is_empty() {
+        return "<root>".to_owned();
+    }
+    let mut text = String::new();
+    let mut starts = Vec::new();
+    for (index, component) in label_components(tree, main).iter().enumerate() {
+        if index > 0 {
+            starts.push(text.len());
+            text.push('/');
+        }
+        for chunk in component.utf8_chunks() {
+            for scalar in chunk.valid().chars() {
+                starts.push(text.len());
+                push_label_scalar(&mut text, scalar);
+            }
+            for byte in chunk.invalid() {
+                starts.push(text.len());
+                write!(text, "\\x{byte:02x}").expect("writing to a String succeeds");
+            }
+        }
+    }
+    if text.len() <= cap {
+        return text;
+    }
+    let threshold = text.len() - (cap - 3);
+    let start = starts
+        .into_iter()
+        .find(|&start| start >= threshold)
+        .unwrap_or(text.len());
+    format!("...{}", &text[start..])
+}
+
+fn push_label_scalar(text: &mut String, scalar: char) {
+    match scalar {
+        '\r' => text.push_str("\\r"),
+        '\n' => text.push_str("\\n"),
+        '\t' => text.push_str("\\t"),
+        '\0'..='\u{1f}' | '\u{7f}' => {
+            write!(text, "\\u{{{:x}}}", u32::from(scalar)).expect("writing to a String succeeds");
+        }
+        _ => text.push(scalar),
+    }
+}
+
 fn push_field(line: &mut String, part: &mut usize, text: &str) {
     if line.is_empty() {
         line.push_str(text);
@@ -210,6 +384,7 @@ mod tests {
             view,
             descriptor,
             rows,
+            files: Files::Fileless,
             recompute,
             schema,
             behind,

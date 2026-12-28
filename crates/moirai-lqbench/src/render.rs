@@ -1,8 +1,9 @@
-//! §2.4's order: the header line, the reading echo, the body and the footer block, each line ended by LF.
+//! §2.4's order: the header line, any reader note, the reading echo, the body and the footer block, each line ended
+//! by LF.
 
 use crate::echo::render_echo;
 use crate::footer::render_footer;
-use crate::header::render_header;
+use crate::header::{render_header, render_reader_note};
 use crate::input::Input;
 use crate::shape::render_body;
 
@@ -11,6 +12,10 @@ pub fn render(input: &Input) -> String {
     let mut out = String::new();
     out.push_str(&render_header(&input.header));
     out.push('\n');
+    if let Some(note) = render_reader_note(&input.header) {
+        out.push_str(&note);
+        out.push('\n');
+    }
     out.push_str(&render_echo(&input.reads));
     out.push_str(&render_body(&input.body));
     out.push_str(&render_footer(&input.footer));

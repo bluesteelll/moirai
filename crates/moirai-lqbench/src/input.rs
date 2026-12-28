@@ -11,6 +11,9 @@
 //! and a drop reason, an unknown drop reason, a body text that does not end with LF, a body over the 65,536-byte
 //! bound, a mistyped `bodies_dropped`, and a fenced body together with a positive `bodies_dropped`.
 
+use std::num::NonZeroU64;
+use std::time::Duration;
+
 use serde_json::{Map, Value as Json};
 
 /// The loader's refusal: the path and the reason, in one line.
@@ -102,6 +105,7 @@ pub struct Header {
     pub view: Option<View>,
     pub descriptor: Option<Descriptor>,
     pub rows: u64,
+    pub files: Files,
     pub recompute: Option<Recompute>,
     pub schema: Option<u64>,
     pub behind: Option<u64>,
@@ -116,11 +120,117 @@ impl Header {
             view,
             descriptor: None,
             rows,
+            files: Files::Fileless,
             recompute: None,
             schema: None,
             behind: None,
         }
     }
+}
+
+/// Whether this result reads files and, if so, the already resolved tree facts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Files {
+    Fileless,
+    Unbound,
+    Bound(Box<BoundTree>),
+}
+
+/// The display facts of a selected tree. The caller has evaluated binding and writer eligibility.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BoundTree {
+    pub selected: CanonicalPath,
+    pub main: Option<CanonicalPath>,
+    pub head: ResolvedHead,
+    pub dirty: Dirty,
+    pub access: TreeAccess,
+}
+
+/// A canonical root identity and its path components, supplied by the caller.
+/// Each component is nonempty and contains no separator or dot traversal in its source path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CanonicalPath {
+    pub root: CanonicalRoot,
+    pub components: Vec<Vec<u8>>,
+}
+
+/// Roots use the canonical spelling and identity of the source path, independent of the renderer's host.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CanonicalRoot {
+    Unix,
+    Drive(u8),
+    Unc { server: Vec<u8>, share: Vec<u8> },
+}
+
+/// A validated nonempty, UTF-8 short ref. The caller supplies the original short spelling.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShortRef(String);
+
+impl ShortRef {
+    /// Accepts the already validated short spelling unless it is empty.
+    pub fn new(name: String) -> Option<Self> {
+        (!name.is_empty()).then_some(Self(name))
+    }
+
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// A full resolved Git commit object ID.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GitCommit {
+    Bytes20([u8; 20]),
+    Bytes32([u8; 32]),
+}
+
+/// The resolved repository and HEAD state, before choosing its display spelling.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ResolvedHead {
+    OutsideGit,
+    Unreadable,
+    Branch {
+        name: ShortRef,
+        commit: Option<GitCommit>,
+    },
+    Detached(GitCommit),
+    NonBranch(Option<GitCommit>),
+    Unprintable(Option<GitCommit>),
+}
+
+/// Absent rows and rows with zero changes are clean. A positive row carries its elapsed age.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dirty {
+    Clean,
+    Changed { count: NonZeroU64, age: Duration },
+}
+
+impl Dirty {
+    /// Converts the resolved dirty row, if present, to its display facts.
+    pub fn from_row(row: Option<(u64, Duration)>) -> Self {
+        match row {
+            Some((count, age)) => match NonZeroU64::new(count) {
+                Some(count) => Self::Changed { count, age },
+                None => Self::Clean,
+            },
+            None => Self::Clean,
+        }
+    }
+}
+
+/// A writer is the designated tree with writer eligibility already established.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TreeAccess {
+    Writer,
+    Reader(Designation),
+}
+
+/// The designation relation was resolved upstream, including the identity of any other tree.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Designation {
+    None,
+    Other(CanonicalPath),
+    Selected { expected: Option<ShortRef> },
 }
 
 /// The rev part: one sequence number, or the composite of several parts.
@@ -541,6 +651,7 @@ fn load_header(o: Fields) -> LoadResult<Header> {
         view,
         descriptor,
         rows,
+        files: Files::Fileless,
         recompute,
         schema,
         behind,
