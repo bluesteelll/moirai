@@ -450,10 +450,10 @@ A **durable publish** makes a state survive any crash:
    sector left by an earlier failed flush ([F15] OP-1).
 2. Release the writer byte, then `durable+meta` on `HEAD` (`sync(DataAndMeta)`, [F15 §4]), outside the writer byte
    ([80 §2.3.2]).
-3. The operation that needed the durable state proceeds, or reports success, only after the flush returns.
+3. The operation that needed the durable state proceeds, or reports success, only after the flush succeeds.
 
-After step 2 every slot that survives a crash names the new state, whichever of the nine states of §8.2 the crash
-leaves.
+After the flush in step 2 succeeds, every slot that survives a crash names the new state, whichever of the nine states of
+§8.2 the crash leaves.
 
 ### 9.3 Uses of the durable publish
 
