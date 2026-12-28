@@ -1,0 +1,10 @@
+branch: lane/hist | rev 930 | 9 rows
+rev 928 ca1b2c3d4 lane/hist dev#2 developer 2026-03-04T11:03Z ~ status open->done "complete" via tx.complete
+rev 927 cde45abcd lane/hist dev#2 developer 2026-03-04T10:50Z ~ field path old/notes->new/notes "move" via file mv
+rev 926 cb1b2c3d4 main dev#1 developer 2026-03-04T10:41Z + exists task "draft\nitem" via tx.add
+rev 925 cc1b2c3d4 lane/hist dev#2 developer 2026-03-04T10:24Z ~ field title "old"->"new" "revise" via tx
+rev 924 cd1b2c3d4 lane/hist dev#2 developer 2026-03-04T10:18Z ~ body 8 lines +2 -1 "update" via mcp.write
+rev 923 ce1b2c3d4 lane/hist dev#2 developer 2026-03-04T10:12Z ~ body body dropped "trim" via tx
+rev 922 cf1b2c3d4 lane/hist dev#2 developer 2026-03-04T10:07Z - edge BLOCKS #17 removed "unlink" via merge
+rev 921 c0012abcd lane/hist dev#2 developer 2026-03-04T10:04Z + edge BLOCKS #19 added "link" via tx
+rev 920 c0123abcd lane/hist dev#2 developer 2026-03-04T10:00Z - exists "old" deleted ("obsolete", replaced_by #18) "retire" via file rm
