@@ -1,12 +1,12 @@
-//! The body shapes of §5.3–§5.7 and §5.12–§5.13, at L1 only (WP-71a).
+//! The body shapes of §5.3–§5.7 and §5.12–§5.14, at L1 only (WP-71a).
 
 use std::fmt::Write as _;
 
 use crate::input::{
-    Body, DetailBody, DetailField, DetailRow, DropReason, Flag, LinksAction, LinksBody, NodeRow,
-    Row, Shape, Value, kind_keys,
+    Body, ChangesBody, DetailBody, DetailField, DetailRow, DropReason, Flag, LinksAction,
+    LinksBody, NodeRow, Row, Shape, Value, kind_keys,
 };
-use crate::value::{quote, render_value};
+use crate::value::{quote, render_text, render_value};
 
 /// The flags of a node line, in the order §5.3 prints them.
 const FLAG_ORDER: [Flag; 5] = [
@@ -221,6 +221,7 @@ pub(crate) fn render_body_with_child_counts(body: &Body, show_child_counts: bool
     match &body.shape {
         Shape::Table => render_table(body),
         Shape::Links(links) => render_links(links),
+        Shape::Changes(changes) => render_changes(changes),
         Shape::Loop(table) => {
             let mut out = render_table(body);
             let (round, blocking) = table.final_round_and_blocking();
@@ -278,6 +279,33 @@ pub(crate) fn render_body_with_child_counts(body: &Body, show_child_counts: bool
     }
 }
 
+fn render_changes(changes: &ChangesBody) -> String {
+    let mut out = String::new();
+    for row in changes.rows() {
+        let seq = render_value(&Value::Int(row.seq));
+        let id = render_value(&Value::Node {
+            id: row.id,
+            deleted: false,
+        });
+        write!(
+            out,
+            "rev {seq} {} {id} {} {}",
+            render_text(&row.reference, false),
+            render_text(&row.op, false),
+            render_text(&row.aspect, false),
+        )
+        .expect("writing to a String cannot fail");
+        if let Some(name) = &row.name {
+            out.push(' ');
+            out.push_str(&render_text(name, false));
+        }
+        out.push(' ');
+        out.push_str(&render_text(&row.actor, false));
+        out.push('\n');
+    }
+    out
+}
+
 fn render_links(links: &LinksBody) -> String {
     let mut out = String::new();
     let mut has_evidence = false;
@@ -327,7 +355,7 @@ fn render_links(links: &LinksBody) -> String {
 pub fn render_table(body: &Body) -> String {
     let (columns, body_rows) = match &body.shape {
         Shape::Loop(table) => table.table(),
-        Shape::Links(_) => return String::new(),
+        Shape::Links(_) | Shape::Changes(_) => return String::new(),
         _ => (body.columns.as_slice(), body.rows.as_slice()),
     };
     let mut rows: Vec<Vec<String>> = Vec::new();
