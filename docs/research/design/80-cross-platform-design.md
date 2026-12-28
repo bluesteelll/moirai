@@ -303,7 +303,7 @@ These replace or add items in [60 §2.5]'s fault model.
 **Publish** (every publish: a lazy publish, a flush holder's publish, maintenance's no-op publish, boot recovery). Under the writer byte, a **read-modify-write of the newest valid slot** into the other slot ([81] M6):
 - `durable_lsn` = max(the slot's value, the flushed E).
 - `committed_lsn` = the end of the valid log as scanned at publish time, stopping before the first pending durable group this flush does not cover, so lazy groups appended during the flush are published too. It decreases only when a lazy tail was lost — the valid log ends below it — and then to that end.
-- The `HEAD` effects of every group between the slot's `committed_lsn` and the new one are **folded in log order**: `commit_seq`, `next_id`, `next_anchor` and `fence` take the maximum; `refs_lsn`, `pins_lsn`, `heads_lsn` and `markers_lsn` advance to the newest covered record of their kind; a covered `Checkpoint` sets `segments`, `n_segments`, `checkpoint_lsn` and `active_log`; a covered `GitMap` advances `image_cursor`; `seq_ring` gains the covered commits. Lazy kinds have no `HEAD` effect beyond `committed_lsn`.
+- The `HEAD` effects of every group above the selected slot's `durable_lsn` through the new `committed_lsn` are **folded in log order** into the slot being written ([F04 §9.1], [F16] P-50). Use [F05 §10.2] for the complete per-record effects and their conditions. Lazy kinds have no `HEAD` effect beyond `committed_lsn`. A group already folded into the selected slot changes nothing.
 - `slot_seq` increments; `boot_id` is kept, except by boot-change recovery.
 - Apart from the lost-lazy-tail case of `committed_lsn`, no field ever decreases, so no publisher can republish a stale segment set.
 
