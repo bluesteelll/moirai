@@ -80,7 +80,7 @@
 
 | group | rows | mapped | CONFLICTING | UNMAPPED |
 |---|---|---|---|---|
-| §3 [60 §2.5] preamble | 1 | 1 | 0 | 0 |
+| §3 [60 §2.5] preamble | 3 | 3 | 0 | 0 |
 | §4 [60 §2.5] rows from [AR] | 22 | 22 | 0 | 0 |
 | §5 [60 §2.5] new rows (issue 2) | 27 | 27 | 0 | 0 |
 | §6 [60 §2.5] rows added by the priority audits | 40 | 40 | 0 | 0 |
@@ -90,7 +90,7 @@
 | §10 Cross-platform freeze: X-F1–X-F12 ([80 §3]) | 12 | 12 | 0 | 0 |
 | §11 [90 §10.1] items (what M0 freezes differently) | 7 | 7 | 0 | 0 |
 | §12 Invariants of the design of record, I35′ and I-D1 ([F13 §3], [F13 §5]) | 38 | 38 | 0 | 0 |
-| **total** | **190** | **190** | **0** | **0** |
+| **total** | **192** | **192** | **0** | **0** |
 
 Pass 1 marked six rows CONFLICTING (60-AR-HEAD-params, 60-AR-Values, R-4, R-7, R-15, R-18). Round 1 of its closure
 lifted all six after the owning chapters were aligned, and re-checked the rows [pass1-closure] §7 lists as citing
@@ -109,7 +109,11 @@ The totals are unchanged.
 
 | item | frozen content | chapter § | fixture | model function |
 |---|---|---|---|---|
-| 60-pre | Format version 1; readers refuse a newer version; nothing auto-migrates on open ([AR §12]); `moirai migrate` exists only for schema strengthening (data) | [F01 §9.1] the version fields and the refusal rule; [F19 §10.2] `format_version`: text and exit 7; [API §9.9] `Migrate`: strengthening changes only | `hex/head/fatal/format-2.hex` (`hex/INDEX.md` §5) |  |
+| 60-pre | Format version 1; readers refuse a newer version; nothing auto-migrates on open ([AR §12]); `moirai migrate` exists only for schema strengthening (data) | [F01 §9.1] the version fields and the refusal rule; [F19 §10.2] `format_version`: text and exit 7; [API §9.9] `Migrate`: strengthening changes only | none: summary; the two following rows separate physical opening and ordinary logical Migrate admission | none: summary; the two following rows separate physical opening and ordinary logical Migrate admission |
+| 60-pre-format | Format version 1; readers refuse a newer version; nothing auto-migrates on open ([AR §12]) | [F01 §9.1] the version fields, refusal and no-read, no-write and no-auto-migration rules; [F03 §4.2] LH-2: newer `LOCK` format is refused before taking a lock byte or reading a `LOCK` record; [F04 §7] check 3: a newer `HEAD` slot that passed magic and checksum checks is fatal; [F04 §8.1] a fatal slot prevents fallback to the other slot; [F09 §17.1] V-1: segment version check before mapping; [F10 §7.2] the `GitmapHdr` version field; [F10 §9] version checks before mapping or use of versioned sealed files; [F19 §10.2] `format_version`: text and exit 7 |  |  |
+| 60-pre-migrate | Ordinary declaration admission for schema strengthening (data) through `moirai migrate` | [API §9.9] `Migrate`: edit or retire existing project declarations; any accompanying data changes publish in the same commit | `canonical/schema-migrate-v1.cases` (`canonical/INDEX.md` §25) | `api::Store::migrate` |
+
+> Partial evidence for `60-pre-format`: version-1 `HEAD` slots, `SegHdr` and `GitmapHdr` headers, and the newer-version example `hex/head/fatal/format-2.hex` (`hex/INDEX.md` §5.1). Runtime evidence for the `format_version` refusal, text and exit 7 and the no-read, no-write and no-auto-migration rules is still open.
 
 ## 4. [60 §2.5] rows from [AR]
 
