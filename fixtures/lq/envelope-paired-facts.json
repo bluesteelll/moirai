@@ -1,0 +1,368 @@
+[
+  ["schema_version",1],
+  ["cases", [
+    [
+      ["id","result-node-as-of-omits-derived"],
+      ["family","historical-node"],
+      ["request", [
+        ["kind","historical-read"],
+        ["recompute","unset"],
+        ["caller_tip", [
+          ["ref","main"],
+          ["seq",102],
+          ["commit","c1212121212121212121212121212121212121212121212121212121212121212"]
+        ]]
+      ]],
+      ["view", [
+        ["ref","main"],
+        ["seq",101],
+        ["commit","c3f35e0343e8356307bd038b62f98758b434405dbc023eb569dee88d59ccd608a"],
+        ["kind","as-of"],
+        ["use","s101"],
+        ["live",false],
+        ["commit_source_label","wp22-result-node-as-of-omits-derived-s101"]
+      ]],
+      ["features","plain-success"],
+      ["columns", ["t"]],
+      ["rows", [
+        [
+          ["node_id",51],
+          ["kind","task"],
+          ["status","open"],
+          ["priority",1],
+          ["title","Check the sample"],
+          ["criticality","normal"],
+          ["authority","agent"],
+          ["rev_seq",101],
+          ["children_done",0],
+          ["children_total",1]
+        ]
+      ]],
+      ["budget", [
+        ["work",7],
+        ["work_limit",100],
+        ["rows",1],
+        ["bytes",96],
+        ["mem",256]
+      ]]
+    ],
+    [
+      ["id","result-links-standalone"],
+      ["family","standalone-links"],
+      ["request", [
+        ["kind","standalone-links"],
+        ["scope_argument","omitted"]
+      ]],
+      ["view", [
+        ["ref","main"],
+        ["seq",201],
+        ["commit","c2121212121212121212121212121212121212121212121212121212121212121"],
+        ["kind","tip"],
+        ["live",true]
+      ]],
+      ["tree", [
+        ["selected_path","/moirai-wp22/standalone"],
+        ["main_path","/moirai-wp22/standalone"],
+        ["head_ref","refs/heads/main"],
+        ["head_oid","3131313131313131313131313131313131313131"],
+        ["attachment","eligible"],
+        ["access","writer"],
+        ["dirty","clean"]
+      ]],
+      ["features","plain-success"],
+      ["columns", ["node","anchor","file","path","kind","scope","state","evidence","next"]],
+      ["rows", [
+        [
+          ["kind","file-only"],
+          ["link", [
+            ["file_id",61],
+            ["stored_path","notes/01-copy.md"],
+            ["file_state","moved-needs-confirm"]
+          ]],
+          ["proposal_path","notes/01-copy-alt.md"],
+          ["applied_relink","absent"],
+          ["display", [
+            ["handle", [
+              ["kind","file"],
+              ["id",61]
+            ]],
+            ["parts", [
+              [
+                ["code",10],
+                ["text","identical copy"]
+              ]
+            ]],
+            ["action","evidence"]
+          ]],
+          ["part5_evidence", [
+            ["presence","absent"]
+          ]],
+          ["next_command", [
+            ["presence","present"],
+            ["value", [
+              ["kind","evidence"],
+              ["target", [
+                ["kind","file"],
+                ["id",61]
+              ]]
+            ]]
+          ]]
+        ],
+        [
+          ["kind","anchor"],
+          ["link", [
+            ["file_id",62],
+            ["stored_path","notes/02 old.md"],
+            ["file_state","moved-auto"],
+            ["recording","unrecorded-in-writer-tree"]
+          ]],
+          ["anchor", [
+            ["source_node",52],
+            ["anchor_id",162],
+            ["captured_kind","range"],
+            ["anchor_state","fresh"],
+            ["effective_state","moved-auto"],
+            ["selected_selectors", [
+              ["bound_view_seq",201],
+              ["scope", [
+                ["presence","present"],
+                ["value", [
+                  ["language","rust"],
+                  ["segments", [
+                    [
+                      ["kind", [
+                        ["presence","present"],
+                        ["value","struct"]
+                      ]],
+                      ["name","ClockV2"]
+                    ]
+                  ]],
+                  ["trait_qualifier", [
+                    ["presence","absent"]
+                  ]]
+                ]]
+              ]]
+            ]],
+            ["scope_alternatives", [
+              ["earlier_stored", [
+                ["anchor_id",162],
+                ["view_seq",200],
+                ["scope", [
+                  ["language","rust"],
+                  ["segments", [
+                    [
+                      ["kind", [
+                        ["presence","present"],
+                        ["value","struct"]
+                      ]],
+                      ["name","ClockV1"]
+                    ]
+                  ]],
+                  ["trait_qualifier", [
+                    ["presence","absent"]
+                  ]]
+                ]]
+              ]],
+              ["immutable_captured", [
+                ["anchor_id",162],
+                ["scope", [
+                  ["language","rust"],
+                  ["segments", [
+                    [
+                      ["kind", [
+                        ["presence","present"],
+                        ["value","struct"]
+                      ]],
+                      ["name","ClockV1"]
+                    ]
+                  ]],
+                  ["trait_qualifier", [
+                    ["presence","absent"]
+                  ]]
+                ]]
+              ]],
+              ["hypothetical_tree", [
+                ["anchor_id",162],
+                ["scope", [
+                  ["language","rust"],
+                  ["segments", [
+                    [
+                      ["kind", [
+                        ["presence","present"],
+                        ["value","struct"]
+                      ]],
+                      ["name","ClockFromTree"]
+                    ]
+                  ]],
+                  ["trait_qualifier", [
+                    ["presence","absent"]
+                  ]]
+                ]]
+              ]]
+            ]]
+          ]],
+          ["display", [
+            ["handle", [
+              ["kind","anchor"],
+              ["id",162]
+            ]],
+            ["selected_path","notes/02 new.md"],
+            ["parts", [
+              [
+                ["code",5],
+                ["text","file-id"]
+              ],
+              [
+                ["code",7],
+                ["text","not yet recorded (moirai links sync)"]
+              ]
+            ]],
+            ["action","sync"]
+          ]],
+          ["part5_evidence", [
+            ["presence","present"],
+            ["value","file-id"]
+          ]],
+          ["next_command", [
+            ["presence","present"],
+            ["value", [
+              ["kind","sync"]
+            ]]
+          ]]
+        ],
+        [
+          ["kind","anchor"],
+          ["link", [
+            ["file_id",63],
+            ["stored_path","notes/03-edit.md"],
+            ["file_state","ok"]
+          ]],
+          ["anchor", [
+            ["source_node",53],
+            ["anchor_id",163],
+            ["captured_kind","range"],
+            ["anchor_state","edited"],
+            ["effective_state","stale-anchor"],
+            ["captured_text","available"],
+            ["fuzzy_score","absent"],
+            ["accepted_guess","absent"],
+            ["selected_selectors", [
+              ["bound_view_seq",201],
+              ["scope", [
+                ["presence","absent"]
+              ]]
+            ]]
+          ]],
+          ["display", [
+            ["handle", [
+              ["kind","anchor"],
+              ["id",163]
+            ]],
+            ["selected_path","notes/03-edit.md"],
+            ["parts", [
+              [
+                ["code",62],
+                ["text","edited"]
+              ]
+            ]],
+            ["action","evidence"]
+          ]],
+          ["part5_evidence", [
+            ["presence","absent"]
+          ]],
+          ["next_command", [
+            ["presence","present"],
+            ["value", [
+              ["kind","evidence"],
+              ["target", [
+                ["kind","anchor"],
+                ["id",163]
+              ]]
+            ]]
+          ]]
+        ]
+      ]],
+      ["budget", [
+        ["work",31],
+        ["work_limit",1200],
+        ["rows",3],
+        ["bytes",448],
+        ["mem",1152],
+        ["fs",21],
+        ["fs_limit",96]
+      ]]
+    ],
+    [
+      ["id","result-links-broken-named"],
+      ["family","broken-named-links"],
+      ["request", [
+        ["kind","named-links-broken"],
+        ["scope_argument","absent"]
+      ]],
+      ["view", [
+        ["ref","main"],
+        ["seq",202],
+        ["commit","c2222222222222222222222222222222222222222222222222222222222222222"],
+        ["kind","tip"],
+        ["live",true]
+      ]],
+      ["tree", [
+        ["selected_path","/moirai-wp22/named"],
+        ["main_path","/moirai-wp22/named"],
+        ["head_ref","refs/heads/main"],
+        ["head_oid","3232323232323232323232323232323232323232"],
+        ["attachment","eligible"],
+        ["access","writer"],
+        ["dirty","clean"]
+      ]],
+      ["features","plain-success"],
+      ["columns", ["f","a","link_state(a)"]],
+      ["rows", [
+        [
+          ["link", [
+            ["file_id",64],
+            ["stored_path","guide/old note.md"],
+            ["file_state","moved-auto"]
+          ]],
+          ["anchor", [
+            ["source_node",54],
+            ["anchor_id",164],
+            ["captured_kind","range"],
+            ["anchor_state","edited"],
+            ["effective_state","stale-anchor"],
+            ["captured_text","available"],
+            ["fuzzy_score","absent"],
+            ["accepted_guess","absent"]
+          ]],
+          ["at_relation", [
+            ["kind","AT"],
+            ["flagged",false]
+          ]],
+          ["display", [
+            ["handle", [
+              ["kind","anchor"],
+              ["id",164]
+            ]],
+            ["selected_path","guide/new note.md"],
+            ["parts", [
+              [
+                ["code",62],
+                ["text","edited"]
+              ]
+            ]],
+            ["action","absent"]
+          ]]
+        ]
+      ]],
+      ["budget", [
+        ["work",16],
+        ["work_limit",160],
+        ["rows",1],
+        ["bytes",192],
+        ["mem",768],
+        ["fs",4],
+        ["fs_limit",64]
+      ]]
+    ]
+  ]]
+]
