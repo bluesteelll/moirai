@@ -214,7 +214,7 @@ branch: lane/l5np | rev 4471 | tx (dry) | IF TIP ok | would commit 3 changes
 %% source [F18 §4.8]
 %% source [F19 §4.2]–§4.4
 %% source [LQ/envelope §2.4], §3.2 and §4
-%% note All five cases render an otherwise identical file-bearing live result: main at rev 4201, one table row with
+%% note All eight cases render an otherwise identical file-bearing live result: main at rev 4201, one table row with
 %% note b.id = #89 and b.status = open, plus one reverse-alias pattern #51 BLOCKED_BY b under the gated profile.
 %% note The main worktree is /fixture/repo/main. The trees, paths, refs and git commits are synthetic renderer inputs.
 %% note T is the eligible designated tree /fixture/repo/lanes/reader. It is off the line: symbolic HEAD names
@@ -271,6 +271,48 @@ b.id  b.status
 %% text
 branch: main | rev 4201 | live | 1 row | files @ ...qrstuvwxyz012345 (...defghijklmnop c3b7ea2)
 reading only: tree on ...abcdefghijklmnop, branch expects a git line
+reads: b BLOCKS #51 (written #51 BLOCKED_BY b) | b must finish before #51 starts
+b.id  b.status
+#89   open
+%% end
+
+%% case reader-header-non-branch-head
+%% source [F18 §4.8]
+%% source [F19 §4.2]–§4.4
+%% source [LQ/envelope §2.4], §3.2 and §4
+%% note Same inputs as reader-header-expected-ref except T has a readable symbolic HEAD targeting
+%% note refs/tags/users/abcdefghijklmnopq, resolved to the same commit.
+%% text
+branch: main | rev 4201 | live | 1 row | files @ lanes/reader (detached 7c1e0a4)
+reading only: tree on non-branch HEAD, branch expects ...rstuvwxyz01234567
+reads: b BLOCKS #51 (written #51 BLOCKED_BY b) | b must finish before #51 starts
+b.id  b.status
+#89   open
+%% end
+
+%% case reader-header-ref-unprintable
+%% source [F18 §4.8]
+%% source [F19 §4.2]–§4.4
+%% source [LQ/envelope §2.4], §3.2 and §4
+%% note Same inputs as reader-header-expected-ref except T has a readable symbolic HEAD with target bytes
+%% note refs/heads/users/abcdefghijklmnop followed by the single raw byte 0xFF, resolved to the same commit.
+%% text
+branch: main | rev 4201 | live | 1 row | files @ lanes/reader (ref unprintable 7c1e0a4)
+reading only: tree on ref unprintable, branch expects ...rstuvwxyz01234567
+reads: b BLOCKS #51 (written #51 BLOCKED_BY b) | b must finish before #51 starts
+b.id  b.status
+#89   open
+%% end
+
+%% case reader-header-no-git-line
+%% source [F18 §4.8]
+%% source [F19 §4.2]–§4.4
+%% source [LQ/envelope §2.4], §3.2 and §4
+%% note Same inputs as reader-header-no-designated-tree except the eligible reader T is the result branch's
+%% note designated tree and its binding has no expected ref.
+%% text
+branch: main | rev 4201 | live | 1 row | files @ scratch/watch (no git)
+reading only: tree on no git, branch expects a no-git line
 reads: b BLOCKS #51 (written #51 BLOCKED_BY b) | b must finish before #51 starts
 b.id  b.status
 #89   open
