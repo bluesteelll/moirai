@@ -1,0 +1,5 @@
+branch: lane/diff | rev 1511 | diff left...right (LCA rev 1490 c0a1b2c3d) | 4 rows
+- #419 task exists "Old reader" deleted ("superseded in lane", replaced_by #420) [theirs] rev 1503 dev#4
+~ #421 doc body 5 lines +3 -2 [both] rev 1504 dev#5
+~ #422 doc body body dropped [ours]
+~ #423 doc body body dropped [both]

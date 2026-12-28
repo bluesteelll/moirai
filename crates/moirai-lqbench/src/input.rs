@@ -357,6 +357,20 @@ impl Body {
         })
     }
 
+    /// Build ordered Diff text rows from resolved display facts.
+    pub fn diff_result(mode: DiffMode, supplied_rows: Vec<DiffRow>) -> LoadResult<Self> {
+        let rows = supplied_rows
+            .into_iter()
+            .enumerate()
+            .map(|(index, row)| row.into_display(mode, &format!("input.body.rows[{index}].diff")))
+            .collect::<LoadResult<Vec<_>>>()?;
+        Ok(Self {
+            shape: Shape::Diff(DiffBody { rows }),
+            columns: Vec::new(),
+            rows: Vec::new(),
+        })
+    }
+
     /// Build a resolved Loop result from its ordered table of round and finding counts.
     pub fn loop_result(columns: Vec<String>, rows: Vec<Row>) -> LoadResult<Self> {
         let headings = ["round", "raised", "confirmed", "refuted", "blocking"];
@@ -409,7 +423,288 @@ pub enum Shape {
     Loop(LoopTable),
     Links(LinksBody),
     Changes(ChangesBody),
+    Diff(DiffBody),
     Blockers(BlockersBody),
+}
+
+/// The resolved presentation mode of a Diff result.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DiffMode {
+    Ordinary,
+    ThreeDot,
+    DryPreview,
+}
+
+/// The change marker supplied by the resolved result.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DiffChange {
+    Added,
+    Removed,
+    Changed,
+}
+
+impl DiffChange {
+    pub(crate) fn marker(self) -> char {
+        match self {
+            Self::Added => '+',
+            Self::Removed => '-',
+            Self::Changed => '~',
+        }
+    }
+}
+
+/// The named Diff aspect rendered before the change content.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DiffAspect {
+    Field,
+    Status,
+    Exists,
+    Body,
+    Edge,
+}
+
+impl DiffAspect {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Field => "field",
+            Self::Status => "status",
+            Self::Exists => "exists",
+            Self::Body => "body",
+            Self::Edge => "edge",
+        }
+    }
+}
+
+/// The optional side supplied for a three-dot row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DiffSide {
+    Ours,
+    Theirs,
+    Both,
+}
+
+impl DiffSide {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Ours => "ours",
+            Self::Theirs => "theirs",
+            Self::Both => "both",
+        }
+    }
+}
+
+/// Which side carries the resolved dropped-body fact.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DiffDropped {
+    Before,
+    After,
+    Both,
+}
+
+/// The origin of the row, independently supplied from the envelope view.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiffOrigin {
+    pub seq: u64,
+    pub actor: String,
+}
+
+/// The typed content of a resolved Diff row.
+#[derive(Clone, Debug, PartialEq)]
+pub enum DiffContent {
+    Values {
+        before: Value,
+        after: Value,
+    },
+    Created {
+        title: String,
+    },
+    Deleted {
+        title: String,
+        reason: String,
+        replacement: u64,
+    },
+    BodyCounts {
+        lines: u64,
+        added: u64,
+        removed: u64,
+    },
+    BodyDropped(DiffDropped),
+    Edge {
+        edge_type: String,
+        target: u64,
+    },
+}
+
+/// The resolved facts for one Diff row, before checked display lowering.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DiffRow {
+    pub change: DiffChange,
+    pub id: u64,
+    pub kind: String,
+    pub aspect: DiffAspect,
+    pub name: Option<String>,
+    pub content: DiffContent,
+    pub side: Option<DiffSide>,
+    pub origin: Option<DiffOrigin>,
+}
+
+/// A sealed ordered Diff payload with prepared display leaves.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiffBody {
+    rows: Vec<DiffDisplayRow>,
+}
+
+impl DiffBody {
+    pub(crate) fn rows(&self) -> &[DiffDisplayRow] {
+        &self.rows
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DiffDisplayRow {
+    pub(crate) change: DiffChange,
+    pub(crate) id: u64,
+    pub(crate) kind: String,
+    pub(crate) aspect: DiffAspect,
+    pub(crate) name: Option<String>,
+    pub(crate) content: DiffDisplayContent,
+    pub(crate) side: Option<DiffSide>,
+    pub(crate) origin: Option<DiffOrigin>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum DiffDisplayContent {
+    Values {
+        before: String,
+        after: String,
+    },
+    Created {
+        title: String,
+    },
+    Deleted {
+        title: String,
+        reason: String,
+        replacement: u64,
+    },
+    BodyCounts {
+        lines: u64,
+        added: u64,
+        removed: u64,
+    },
+    BodyDropped(DiffDropped),
+    Edge {
+        edge_type: String,
+        target: u64,
+        added: bool,
+    },
+}
+
+impl DiffRow {
+    fn into_display(self, mode: DiffMode, path: &str) -> LoadResult<DiffDisplayRow> {
+        use crate::value::{quote, render_text};
+
+        if self.side.is_some() && mode != DiffMode::ThreeDot {
+            return Err(format!("{path}.side: Diff side requires three-dot mode"));
+        }
+        if self.origin.is_some() && mode == DiffMode::DryPreview {
+            return Err(format!("{path}.origin: dry Diff has no origin"));
+        }
+        let content = match (self.aspect, self.change, self.content) {
+            (DiffAspect::Field | DiffAspect::Status, _, DiffContent::Values { before, after }) => {
+                DiffDisplayContent::Values {
+                    before: diff_value_leaf(&before, &format!("{path}.what.before"))?,
+                    after: diff_value_leaf(&after, &format!("{path}.what.after"))?,
+                }
+            }
+            (DiffAspect::Exists, DiffChange::Added, DiffContent::Created { title }) => {
+                DiffDisplayContent::Created {
+                    title: quote(&title),
+                }
+            }
+            (
+                DiffAspect::Exists,
+                DiffChange::Removed,
+                DiffContent::Deleted {
+                    title,
+                    reason,
+                    replacement,
+                },
+            ) => DiffDisplayContent::Deleted {
+                title: quote(&title),
+                reason: quote(&reason),
+                replacement,
+            },
+            (
+                DiffAspect::Body,
+                _,
+                DiffContent::BodyCounts {
+                    lines,
+                    added,
+                    removed,
+                },
+            ) => DiffDisplayContent::BodyCounts {
+                lines,
+                added,
+                removed,
+            },
+            (DiffAspect::Body, _, DiffContent::BodyDropped(dropped)) => {
+                DiffDisplayContent::BodyDropped(dropped)
+            }
+            (DiffAspect::Edge, DiffChange::Changed, DiffContent::Edge { .. }) => {
+                return Err(format!("{path}.change: Diff edge must be added or removed"));
+            }
+            (DiffAspect::Edge, change, DiffContent::Edge { edge_type, target }) => {
+                DiffDisplayContent::Edge {
+                    edge_type: render_text(&edge_type, false),
+                    target,
+                    added: change == DiffChange::Added,
+                }
+            }
+            _ => {
+                return Err(format!(
+                    "{path}.what: Diff content does not match aspect and change"
+                ));
+            }
+        };
+        Ok(DiffDisplayRow {
+            change: self.change,
+            id: self.id,
+            kind: render_text(&self.kind, false),
+            aspect: self.aspect,
+            name: self
+                .name
+                .filter(|name| name != self.aspect.label())
+                .map(|name| render_text(&name, false)),
+            content,
+            side: self.side,
+            origin: self.origin.map(|origin| DiffOrigin {
+                seq: origin.seq,
+                actor: render_text(&origin.actor, false),
+            }),
+        })
+    }
+}
+
+fn diff_value_leaf(value: &Value, path: &str) -> LoadResult<String> {
+    if !diff_value_is_finite(value) {
+        return Err(format!("{path}: non-finite f64 is refused"));
+    }
+    let text = crate::value::render_value(value);
+    if text.contains(['\n', '\r']) {
+        return Err(format!(
+            "{path}: Diff value renders an unescaped line ending"
+        ));
+    }
+    Ok(text)
+}
+
+fn diff_value_is_finite(value: &Value) -> bool {
+    match value {
+        Value::F64(number) => number.is_finite(),
+        Value::List(items) => items.iter().all(diff_value_is_finite),
+        Value::Map(items) => items.iter().all(|(_, value)| diff_value_is_finite(value)),
+        _ => true,
+    }
 }
 
 /// One supplied blocker and its already-resolved display extras.
@@ -1310,6 +1605,9 @@ fn load_body(o: Fields) -> LoadResult<Body> {
     if o.get("shape").and_then(Json::as_str) == Some("links") {
         return load_links_body(&o, path);
     }
+    if o.get("shape").and_then(Json::as_str) == Some("diff") {
+        return load_diff_body(&o, path);
+    }
     check_keys(&o, &["shape", "columns", "rows"], path)?;
     let shape = match req_string(&o, "shape", path)?.as_str() {
         "node" => Some(Shape::Node),
@@ -1337,6 +1635,147 @@ fn load_body(o: Fields) -> LoadResult<Body> {
         }),
         None => Body::loop_result(columns, rows),
     }
+}
+
+fn load_diff_body(o: &Fields, path: &str) -> LoadResult<Body> {
+    check_keys(o, &["shape", "mode", "columns", "rows"], path)?;
+    let mode = match req_string(o, "mode", path)?.as_str() {
+        "ordinary" => DiffMode::Ordinary,
+        "three-dot" => DiffMode::ThreeDot,
+        "dry" => DiffMode::DryPreview,
+        _ => return Err(format!("{path}.mode: expected ordinary, three-dot or dry")),
+    };
+    if !req_string_array(o, "columns", path)?.is_empty() {
+        return Err(format!("{path}.columns: Diff has no generic table columns"));
+    }
+    let rows = req_array(o, "rows", path)?
+        .iter()
+        .enumerate()
+        .map(|(index, item)| load_diff_row(item, &format!("{path}.rows[{index}]")))
+        .collect::<LoadResult<Vec<_>>>()?;
+    Body::diff_result(mode, rows)
+}
+
+fn load_diff_row(value: &Json, path: &str) -> LoadResult<DiffRow> {
+    let row = object(value, path)?;
+    check_keys(&row, &["diff"], path)?;
+    let diff = req_object(&row, "diff", path)?;
+    let path = format!("{path}.diff");
+    check_keys(
+        &diff,
+        &[
+            "change", "id", "kind", "aspect", "name", "what", "side", "origin",
+        ],
+        &path,
+    )?;
+    let change = match req_string(&diff, "change", &path)?.as_str() {
+        "added" => DiffChange::Added,
+        "removed" => DiffChange::Removed,
+        "changed" => DiffChange::Changed,
+        _ => return Err(format!("{path}.change: expected added, removed or changed")),
+    };
+    let aspect = match req_string(&diff, "aspect", &path)?.as_str() {
+        "field" => DiffAspect::Field,
+        "status" => DiffAspect::Status,
+        "exists" => DiffAspect::Exists,
+        "body" => DiffAspect::Body,
+        "edge" => DiffAspect::Edge,
+        _ => {
+            return Err(format!(
+                "{path}.aspect: expected field, status, exists, body or edge"
+            ));
+        }
+    };
+    let side = match opt_string(&diff, "side", &path)?.as_deref() {
+        None => None,
+        Some("ours") => Some(DiffSide::Ours),
+        Some("theirs") => Some(DiffSide::Theirs),
+        Some("both") => Some(DiffSide::Both),
+        Some(_) => return Err(format!("{path}.side: expected ours, theirs or both")),
+    };
+    let origin = diff
+        .get("origin")
+        .filter(|value| !value.is_null())
+        .map(|value| load_diff_origin(value, &format!("{path}.origin")))
+        .transpose()?;
+    Ok(DiffRow {
+        change,
+        id: req_u64(&diff, "id", &path)?,
+        kind: req_string(&diff, "kind", &path)?,
+        aspect,
+        name: opt_string(&diff, "name", &path)?,
+        content: load_diff_content(&req_object(&diff, "what", &path)?, &format!("{path}.what"))?,
+        side,
+        origin,
+    })
+}
+
+fn load_diff_origin(value: &Json, path: &str) -> LoadResult<DiffOrigin> {
+    let origin = object(value, path)?;
+    check_keys(&origin, &["seq", "actor"], path)?;
+    Ok(DiffOrigin {
+        seq: req_u64(&origin, "seq", path)?,
+        actor: req_string(&origin, "actor", path)?,
+    })
+}
+
+fn load_diff_content(what: &Fields, path: &str) -> LoadResult<DiffContent> {
+    match req_string(what, "kind", path)?.as_str() {
+        "values" => {
+            check_keys(what, &["kind", "before", "after"], path)?;
+            Ok(DiffContent::Values {
+                before: load_diff_operand(what, "before", path)?,
+                after: load_diff_operand(what, "after", path)?,
+            })
+        }
+        "created" => {
+            check_keys(what, &["kind", "title"], path)?;
+            Ok(DiffContent::Created {
+                title: req_string(what, "title", path)?,
+            })
+        }
+        "deleted" => {
+            check_keys(what, &["kind", "title", "reason", "replacement"], path)?;
+            Ok(DiffContent::Deleted {
+                title: req_string(what, "title", path)?,
+                reason: req_string(what, "reason", path)?,
+                replacement: req_u64(what, "replacement", path)?,
+            })
+        }
+        "body-counts" => {
+            check_keys(what, &["kind", "lines", "added", "removed"], path)?;
+            Ok(DiffContent::BodyCounts {
+                lines: req_u64(what, "lines", path)?,
+                added: req_u64(what, "added", path)?,
+                removed: req_u64(what, "removed", path)?,
+            })
+        }
+        "body-dropped" => {
+            check_keys(what, &["kind", "dropped"], path)?;
+            let dropped = match req_string(what, "dropped", path)?.as_str() {
+                "before" => DiffDropped::Before,
+                "after" => DiffDropped::After,
+                "both" => DiffDropped::Both,
+                _ => return Err(format!("{path}.dropped: expected before, after or both")),
+            };
+            Ok(DiffContent::BodyDropped(dropped))
+        }
+        "edge" => {
+            check_keys(what, &["kind", "edge_type", "target"], path)?;
+            Ok(DiffContent::Edge {
+                edge_type: req_string(what, "edge_type", path)?,
+                target: req_u64(what, "target", path)?,
+            })
+        }
+        _ => Err(format!("{path}.kind: unknown Diff content kind")),
+    }
+}
+
+fn load_diff_operand(o: &Fields, key: &str, path: &str) -> LoadResult<Value> {
+    let operand = o
+        .get(key)
+        .ok_or_else(|| required(path, key, "a typed value"))?;
+    load_value_cell(operand, &format!("{path}.{key}"))
 }
 
 fn load_blockers_body(o: &Fields, path: &str) -> LoadResult<Body> {
