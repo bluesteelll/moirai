@@ -179,7 +179,7 @@ names the chapter that enforces it.
 | U2 | It never runs boot-change recovery | [F16] boot check |
 | U3 | Every lease boot test it makes answers `Unknown` (never Dead); the lease's wall-clock deadline decides | §6.2 step B; [OS/clock §4.3] |
 | U4 | It writes `boot_hash` = 0 in every `ProcId`, anchor and deadline it creates (`boot_known` = 0), so every later checker judges those values by their wall and slot components | §3.1; [F03]; [OS/clock §4.2] |
-| U5 | Its readers stay correct through the validity rules: an invalid record in `(durable_lsn, committed_lsn]` ends the visible log, and the chain check at the reader's replay bound | [F05], [F16] |
+| U5 | Its readers replay only the selected slot's `[checkpoint_lsn, committed_lsn)` and apply the replay-bound chain check under [F16] P-56. An invalid group starting at p with `durable_lsn` ≤ p < `committed_lsn` ends the visible log at p | [F05], [F16] |
 | U6 | Its writers scan to the end of the log, so an acknowledged commit whose publish an OS crash lost is published by its next flush | [F16] phase 2a |
 
 If a crash loses the publish of an acknowledged durable group, its data remain preserved. Unknown-boot reads and

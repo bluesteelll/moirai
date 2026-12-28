@@ -777,7 +777,7 @@ Every write verb — plain writes, `claim`, `complete`, `apply`, `TX`, `rm`, `me
     4. **Identity check:** `pread` the group's 8-byte chain trailer; if it equals the remembered value, acknowledge — the group is durable behind exactly the prefix it was validated against.
     5. Otherwise the group was lost before it became durable (its pages reverted, were invalidated or were evicted after another process's failed flush): it is not acknowledged; phases 1–2 re-run with the same idempotency key (at most twice), then exit 7 `outcome unknown: retry with the same key`.
 
-    The writer byte is held for the scan, re-validation and the append — tens of µs for a plain write — and by the flush holder for its page-cache re-write and the publish; one flush covers every writer that appended before it, so a 16-writer burst costs ≈ 2–3 flushes.
+    The writer byte is held for the scan, re-validation and the append — tens of µs for a plain write — and by the flush holder for its page-cache re-write and the publish; one successful flush covers each writer whose complete group was included in the range scanned and rewritten through E in step 10.3, so a 16-writer burst costs ≈ 2–3 flushes.
 
 **Phase 3 — after release.**
 
