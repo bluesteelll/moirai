@@ -77,7 +77,10 @@ pub enum SearchTier {
 }
 
 enum HeaderMode<'a> {
-    Ordinary(Option<&'a SearchDisplay>),
+    Ordinary {
+        search: Option<&'a SearchDisplay>,
+        marker: Option<&'a str>,
+    },
     Compact(NonZeroU64),
 }
 
@@ -87,7 +90,15 @@ pub fn render_header(header: &Header) -> String {
 }
 
 pub(crate) fn render_ordinary_header(header: &Header, search: Option<&SearchDisplay>) -> String {
-    fields(header, HeaderMode::Ordinary(search)).0
+    ordinary_header_parts(header, search, None).0
+}
+
+pub(crate) fn ordinary_header_parts(
+    header: &Header,
+    search: Option<&SearchDisplay>,
+    marker: Option<&str>,
+) -> (String, PartCounts) {
+    fields(header, HeaderMode::Ordinary { search, marker })
 }
 
 /// The header of a nonempty compact node page, without its LF.
@@ -97,7 +108,7 @@ pub(crate) fn render_compact_header(header: &Header, dropped: NonZeroU64) -> Str
 
 /// The per-part byte counts of the header line.
 pub fn part_counts(header: &Header) -> PartCounts {
-    fields(header, HeaderMode::Ordinary(None)).1
+    ordinary_header_parts(header, None, None).1
 }
 
 fn fields(header: &Header, mode: HeaderMode<'_>) -> (String, PartCounts) {
@@ -132,12 +143,24 @@ fn fields(header: &Header, mode: HeaderMode<'_>) -> (String, PartCounts) {
     if let HeaderMode::Compact(count) = mode {
         write!(line, "{SEP}dropped {count}").expect("writing to a String cannot fail");
     }
+    if let HeaderMode::Ordinary {
+        marker: Some(marker),
+        ..
+    } = mode
+    {
+        push_field(&mut line, &mut counts.continuation, "more: cursor ");
+        line.push_str(marker);
+    }
     match &header.files {
         Files::Fileless => {}
         Files::Unbound => push_field(&mut line, &mut counts.files, "files: no tree bound"),
         Files::Bound(tree) => push_field(&mut line, &mut counts.files, &files_text(tree)),
     }
-    if let HeaderMode::Ordinary(Some(search)) = mode {
+    if let HeaderMode::Ordinary {
+        search: Some(search),
+        ..
+    } = mode
+    {
         push_field(
             &mut line,
             &mut counts.extras,
@@ -458,9 +481,9 @@ mod tests {
         ];
         let present = cases.map(|(header, terms, scope, tier)| {
             let search = SearchDisplay { terms, scope, tier };
-            fields(header, HeaderMode::Ordinary(Some(&search)))
+            ordinary_header_parts(header, Some(&search), None)
         });
-        let absent = [&fileless, &rich].map(|header| fields(header, HeaderMode::Ordinary(None)));
+        let absent = [&fileless, &rich].map(|header| ordinary_header_parts(header, None, None));
         let split = |(_, counts): &(String, PartCounts)| (counts.base, counts.files, counts.extras);
         eprintln!("counts with facts: {present:#?}\ncounts without facts: {absent:#?}");
         for (line, counts) in present.iter().chain(&absent) {

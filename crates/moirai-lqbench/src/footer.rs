@@ -1,6 +1,9 @@
 //! Footer diagnostics, supplied hints and the projected-body drop message (§§6.1–2).
 //! The shared envelope tail writes the compact node-key drop message and appends the supplied budget use (§6.3).
 
+use std::fmt::Write as _;
+
+use crate::header::SEP;
 use crate::input::{DiagClass, Diagnostic, Footer, diagnostic_text, printed_diagnostics};
 
 /// One already selected hint line's display facts.
@@ -120,6 +123,25 @@ pub(crate) fn append_budget_use(out: &mut String, budget_use: &[BudgetUse<'_>]) 
         append_grouped(out, entry.limit);
         out.push_str(suffix);
     }
+    out.push('\n');
+}
+
+/// Appends the supplied page continuation as the last line.
+pub(crate) fn append_page_continuation(
+    out: &mut String,
+    marker: &str,
+    remaining_rows: Option<u64>,
+    rerun_text: &str,
+) {
+    if let Some(count) = remaining_rows {
+        write!(out, "{count} ").expect("writing to a String cannot fail");
+    }
+    out.push_str("more");
+    out.push_str(SEP);
+    out.push_str("cursor ");
+    out.push_str(marker);
+    out.push_str(SEP);
+    out.push_str(rerun_text);
     out.push('\n');
 }
 
