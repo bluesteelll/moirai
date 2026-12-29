@@ -26,6 +26,25 @@ pub struct BudgetUse<'a> {
     pub limit: u64,
 }
 
+/// A supplied ordinary budget stop, rendered as the final footer line.
+pub enum BudgetStopDisplay<'a> {
+    /// A stop with a prepared result anchor and rerun text.
+    Resumable {
+        /// The canonical budget key. The quantity is already in its display unit.
+        key: &'a str,
+        exhausted_at: u64,
+        /// A nonempty, prepared single-line anchor without CR or LF.
+        after_id: &'a str,
+        /// Nonempty, prepared single-line rerun text without CR or LF.
+        rerun_text: &'a str,
+    },
+    /// A file-link verification stop.
+    Fs {
+        units_used: u64,
+        links_unverified: u64,
+    },
+}
+
 /// W06's frozen text without its prefix (`docs/spec/lq/errors.md:491`).
 const W06_MESSAGE: &str = "live result: rows may have entered or left since page 1";
 
@@ -110,20 +129,55 @@ pub(crate) fn append_budget_use(out: &mut String, budget_use: &[BudgetUse<'_>]) 
         if index != 0 {
             out.push_str(", ");
         }
-        let suffix = match entry.key {
-            "mem" | "wmem" | "bytes" => " B",
-            "deadline-cli" | "deadline-mcp" => " ms",
-            _ => "",
-        };
-
         out.push_str(entry.key);
         out.push(' ');
         append_grouped(out, entry.used);
         out.push('/');
         append_grouped(out, entry.limit);
-        out.push_str(suffix);
+        out.push_str(budget_suffix(entry.key));
     }
     out.push('\n');
+}
+
+fn budget_suffix(key: &str) -> &'static str {
+    match key {
+        "mem" | "wmem" | "bytes" => " B",
+        "deadline-cli" | "deadline-mcp" => " ms",
+        _ => "",
+    }
+}
+
+/// Appends the supplied ordinary budget stop as the last line.
+pub(crate) fn append_budget_stop(out: &mut String, stop: &BudgetStopDisplay<'_>) {
+    match stop {
+        BudgetStopDisplay::Resumable {
+            key,
+            exhausted_at,
+            after_id,
+            rerun_text,
+        } => {
+            write!(out, "budget: {key} ").expect("writing to a String cannot fail");
+            append_grouped(out, *exhausted_at);
+            out.push_str(budget_suffix(key));
+            writeln!(
+                out,
+                " exhausted after {after_id}{SEP}continue: {rerun_text}{SEP}exit 10",
+            )
+            .expect("writing to a String cannot fail");
+        }
+        BudgetStopDisplay::Fs {
+            units_used,
+            links_unverified,
+        } => {
+            out.push_str("fs: ");
+            append_grouped(out, *units_used);
+            writeln!(
+                out,
+                " units used; {links_unverified} links unverified{SEP}--budget fs={units_used}{SEP}exit 10",
+            )
+            .expect("writing to a String cannot fail");
+        }
+    }
 }
 
 /// Appends the supplied page continuation as the last line.

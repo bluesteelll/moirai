@@ -1,12 +1,13 @@
 //! §2.4's order: the header line, any reader note, the reading echo, the body and the footer block.
-//! Each line ends with LF. A supplied page continuation is the last optional part of the footer (§6.1).
+//! Each line ends with LF. A supplied page continuation or budget stop is the final optional footer line (§6.1).
 
 use std::fmt::{Arguments, Write as _};
 use std::num::NonZeroU64;
 
 use crate::echo::render_echo;
 use crate::footer::{
-    BudgetUse, HintDisplay, append_budget_use, append_page_continuation, render_footer_with_hints,
+    BudgetStopDisplay, BudgetUse, HintDisplay, append_budget_stop, append_budget_use,
+    append_page_continuation, render_footer_with_hints,
 };
 use crate::header::{
     SearchDisplay, ordinary_header_parts, render_compact_header, render_compact_header_with_marker,
@@ -26,6 +27,23 @@ pub fn render(input: &Input) -> String {
 /// Renders the ordinary result with the caller's selected budget-use entries.
 pub fn render_with_budget_use(input: &Input, budget_use: &[BudgetUse<'_>]) -> String {
     render_ordinary_result_with_footer(input, true, None, &[], budget_use)
+}
+
+/// Renders an ordinary result with a supplied budget stop as its final line.
+pub fn render_with_budget_stop_display(
+    input: &Input,
+    budget_use: &[BudgetUse<'_>],
+    stop: &BudgetStopDisplay<'_>,
+) -> String {
+    let body = render_body_with_child_counts(&input.body, true);
+    render_ordinary_envelope_with_end(
+        input,
+        &body,
+        None,
+        &[],
+        budget_use,
+        FooterEnd::BudgetStop(stop),
+    )
 }
 
 /// Renders the ordinary result with the caller's selected hints in the supplied order.
@@ -534,6 +552,12 @@ fn render_ordinary_result_with_footer(
     render_ordinary_envelope(input, &body, search, hints, budget_use)
 }
 
+enum FooterEnd<'a> {
+    None,
+    Page(&'a PageDisplay<'a>),
+    BudgetStop(&'a BudgetStopDisplay<'a>),
+}
+
 fn render_ordinary_envelope(
     input: &Input,
     body: &str,
@@ -541,7 +565,7 @@ fn render_ordinary_envelope(
     hints: &[HintDisplay<'_>],
     budget_use: &[BudgetUse<'_>],
 ) -> String {
-    render_ordinary_envelope_with_page(input, body, search, hints, budget_use, None)
+    render_ordinary_envelope_with_end(input, body, search, hints, budget_use, FooterEnd::None)
 }
 
 fn render_ordinary_envelope_with_page(
@@ -552,8 +576,30 @@ fn render_ordinary_envelope_with_page(
     budget_use: &[BudgetUse<'_>],
     page: Option<&PageDisplay<'_>>,
 ) -> String {
-    let (header, _) = ordinary_header_parts(&input.header, search, page.map(|page| page.marker));
-    render_envelope_tail(header, input, body, None, hints, budget_use, page)
+    render_ordinary_envelope_with_end(
+        input,
+        body,
+        search,
+        hints,
+        budget_use,
+        page.map_or(FooterEnd::None, FooterEnd::Page),
+    )
+}
+
+fn render_ordinary_envelope_with_end(
+    input: &Input,
+    body: &str,
+    search: Option<&SearchDisplay>,
+    hints: &[HintDisplay<'_>],
+    budget_use: &[BudgetUse<'_>],
+    end: FooterEnd<'_>,
+) -> String {
+    let marker = match &end {
+        FooterEnd::Page(page) => Some(page.marker),
+        FooterEnd::None | FooterEnd::BudgetStop(_) => None,
+    };
+    let (header, _) = ordinary_header_parts(&input.header, search, marker);
+    render_envelope_tail(header, input, body, None, hints, budget_use, end)
 }
 
 fn render_compact_envelope(
@@ -571,7 +617,15 @@ fn render_compact_envelope(
         (None, Some(marker)) => ordinary_header_parts(&input.header, None, Some(marker)).0,
         (None, None) => render_header(&input.header),
     };
-    render_envelope_tail(header, input, body, compact, &[], budget_use, page)
+    render_envelope_tail(
+        header,
+        input,
+        body,
+        compact,
+        &[],
+        budget_use,
+        page.map_or(FooterEnd::None, FooterEnd::Page),
+    )
 }
 
 fn render_envelope_tail(
@@ -581,7 +635,7 @@ fn render_envelope_tail(
     compact: Option<(NonZeroU64, NonZeroU64)>,
     hints: &[HintDisplay<'_>],
     budget_use: &[BudgetUse<'_>],
-    page: Option<&PageDisplay<'_>>,
+    end: FooterEnd<'_>,
 ) -> String {
     out.push('\n');
     if let Some(note) = render_reader_note(&input.header) {
@@ -599,8 +653,12 @@ fn render_envelope_tail(
         .expect("writing to a String cannot fail");
     }
     append_budget_use(&mut out, budget_use);
-    if let Some(page) = page {
-        append_page_continuation(&mut out, page.marker, page.remaining_rows, page.rerun_text);
+    match end {
+        FooterEnd::None => {}
+        FooterEnd::Page(page) => {
+            append_page_continuation(&mut out, page.marker, page.remaining_rows, page.rerun_text);
+        }
+        FooterEnd::BudgetStop(stop) => append_budget_stop(&mut out, stop),
     }
     out
 }
@@ -609,6 +667,84 @@ fn render_envelope_tail(
 mod tests {
     use super::*;
     use crate::input::{Body, DiagClass, Diagnostic, Files, Footer, Header, Row, Shape, Value};
+
+    const BUDGET_STOP_WORK: &str = concat!(
+        "branch: sample-cut | rev 4 | 0 rows\n",
+        "budget: bytes 7,900/8,000 B\n",
+        "budget: work 12,400 exhausted after 41 | continue: run the same query with --cursor sample-stop | exit 10\n",
+    );
+    const BUDGET_STOP_BYTES: &str = concat!(
+        "branch: sample-cut | rev 4 | 0 rows\n",
+        "budget: bytes 16,000 B exhausted after 42 | continue: run the same query with --cursor sample-stop | exit 10\n",
+    );
+    const BUDGET_STOP_DURATION: &str = concat!(
+        "branch: sample-cut | rev 4 | 0 rows\n",
+        "budget: deadline-cli 2,500 ms exhausted after 43 | continue: run the same query with --cursor sample-stop | exit 10\n",
+    );
+    const BUDGET_STOP_FS: &str = concat!(
+        "branch: sample-cut | rev 4 | 0 rows\n",
+        "fs: 12,400 units used; 1700 links unverified | --budget fs=12400 | exit 10\n",
+    );
+
+    fn budget_stop_input() -> Input {
+        Input {
+            header: Header::base("sample-cut", 4, None, 0),
+            reads: Vec::new(),
+            body: Body {
+                shape: Shape::Node,
+                columns: Vec::new(),
+                rows: Vec::new(),
+            },
+            footer: Footer {
+                live_page: false,
+                duplicate_rows: 0,
+                bodies_dropped: false,
+                diagnostics: Vec::new(),
+            },
+        }
+    }
+
+    #[test]
+    fn supplied_budget_stop_work_renders_exactly() {
+        let input = budget_stop_input();
+        let byte_use = [BudgetUse {
+            key: "bytes",
+            used: 7_900,
+            limit: 8_000,
+        }];
+        let cases = [
+            ("work", 12_400, "41", byte_use.as_slice(), BUDGET_STOP_WORK),
+            ("bytes", 16_000, "42", &[], BUDGET_STOP_BYTES),
+            ("deadline-cli", 2_500, "43", &[], BUDGET_STOP_DURATION),
+        ];
+        let comparisons = cases.map(|(key, exhausted_at, after_id, budget_use, expected)| {
+            let stop = BudgetStopDisplay::Resumable {
+                key,
+                exhausted_at,
+                after_id,
+                rerun_text: "run the same query with --cursor sample-stop",
+            };
+            let actual = render_with_budget_stop_display(&input, budget_use, &stop);
+            let matches = actual == expected;
+            let status = if matches { "PASS" } else { "FAIL" };
+            eprintln!("{key}: {status}; actual={actual:?}; expected={expected:?}");
+            matches
+        });
+        assert_eq!(
+            comparisons, [true; 3],
+            "resumable budget stop byte comparisons"
+        );
+    }
+
+    #[test]
+    fn supplied_budget_stop_fs_renders_exactly() {
+        let stop = BudgetStopDisplay::Fs {
+            units_used: 12_400,
+            links_unverified: 1_700,
+        };
+        let actual = render_with_budget_stop_display(&budget_stop_input(), &[], &stop);
+        assert_eq!(actual, BUDGET_STOP_FS, "fs budget stop byte comparison");
+    }
 
     const SHORT_MARKER: &str = "page-example";
     const LONG_MARKER: &str = "page-extended-0123456789-abcdefghijklmnopqrstuvw";
