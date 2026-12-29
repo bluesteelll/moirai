@@ -7,6 +7,11 @@ use std::num::NonZeroU64;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use moirai_model::merge::Violation;
+use moirai_model::schema::ItemKey;
+use moirai_model::state::{Aspect, Key};
+use moirai_model::value::Nid;
+
 use moirai_lqbench::footer::{BudgetUse, HintDisplay, render_footer};
 use moirai_lqbench::header::{self, PartCounts, SearchDisplay, SearchScope, SearchTier};
 use moirai_lqbench::input::{
@@ -3598,6 +3603,686 @@ fn named_violation(key: &str, detail: &str, suggested: Option<&str>, cells: Vec<
             "detail":detail, "suggested":suggested
         },
     })
+}
+
+const R1059_STATEMENT: &str = "TX ON stage/review { RESOLVE '#4.body' TAKE OURS }";
+const R1059_ACTION: &str = "  suggested: TX ON stage/review { RESOLVE '#4.body' TAKE OURS }, then moirai merge --continue stage/review --into main\n";
+const R1059_EDGE: &str = "schema:edge:r1059_alpha";
+
+struct R1059Display<'a> {
+    key: &'a str,
+    class: &'a str,
+    detail: &'a str,
+    suggestion: &'a str,
+    candidate: Option<&'a str>,
+}
+
+fn r1059_occurrences<'a>(
+    reports: &'a [Violation],
+    display: &[R1059Display<'_>],
+    projected: bool,
+) -> Vec<input::NamedTypedViolationOccurrence<'a>> {
+    reports
+        .iter()
+        .zip(display)
+        .map(|(report, display)| {
+            let cells = if projected {
+                vec![LqValue::Text {
+                    text: display.suggestion.into(),
+                    free: true,
+                }]
+            } else {
+                vec![]
+            };
+            input::NamedTypedViolationOccurrence {
+                occurrence: NamedDisplayOccurrence {
+                    cells,
+                    display: Some(NamedDisplayFacts::Violation(ViolationFacts {
+                        key: Some(display.key.into()),
+                        class: Some(display.class.into()),
+                        detail: Some(display.detail.into()),
+                        suggested: Some(Some(display.suggestion.into())),
+                    })),
+                },
+                report,
+                suggested_action: display.candidate.map(str::to_owned),
+            }
+        })
+        .collect()
+}
+
+fn r1059_bodies(
+    reports: &[Violation],
+    display: &[R1059Display<'_>],
+    src: &str,
+    dst: &str,
+    empty_suggestion_at: Option<usize>,
+) -> [input::LoadResult<String>; 2] {
+    [true, false].map(|projected| {
+        let columns = if projected {
+            vec!["suggested".into()]
+        } else {
+            vec![]
+        };
+        let rows = r1059_occurrences(reports, display, projected);
+        if let Some(ordinal) = empty_suggestion_at {
+            let row = rows.get(ordinal).ok_or_else(|| format!("missing occurrence at ordinal {ordinal}"))?;
+            let cells = row.occurrence.cells.as_slice();
+            if projected {
+                let expected = [LqValue::Text { text: String::new(), free: true }];
+                if columns != ["suggested"] || cells != expected {
+                    return Err(format!("suggested-included ordinal {ordinal}: expected present empty free text, got columns {columns:?} and cells {cells:?}"));
+                }
+            } else if !columns.is_empty() || !cells.is_empty() {
+                return Err(format!("suggested-projected-out ordinal {ordinal}: expected no suggested column or cell, got columns {columns:?} and cells {cells:?}"));
+            }
+        }
+        let context = NamedDisplayContext::Violation {
+            bound_rows: Some(display.len() as u64),
+            src: Some(src.into()),
+            dst: Some(dst.into()),
+        };
+        Body::named_typed_violation_result(columns, rows, Some(context))
+            .map(|body| moirai_lqbench::shape::render_body(&body))
+    })
+}
+
+fn assert_r1059_bodies(actual: [input::LoadResult<String>; 2], expected: &str, lines: usize) {
+    let actual = actual.map(|body| body.expect("ordinary Violation admission"));
+    assert_eq!(
+        actual.each_ref().map(String::as_str),
+        [expected, expected],
+        "suggested-included and suggested-projected-out body bytes",
+    );
+    for body in actual {
+        assert_eq!(body.bytes().filter(|byte| *byte == b'\n').count(), lines);
+        assert!(body.ends_with('\n'));
+        assert!(!body.contains(['\r']) && !body.contains("\n\n"));
+    }
+}
+
+fn r1059_report(code: u8, key: Option<Key>, detail: &str, suggested: &str) -> Violation {
+    Violation {
+        code,
+        key,
+        class: if code == 69 {
+            "SchemaConflict"
+        } else {
+            "QueryInvalid"
+        },
+        description: detail.into(),
+        suggested: suggested.into(),
+    }
+}
+
+#[test]
+fn r1059_typed_ordinary_violation_action_matrix() {
+    let edge = Key::Schema(ItemKey::Edge("r1059_alpha".into()));
+    let cases = [
+        (
+            69,
+            Some(edge.clone()),
+            R1059_EDGE,
+            "edge-declaration-empty",
+            "",
+        ),
+        (
+            69,
+            Some(edge.clone()),
+            R1059_EDGE,
+            "edge-declaration-nonempty",
+            "stored",
+        ),
+        (
+            69,
+            Some(Key::Node(Nid(4), Aspect::Body)),
+            "#4.body",
+            "node-instance-empty",
+            "",
+        ),
+        (69, None, "-", "keyless-empty", ""),
+        (
+            69,
+            Some(Key::Schema(ItemKey::Query("notes".into()))),
+            "query:notes",
+            "other-schema-empty",
+            "",
+        ),
+        (
+            70,
+            Some(edge),
+            R1059_EDGE,
+            "other-class-edge-declaration-empty",
+            "",
+        ),
+    ];
+    let reports = cases
+        .iter()
+        .map(|(code, key, _, detail, suggestion)| {
+            r1059_report(*code, key.clone(), detail, suggestion)
+        })
+        .collect::<Vec<_>>();
+    let display = cases.map(|(code, _, key, detail, suggestion)| R1059Display {
+        key,
+        class: if code == 69 {
+            "SchemaConflict"
+        } else {
+            "QueryInvalid"
+        },
+        detail,
+        suggestion,
+        candidate: Some(R1059_STATEMENT),
+    });
+    let expected = format!(
+        concat!(
+            "schema:edge:r1059_alpha SchemaConflict edge-declaration-empty\n",
+            "schema:edge:r1059_alpha SchemaConflict edge-declaration-nonempty\n{0}",
+            "#4.body SchemaConflict node-instance-empty\n{0}",
+            "- SchemaConflict keyless-empty\n{0}",
+            "query:notes SchemaConflict other-schema-empty\n{0}",
+            "schema:edge:r1059_alpha QueryInvalid other-class-edge-declaration-empty\n{0}",
+        ),
+        R1059_ACTION
+    );
+    assert_r1059_bodies(
+        r1059_bodies(&reports, &display, "stage/review", "main", None),
+        &expected,
+        11,
+    );
+}
+
+#[test]
+fn r1059_typed_ordinary_violation_suggested_projection_agreement() {
+    let edge = Key::Schema(ItemKey::Edge("r1059_alpha".into()));
+    let cases = [
+        (
+            edge.clone(),
+            R1059_EDGE,
+            "matched-empty-text",
+            "",
+            Some(R1059_STATEMENT),
+        ),
+        (
+            Key::Node(Nid(4), Aspect::Body),
+            "#4.body",
+            "instance-empty-text",
+            "",
+            Some(R1059_STATEMENT),
+        ),
+        (
+            edge.clone(),
+            R1059_EDGE,
+            "supplied-statement",
+            R1059_STATEMENT,
+            Some(R1059_STATEMENT),
+        ),
+        (edge, R1059_EDGE, "candidate-absent", R1059_STATEMENT, None),
+    ];
+    let reports = cases
+        .iter()
+        .map(|(key, _, detail, suggestion, _)| {
+            r1059_report(69, Some(key.clone()), detail, suggestion)
+        })
+        .collect::<Vec<_>>();
+    let display = cases.map(|(_, key, detail, suggestion, candidate)| R1059Display {
+        key,
+        class: "SchemaConflict",
+        detail,
+        suggestion,
+        candidate,
+    });
+    let included = r1059_occurrences(&reports, &display, true);
+    for row in &included[..2] {
+        assert_eq!(
+            row.occurrence.cells,
+            [LqValue::Text {
+                text: String::new(),
+                free: true
+            }]
+        );
+    }
+    let expected = format!(
+        concat!(
+            "schema:edge:r1059_alpha SchemaConflict matched-empty-text\n",
+            "#4.body SchemaConflict instance-empty-text\n{0}",
+            "schema:edge:r1059_alpha SchemaConflict supplied-statement\n{0}",
+            "schema:edge:r1059_alpha SchemaConflict candidate-absent\n",
+        ),
+        R1059_ACTION
+    );
+    assert_r1059_bodies(
+        r1059_bodies(&reports, &display, "stage/review", "main", None),
+        &expected,
+        6,
+    );
+}
+
+#[test]
+fn r1059_ordinary_merge_continue_renders_produced_violation() {
+    use moirai_model::api::{Cmd, Ctx, Data, Outcome, Reply, Store};
+    use moirai_model::clock::EnvSlots;
+    use moirai_model::err::Kv;
+    use moirai_model::lq::ctx::Value as ModelValue;
+    use moirai_model::schema::{Acyclic, Card, EdgeClass, EdgeItem, Ends, Item, Props};
+    use moirai_model::state::{Alloc, EdgeKey};
+    use moirai_model::tx::{Stmt, Target};
+
+    const SRC: &str = "main";
+    const DST: &str = "lane/x";
+    const STAGE: &str = "merge/lane/x/from/main";
+    const FOREST: &str = "r1059_forest";
+
+    let mut store = Store::new();
+    let run = |store: &mut Store, cmd, ctx: &Ctx| {
+        let reply = store.run(&cmd, ctx);
+        assert_eq!(reply.exit, 0, "fixture command {cmd:?}");
+    };
+    let default = Ctx::default();
+    run(
+        &mut store,
+        Cmd::EnvSlots(EnvSlots {
+            hold: vec!["claude:s1".into()],
+            ..Default::default()
+        }),
+        &default,
+    );
+    run(
+        &mut store,
+        Cmd::Init {
+            seed: 42,
+            params: [
+                "store.log-extent-bytes=64KiB",
+                "store.hist-frame-commits=4",
+                "store.hist-frame-bytes=4KiB",
+                "store.commit.inline-max-bytes=4KiB",
+            ]
+            .map(str::to_owned)
+            .to_vec(),
+            default_branch: None,
+            tree: None,
+        },
+        &default,
+    );
+    run(
+        &mut store,
+        Cmd::Claim {
+            ids: vec![],
+            next: false,
+            scope: None,
+            role: Some("orchestrator".into()),
+            agent: None,
+            ttl: None,
+            start: false,
+            run: None,
+            session: true,
+        },
+        &Ctx {
+            agent: Some("orch".into()),
+            env: [
+                ("CLAUDECODE".into(), "1".into()),
+                ("CLAUDE_CODE_SESSION_ID".into(), "s1".into()),
+            ]
+            .into_iter()
+            .collect(),
+            ..Ctx::default()
+        },
+    );
+    let session = Ctx {
+        lease: Some("L-1".into()),
+        client: Some("claude".into()),
+        ..Ctx::default()
+    };
+    let fresh = |branch: &str| Ctx {
+        branch: Some(branch.into()),
+        no_dedupe: true,
+        ..session.clone()
+    };
+    let tip =
+        |store: &Store, name: &str| store.dag.live(name).and_then(|r| r.tip).expect("live tip");
+    run(
+        &mut store,
+        Cmd::Tx {
+            stmts: ["a", "b"]
+                .map(|name| Stmt::Create {
+                    name: Some(name.into()),
+                    kind: "task".into(),
+                    fields: [(
+                        "title".into(),
+                        ModelValue::Text("ordinary declaration".into()),
+                    )]
+                    .into_iter()
+                    .collect(),
+                    body: None,
+                    under: None,
+                    position: None,
+                    edges_out: vec![],
+                    edges_in: vec![],
+                })
+                .to_vec(),
+            message: String::new(),
+        },
+        &session,
+    );
+    let task_tip = tip(&store, SRC);
+    let task_state = store.dag.state_at(Some(task_tip), &store.alloc);
+    for node in [Nid(1), Nid(2)] {
+        let task = task_state.nodes.get(&node).expect("created task");
+        assert_eq!(task.kind, "task");
+    }
+
+    let schema = |store: &mut Store, branch, name: &str, id, lq_name: &str, acyclic, max_depth| {
+        let parent = tip(store, branch);
+        let declaration = EdgeItem {
+            name: name.into(),
+            id,
+            lq_name: lq_name.into(),
+            class: EdgeClass::Historical,
+            on_src: "retain",
+            on_dst: "tombstone",
+            card: Card::Many,
+            props: Props::None,
+            symmetric: false,
+            same_kind: false,
+            src: Ends::Any,
+            dst: Ends::Any,
+            reverse: vec![],
+            reading: "{a} relates to {b}".into(),
+            acyclic,
+            max_depth,
+            retired: false,
+        };
+        run(
+            store,
+            Cmd::Schema {
+                items: vec![Item::Edge(declaration.clone())],
+                message: String::new(),
+            },
+            &fresh(branch),
+        );
+        let advanced = tip(store, branch);
+        assert_eq!(store.dag.commits[&advanced].parents.as_slice(), [parent]);
+        let state = store.dag.state_at(Some(advanced), &store.alloc);
+        let actual = state.schema.edge(name).expect("active edge declaration");
+        assert!(
+            (64..=254).contains(&actual.id),
+            "allocated edge ID for {name} on {branch}: {}",
+            actual.id
+        );
+        let expected = EdgeItem {
+            id: actual.id,
+            ..declaration
+        };
+        assert_eq!(
+            actual, &expected,
+            "allocated edge declaration {name} on {branch}"
+        );
+        (advanced, expected)
+    };
+    let (base, forest) = schema(
+        &mut store,
+        SRC,
+        FOREST,
+        70,
+        "R1059_FOREST",
+        Acyclic::Forest,
+        8,
+    );
+    let base_state = store.dag.state_at(Some(base), &store.alloc);
+    assert_eq!(base_state.schema.edge(FOREST), Some(&forest));
+    assert!(base_state.schema.edge("r1059_alpha").is_none());
+    assert!(base_state.schema.edge("r1059_beta").is_none());
+    run(
+        &mut store,
+        Cmd::BranchCreate {
+            name: "x".into(),
+            from: Some(SRC.into()),
+            kind: None,
+        },
+        &session,
+    );
+    assert_eq!(tip(&store, DST), base);
+    let (dst_schema, dst_alpha) = schema(
+        &mut store,
+        DST,
+        "r1059_alpha",
+        64,
+        "R1059_SHARED",
+        Acyclic::None,
+        0,
+    );
+    assert_eq!(tip(&store, SRC), base);
+    let (_, src_alpha) = schema(
+        &mut store,
+        SRC,
+        "r1059_alpha",
+        66,
+        "R1059_ALPHA_DISTINCT",
+        Acyclic::None,
+        0,
+    );
+    assert_eq!(tip(&store, DST), dst_schema);
+    let (src_schema, src_beta) = schema(
+        &mut store,
+        SRC,
+        "r1059_beta",
+        65,
+        "R1059_SHARED",
+        Acyclic::None,
+        0,
+    );
+    assert_eq!(tip(&store, DST), dst_schema);
+
+    let link = |store: &mut Store, branch, src, dst| {
+        run(
+            store,
+            Cmd::Tx {
+                stmts: vec![Stmt::Link {
+                    src: Target::Id(Nid(src)),
+                    kind: FOREST.into(),
+                    dst: Target::Id(Nid(dst)),
+                    pinned: None,
+                }],
+                message: String::new(),
+            },
+            &fresh(branch),
+        );
+    };
+    link(&mut store, DST, 1, 2);
+    assert_eq!(tip(&store, SRC), src_schema);
+    link(&mut store, SRC, 2, 1);
+    let dst_tip = tip(&store, DST);
+    let src_tip = tip(&store, SRC);
+    for (branch, rev, alpha, beta) in [
+        (DST, dst_tip, &dst_alpha, None),
+        (SRC, src_tip, &src_alpha, Some(&src_beta)),
+    ] {
+        let state = store.dag.state_at(Some(rev), &store.alloc);
+        assert_eq!(
+            state.schema.edge(FOREST),
+            Some(&forest),
+            "live forest on {branch}"
+        );
+        assert_eq!(
+            state.schema.edge("r1059_alpha"),
+            Some(alpha),
+            "live alpha on {branch}"
+        );
+        assert_eq!(
+            state.schema.edge("r1059_beta"),
+            beta,
+            "live beta on {branch}"
+        );
+    }
+    let (winner, other) = if store.alloc.uid(Nid(2)) < store.alloc.uid(Nid(1)) {
+        (2, 1)
+    } else {
+        (1, 2)
+    };
+    let cycle_key = format!("edge:#{winner}:{FOREST}:#{other}");
+    let cycle_detail = format!("{cycle_key} lies on a directed cycle");
+    let cycle_suggestion = format!("moirai resolve '{cycle_key}' --take ours");
+    let typed_alpha = Key::Schema(ItemKey::Edge("r1059_alpha".into()));
+    let typed_keys = [
+        Some(typed_alpha.clone()),
+        Some(Key::Node(
+            Nid(winner),
+            Aspect::Edge(EdgeKey {
+                kind: FOREST.into(),
+                dst: Nid(other),
+                disc: None,
+            }),
+        )),
+        Some(typed_alpha),
+    ];
+    let alpha_action = format!("TX ON {STAGE} {{ RESOLVE '{R1059_EDGE}' TAKE OURS }}");
+    let cycle_action = format!("TX ON {STAGE} {{ RESOLVE '{cycle_key}' TAKE OURS }}");
+    let display = [
+        R1059Display {
+            key: R1059_EDGE,
+            class: "SchemaConflict",
+            detail: "SchemaConflict on schema:edge:r1059_alpha",
+            suggestion: "moirai resolve the key with --take ours|theirs|base",
+            candidate: Some(&alpha_action),
+        },
+        R1059Display {
+            key: &cycle_key,
+            class: "SchemaConflict",
+            detail: &cycle_detail,
+            suggestion: &cycle_suggestion,
+            candidate: Some(&cycle_action),
+        },
+        R1059Display {
+            key: R1059_EDGE,
+            class: "SchemaConflict",
+            detail: "active edge declarations share display name `R1059_SHARED`",
+            suggestion: "",
+            candidate: Some(&alpha_action),
+        },
+    ];
+
+    let assert_staged = |store: &Store, reply: &Reply| {
+        assert_eq!(reply.outcome, Outcome::Staged);
+        assert_eq!(reply.exit, 6);
+        let Data::Merge(data) = &reply.data else {
+            panic!("expected merge data");
+        };
+        assert_eq!(data.outcome, "staged");
+        assert_eq!(data.src, SRC);
+        assert_eq!(data.into, DST);
+        assert_eq!(data.staging_ref.as_deref(), Some(STAGE));
+        assert_eq!(data.lca, [base]);
+        let seq = reply.commit.expect("staged commit in reply");
+        assert_eq!(tip(store, STAGE), seq);
+        let commit = &store.dag.commits[&seq];
+        assert_eq!(commit.kind, "merge");
+        assert!(commit.origin.is_none());
+        assert_eq!(commit.parents.as_slice(), [dst_tip, src_tip]);
+        assert_eq!(tip(store, SRC), src_tip);
+        assert_eq!(tip(store, DST), dst_tip);
+        assert_eq!(data.violations.len(), display.len());
+        for (index, (got, want)) in data.violations.iter().zip(&display).enumerate() {
+            assert_eq!(got.key, want.key, "projected key at {index}");
+            assert_eq!(got.class, want.class, "projected class at {index}");
+            assert_eq!(got.code, 69, "projected code at {index}");
+            assert_eq!(
+                got.description, want.detail,
+                "projected description at {index}"
+            );
+            assert_eq!(
+                got.suggested, want.suggestion,
+                "projected suggestion at {index}"
+            );
+        }
+        let error = reply.error.as_ref().expect("staged error");
+        assert_eq!(error.code, "staged");
+        let Some(Kv::List(violations)) = error.get("violations") else {
+            panic!("expected structured staged violations");
+        };
+        assert_eq!(violations.len(), display.len());
+        for (index, (got, want)) in violations.iter().zip(&display).enumerate() {
+            for (field, value) in [
+                ("key", want.key),
+                ("class", want.class),
+                ("description", want.detail),
+                ("suggested", want.suggestion),
+            ] {
+                assert_eq!(
+                    got.member(field),
+                    Some(&Kv::Str(value.into())),
+                    "error field {field} at {index}"
+                );
+            }
+            assert_eq!(
+                got.member("code"),
+                Some(&Kv::Int(69)),
+                "error code at {index}"
+            );
+        }
+        seq
+    };
+    let before = store.run(
+        &Cmd::Merge {
+            src: SRC.into(),
+            into: Some(DST.into()),
+            policy: None,
+            strict: Some(false),
+            base: None,
+            message: String::new(),
+        },
+        &fresh(DST),
+    );
+    let initial_stage = assert_staged(&store, &before);
+
+    let mut observed = Vec::new();
+    let after = store.run_with_merge_continue_violations(
+        &Cmd::MergeContinue {
+            src: Some(SRC.into()),
+            into: Some(DST.into()),
+        },
+        &fresh(DST),
+        &mut |reports| {
+            let typed_order = reports
+                .iter()
+                .map(|report| {
+                    (
+                        report.code,
+                        report.class.to_owned(),
+                        report.key.clone(),
+                        report.description.clone(),
+                        report.suggested.clone(),
+                    )
+                })
+                .collect::<Vec<_>>();
+            let bodies = r1059_bodies(reports, &display, SRC, DST, Some(2));
+            observed.push((typed_order, bodies));
+        },
+    );
+    let continued_stage = assert_staged(&store, &after);
+    assert_ne!(continued_stage, initial_stage);
+    assert_eq!(observed.len(), 1, "same-command typed observation count");
+    let (typed_order, bodies) = observed.pop().expect("observed continuation");
+    assert_eq!(typed_order.len(), display.len());
+    for (index, ((code, class, key, detail, suggestion), want)) in
+        typed_order.into_iter().zip(&display).enumerate()
+    {
+        assert_eq!(code, 69, "typed code at {index}");
+        assert_eq!(class, want.class, "typed class at {index}");
+        assert_eq!(key, typed_keys[index], "typed key at {index}");
+        assert_eq!(detail, want.detail, "typed description at {index}");
+        assert_eq!(suggestion, want.suggestion, "typed suggestion at {index}");
+    }
+
+    let expected = format!(
+        concat!(
+            "schema:edge:r1059_alpha SchemaConflict SchemaConflict on schema:edge:r1059_alpha\n",
+            "  suggested: TX ON merge/lane/x/from/main {{ RESOLVE 'schema:edge:r1059_alpha' TAKE OURS }}, then moirai merge --continue main --into lane/x\n",
+            "{0} SchemaConflict {0} lies on a directed cycle\n",
+            "  suggested: TX ON merge/lane/x/from/main {{ RESOLVE '{0}' TAKE OURS }}, then moirai merge --continue main --into lane/x\n",
+            "schema:edge:r1059_alpha SchemaConflict active edge declarations share display name `R1059_SHARED`\n",
+        ),
+        cycle_key
+    );
+    assert_r1059_bodies(bodies, &expected, 5);
 }
 
 fn named_envelope(branch: &str, count: usize, body: &str) -> String {

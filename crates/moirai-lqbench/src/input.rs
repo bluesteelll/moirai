@@ -1,8 +1,8 @@
 //! The renderer's input model and its strict JSON loader (WP-71a, rung 1).
 //!
-//! The renderer takes one `Input` value and nothing here reads `moirai-model`, so the goldens stay authored from
-//! the chapter text. The loader is hand-written over `serde_json::Value` - the crate may declare `serde_json`
-//! only, so there is no `serde` derive - and it refuses an unknown key, a missing or mistyped required field, a
+//! The renderer takes one `Input` value. The typed Violation builder accepts borrowed model reports for action
+//! selection. The loader is hand-written over `serde_json::Value` and refuses an unknown key, a missing or
+//! mistyped required field, a
 //! non-finite `f64`, a `count` on a code whose text carries none, a foreign occurrence of W06 or N09, two
 //! occurrences of one code that disagree on `count`, a kind key the row's kind does not carry, a diagnostic
 //! whose rendered text exceeds 600 bytes, a detail field whose storage code never prints as a detail line, an
@@ -15,6 +15,9 @@ use std::collections::BTreeSet;
 use std::num::NonZeroU64;
 use std::time::Duration;
 
+use moirai_model::merge::Violation;
+use moirai_model::schema::ItemKey;
+use moirai_model::state::Key;
 use serde_json::{Map, Value as Json};
 
 use crate::value::{contains_display_control, render_value};
@@ -433,6 +436,47 @@ impl Body {
         occurrences: Vec<NamedDisplayOccurrence>,
         context: Option<NamedDisplayContext>,
     ) -> LoadResult<Self> {
+        Self::named_display_with_actions(kind, columns, occurrences, context, || None)
+    }
+
+    /// Admit ordinary Violation facts and an independently prepared action per model occurrence.
+    pub fn named_typed_violation_result(
+        columns: Vec<String>,
+        rows: Vec<NamedTypedViolationOccurrence<'_>>,
+        context: Option<NamedDisplayContext>,
+    ) -> LoadResult<Self> {
+        let (occurrences, actions): (Vec<_>, Vec<_>) = rows
+            .into_iter()
+            .map(|row| (row.occurrence, (row.report, row.suggested_action)))
+            .unzip();
+        let mut actions = actions.into_iter();
+        Self::named_display_with_actions(
+            NamedDisplayKind::Violation,
+            columns,
+            occurrences,
+            context,
+            || {
+                actions.next().map(|(report, candidate)| {
+                    if report.code == 69
+                        && matches!(report.key.as_ref(), Some(Key::Schema(ItemKey::Edge(_))))
+                        && report.suggested.is_empty()
+                    {
+                        None
+                    } else {
+                        candidate
+                    }
+                })
+            },
+        )
+    }
+
+    fn named_display_with_actions(
+        kind: NamedDisplayKind,
+        columns: Vec<String>,
+        occurrences: Vec<NamedDisplayOccurrence>,
+        context: Option<NamedDisplayContext>,
+        violation_action: impl FnMut() -> Option<Option<String>>,
+    ) -> LoadResult<Self> {
         check_named_structure(kind, &columns, &occurrences, context.as_ref())?;
         check_named_completeness(&occurrences, context.as_ref())?;
         check_named_agreement(&columns, &occurrences)?;
@@ -440,7 +484,7 @@ impl Body {
 
         let shape = context
             .expect("checked complete context")
-            .seal(occurrences)?;
+            .seal(occurrences, violation_action)?;
         Ok(Self {
             shape,
             columns: Vec::new(),
@@ -568,6 +612,13 @@ pub struct NamedDisplayOccurrence {
     pub display: Option<NamedDisplayFacts>,
 }
 
+/// One prepared Violation occurrence with its originating report and independent action candidate.
+pub struct NamedTypedViolationOccurrence<'a> {
+    pub occurrence: NamedDisplayOccurrence,
+    pub report: &'a Violation,
+    pub suggested_action: Option<String>,
+}
+
 /// Prepared fragments for the result, shared by every row.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NamedDisplayContext {
@@ -596,7 +647,11 @@ impl NamedDisplayContext {
         }
     }
 
-    fn seal(self, occurrences: Vec<NamedDisplayOccurrence>) -> LoadResult<Shape> {
+    fn seal(
+        self,
+        occurrences: Vec<NamedDisplayOccurrence>,
+        mut violation_action: impl FnMut() -> Option<Option<String>>,
+    ) -> LoadResult<Shape> {
         let facts = occurrences
             .into_iter()
             .map(|row| row.display.expect("checked complete display"));
@@ -622,7 +677,7 @@ impl NamedDisplayContext {
                         let NamedDisplayFacts::Violation(display) = display else {
                             unreachable!("checked Violation tag")
                         };
-                        display.seal()
+                        display.seal(violation_action())
                     })
                     .collect();
                 Ok(Shape::Violation(ViolationBody {
@@ -835,12 +890,14 @@ pub struct ViolationFacts {
 }
 
 impl ViolationFacts {
-    fn seal(self) -> ViolationDisplayRow {
+    fn seal(self, typed_action: Option<Option<String>>) -> ViolationDisplayRow {
+        let action = typed_action
+            .unwrap_or_else(|| self.suggested.expect("checked complete suggested state"));
         ViolationDisplayRow {
             key: self.key.expect("checked complete key"),
             class: self.class.expect("checked complete class"),
             detail: self.detail.expect("checked complete detail"),
-            suggested: usable_fragment(self.suggested.expect("checked complete suggested state")),
+            suggested: usable_fragment(action),
         }
     }
 }
