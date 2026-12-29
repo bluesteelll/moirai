@@ -152,14 +152,21 @@ fn projected_fields(extras: &[(String, Value)]) -> impl Iterator<Item = String> 
 }
 
 /// The body of an already selected compact node page, with one LF per row.
-pub(crate) fn render_compact_node_body(rows: &[Row], with_extras: bool) -> LoadResult<String> {
+pub(crate) fn render_compact_node_body(body: &Body) -> LoadResult<String> {
+    let with_extras = matches!(body.shape, Shape::NodeWithExtras);
+    let is_tree = matches!(body.shape, Shape::Tree);
     let mut out = String::new();
-    for (index, row) in rows.iter().enumerate() {
+    for (index, row) in body.rows.iter().enumerate() {
         let Row::Node(node) = row else {
             return Err(format!(
                 "input.body.rows[{index}]: compact node text requires a node row"
             ));
         };
+        if is_tree {
+            for _ in 0..node.depth {
+                out.push_str("  ");
+            }
+        }
         write!(
             out,
             "#{} {} {} {}",
