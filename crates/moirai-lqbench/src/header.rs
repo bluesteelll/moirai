@@ -1,5 +1,5 @@
 //! The header line of a text result: the fields of LQ/envelope §3.1-§3.3 with the per-part byte counts of
-//! F19 §4.2. The composite rev part, the descriptor and the three extras are counted in the extras part.
+//! F19 §4.2. The composite rev part, descriptors and trailing extras count toward the extras part.
 
 use std::borrow::Cow;
 use std::fmt::Write as _;
@@ -80,6 +80,7 @@ enum HeaderMode<'a> {
     Ordinary {
         search: Option<&'a SearchDisplay>,
         marker: Option<&'a str>,
+        moved_commits: Option<u64>,
     },
     Compact {
         dropped: NonZeroU64,
@@ -101,7 +102,23 @@ pub(crate) fn ordinary_header_parts(
     search: Option<&SearchDisplay>,
     marker: Option<&str>,
 ) -> (String, PartCounts) {
-    fields(header, HeaderMode::Ordinary { search, marker })
+    ordinary_header_parts_with_moved_view(header, search, marker, None)
+}
+
+pub(crate) fn ordinary_header_parts_with_moved_view(
+    header: &Header,
+    search: Option<&SearchDisplay>,
+    marker: Option<&str>,
+    moved_commits: Option<u64>,
+) -> (String, PartCounts) {
+    fields(
+        header,
+        HeaderMode::Ordinary {
+            search,
+            marker,
+            moved_commits,
+        },
+    )
 }
 
 /// The header of a nonempty compact node page, without its LF.
@@ -203,6 +220,14 @@ fn fields(header: &Header, mode: HeaderMode<'_>) -> (String, PartCounts) {
     }
     if let Some(behind) = header.behind {
         let text = format!("behind main {behind}");
+        push_field(&mut line, &mut counts.extras, &text);
+    }
+    if let HeaderMode::Ordinary {
+        moved_commits: Some(moved_commits),
+        ..
+    } = mode
+    {
+        let text = format!("view moved +{moved_commits} commits since page 1");
         push_field(&mut line, &mut counts.extras, &text);
     }
     (line, counts)
