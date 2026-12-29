@@ -994,7 +994,7 @@ compares class and key exactly ([F13 §5] VO-2; open point 19):
 | `DanglingEdge` | the dangling structural edge; when the deleted endpoint is a node's parent (VA-004's hierarchy case), that node's hierarchy key |
 | `DepthExceeded` | the hierarchy key of the least uid deeper than the bound |
 | `Cardinality` | the greatest offending edge key in canonical order |
-| `SchemaConflict` | the schema item's key (MR-055, MR-056); for a conformance failure (V09), the first non-conforming key of the least uid |
+| `SchemaConflict` | the schema item's key (MR-055, MR-056); for a conformance failure (V09), the first non-conforming key of the least uid, except that an ordinary V09 declaration finding uses the key below |
 | `QueryInvalid`, `QueryCycle` | [F19 §12.5] |
 | `PlanMask` | the masked key |
 | `RemovedTextNotInBase` | the body key |
@@ -1002,6 +1002,25 @@ compares class and key exactly ([F13 §5] VO-2; open point 19):
 | `ImageParse` | none (`-`); the description names the image path |
 | `NotFound` | the key of the src change that found no target (DM-012) |
 | `TombstoneRemoved` | the existence key |
+
+After typed schema selection, ordinary final V09 evaluates declaration findings on the final effective schema.
+Group all distinct active edge declarations by canonical display token, comparing tokens without regard to ASCII case.
+For each full group of two or more declarations, use its bytewise least stored edge-kind key and report zero instance
+uids. The description is `active edge declarations share display name` followed by one space and the canonical display
+token in ASCII uppercase enclosed in back-quotes.
+
+An invalid active project forest declaration with no eligible offending source reports at its own schema edge key.
+Use the whole final candidate under [F08 §8.6](08-data-model.md), including untouched first-parent rows and candidate
+insertions, with its eligibility and retained tombstone rules. An eligible offending source follows the ordinary
+node-backed instance conformance rule above. The unused retired historical declaration exception in F08 §8.6 applies.
+The description fragments for symmetry alone, `max_depth` zero alone and both are `active project forest is symmetric`,
+`active project forest has max_depth 0` and `active project forest is symmetric and has max_depth 0`, respectively.
+
+Coalesce only these two new declaration reasons per selected key. When both select the same key, join the display
+reason first and the forest reason second with `. `. Emit one class-69 structural declaration `Violation` with an
+empty stored suggestion for each selected key. Preserve every prior report at the same key and its relative order,
+and place the new declaration record after them. Report distinct V09 keys in canonical key order. Keep the existing
+I37′ validator order and physical store sort.
 
 ## 8. Records of the VCS operations
 
@@ -1127,6 +1146,10 @@ P₂ its second parent (kinds 1, 2) or its origin (kinds 3, 4), and D₁ = the c
    and V01's keys (V01 reports step 1's reset and skipped keys less the keys the overlay set). This is [RULES/merge-table]
    PR-014's list.
 
+   Separately, discard only the provisional ordinary V09 declaration findings produced by step 1, whether or not the
+   overlay set their keys. Identify those findings solely by their evaluation provenance. Keep that provenance only in
+   the evaluation state. All other findings follow this step's existing retention, resolution and refresh rules.
+
    An applying explicit query resolution, including an admitted confirmation, takes precedence. For Q, use its step-2
    payload for final validation, discard its step-1 comparison disposition and skip its refresh. A stale query resolver
    leaves the query unresolved for this check.
@@ -1149,6 +1172,8 @@ P₂ its second parent (kinds 1, 2) or its origin (kinds 3, 4), and D₁ = the c
 
    Run V01–V13 on the resulting candidate in I37′ order ([F13 §5]), with step 1's base, state(D₁) as dst and state(P₂) as
    src (for kinds 3 and 4, the DM row's base and source). An explicitly selected query can fail this ordinary validation.
+   At V09, recompute the ordinary declaration findings in §7.9 once on the final effective schema after typed schema
+   selection and application of the overlay. Use those findings in the existing step-4 decision.
    At V10, coalesce the final candidate's ordinary V10 findings and the surviving comparison findings, including refresh
    results, under [F19] §§12.5.5 and 12.6.
 4. **Land or re-stage** the final overlaid, refreshed and validated candidate by [RULES/merge-table] `land-or-stage`, with
