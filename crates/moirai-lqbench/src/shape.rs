@@ -101,11 +101,7 @@ fn render_node_line_with_child_counts(
             parts.push(format!("{name}:{value}"));
         }
     }
-    for (name, value) in extras {
-        if !matches!(value, Value::Absent) {
-            parts.push(format!("{name}={}", render_value(value)));
-        }
-    }
+    parts.extend(projected_fields(extras));
     parts.extend(
         node_flag_texts(row, &ORDINARY_FLAGS)
             .chain(node_flag_texts(row, &RUNTIME_FLAGS))
@@ -148,8 +144,15 @@ fn node_flag_texts<'a>(
         .map(flag_text)
 }
 
+fn projected_fields(extras: &[(String, Value)]) -> impl Iterator<Item = String> + '_ {
+    extras
+        .iter()
+        .filter(|(_, value)| !matches!(value, Value::Absent))
+        .map(|(name, value)| format!("{name}={}", render_value(value)))
+}
+
 /// The body of an already selected compact node page, with one LF per row.
-pub(crate) fn render_compact_node_body(rows: &[Row]) -> LoadResult<String> {
+pub(crate) fn render_compact_node_body(rows: &[Row], with_extras: bool) -> LoadResult<String> {
     let mut out = String::new();
     for (index, row) in rows.iter().enumerate() {
         let Row::Node(node) = row else {
@@ -166,6 +169,15 @@ pub(crate) fn render_compact_node_body(rows: &[Row]) -> LoadResult<String> {
             quote_compact_title(&node.title),
         )
         .expect("writing to a String cannot fail");
+        let extras = if with_extras {
+            node.extras.as_slice()
+        } else {
+            &[]
+        };
+        for field in projected_fields(extras) {
+            out.push(' ');
+            out.push_str(&field);
+        }
         for flag in node_flag_texts(node, &ORDINARY_FLAGS) {
             out.push(' ');
             out.push_str(flag);
