@@ -242,6 +242,16 @@ padded with spaces to the width, in Unicode scalar values, of its widest cell on
 trailing spaces. A column's name is its `AS` alias, else the display printer's text of its expression ([LQ/gql-spelling §5]:
 `s.id`, `count(*)`, `link_state(a)`). Absent is `-`.
 
+A projected body displayed under §5.16 keeps its projected column and uses the reserved unquoted cell spelling `{body}`.
+A literal scalar uses §5.2, so the scalar text `{body}` prints as `"{body}"`. A body withheld by the projection uses the
+ordinary absent cell `-` and has no body record (§6.2).
+
+Keep the column-name line and all row lines contiguous. Immediately after the last row line and before any footer,
+print one body record for each `{body}` cell, in displayed row order and, within each row, projected column order.
+The ordinal of the marked cell identifies its record, including when a source ID repeats. A body record is the §5.16
+fenced body or the §5.16 one-line replacement for a body whose bytes the owner dropped. Only headings and cell
+spellings contribute to column widths, and only the rows of the grid contribute to the result row count.
+
 5.6. **Detail** (`show`). The node line, then one line per present field: two spaces, the field name, `: `, the value in the
 cell spelling of §5.2 - the spelling §5.2 gives a table cell, not the one it gives a node line or a node-line key (`priority`
 as its integer, a list or set in brackets, a revision as `<seq>`); a present field is one the row carries, and a present field
@@ -394,6 +404,7 @@ command ungrouped; a body fence line is none of the three). If the body contains
 closing fence gains `-` characters on both sides, until no body line equals it; the opening fence never changes.
 A body whose bytes the owner dropped ([F06 §8.1]; spec sync 3) prints, in place of the fenced body, the one line
 `[body dropped: <reason>]`, `<reason>` being `secret`, `private` or `other` ([F06 §8.1] DB-2).
+In a Table, place a projected body's record as §5.5 specifies. Detail places its body as §5.6 specifies.
 `authority` prints on the node line when it is not `agent` (§5.3 item 5), which is what makes an owner ruling
 distinguishable from an agent note, and `owner_quote` prints as a detail field line, always quoted (§5.2's `*_quote`
 rule), in the field-block group at its `decl` ([F08 §8.4.2] code 4; [F08 §9.3] `rule` decl 25, `decision` decl 26).
@@ -418,13 +429,12 @@ appended inside the quotes, so the quoted title is at most 42 B. The header gain
 6.1. **Order** of the footer block, each part optional: (1) warnings, ascending code; (2) notices, ascending code;
 (3) the `CFG` diagnostics, ascending code ([LQ/errors §4.2]); (4) hints ([F19 §9.3]); (5) the `dropped:` line; (6) the budget-use line; (7) the continuation line, always last ([90 §6.3]).
 
-6.2. **Dropped.** `dropped: node keys on <n> rows (use --json or --limit <m>)`; a projected body replaced by its length:
-`dropped: bodies (add --full)` ([50 §6.4]).
-In that state a row whose body the projection withheld carries no `body` object for that body, and that row prints its
-node line and its field lines and no body line at all - no fence and no byte length; on the row nothing replaces the
-projected body, and the result states the withheld bodies in the footer line above, while the length the clause above
-names is not a printed quantity (the result prints no byte length of a withheld body anywhere: §7.1's `dropped` object
-carries a count, a `what` list and `more`, and §7.3 states a dropped body as `{"dropped":<reason>}`); a row that
+6.2. **Dropped.** `dropped: node keys on <n> rows (use --json or --limit <m>)`. For a body withheld by the projection,
+print `dropped: bodies (add --full)` ([50 §6.4]). The result omits the body line and fence and prints no byte length for
+that body anywhere. A Table retains the projected column and uses its ordinary absent cell `-`, with no body record or
+individual reason (§5.5). For other shapes, the row prints its applicable node and field lines with no replacement for
+the withheld body. In JSON, the row carries no `body` object for the withheld body. The §7.1 `dropped` object
+carries a count, a `what` list and `more`. A dropped body is `{"dropped":<reason>}` in JSON (§7.3). A row that
 carries a body whose bytes the owner dropped keeps §5.16's `[body dropped: <reason>]` line, which is that other state
 and not the projection's.
 
