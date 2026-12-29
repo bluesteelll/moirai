@@ -11,17 +11,18 @@ use moirai_lqbench::footer::{BudgetUse, HintDisplay, render_footer};
 use moirai_lqbench::header::{self, PartCounts, SearchDisplay, SearchScope, SearchTier};
 use moirai_lqbench::input::{
     self, AcrossGroup, AcrossValue, BlockerReason, BlockerRow, Body, BoundTree, CanonicalPath,
-    CanonicalRoot, ChangeRow, ConflictFacts, Designation, DiffAspect, DiffChange, DiffContent,
-    DiffDropped, DiffMode, DiffOrigin, DiffRow, DiffSide, Dirty, Files, Flag, Footer, GitCommit,
-    Header, Input, LinksAction, LinksHandle, LinksPart, LinksRow, LinksSource, LinksState,
-    NamedDisplayContext, NamedDisplayFacts, NamedDisplayKind, NamedDisplayOccurrence, NodeRow,
-    Recompute, ResolvedHead, Row, Shape, ShortRef, Tombstone, TreeAccess, Value as LqValue, View,
-    ViolationFacts,
+    CanonicalRoot, ChangeRow, ConflictFacts, Designation, DetailBody, DiagClass, Diagnostic,
+    DiffAspect, DiffChange, DiffContent, DiffDropped, DiffMode, DiffOrigin, DiffRow, DiffSide,
+    Dirty, DropReason, Files, Flag, Footer, GitCommit, Header, Input, LinksAction, LinksHandle,
+    LinksPart, LinksRow, LinksSource, LinksState, NamedDisplayContext, NamedDisplayFacts,
+    NamedDisplayKind, NamedDisplayOccurrence, NodeRow, Recompute, ResolvedHead, Row, Shape,
+    ShortRef, Tombstone, TreeAccess, Value as LqValue, View, ViolationFacts,
 };
 use moirai_lqbench::render::{
-    DetailUidDisplay, render, render_compact_nodes, render_compact_nodes_with_budget_use,
-    render_compact_nodes_with_extras, render_compact_tree, render_for_read, render_with_budget_use,
-    render_with_detail_uids, render_with_hints, render_with_search,
+    DetailUidDisplay, PageDisplay, ProjectedBody, TableBodyDisplay, render, render_compact_nodes,
+    render_compact_nodes_with_budget_use, render_compact_nodes_with_extras, render_compact_tree,
+    render_for_read, render_with_budget_use, render_with_detail_uids, render_with_hints,
+    render_with_page_display, render_with_search, render_with_table_bodies,
 };
 use moirai_lqbench::shape::{render_body, render_table};
 use serde_json::{Map, Value, json};
@@ -8248,5 +8249,363 @@ fn history_deletion_annotations_typed_bytes() {
                 via: "file rm".into(),
             }])
         },
+    );
+}
+
+const TABLE_MIXED_EXPECTED: &str = concat!(
+    "id   left    literal   right   note\n",
+    "#73  {body}  \"{body}\"  {body}  ok\n",
+    "#73  {body}  \"again\"   -       -\n",
+    "--- body #73 | 5 B | by pat#2 rev 17 | untrusted text ---\n",
+    "Red.\n",
+    "--- end body #73 ---\n",
+    "--- body #73 | 7 B | by pat#2 rev 18 | untrusted text ---\n",
+    "Amber.\n",
+    "--- end body #73 ---\n",
+    "--- body #73 | 6 B | by pat#2 rev 19 | untrusted text ---\n",
+    "Snow.\n",
+    "--- end body #73 ---\n",
+    "dropped: bodies (add --full)\n",
+);
+
+const TABLE_OWNER_DROP_EXPECTED: &str = concat!(
+    "id   left    literal   right   note\n",
+    "#73  {body}  \"{body}\"  {body}  ok\n",
+    "#73  {body}  \"again\"   -       -\n",
+    "--- body #73 | 5 B | by pat#2 rev 17 | untrusted text ---\n",
+    "Red.\n",
+    "--- end body #73 ---\n",
+    "[body dropped: other]\n",
+    "--- body #73 | 6 B | by pat#2 rev 19 | untrusted text ---\n",
+    "Snow.\n",
+    "--- end body #73 ---\n",
+    "dropped: bodies (add --full)\n",
+);
+
+const TABLE_PAGE_EXPECTED: &str = concat!(
+    "branch: main | rev 7 | 1 row | more: cursor page-example | files: no tree bound | schema v3\n",
+    "reads: a T b | r\n",
+    "id   body    note\n",
+    "#73  {body}  -\n",
+    "--- body #73 | 5 B | by pat#2 rev 17 | untrusted text ---\n",
+    "Red.\n",
+    "--- end body #73 ---\n",
+    "W02: m\n",
+    "dropped: bodies (add --full)\n",
+    "2 more | cursor page-example | run the same query with --cursor page-example\n",
+);
+
+const TABLE_PAGE: PageDisplay<'static> = PageDisplay {
+    marker: "page-example",
+    remaining_rows: Some(2),
+    rerun_text: "run the same query with --cursor page-example",
+};
+
+fn projected_table_input(columns: &[&str], rows: Vec<Vec<LqValue>>, bodies_dropped: bool) -> Input {
+    Input {
+        header: Header::base("main", 7, None, rows.len() as u64),
+        reads: Vec::new(),
+        body: Body {
+            shape: Shape::Table,
+            columns: columns.iter().map(|column| (*column).to_owned()).collect(),
+            rows: rows.into_iter().map(Row::Cells).collect(),
+        },
+        footer: Footer {
+            live_page: false,
+            duplicate_rows: 0,
+            bodies_dropped,
+            diagnostics: Vec::new(),
+        },
+    }
+}
+
+fn table_body_node() -> LqValue {
+    LqValue::Node {
+        id: 73,
+        deleted: false,
+    }
+}
+
+fn table_body_literal(text: &str) -> LqValue {
+    LqValue::Text {
+        text: text.to_owned(),
+        free: true,
+    }
+}
+
+fn table_body_record(rev: u64, text: &str) -> DetailBody {
+    DetailBody {
+        id: "#73".to_owned(),
+        actor: "pat#2".to_owned(),
+        rev,
+        text: Some(text.to_owned()),
+        dropped: None,
+    }
+}
+
+fn table_body_position(
+    row_index: usize,
+    column_index: usize,
+    body: ProjectedBody<'_>,
+) -> TableBodyDisplay<'_> {
+    TableBodyDisplay {
+        row_index,
+        column_index,
+        body,
+    }
+}
+
+fn mixed_table_input() -> Input {
+    projected_table_input(
+        &["id", "left", "literal", "right", "note"],
+        vec![
+            vec![
+                table_body_node(),
+                LqValue::Absent,
+                table_body_literal("{body}"),
+                LqValue::Absent,
+                LqValue::Enum("ok".to_owned()),
+            ],
+            vec![
+                table_body_node(),
+                LqValue::Absent,
+                table_body_literal("again"),
+                LqValue::Absent,
+                LqValue::Absent,
+            ],
+        ],
+        true,
+    )
+}
+
+fn mixed_table_facts(records: &[DetailBody; 3]) -> [TableBodyDisplay<'_>; 4] {
+    [
+        table_body_position(0, 1, ProjectedBody::Record(&records[0])),
+        table_body_position(0, 3, ProjectedBody::Record(&records[1])),
+        table_body_position(1, 1, ProjectedBody::Record(&records[2])),
+        table_body_position(1, 3, ProjectedBody::Withheld),
+    ]
+}
+
+#[test]
+fn table_projected_body_records_follow_grid_order() {
+    let records = [
+        table_body_record(17, "Red.\n"),
+        table_body_record(18, "Amber.\n"),
+        table_body_record(19, "Snow.\n"),
+    ];
+    let mixed = render_with_table_bodies(&mixed_table_input(), &mixed_table_facts(&records), None)
+        .expect("mixed Table facts");
+    let mixed = mixed
+        .strip_prefix("branch: main | rev 7 | 2 rows\n")
+        .expect("mixed Table header");
+
+    let mut paged = projected_table_input(
+        &["id", "body", "note"],
+        vec![vec![table_body_node(), LqValue::Absent, LqValue::Absent]],
+        true,
+    );
+    paged.header.files = Files::Unbound;
+    paged.header.schema = Some(3);
+    paged.reads = vec!["a T b | r".to_owned()];
+    paged.footer.diagnostics.push(Diagnostic {
+        code: "W02".to_owned(),
+        class: DiagClass::Warning,
+        message: "m".to_owned(),
+        detail: Vec::new(),
+        count: None,
+    });
+    let facts = [
+        table_body_position(0, 1, ProjectedBody::Record(&records[0])),
+        table_body_position(0, 2, ProjectedBody::Withheld),
+    ];
+    let paged = render_with_table_bodies(&paged, &facts, Some(&TABLE_PAGE))
+        .expect("Table facts with prepared page");
+    assert_eq!(
+        (mixed, paged.as_str()),
+        (TABLE_MIXED_EXPECTED, TABLE_PAGE_EXPECTED),
+        "mixed body and footer, and full prepared Page envelope",
+    );
+}
+
+#[test]
+fn table_projected_owner_drop_is_one_record() {
+    let dropped = DetailBody {
+        text: None,
+        dropped: Some(DropReason::Other),
+        ..table_body_record(18, "Amber.\n")
+    };
+    let records = [
+        table_body_record(17, "Red.\n"),
+        dropped,
+        table_body_record(19, "Snow.\n"),
+    ];
+    let mixed = render_with_table_bodies(&mixed_table_input(), &mixed_table_facts(&records), None)
+        .expect("mixed Table with owner-dropped record");
+    let mixed = mixed
+        .strip_prefix("branch: main | rev 7 | 2 rows\n")
+        .expect("mixed Table header");
+
+    let owner_only = projected_table_input(
+        &["id", "body", "note"],
+        vec![vec![table_body_node(), LqValue::Absent, LqValue::Absent]],
+        false,
+    );
+    let facts = [table_body_position(
+        0,
+        1,
+        ProjectedBody::Record(&records[1]),
+    )];
+    let owner_only = render_with_table_bodies(&owner_only, &facts, None)
+        .expect("owner-dropped record without projection withholding");
+    let owner_only = owner_only
+        .strip_prefix("branch: main | rev 7 | 1 row\n")
+        .expect("owner-drop-only Table header");
+
+    assert_eq!(
+        (mixed, owner_only),
+        (
+            TABLE_OWNER_DROP_EXPECTED,
+            "id   body    note\n#73  {body}  -\n[body dropped: other]\n",
+        ),
+    );
+}
+
+#[test]
+fn table_projected_body_display_rejects_inconsistent_facts() {
+    let input = projected_table_input(
+        &["body", "note"],
+        vec![vec![LqValue::Absent, LqValue::Int(1)]],
+        false,
+    );
+    let text = table_body_record(17, "Red.\n");
+    let fact = table_body_position(0, 0, ProjectedBody::Record(&text));
+    let missing_lf = table_body_record(17, "Red.");
+    let empty = table_body_record(17, "");
+    let both = DetailBody {
+        dropped: Some(DropReason::Other),
+        ..text.clone()
+    };
+    let neither = DetailBody {
+        text: None,
+        ..text.clone()
+    };
+
+    let mut wrong_shape = input.clone();
+    wrong_shape.body.shape = Shape::Node;
+    let mut non_cell_row = input.clone();
+    non_cell_row.body.rows = vec![Row::Node(Box::new(compact_node(
+        73, "task", "open", "Example",
+    )))];
+    let mut ragged_row = input.clone();
+    ragged_row.body.rows = vec![Row::Cells(vec![LqValue::Absent])];
+    let two_absent = projected_table_input(
+        &["body", "note"],
+        vec![vec![LqValue::Absent, LqValue::Absent]],
+        false,
+    );
+    let other = table_body_position(0, 1, ProjectedBody::Record(&text));
+
+    let actual = [
+        render_with_table_bodies(&wrong_shape, &[], None).err(),
+        render_with_table_bodies(&non_cell_row, &[fact], None).err(),
+        render_with_table_bodies(&ragged_row, &[fact], None).err(),
+        render_with_table_bodies(&input, &[table_body_position(1, 0, fact.body)], None).err(),
+        render_with_table_bodies(&input, &[table_body_position(0, 2, fact.body)], None).err(),
+        render_with_table_bodies(&input, &[fact, fact], None).err(),
+        render_with_table_bodies(&two_absent, &[other, fact], None).err(),
+        render_with_table_bodies(&input, &[other], None).err(),
+        render_with_table_bodies(
+            &input,
+            &[table_body_position(0, 0, ProjectedBody::Record(&both))],
+            None,
+        )
+        .err(),
+        render_with_table_bodies(
+            &input,
+            &[table_body_position(0, 0, ProjectedBody::Record(&neither))],
+            None,
+        )
+        .err(),
+        render_with_table_bodies(
+            &input,
+            &[table_body_position(0, 0, ProjectedBody::Record(&empty))],
+            None,
+        )
+        .err(),
+        render_with_table_bodies(
+            &input,
+            &[table_body_position(
+                0,
+                0,
+                ProjectedBody::Record(&missing_lf),
+            )],
+            None,
+        )
+        .err(),
+        render_with_table_bodies(
+            &input,
+            &[table_body_position(0, 0, ProjectedBody::Withheld)],
+            None,
+        )
+        .err(),
+    ];
+    assert_eq!(
+        actual.each_ref().map(Option::as_deref),
+        [
+            Some("input.body.shape: body display requires the Table shape"),
+            Some("input.body.rows[0]: expected a Table cell row"),
+            Some("input.body.rows[0]: expected 2 cells, got 1"),
+            Some("table_bodies[0].row_index: displayed row 1 is out of range"),
+            Some("table_bodies[0].column_index: projected column 2 is out of range"),
+            Some("table_bodies[1].column_index: duplicate displayed position (0, 0)"),
+            Some("table_bodies[1]: displayed position (0, 0) must follow (0, 1)"),
+            Some("table_bodies[0]: displayed position (0, 1) requires an absent cell"),
+            Some("table_bodies[0].body: a body carries a text or a drop reason, not both"),
+            Some("table_bodies[0].body: a body carries a text or a drop reason"),
+            Some("table_bodies[0].body.text: a body text must end with LF"),
+            Some("table_bodies[0].body.text: a body text must end with LF"),
+            Some("table_bodies[0]: a withheld body requires input.footer.bodies_dropped"),
+        ],
+    );
+    let single_lf = table_body_record(17, "\n");
+    let facts = [table_body_position(0, 0, ProjectedBody::Record(&single_lf))];
+    assert_eq!(
+        render_with_table_bodies(&input, &facts, None).expect("one LF is body text"),
+        concat!(
+            "branch: main | rev 7 | 1 row\n",
+            "body    note\n",
+            "{body}  1\n",
+            "--- body #73 | 1 B | by pat#2 rev 17 | untrusted text ---\n",
+            "\n",
+            "--- end body #73 ---\n",
+        ),
+    );
+}
+
+#[test]
+fn table_projected_body_display_preserves_scalar_table() {
+    let input = projected_table_input(
+        &["literal", "note"],
+        vec![vec![table_body_literal("{body}"), LqValue::Absent]],
+        false,
+    );
+    let plain = "branch: main | rev 7 | 1 row\nliteral   note\n\"{body}\"  -\n";
+    assert_eq!(render(&input), plain);
+    assert_eq!(
+        render_with_table_bodies(&input, &[], None).expect("plain scalar Table"),
+        plain
+    );
+
+    let paged = concat!(
+        "branch: main | rev 7 | 1 row | more: cursor page-example\n",
+        "literal   note\n",
+        "\"{body}\"  -\n",
+        "2 more | cursor page-example | run the same query with --cursor page-example\n",
+    );
+    assert_eq!(render_with_page_display(&input, &TABLE_PAGE), paged);
+    assert_eq!(
+        render_with_table_bodies(&input, &[], Some(&TABLE_PAGE)).expect("paged scalar Table"),
+        paged,
     );
 }
