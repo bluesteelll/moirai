@@ -1,4 +1,4 @@
-//! The body shapes of §5.3–§5.8 and §5.10–§5.15, at L1 only (WP-71a).
+//! The L1 body shapes of §5.3–§5.8 and §5.10–§5.15 and the flat L0 node body of §5.18 (WP-71a).
 
 use std::fmt::Write as _;
 
@@ -6,18 +6,17 @@ use crate::input::{
     AcrossBody, BlockersBody, Body, ChangesBody, ConflictBody, DeletionDisplay, DetailBody,
     DetailField, DetailRow, DiffBody, DiffChange, DiffDisplayContent, DiffDropped, DropReason,
     Flag, HistoryBody, HistoryDisplayContent, HistoryPrefix, HistoryRows, LinksAction, LinksBody,
-    NodeRow, Row, Shape, Value, ViolationBody, kind_keys,
+    LoadResult, NodeRow, Row, Shape, Value, ViolationBody, kind_keys,
 };
-use crate::value::{contains_display_control, quote, render_text, render_value, write_marked};
+use crate::value::{
+    contains_display_control, quote, quote_compact_title, render_text, render_value, write_marked,
+};
 
-/// The flags of a node line, in the order §5.3 prints them.
-const FLAG_ORDER: [Flag; 5] = [
-    Flag::Blocked,
-    Flag::Suspect,
-    Flag::Conflicted,
-    Flag::DeletedElsewhere,
-    Flag::SettledElsewhere,
-];
+/// The ordinary flags of a node line, in the order §5.3 prints them.
+const ORDINARY_FLAGS: [Flag; 3] = [Flag::Blocked, Flag::Suspect, Flag::Conflicted];
+
+/// The runtime flags follow the ordinary flags on an L1 line.
+const RUNTIME_FLAGS: [Flag; 2] = [Flag::DeletedElsewhere, Flag::SettledElsewhere];
 
 /// The upper-case text of a flag.
 fn flag_text(flag: Flag) -> &'static str {
@@ -53,10 +52,7 @@ fn render_node_line_with_child_counts(
     let id = row.id;
     parts.push(format!("#{id}"));
     parts.push(row.kind.clone());
-    match &row.tombstone {
-        Some(_) => parts.push("deleted".to_string()),
-        None => parts.push(row.status.clone()),
-    }
+    parts.push(node_status(row).to_owned());
     if row.kind == "task" {
         if let Some(priority) = row.priority {
             parts.push(format!("P{priority}"));
@@ -100,11 +96,11 @@ fn render_node_line_with_child_counts(
             parts.push(format!("{name}={}", render_value(value)));
         }
     }
-    for flag in FLAG_ORDER {
-        if row.flags.contains(&flag) {
-            parts.push(flag_text(flag).to_string());
-        }
-    }
+    parts.extend(
+        node_flag_texts(row, &ORDINARY_FLAGS)
+            .chain(node_flag_texts(row, &RUNTIME_FLAGS))
+            .map(str::to_owned),
+    );
     if flagged {
         parts.push("FLAGGED".into());
     }
@@ -121,6 +117,52 @@ fn render_node_line_with_child_counts(
         parts.push(clause);
     }
     parts.join(" ")
+}
+
+fn node_status(row: &NodeRow) -> &str {
+    if row.tombstone.is_some() {
+        "deleted"
+    } else {
+        &row.status
+    }
+}
+
+fn node_flag_texts<'a>(
+    row: &'a NodeRow,
+    order: &'static [Flag],
+) -> impl Iterator<Item = &'static str> + 'a {
+    order
+        .iter()
+        .copied()
+        .filter(move |flag| row.flags.contains(flag))
+        .map(flag_text)
+}
+
+/// The body of an already selected compact node page, with one LF per row.
+pub(crate) fn render_compact_node_body(rows: &[Row]) -> LoadResult<String> {
+    let mut out = String::new();
+    for (index, row) in rows.iter().enumerate() {
+        let Row::Node(node) = row else {
+            return Err(format!(
+                "input.body.rows[{index}]: compact node text requires a node row"
+            ));
+        };
+        write!(
+            out,
+            "#{} {} {} {}",
+            node.id,
+            node.kind,
+            node_status(node),
+            quote_compact_title(&node.title),
+        )
+        .expect("writing to a String cannot fail");
+        for flag in node_flag_texts(node, &ORDINARY_FLAGS) {
+            out.push(' ');
+            out.push_str(flag);
+        }
+        out.push('\n');
+    }
+    Ok(out)
 }
 
 /// The rank of a storage-code group in §5.6's order: the header columns (code 1), then the remaining cold
