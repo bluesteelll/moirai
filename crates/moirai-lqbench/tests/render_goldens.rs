@@ -17,7 +17,10 @@ use moirai_lqbench::input::{
     Recompute, ResolvedHead, Row, Shape, ShortRef, Tombstone, TreeAccess, Value as LqValue, View,
     ViolationFacts,
 };
-use moirai_lqbench::render::{render, render_compact_nodes, render_for_read, render_with_search};
+use moirai_lqbench::render::{
+    render, render_compact_nodes, render_compact_nodes_with_extras, render_for_read,
+    render_with_search,
+};
 use moirai_lqbench::shape::{render_body, render_table};
 use serde_json::{Map, Value, json};
 
@@ -1391,6 +1394,154 @@ fn compact_node_structure_and_l1_compatibility() {
         }
     }
     assert!(admitted.is_empty(), "ordinary success for {admitted:?}");
+}
+
+#[test]
+fn compact_node_with_extras_preserves_projected_columns() {
+    let mut task = compact_node(
+        91,
+        "task",
+        "open",
+        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNO",
+    );
+    task.priority = Some(2);
+    task.keys = vec![("parent".to_owned(), "#9".to_owned())];
+    task.flags = vec![Flag::Suspect, Flag::Blocked];
+    task.extras = vec![
+        ("weight".to_owned(), LqValue::Int(3)),
+        ("note".to_owned(), LqValue::Absent),
+        (
+            "target".to_owned(),
+            LqValue::Node {
+                id: 90,
+                deleted: false,
+            },
+        ),
+    ];
+    let mut spare = compact_node(92, "task", "open", "Spare sample");
+    spare.priority = Some(2);
+    spare.extras = vec![
+        ("weight".to_owned(), LqValue::Absent),
+        ("note".to_owned(), LqValue::Absent),
+        ("target".to_owned(), LqValue::Absent),
+    ];
+    let mut typed = compact_node_input(vec![task, spare]);
+    typed.body.shape = Shape::NodeWithExtras;
+    typed.body.columns = vec!["weight".to_owned(), "note".to_owned(), "target".to_owned()];
+
+    let wire = json!({
+        "header": {"branch":"main", "rev":{"kind":"seq", "seq":7}, "rows":2},
+        "reads": [],
+        "body": {
+            "shape":"node-with-extras",
+            "columns":["weight", "note", "target"],
+            "rows":[
+                {"node":{
+                    "id":91, "kind":"task", "status":"open", "priority":2,
+                    "title":"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNO",
+                    "keys":[{"name":"parent", "value":"#9"}],
+                    "extras":[
+                        {"name":"weight", "value":{"type":"int", "int":3}},
+                        {"name":"note", "value":{"type":"absent"}},
+                        {"name":"target", "value":{"type":"node", "node":90, "deleted":false}}
+                    ],
+                    "flags":["SUSPECT", "BLOCKED"], "depth":0
+                }},
+                {"node":{
+                    "id":92, "kind":"task", "status":"open", "priority":2, "title":"Spare sample",
+                    "keys":[],
+                    "extras":[
+                        {"name":"weight", "value":{"type":"absent"}},
+                        {"name":"note", "value":{"type":"absent"}},
+                        {"name":"target", "value":{"type":"absent"}}
+                    ],
+                    "flags":[], "depth":0
+                }}
+            ]
+        },
+        "footer": {"live_page":false, "duplicate_rows":0, "bodies_dropped":false, "diagnostics":[]}
+    });
+    let loaded = input::load(&wire.to_string()).expect("synthetic projected node page loads");
+    assert_eq!(typed, loaded);
+
+    let limit = NonZeroU64::new(3).unwrap();
+    let full_l1 = concat!(
+        "branch: main | rev 7 | 2 rows\n",
+        "#91 task open P2 \"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNO\" parent:#9 weight=3 target=#90 BLOCKED SUSPECT\n",
+        "#92 task open P2 \"Spare sample\"\n",
+    );
+    let projected_l0 = concat!(
+        "branch: main | rev 7 | 2 rows | dropped 2\n",
+        "#91 task open \"abcdefghijklmnopqrstuvwxyzABCDEFGHIJK...\" weight=3 target=#90 BLOCKED SUSPECT\n",
+        "#92 task open \"Spare sample\"\n",
+        "dropped: node keys on 2 rows (use --json or --limit 3)\n",
+    );
+    let plain_l0 = concat!(
+        "branch: main | rev 7 | 2 rows | dropped 2\n",
+        "#91 task open \"abcdefghijklmnopqrstuvwxyzABCDEFGHIJK...\" BLOCKED SUSPECT\n",
+        "#92 task open \"Spare sample\"\n",
+        "dropped: node keys on 2 rows (use --json or --limit 3)\n",
+    );
+    for (route, input) in [("typed", &typed), ("loaded", &loaded)] {
+        let l1 = render(input);
+        assert_eq!(l1, full_l1, "{route} full L1");
+        assert_eq!((l1.len(), l1.matches('\n').count()), (169, 3), "{route} L1");
+
+        let mut plain = input.clone();
+        plain.body.shape = Shape::Node;
+        let l0 = render_compact_nodes(&plain, limit).expect("plain compact node page renders");
+        assert_eq!(l0, plain_l0, "{route} plain L0");
+        assert_eq!((l0.len(), l0.matches('\n').count()), (199, 4), "{route} L0");
+
+        assert_eq!(
+            render_compact_nodes(input, limit).unwrap_err(),
+            "input.body.shape: compact node text requires the plain node shape",
+            "{route} plain compact entry refuses projected shape",
+        );
+        assert_eq!(
+            render_compact_nodes_with_extras(&plain, limit).unwrap_err(),
+            "input.body.shape: compact node text requires the node-with-extras shape",
+            "{route} projected compact entry refuses plain shape",
+        );
+    }
+
+    let mut wrong_row = typed.clone();
+    wrong_row.body.rows[0] = Row::Cells(Vec::new());
+    assert_eq!(
+        render_compact_nodes_with_extras(&wrong_row, limit).unwrap_err(),
+        "input.body.rows[0]: compact node text requires a node row",
+    );
+    let mut wrong_count = typed.clone();
+    wrong_count.header.rows = 3;
+    assert_eq!(
+        render_compact_nodes_with_extras(&wrong_count, limit).unwrap_err(),
+        "input.header.rows: expected 2 supplied node rows, got 3",
+    );
+    let mut bodies_dropped = typed.clone();
+    bodies_dropped.footer.bodies_dropped = true;
+    assert_eq!(
+        render_compact_nodes_with_extras(&bodies_dropped, limit).unwrap_err(),
+        "input.footer.bodies_dropped: compact node text requires no body loss",
+    );
+    let mut empty = typed.clone();
+    empty.body.rows.clear();
+    empty.header.rows = 0;
+    assert_eq!(
+        render_compact_nodes_with_extras(&empty, limit).expect("empty projected node page renders"),
+        "branch: main | rev 7 | 0 rows\n",
+    );
+
+    let projected = [&typed, &loaded].map(|input| {
+        render_compact_nodes_with_extras(input, limit).expect("projected compact node page renders")
+    });
+    assert_eq!(
+        projected.each_ref().map(String::as_str),
+        [projected_l0; 2],
+        "typed and loaded projected L0",
+    );
+    for text in projected {
+        assert_eq!((text.len(), text.matches('\n').count()), (219, 4));
+    }
 }
 
 #[test]
