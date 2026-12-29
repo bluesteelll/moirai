@@ -3936,6 +3936,431 @@ fn forest_violation(row: &ProjectRow, detail: &str) -> Violation {
     schema_violation(key, description)
 }
 
+fn project_cardinality(row: &ProjectRow) -> Violation {
+    let key = project_key(row);
+    let text = key_text(&key, &uid);
+    Violation {
+        class: "Cardinality",
+        code: 68,
+        key: Some(key),
+        description: format!("{text} breaks its edge kind's cardinality"),
+        suggested: format!("moirai resolve '{text}' --take ours"),
+    }
+}
+
+fn project_v07_fresh(branch: &str) -> crate::api::Ctx {
+    crate::api::Ctx {
+        no_dedupe: true,
+        ..crate::suite::orch_on(branch)
+    }
+}
+
+fn project_v07_committed(s: &crate::suite::S, branch: &str, tip: u64) -> std::rc::Rc<State> {
+    assert_eq!(s.st.dag.live(branch).and_then(|r| r.tip), Some(tip));
+    s.st.dag.state_at(Some(tip), &s.st.alloc)
+}
+
+fn project_v07_command_fork(
+    card: crate::schema::Card,
+) -> (crate::suite::S, std::rc::Rc<State>, crate::schema::EdgeItem) {
+    use crate::api::Cmd;
+    use crate::schema::Item;
+    use crate::suite::{S, task, tx};
+
+    let mut declaration = project_forest(2);
+    declaration.card = card;
+    let mut s = S::base();
+    let schema = s.ok(
+        Cmd::Schema {
+            items: vec![Item::Edge(declaration.clone())],
+            message: String::new(),
+        },
+        project_v07_fresh("main"),
+    );
+    let schema_tip = schema.commit.expect("forest declaration committed");
+    let schema_state = project_v07_committed(&s, "main", schema_tip);
+    assert_project_rows(&schema_state, &declaration, &[]);
+
+    let tasks = s.ok(
+        tx(vec![
+            task("a", "task A"),
+            task("b", "task B"),
+            task("c", "task C"),
+        ]),
+        project_v07_fresh("main"),
+    );
+    let base_tip = tasks.commit.expect("three Tasks committed");
+    assert_ne!(base_tip, schema_tip);
+    let base = project_v07_committed(&s, "main", base_tip);
+    assert_project_rows(&base, &declaration, &[]);
+    for n in 1..=3 {
+        let task = base.live(Nid(n)).expect("base Task is live");
+        assert_eq!((task.kind.as_str(), task.status.as_str()), ("task", "open"));
+        assert_eq!(task.resolution, "none");
+    }
+
+    s.ok(
+        Cmd::BranchCreate {
+            name: "x".into(),
+            from: Some("main".into()),
+            kind: None,
+        },
+        project_v07_fresh("main"),
+    );
+    assert_eq!(s.st.dag.live("lane/x").and_then(|r| r.tip), Some(base_tip));
+    (s, base, declaration)
+}
+
+fn project_v07_assert_candidate(
+    merged: &Merged,
+    declaration: &crate::schema::EdgeItem,
+    rows: &[ProjectRow],
+) {
+    assert_project_rows(&merged.st, declaration, rows);
+    assert!(merged.conflicts.is_empty(), "{:?}", merged.conflicts);
+}
+
+#[test]
+fn project_forest_v07_retained_chain_first_parent() {
+    use crate::schema::Card;
+    use crate::suite::{link, tx};
+    use crate::tx::{Stmt, Target};
+
+    let (mut s, base, declaration) = project_v07_command_fork(Card::Chain1);
+    let [ab, bc] = [forest_row(1, 2), forest_row(2, 3)];
+    let linked = s.ok(
+        tx(vec![link(1, &declaration.name, 2)]),
+        project_v07_fresh("main"),
+    );
+    let linked_tip = linked.commit.expect("A to B committed");
+    let linked = project_v07_committed(&s, "main", linked_tip);
+    assert!(linked.live(ab.0).is_some());
+    assert_project_rows(&linked, &declaration, std::slice::from_ref(&ab));
+
+    let removed = s.ok(
+        tx(vec![Stmt::Delete {
+            target: Target::Id(ab.0),
+            policy: None,
+            replaced_by: None,
+            release: false,
+            reason: Some("gone".into()),
+        }]),
+        project_v07_fresh("main"),
+    );
+    let removed_tip = removed.commit.expect("ordinary DELETE A committed");
+    assert_ne!(removed_tip, linked_tip);
+    let ours = project_v07_committed(&s, "main", removed_tip);
+    assert!(!ours.nodes[&ab.0].live());
+    assert!(ours.live(ab.1.dst).is_some());
+    assert_project_rows(&ours, &declaration, std::slice::from_ref(&ab));
+    assert_eq!(ours.nodes[&ab.0].out[&ab.1], linked.nodes[&ab.0].out[&ab.1]);
+
+    let linked = s.ok(
+        tx(vec![link(2, &declaration.name, 3)]),
+        project_v07_fresh("lane/x"),
+    );
+    let theirs = project_v07_committed(&s, "lane/x", linked.commit.expect("B to C committed"));
+    assert!(theirs.live(ab.0).is_some());
+    assert!(theirs.live(bc.0).is_some());
+    assert!(theirs.live(bc.1.dst).is_some());
+    assert_project_rows(&theirs, &declaration, std::slice::from_ref(&bc));
+    assert_eq!(s.st.dag.live("main").and_then(|r| r.tip), Some(removed_tip));
+
+    let ours_only = run_project_candidate(&base, &ours, &base, Op::Merge);
+    project_v07_assert_candidate(&ours_only, &declaration, std::slice::from_ref(&ab));
+    assert_project_lands(&ours_only);
+    let theirs_only = run_project_candidate(&base, &base, &theirs, Op::Merge);
+    project_v07_assert_candidate(&theirs_only, &declaration, std::slice::from_ref(&bc));
+    assert_project_lands(&theirs_only);
+
+    let merged = run_project_candidate(&base, &ours, &theirs, Op::Merge);
+    project_v07_assert_candidate(&merged, &declaration, &[ab.clone(), bc.clone()]);
+    assert!(!merged.st.nodes[&ab.0].live());
+    assert!(merged.st.live(bc.0).is_some());
+    assert!(merged.st.live(bc.1.dst).is_some());
+    assert_eq!(
+        merged.st.nodes[&ab.0].out[&ab.1],
+        ours.nodes[&ab.0].out[&ab.1]
+    );
+    assert_eq!(
+        merged.violations,
+        [project_cardinality(&ab)],
+        "V07 at the untouched command-retained A to B"
+    );
+}
+
+fn project_v07_retained_base(card: crate::schema::Card) -> (State, crate::schema::EdgeItem) {
+    let mut b = base();
+    b.nodes.get_mut(&Nid(1)).unwrap().tomb = Some(Tomb::default());
+    let mut declaration = project_forest(2);
+    declaration.card = card;
+    set_project_forest(&mut b, &declaration);
+    (b, declaration)
+}
+
+#[test]
+fn project_forest_v07_chain_through_tombstone_destination() {
+    let (b, declaration) = project_v07_retained_base(crate::schema::Card::Chain1);
+    let [ab, ca] = [forest_row(1, 2), forest_row(3, 1)];
+    let o = with_project_rows(&b, std::slice::from_ref(&ca));
+    let t = with_project_rows(&b, std::slice::from_ref(&ab));
+    let lone = run_project_candidate(&b, &o, &b, Op::Merge);
+    project_v07_assert_candidate(&lone, &declaration, std::slice::from_ref(&ca));
+    assert_project_lands(&lone);
+    let merged = run_project_candidate(&b, &o, &t, Op::Merge);
+    project_v07_assert_candidate(&merged, &declaration, &[ab.clone(), ca.clone()]);
+    assert!(!merged.st.nodes[&ca.1.dst].live());
+    assert!(merged.st.live(ca.0).is_some());
+    assert!(merged.st.live(ab.1.dst).is_some());
+    assert_eq!(
+        merged.violations,
+        [project_cardinality(&ca)],
+        "V07 at C to A with admitted continuation out of tombstone A"
+    );
+}
+
+fn project_v07_fault_shapes(row: &ProjectRow) -> [Vec<Violation>; 2] {
+    let (b, declaration) = project_v07_retained_base(crate::schema::Card::Chain1);
+    let o = with_project_rows(&b, std::slice::from_ref(row));
+
+    [forest_row(3, 1), forest_row(2, 3)].map(|other| {
+        let t = with_project_rows(&b, std::slice::from_ref(&other));
+        let merged = run_project_candidate(&b, &o, &t, Op::Merge);
+        project_v07_assert_candidate(&merged, &declaration, &[row.clone(), other.clone()]);
+        assert!(!merged.st.nodes[&row.0].live());
+        assert!(merged.st.live(row.1.dst).is_some());
+        assert!(merged.st.live(other.0).is_some());
+        merged.violations
+    })
+}
+
+#[test]
+fn project_forest_v07_cardinality_includes_eligible_local_fault() {
+    let mut ab = forest_row(1, 2);
+    ab.2.flagged = true;
+    let actual = project_v07_fault_shapes(&ab);
+    let property_issue = forest_violation(&ab, "carries a property its kind does not admit");
+    assert_eq!(
+        actual,
+        [
+            vec![
+                project_cardinality(&forest_row(3, 1)),
+                property_issue.clone()
+            ],
+            vec![project_cardinality(&ab), property_issue],
+        ],
+        "V07 at both admitted chain positions before the independent V09 property result"
+    );
+}
+
+#[test]
+fn project_forest_v07_cardinality_excludes_ineligible_retained_key() {
+    let mut ab = forest_row(1, 2);
+    ab.1.disc = Some(uid(Nid(10)));
+    let actual = project_v07_fault_shapes(&ab);
+    let key_issue = forest_violation(&ab, INVALID_PROJECT_KEY);
+    assert_eq!(
+        actual,
+        [vec![key_issue.clone()], vec![key_issue]],
+        "ineligible retained key reports V09 without joining either V07 chain"
+    );
+}
+
+#[test]
+fn project_forest_v07_retained_max_one_per_source_precedes_v09() {
+    let (mut b, declaration) = project_v07_retained_base(crate::schema::Card::Max1PerSrc);
+    let [ab, ac] = [forest_row(1, 2), forest_row(1, 3)];
+    let actual = [[1, 3, 2, 4], [1, 2, 3, 4]].map(|ranks| {
+        set_test_uids(&mut b, ranks);
+        let o = with_project_rows(&b, std::slice::from_ref(&ab));
+        let t = with_project_rows(&b, std::slice::from_ref(&ac));
+        let ours = run_project_candidate(&b, &o, &b, Op::Merge);
+        project_v07_assert_candidate(&ours, &declaration, std::slice::from_ref(&ab));
+        assert_project_lands(&ours);
+        let theirs = run_project_candidate(&b, &b, &t, Op::Merge);
+        project_v07_assert_candidate(&theirs, &declaration, std::slice::from_ref(&ac));
+        assert_project_lands(&theirs);
+        let merged = run_project_candidate(&b, &o, &t, Op::Merge);
+        project_v07_assert_candidate(&merged, &declaration, &[ab.clone(), ac.clone()]);
+        assert!(!merged.st.nodes[&ab.0].live());
+        assert_eq!(merged.st.nodes[&ab.1.dst].uid, uid(Nid(ranks[1])));
+        assert_eq!(merged.st.nodes[&ac.1.dst].uid, uid(Nid(ranks[2])));
+        merged.violations
+    });
+    let parent_issue = "gives its child more than one parent";
+    assert_eq!(
+        actual,
+        [
+            vec![
+                project_cardinality(&ab),
+                forest_violation(&ac, parent_issue)
+            ],
+            vec![
+                project_cardinality(&ac),
+                forest_violation(&ab, parent_issue)
+            ],
+        ],
+        "V07 picks the greatest retained outgoing key before the distinct V09 minimum"
+    );
+}
+
+#[test]
+fn project_forest_v07_chain_same_source_group_and_dedup() {
+    let (mut b, declaration) = project_v07_retained_base(crate::schema::Card::Chain1);
+    set_test_uids(&mut b, [1, 3, 2, 4]);
+    let [ab, ac, bd] = [forest_row(1, 2), forest_row(1, 3), forest_row(2, 4)];
+    let o = with_project_rows(&b, std::slice::from_ref(&ab));
+    let ours = run_project_candidate(&b, &o, &b, Op::Merge);
+    project_v07_assert_candidate(&ours, &declaration, std::slice::from_ref(&ab));
+    assert_project_lands(&ours);
+
+    let actual = [vec![ac.clone()], vec![ac.clone(), bd]].map(|rows| {
+        let t = with_project_rows(&b, &rows);
+        let theirs = run_project_candidate(&b, &b, &t, Op::Merge);
+        project_v07_assert_candidate(&theirs, &declaration, &rows);
+        assert_project_lands(&theirs);
+        let merged = run_project_candidate(&b, &o, &t, Op::Merge);
+        let mut expected = rows;
+        expected.push(ab.clone());
+        project_v07_assert_candidate(&merged, &declaration, &expected);
+        assert!(!merged.st.nodes[&ab.0].live());
+        merged.violations
+    });
+    let expected = vec![
+        project_cardinality(&ab),
+        forest_violation(&ac, "gives its child more than one parent"),
+    ];
+    assert_eq!(
+        actual,
+        [expected.clone(), expected],
+        "V07 reports the outgoing maximum once, even when it is also a chain singleton"
+    );
+}
+
+#[test]
+fn project_forest_v07_chain_under_retired_declaration() {
+    let (mut b, mut declaration) = project_v07_retained_base(crate::schema::Card::Chain1);
+    declaration.retired = true;
+    set_project_forest(&mut b, &declaration);
+    b.nodes.get_mut(&Nid(2)).unwrap().tomb = Some(Tomb::default());
+    let [ab, bc] = [forest_row(1, 2), forest_row(2, 3)];
+
+    let lone = with_project_rows(&b, std::slice::from_ref(&ab));
+    let control = run_project_candidate(&lone, &lone, &lone, Op::Merge);
+    project_v07_assert_candidate(&control, &declaration, std::slice::from_ref(&ab));
+    assert_project_lands(&control);
+
+    let both = with_project_rows(&b, &[ab.clone(), bc.clone()]);
+    let merged = run_project_candidate(&both, &both, &both, Op::Merge);
+    project_v07_assert_candidate(&merged, &declaration, &[ab.clone(), bc.clone()]);
+    assert!(merged.st.schema.edge(&declaration.name).is_none());
+    assert_eq!(
+        merged.st.schema.retained_edge(&declaration.name),
+        Some(&declaration)
+    );
+    assert!(!merged.st.nodes[&ab.0].live());
+    assert!(!merged.st.nodes[&bc.0].live());
+    assert!(merged.st.live(bc.1.dst).is_some());
+    assert_eq!(
+        merged.violations,
+        [project_cardinality(&ab)],
+        "V07 at A to B under the held retired declaration"
+    );
+}
+
+#[test]
+fn project_forest_v07_incoming_counts_only_live_active_sources() {
+    use crate::schema::Card;
+    use crate::suite::{link, set, t, tx};
+
+    let mut declaration = project_forest(2);
+    declaration.card = Card::Max1ActivePerDst;
+    let mut b = base();
+    set_test_uids(&mut b, [2, 1, 3, 4]);
+    set_project_forest(&mut b, &declaration);
+    let [ac, bc] = [forest_row(1, 3), forest_row(2, 3)];
+    let active_or_retained = [false, true].map(|retained| {
+        let mut b = b.clone();
+        if retained {
+            b.nodes.get_mut(&bc.0).unwrap().tomb = Some(Tomb::default());
+        }
+        let o = with_project_rows(&b, std::slice::from_ref(&ac));
+        let s = with_project_rows(&b, std::slice::from_ref(&bc));
+        let merged = run_project_candidate(&b, &o, &s, Op::Merge);
+        project_v07_assert_candidate(&merged, &declaration, &[ac.clone(), bc.clone()]);
+        assert_eq!(merged.st.nodes[&bc.0].live(), !retained);
+        assert_eq!(merged.st.nodes[&ac.0].status, "open");
+        assert_eq!(merged.st.nodes[&bc.0].status, "open");
+        merged.violations
+    });
+
+    let (mut s, command_base, declaration) = project_v07_command_fork(Card::Max1ActivePerDst);
+    let main = s.ok(
+        tx(vec![link(1, &declaration.name, 3)]),
+        project_v07_fresh("main"),
+    );
+    let ours = project_v07_committed(&s, "main", main.commit.expect("A to C committed"));
+    assert_project_rows(&ours, &declaration, std::slice::from_ref(&ac));
+    let linked = s.ok(
+        tx(vec![link(2, &declaration.name, 3)]),
+        project_v07_fresh("lane/x"),
+    );
+    let linked_tip = linked.commit.expect("B to C committed");
+    let side = project_v07_committed(&s, "lane/x", linked_tip);
+    assert_eq!(side.live(bc.0).unwrap().status, "open");
+    assert_project_rows(&side, &declaration, std::slice::from_ref(&bc));
+    let deferred = s.ok(
+        tx(vec![set(2, &[("status", t("deferred"))])]),
+        project_v07_fresh("lane/x"),
+    );
+    let deferred_tip = deferred
+        .commit
+        .expect("ordinary SET B to deferred committed");
+    assert_ne!(deferred_tip, linked_tip);
+    let theirs = project_v07_committed(&s, "lane/x", deferred_tip);
+    let live_b = theirs.live(bc.0).expect("deferred B stays live");
+    assert_eq!(
+        (live_b.status.as_str(), live_b.resolution.as_str()),
+        ("deferred", "none")
+    );
+    assert_project_rows(&theirs, &declaration, std::slice::from_ref(&bc));
+
+    let merged = run_project_candidate(&command_base, &ours, &theirs, Op::Merge);
+    project_v07_assert_candidate(&merged, &declaration, &[ac.clone(), bc.clone()]);
+    let live_b = merged.st.live(bc.0).expect("merged deferred B stays live");
+    assert_eq!(
+        (live_b.status.as_str(), live_b.resolution.as_str()),
+        ("deferred", "none")
+    );
+    assert_project_lands(&merged);
+    assert_eq!(
+        active_or_retained,
+        [vec![project_cardinality(&ac)], vec![]],
+        "incoming V07 counts two active sources but omits the retained source"
+    );
+}
+
+#[test]
+fn project_forest_v07_preserves_nonforest_chain() {
+    use crate::schema::{Acyclic, Card};
+
+    let mut b = base();
+    let mut declaration = project_forest(0);
+    declaration.name = "test_v07_nonforest".into();
+    declaration.lq_name = "TEST_V07_NONFOREST".into();
+    declaration.acyclic = Acyclic::None;
+    declaration.card = Card::Chain1;
+    set_project_forest(&mut b, &declaration);
+    let [mut ab, mut bc] = [forest_row(1, 2), forest_row(2, 3)];
+    ab.1.kind.clone_from(&declaration.name);
+    bc.1.kind.clone_from(&declaration.name);
+    let o = with_project_rows(&b, std::slice::from_ref(&ab));
+    let t = with_project_rows(&b, std::slice::from_ref(&bc));
+    let merged = run_project_candidate(&b, &o, &t, Op::Merge);
+    project_v07_assert_candidate(&merged, &declaration, &[ab.clone(), bc]);
+    assert_eq!(merged.violations, [project_cardinality(&ab)]);
+}
+
 const FOREST_CYCLE: &str = "lies on a directed cycle";
 const FOREST_QUALIFIERS: &str = "requires directed edges and a positive depth bound";
 const INVALID_PROJECT_KEY: &str = "has an invalid project edge key";
