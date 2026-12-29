@@ -1034,7 +1034,7 @@ A class is stored as one `u8` code wherever a stored structure carries one: the 
 | 65 | `Cycle` | V03 ([F13 §5]); [RULES/merge-table] VA-016 | the combined precedence graph is acyclic (I5′); the declared-acyclic kinds |
 | 66 | `DanglingEdge` | V04 | structural edges have live endpoints (I2) |
 | 67 | `DepthExceeded` | V05 | the `parent` forest has depth ≤ 12 (I4); [F13] OP-13-06, confirmed at pass 1 (P1-21, S1-33) |
-| 68 | `Cardinality` | V07 | `duplicate_of` chains of length 1 (I7), `runs_in` ≤ 1, `answers` ≤ 1 active ([AR §3.3]); confirmed at pass 1 |
+| 68 | `Cardinality` | V07 | `duplicate_of` chains of length 1 (I7), `runs_in` ≤ 1, `answers` ≤ 1 active ([AR §3.3]); confirmed at pass 1. Includes independently enforced `card` limits on eligible project-forest rows ([F08 §8.4.6], [F08 §8.6]) |
 | 69 | `SchemaConflict` | V09 | schema conformance, strengthening included (I11) |
 | 70 | `QueryInvalid` | V10 (§12.5) | every named query in scope parses and binds ([50] F18) |
 | 71 | `QueryCycle` | V11 (§12.5) | the named-query call graph is acyclic ([50] F18) |
@@ -1269,8 +1269,8 @@ and [AR §13], not here. The display spelling inside LQ replacement texts is `HO
     VA-005, VA-007, VA-008 and VA-013 carry codes 67, 68 and 72. **Decided 2026-09-28** (owner question OQ-M-1, option
     (a)): the owner accepted the changed rows, the VA-005, VA-007, VA-008 and VA-013 codes among them.
 15. **Three new structural classes** (§12.2, closing [F13] OP-13-06 as proposed there): `DepthExceeded` (67),
-    `Cardinality` (68, `duplicate_of`, `runs_in`, `answers`) and `PlanMask` (72). [AR §5a.8] names none; classes are frozen
-    format, so pass 1 confirms them.
+    `Cardinality` (68, `duplicate_of`, `runs_in`, `answers`) and `PlanMask` (72). Before pass 1, [AR §5a.8] named none of these classes.
+    Pass 1 confirmed them as frozen-format classes.
 16. **E405 rule texts and E409 cases for WP-19.** [LQ/errors §5.5]'s E405 `<rule>` list lacks `QueryInvalid`, the
     `runs_in` and `answers` cardinalities and schema conformance. Proposals: `named queries bind (QueryInvalid)`,
     `at most one <edge> (cardinality)`, `schema conformance (I11)`. [F08 §11.3]'s refusal of `rm` on a root node needs an E409
