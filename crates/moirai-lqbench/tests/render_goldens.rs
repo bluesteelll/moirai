@@ -7,6 +7,7 @@ use std::num::NonZeroU64;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use moirai_lqbench::footer::BudgetUse;
 use moirai_lqbench::header::{self, PartCounts, SearchDisplay, SearchScope, SearchTier};
 use moirai_lqbench::input::{
     self, AcrossGroup, AcrossValue, BlockerReason, BlockerRow, Body, BoundTree, CanonicalPath,
@@ -18,8 +19,9 @@ use moirai_lqbench::input::{
     ViolationFacts,
 };
 use moirai_lqbench::render::{
-    DetailUidDisplay, render, render_compact_nodes, render_compact_nodes_with_extras,
-    render_compact_tree, render_for_read, render_with_detail_uids, render_with_search,
+    DetailUidDisplay, render, render_compact_nodes, render_compact_nodes_with_budget_use,
+    render_compact_nodes_with_extras, render_compact_tree, render_for_read, render_with_budget_use,
+    render_with_detail_uids, render_with_search,
 };
 use moirai_lqbench::shape::{render_body, render_table};
 use serde_json::{Map, Value, json};
@@ -1253,11 +1255,7 @@ fn compact_node_pages() -> (Input, Value) {
     (typed, wire)
 }
 
-#[test]
-fn compact_node_envelope_keeps_status_flags_and_order() {
-    let (typed, wire) = compact_node_pages();
-    let loaded = input::load(&wire.to_string()).expect("synthetic compact page loads");
-    assert_eq!(typed, loaded);
+fn compact_node_envelope_parts() -> [&'static str; 4] {
     let header = "branch: main | rev 7 | 15 rows | dropped 15 | schema v2\n";
     let echo = "reads: sample T cards | r7\n";
     let rows = concat!(
@@ -1281,6 +1279,15 @@ fn compact_node_envelope_keeps_status_flags_and_order() {
         "N01: sample notice\n",
         "dropped: node keys on 15 rows (use --json or --limit 3)\n",
     );
+    [header, echo, rows, footer]
+}
+
+#[test]
+fn compact_node_envelope_keeps_status_flags_and_order() {
+    let (typed, wire) = compact_node_pages();
+    let loaded = input::load(&wire.to_string()).expect("synthetic compact page loads");
+    assert_eq!(typed, loaded);
+    let [header, echo, rows, footer] = compact_node_envelope_parts();
     let expected = format!("{header}{echo}{rows}{footer}");
     let mut differences = Vec::new();
     for (route, input) in [("typed", &typed), ("loaded", &loaded)] {
@@ -2210,6 +2217,202 @@ fn shape_detail_dropped() {
 #[test]
 fn footer_dropped_bodies() {
     check_case("footer-dropped-bodies");
+}
+
+fn dropped_bodies_input() -> Input {
+    let mut node = compact_node(512, "task", "open", "Audit the projection");
+    node.priority = Some(3);
+    Input {
+        header: Header::base("lane/u18-footer-bodies", 1203, None, 1),
+        reads: Vec::new(),
+        body: Body {
+            shape: Shape::Detail,
+            columns: Vec::new(),
+            rows: vec![Row::Detail(Box::new(input::DetailRow {
+                node,
+                fields: vec![input::DetailField {
+                    name: "work_kind".to_owned(),
+                    code: 4,
+                    decl: 20,
+                    value: LqValue::Enum("audit".to_owned()),
+                }],
+                body: None,
+            }))],
+        },
+        footer: Footer {
+            live_page: false,
+            duplicate_rows: 0,
+            bodies_dropped: true,
+            diagnostics: vec![
+                input::Diagnostic {
+                    code: "W04".to_owned(),
+                    class: input::DiagClass::Warning,
+                    message: "filtering on body scans <n> bodies (charged to the work budget)"
+                        .to_owned(),
+                    detail: Vec::new(),
+                    count: Some(2),
+                },
+                input::Diagnostic {
+                    code: "N04".to_owned(),
+                    class: input::DiagClass::Notice,
+                    message: "lane/u18-a@2026-03-04T05:06Z resolved to rev 1187 c1a2b3c4"
+                        .to_owned(),
+                    detail: Vec::new(),
+                    count: None,
+                },
+            ],
+        },
+    }
+}
+
+fn check_budget_use_routes(
+    routes: &[(&str, input::LoadResult<String>)],
+    legacy: &str,
+    drop_footer: &str,
+    budget_line: &str,
+) {
+    let selected = format!("{legacy}{budget_line}");
+    let comparisons: Vec<_> = routes
+        .iter()
+        .map(|(_, actual)| {
+            (
+                actual.as_deref() == Ok(legacy),
+                actual.as_deref() == Ok(selected.as_str()),
+            )
+        })
+        .collect();
+    let legacy_drop_matches = legacy.ends_with(drop_footer);
+    if legacy_drop_matches && comparisons.iter().all(|&(_, matches)| matches) {
+        return;
+    }
+
+    eprintln!("legacy_expectation={legacy:?}");
+    eprintln!("selected_expectation={selected:?}");
+    eprintln!("legacy_drop_matches={legacy_drop_matches}");
+    for ((route, actual), (legacy_match, selected_match)) in routes.iter().zip(comparisons) {
+        match actual {
+            Ok(actual) => eprintln!(
+                "route={route} legacy_match={legacy_match} selected_match={selected_match} actual={actual:?}"
+            ),
+            Err(error) => eprintln!(
+                "route={route} legacy_match={legacy_match} selected_match={selected_match} error={error:?}"
+            ),
+        }
+    }
+    panic!("budget-use routes differ from the expected envelope");
+}
+
+fn check_budget_use_after_dropped_bodies(budget_use: &[BudgetUse<'_>], budget_line: &str) {
+    let typed = dropped_bodies_input();
+    let typed_selected = render_with_budget_use(&typed, budget_use);
+    let loaded = cases()
+        .get("footer-dropped-bodies")
+        .ok_or_else(|| "footer-dropped-bodies is missing from cases.json".to_owned())
+        .and_then(input::load_value);
+    let mut routes = vec![
+        ("typed", Ok(typed_selected)),
+        (
+            "loaded",
+            loaded
+                .as_ref()
+                .map_err(Clone::clone)
+                .map(|input| render_with_budget_use(input, budget_use)),
+        ),
+    ];
+    if budget_use.is_empty() {
+        routes.extend([
+            ("typed-legacy", Ok(render(&typed))),
+            (
+                "loaded-legacy",
+                loaded.as_ref().map_err(Clone::clone).map(render),
+            ),
+        ]);
+    }
+
+    check_budget_use_routes(
+        &routes,
+        &golden_text("footer-dropped-bodies"),
+        "dropped: bodies (add --full)\n",
+        budget_line,
+    );
+}
+
+fn check_budget_use_after_compact_node_keys(budget_use: &[BudgetUse<'_>], budget_line: &str) {
+    let (typed, wire) = compact_node_pages();
+    let suggested_limit = NonZeroU64::new(3).unwrap();
+    let typed_selected = render_compact_nodes_with_budget_use(&typed, suggested_limit, budget_use);
+    let loaded = input::load(&wire.to_string());
+    let mut routes = vec![
+        ("typed", typed_selected),
+        (
+            "loaded",
+            loaded.as_ref().map_err(Clone::clone).and_then(|input| {
+                render_compact_nodes_with_budget_use(input, suggested_limit, budget_use)
+            }),
+        ),
+    ];
+    if budget_use.is_empty() {
+        routes.extend([
+            (
+                "typed-legacy",
+                render_compact_nodes(&typed, suggested_limit),
+            ),
+            (
+                "loaded-legacy",
+                loaded
+                    .as_ref()
+                    .map_err(Clone::clone)
+                    .and_then(|input| render_compact_nodes(input, suggested_limit)),
+            ),
+        ]);
+    }
+
+    check_budget_use_routes(
+        &routes,
+        &compact_node_envelope_parts().concat(),
+        "N01: sample notice\ndropped: node keys on 15 rows (use --json or --limit 3)\n",
+        budget_line,
+    );
+}
+
+#[test]
+fn footer_budget_use_after_dropped_bodies() {
+    let budget_use = [
+        ("deadline-mcp", 1901, 2000),
+        ("work", 1_203_441, 2_000_000),
+        ("wmem", 15_200, 16_000),
+        ("deadline-cli", 1500, 2000),
+        ("bytes", 7900, 8000),
+        ("mem", 65_000, 80_000),
+    ]
+    .map(|(key, used, limit)| BudgetUse { key, used, limit });
+    check_budget_use_after_dropped_bodies(
+        &budget_use,
+        concat!(
+            "budget: deadline-mcp 1,901/2,000 ms, work 1,203,441/2,000,000, wmem 15,200/16,000 B, ",
+            "deadline-cli 1,500/2,000 ms, bytes 7,900/8,000 B, mem 65,000/80,000 B\n",
+        ),
+    );
+}
+
+#[test]
+fn footer_budget_use_after_compact_node_keys() {
+    let budget_use = [("work", 996, 1000), ("deadline-mcp", 1901, 2000)]
+        .map(|(key, used, limit)| BudgetUse { key, used, limit });
+    check_budget_use_after_compact_node_keys(
+        &budget_use,
+        "budget: work 996/1,000, deadline-mcp 1,901/2,000 ms\n",
+    );
+}
+
+#[test]
+fn footer_budget_use_omits_empty_after_dropped_bodies() {
+    check_budget_use_after_dropped_bodies(&[], "");
+}
+
+#[test]
+fn footer_budget_use_omits_empty_after_compact_node_keys() {
+    check_budget_use_after_compact_node_keys(&[], "");
 }
 
 #[test]
