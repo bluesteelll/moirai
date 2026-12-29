@@ -717,6 +717,8 @@ fn flagged_gates_allows_claim_and_refuses_completion() {
 
 #[test]
 fn deleting_verdict_with_drop_notify_names_the_task_in_complete_affected() {
+    use crate::lq::eval::{QueryReq, V};
+
     let task_id = Nid(1);
     let verdict_id = Nid(2);
     let main_snapshot = |s: &S| s.st.snapshot("main", s.st.dag.live("main").unwrap().tip);
@@ -883,6 +885,39 @@ fn deleting_verdict_with_drop_notify_names_the_task_in_complete_affected() {
             stored.affected, expected_affected,
             "{case}: stored affected list"
         );
+
+        let parent = before.commit.expect("the delete has a parent commit");
+        let feed_query = format!(
+            "CALL changes(since: s{parent}) YIELD seq, ref, commit, node, op, aspect, name, affected \
+             WHERE name = 'GATES' RETURN seq, ref, commit, node, op, aspect, name, affected"
+        );
+        let rows =
+            s.st.query(&QueryReq::lq(&feed_query), &orch())
+                .expect("the change feed is readable")
+                .rows;
+        if linked {
+            let delete_seq =
+                i64::try_from(commit).expect("the delete sequence fits in an LQ integer");
+            assert_eq!(
+                rows,
+                [vec![
+                    V::Int(delete_seq),
+                    V::text("main"),
+                    V::Rev(commit),
+                    V::Node(verdict_id),
+                    V::text("-"),
+                    V::text("edge"),
+                    V::text("GATES"),
+                    V::List(vec![V::Node(task_id), V::Node(verdict_id)]),
+                ]],
+                "{case}: GATES removal feed row"
+            );
+        } else {
+            assert!(
+                rows.is_empty(),
+                "{case}: unexpected GATES feed rows {rows:?}"
+            );
+        }
 
         if initially_gated {
             let completed = s.run(complete_task(), orch());

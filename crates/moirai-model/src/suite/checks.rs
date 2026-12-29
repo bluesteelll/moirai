@@ -4467,18 +4467,45 @@ fn policy_reassign_moves_scoped_to_to_the_parent_area() {
     // The plain restrict refuses: a `scoped_to` edge references the area.
     s.refused(del(2, None), orch(), "E409");
     s.ok(del(2, Some("reassign")), orch());
-    let tip = s.st.dag.live("main").and_then(|x| x.tip);
-    let st = s.st.dag.state_at(tip, &s.st.alloc);
-    let dsts: Vec<(String, Nid)> = st.nodes[&Nid(3)]
-        .out
-        .keys()
-        .map(|k| (k.kind.clone(), k.dst))
-        .collect();
-    assert_eq!(dsts, vec![("scoped_to".to_string(), Nid(1))]);
-    assert!(!st.nodes[&Nid(2)].live());
+    let main_tip = |s: &S| s.st.dag.live("main").expect("main is live").tip;
+    let scope_state = |s: &S, tip| {
+        let st = s.st.dag.state_at(tip, &s.st.alloc);
+        let note = &st.nodes[&Nid(3)];
+        let outgoing: Vec<_> = note
+            .out
+            .keys()
+            .map(|edge| (edge.kind.clone(), edge.dst))
+            .collect();
+        (
+            st.nodes[&Nid(1)].live(),
+            st.nodes[&Nid(2)].live(),
+            note.live(),
+            outgoing,
+        )
+    };
+    let before_tip = main_tip(&s);
+    let before_scope = scope_state(&s, before_tip);
+    assert_eq!(
+        before_scope,
+        (true, false, true, vec![("scoped_to".to_string(), Nid(1))]),
+        "EG-025: the child is deleted and the live note retains its scope on the live root"
+    );
+
     // EG-026: #1 has no parent area to reassign to.
     let r = s.refused(del(1, Some("reassign")), orch(), "E409");
-    assert!(keys(&r).contains(&"written"), "{:?}", r.error);
+    let error = r.error.expect("the root Area deletion was refused");
+    let written = error
+        .keys
+        .iter()
+        .find_map(|(key, value)| (key == "written").then_some(value));
+    assert_eq!(written, Some(&Kv::Bool(false)), "EG-026: written");
+    let after_tip = main_tip(&s);
+    assert_eq!(after_tip, before_tip, "EG-026: main tip after refusal");
+    assert_eq!(
+        scope_state(&s, after_tip),
+        before_scope,
+        "EG-026: scope state after refusal"
+    );
 }
 
 /// [LQ/errors §5.5], §5.7 (spec sync 2b S2B-F-41): E406's verb-level cases refuse the call as a whole, so their
