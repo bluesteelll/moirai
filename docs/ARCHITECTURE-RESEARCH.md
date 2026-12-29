@@ -2426,7 +2426,7 @@ Owner decision #32 (§11, decided 2026-09-26): moirai is designed for all three 
 
 **Per-OS mapping** (compact; [80 §2] names every call):
 
-| Concern | Windows (built in M1–M11) | Linux (port) | macOS (port) |
+| Concern | Windows (OS layer built in M0, certified in M1) | Linux (port) | macOS (port) |
 |---|---|---|---|
 | Lock bytes (beyond EOF on `LOCK`; user-space ownership first) | `LockFileEx`; bounded wait: overlapped + `WaitForSingleObject` + `CancelIoEx` | OFD locks (`F_OFD_SETLK[W]`); bounded wait: a waiter thread | OFD locks (public SDK of macOS 14); waiter thread |
 | `durable` / `durable+meta` | `NtFlushBuffersFileEx(DATA_SYNC_ONLY)` / `FlushFileBuffers` | `fdatasync` / `fsync` | `F_FULLFSYNC` / `F_FULLFSYNC` |
