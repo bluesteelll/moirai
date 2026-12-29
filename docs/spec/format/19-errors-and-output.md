@@ -1167,9 +1167,8 @@ The `Violation{class, description, suggested}` op ([AR §4.3], [F06 §7.7]) carr
 
 ### 12.7 Rendering
 
-A violation renders as [LQ/envelope §5.10] says: `<skey> <class> <description>`, then
-`  suggested: <suggested>, then moirai merge --continue <src> --into <dst>`. In a `staged` error text (§10.2) each is one
-detail line `<skey> <class> <description>`. A conflict renders as [LQ/envelope §5.10] says.
+A violation renders as [LQ/envelope §5.10] says. In a `staged` error text (§10.2) each is one detail line
+`<skey> <class> <description>`. A conflict renders as [LQ/envelope §5.10] says.
 
 ## Coverage
 
