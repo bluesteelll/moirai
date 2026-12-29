@@ -1369,7 +1369,7 @@ The verbs are those of §3.1. The rules of [AR §7.1] and [16 §6.10] apply:
 - ids first, one line per record, deterministic order;
 - `--ids` and `--json v1`;
 - exit codes 0–10;
-- every result starts with [AR §7.1]'s header `branch: <ref> | rev <seq> | <n> rows`, and every file-bearing result adds `files @ <tree> (<git branch> <HEAD>, dirty N)`, or `files: no tree bound`, or a `reading only` note (§5.1);
+- an ordinary text read result starts with [AR §7.1]'s header (for example, `branch: <ref> | rev <seq> | <n> rows`). A file-bearing result adds `files @ …` or `files: no tree bound` on line 1. See [F19 §4.3] for the tree display label, displayed Git fields and optional dirty count and age. A file-bearing result read from a reader tree keeps `files @ …` on line 1 and adds the `reading only` note on line 2 (§5.1, [F19 §4.4]);
 - bare ids and bare `aN`.
 
 `links check --json v1` emits one object per link:
