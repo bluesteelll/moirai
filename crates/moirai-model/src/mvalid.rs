@@ -130,7 +130,7 @@ fn validate_ordered(
     }
     v05_forest(&mut v, st);
     v06_supersedes(&mut v, st, o);
-    v07_cardinality(&mut v, st);
+    v07_cardinality(&mut v, st, &schema_scope);
     v08_path_claims(&mut v, st, sides);
     v09_schema(&mut v, st, schema_scope);
     v10_v11_queries(&mut v, st, o, sides);
@@ -537,31 +537,58 @@ fn v06_supersedes(v: &mut V<'_>, st: &mut State, o: &State) {
 
 /// V07: `duplicate_of` chains of length 1 (I7), `max-1-per-src` (`runs_in`), `max-1-active-per-dst` (`answers`); each
 /// instance keyed by its greatest offending edge key in canonical order ([F12 §7.9]).
-fn v07_cardinality(v: &mut V<'_>, st: &State) {
+fn v07_cardinality(v: &mut V<'_>, st: &State, schema_scope: &SchemaScope) {
+    let project_forests: BTreeMap<_, _> = match schema_scope {
+        SchemaScope::Ordinary => st
+            .schema
+            .project_forests()
+            .map(|edge| (edge.name.as_str(), edge))
+            .collect(),
+        SchemaScope::PerNode => BTreeMap::new(),
+    };
     let mut groups: Vec<Vec<Key>> = Vec::new();
     let mut per_dst: BTreeMap<(String, Nid), Vec<Key>> = BTreeMap::new();
-    for (n, x) in &st.nodes {
-        if !x.live() {
+    let mut project_chain_sources = BTreeSet::new();
+    let mut project_chains = Vec::new();
+    for (&n, x) in &st.nodes {
+        let live = x.live();
+        if !live && project_forests.is_empty() {
             continue;
         }
         let mut per_src: BTreeMap<&str, Vec<Key>> = BTreeMap::new();
-        for k in x.out.keys() {
-            let Some(e) = st.schema.edge(&k.kind) else {
-                continue;
+        for (k, props) in &x.out {
+            let kind = k.kind.as_str();
+            let project = project_forests.get(kind).copied();
+            let edge = if let Some(edge) = project {
+                if crate::inv::eligible_forest_destination(st, x, (n, k), props, edge).is_err() {
+                    continue;
+                }
+                edge
+            } else {
+                if !live {
+                    continue;
+                }
+                let Some(edge) = st.schema.edge(kind) else {
+                    continue;
+                };
+                edge
             };
-            let key = Key::Node(*n, Aspect::Edge(k.clone()));
-            match e.card {
+            let key = Key::Node(n, Aspect::Edge(k.clone()));
+            match edge.card {
                 Card::Chain1 => {
-                    per_src.entry(&k.kind).or_default().push(key.clone());
-                    let target_dup = st
+                    per_src.entry(kind).or_default().push(key.clone());
+                    if project.is_some() {
+                        project_chain_sources.insert((n, kind));
+                        project_chains.push(((k.dst, kind), key));
+                    } else if st
                         .live(k.dst)
-                        .is_some_and(|y| y.out.keys().any(|j| j.kind == k.kind));
-                    if target_dup {
+                        .is_some_and(|y| y.out.keys().any(|j| j.kind == kind))
+                    {
                         groups.push(vec![key]);
                     }
                 }
-                Card::Max1PerSrc => per_src.entry(&k.kind).or_default().push(key),
-                Card::Max1ActivePerDst if k.kind != "supersedes" && active(st, *n) => {
+                Card::Max1PerSrc => per_src.entry(kind).or_default().push(key),
+                Card::Max1ActivePerDst if kind != "supersedes" && active(st, n) => {
                     per_dst
                         .entry((k.kind.clone(), k.dst))
                         .or_default()
@@ -571,6 +598,12 @@ fn v07_cardinality(v: &mut V<'_>, st: &State) {
             }
         }
         groups.extend(per_src.into_values().filter(|g| g.len() > 1));
+    }
+    // Project chains use the same admitted population for the first row and its continuation.
+    for (destination, key) in project_chains {
+        if project_chain_sources.contains(&destination) {
+            groups.push(vec![key]);
+        }
     }
     groups.extend(per_dst.into_values().filter(|g| g.len() > 1));
     let mut found: Vec<(Key, String, String)> = Vec::new();

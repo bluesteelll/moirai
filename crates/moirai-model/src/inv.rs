@@ -716,7 +716,8 @@ fn collect_project_forest_issues(st: &State, scope: ForestRows) -> ProjectForest
     issues
 }
 
-fn eligible_forest_destination<'a>(
+/// The destination of an admitted forward forest row, before independent local conformance checks.
+pub(crate) fn eligible_forest_destination<'a>(
     st: &'a State,
     source: &Node,
     (src, key): ForestRow<'_>,
