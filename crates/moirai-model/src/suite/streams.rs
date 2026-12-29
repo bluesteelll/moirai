@@ -5314,6 +5314,100 @@ fn i8_reopened_leaf_supports_claim_start_first_write_and_complete() {
 }
 
 #[test]
+fn i8_reopened_task_direct_set_done_respects_blocking_verdict() {
+    use crate::state::EdgeKey;
+
+    let mut unlinked = i8_leaf(true);
+    i8_fixture_write(
+        &mut unlinked,
+        tx(vec![node(
+            "v",
+            "verdict",
+            &[
+                ("title", t("Blocking verdict")),
+                ("outcome", t("fail_fixable")),
+            ],
+        )]),
+        "main",
+        "direct-close-seed",
+    );
+    let before = i8_snapshot(&unlinked, "main");
+    let target = i8_fixture_id(&before, "Task");
+    let verdict = i8_fixture_id(&before, "Blocking verdict");
+    let task = i8_snap_node(&before, target.0);
+    let verdict_node = &i8_snap_node(&before, verdict.0).node;
+    let reopen_count = i8_counter_at(task);
+    assert_eq!((i8_pair(task), reopen_count), (("reopened", "none"), 1));
+    assert_eq!(
+        (
+            verdict_node.kind.as_str(),
+            verdict_node.status.as_str(),
+            verdict_node.text("outcome")
+        ),
+        ("verdict", "open", Some("fail_fixable"))
+    );
+    let gate = EdgeKey {
+        kind: "gates".into(),
+        dst: target,
+        disc: None,
+    };
+    assert!(!verdict_node.out.contains_key(&gate));
+
+    let mut connected = S {
+        st: unlinked.st.clone(),
+    };
+    i8_fixture_write(
+        &mut connected,
+        tx(vec![link(verdict.0, "gates", target.0)]),
+        "main",
+        "direct-close-link",
+    );
+    let connected_before = i8_snapshot(&connected, "main");
+    assert_eq!(connected_before.nodes.len(), before.nodes.len());
+    assert_eq!(i8_snap_node(&connected_before, target.0).node, task.node);
+    let mut connected_verdict = i8_snap_node(&connected_before, verdict.0).node.clone();
+    let gate_props = connected_verdict.out.remove(&gate);
+    assert_eq!(&connected_verdict, verdict_node);
+
+    let close = tx(vec![i8_close(target.0)]);
+    let connected_tip = i8_fixture_tip(&connected, "main");
+    let e = i8_refused(
+        &mut connected,
+        close.clone(),
+        i8_key("direct-close-connected"),
+        "E404",
+    );
+    assert!(
+        e.detail
+            .contains(&format!("{target} is gated by verdict {verdict}")),
+        "{e}"
+    );
+    // Check the saved pre-close edge after the refusal, so omitting it exercises the refusal itself.
+    let props = gate_props.expect("ordinary gate with the exact endpoints");
+    assert_eq!(
+        (props.flagged, props.pinned, props.anchor),
+        (false, None, None)
+    );
+    assert_eq!(i8_fixture_tip(&connected, "main"), connected_tip);
+    let refused = i8_snapshot(&connected, "main");
+    let task = i8_snap_node(&refused, target.0);
+    assert_eq!(
+        (i8_pair(task), i8_counter_at(task)),
+        (("reopened", "none"), reopen_count)
+    );
+
+    let accepted = i8_fixture_write(&mut unlinked, close, "main", "direct-close-unlinked");
+    let completed = i8_snapshot(&unlinked, "main");
+    let task = i8_snap_node(&completed, target.0);
+    assert_eq!(completed.commit, accepted.commit);
+    assert_eq!(
+        (i8_pair(task), i8_counter_at(task)),
+        (("done", "completed"), reopen_count)
+    );
+    assert_eq!(&i8_snap_node(&completed, verdict.0).node, verdict_node);
+}
+
+#[test]
 fn i8_reopened_first_write_refuses_task_lease_released_in_same_tx() {
     use crate::err::Kv;
 
