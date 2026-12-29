@@ -885,8 +885,8 @@ governs eligible rows.
 
 Reading and decoding held historical definitions and rows use their held identity. Exact keyed replay still uses the
 recorded result without the fresh checks ([API §9.9]). Apply written-view conformance at the existing I11 enforcement
-points. [F13] lists these points (EP-W4 and the merge validator V09) and gates. At merge, V09 keeps its ordinary
-structural `SchemaConflict` outcome.
+points. [F13] lists these points (EP-W4 and the merge validator V09) and gates. At merge, use the ordinary V09
+structural `SchemaConflict` reporting rules in [F12 §7.9](12-vcs.md#79-violation-keys).
 
 ## 9. The core schema, version 1
 
