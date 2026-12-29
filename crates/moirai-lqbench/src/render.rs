@@ -1,5 +1,5 @@
-//! §2.4's order: the header line, any reader note, the reading echo, the body, the footer block and any supplied
-//! page continuation, each line ended by LF.
+//! §2.4's order: the header line, any reader note, the reading echo, the body and the footer block.
+//! Each line ends with LF. A supplied page continuation is the last optional part of the footer (§6.1).
 
 use std::fmt::Write as _;
 use std::num::NonZeroU64;
