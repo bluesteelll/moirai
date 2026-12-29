@@ -65,7 +65,19 @@ pub fn validate(
     uid: &dyn Fn(Nid) -> Uid,
 ) -> Found {
     let repoint_sides = (!dst_plan && matches!(op, Op::Merge | Op::Sync)).then_some(sides);
-    validate_ordered(st, sides, dst_plan, skipped, repoint_sides, uid)
+    let schema_scope = match op {
+        Op::Merge | Op::Sync | Op::Revert | Op::CherryPick => SchemaScope::Ordinary,
+        Op::Virtual => SchemaScope::PerNode,
+    };
+    validate_ordered(
+        st,
+        sides,
+        dst_plan,
+        skipped,
+        repoint_sides,
+        schema_scope,
+        uid,
+    )
 }
 
 /// Runs the same ordered validators on an initial foreign removal against its real first parent.
@@ -74,7 +86,12 @@ pub(crate) fn validate_foreign_removal(
     parent: &State,
     uid: &dyn Fn(Nid) -> Uid,
 ) -> Found {
-    validate_ordered(st, [parent; 3], false, &[], None, uid)
+    validate_ordered(st, [parent; 3], false, &[], None, SchemaScope::PerNode, uid)
+}
+
+enum SchemaScope {
+    Ordinary,
+    PerNode,
 }
 
 fn validate_ordered(
@@ -83,6 +100,7 @@ fn validate_ordered(
     dst_plan: bool,
     skipped: &[Nid],
     repoint_sides: Option<[&State; 3]>,
+    schema_scope: SchemaScope,
     uid: &dyn Fn(Nid) -> Uid,
 ) -> Found {
     let mut v = V {
@@ -114,7 +132,7 @@ fn validate_ordered(
     v06_supersedes(&mut v, st, o);
     v07_cardinality(&mut v, st);
     v08_path_claims(&mut v, st, sides);
-    v09_schema(&mut v, st);
+    v09_schema(&mut v, st, schema_scope);
     v10_v11_queries(&mut v, st, o, sides);
     if dst_plan {
         v12_plan_mask(&mut v, st, o);
@@ -620,9 +638,9 @@ fn v08_path_claims(v: &mut V<'_>, st: &mut State, sides: [&State; 3]) {
     }
 }
 
-/// V09 (I11): every node conforms to the merged schema ([F08 §8.6]); one violation per non-conforming node, keyed by
-/// its first non-conforming key in canonical order ([F12 §7.9]).
-fn v09_schema(v: &mut V<'_>, st: &State) {
+/// V09 (I11): nodes and project forest rows conform to the merged schema ([F08 §8.6]).
+/// Ordinary merge reports the first offending key of the least offending source UID ([F12 §7.9]).
+fn v09_schema(v: &mut V<'_>, st: &State, scope: SchemaScope) {
     let s = &st.schema;
     let mut found = Vec::new();
     for (n, x) in &st.nodes {
@@ -633,7 +651,7 @@ fn v09_schema(v: &mut V<'_>, st: &State) {
                 key(Aspect::Existence),
                 format!("kind {} is not in the schema", x.kind),
             ));
-            found.push(first(v, st, bad));
+            found.push((*n, first(v, st, bad)));
             continue;
         };
         if s.value(&x.kind, "status", &x.status).is_none() {
@@ -716,12 +734,45 @@ fn v09_schema(v: &mut V<'_>, st: &State) {
             }
         }
         if !bad.is_empty() {
-            found.push(first(v, st, bad));
+            found.push((*n, first(v, st, bad)));
         }
     }
+    let found = match scope {
+        SchemaScope::PerNode => found,
+        SchemaScope::Ordinary => {
+            let issues = crate::inv::merge_project_forest_issues(st);
+            let graph_rows = issues.forest.into_iter().flat_map(|failure| {
+                let detail = failure.detail();
+                failure.rows.into_iter().map(move |row| (row, detail))
+            });
+            let forest =
+                issues
+                    .ordinary
+                    .into_iter()
+                    .chain(graph_rows)
+                    .map(|((src, edge), detail)| {
+                        let key = Key::Node(src, Aspect::Edge(edge.clone()));
+                        let detail = format!("{} {detail}", v.text(&key));
+                        (src, (key, detail))
+                    });
+            // F12 §7.9 chooses the stored offending source first. A symmetric
+            // edge's canonical key can instead start with its destination UID.
+            // Leading with existing reasons preserves the first cause on equal keys.
+            found
+                .into_iter()
+                .chain(forest)
+                .min_by(|(src, (key, _)), (other_src, (other_key, _))| {
+                    (v.uid)(*src)
+                        .cmp(&(v.uid)(*other_src))
+                        .then_with(|| v.ck(st, key).cmp(&v.ck(st, other_key)))
+                })
+                .into_iter()
+                .collect()
+        }
+    };
     let found: Vec<(Key, String, String)> = found
         .into_iter()
-        .map(|(k, d)| {
+        .map(|(_, (k, d))| {
             let t = v.text(&k);
             (k, d, format!("moirai resolve '{t}' --take ours"))
         })
