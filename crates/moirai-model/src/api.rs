@@ -1604,6 +1604,8 @@ pub fn normalize_message(m: &str) -> Res<String> {
     crate::canon::normalise_message(m)
 }
 
+pub(crate) type MergeContinueObserver<'a> = &'a mut dyn FnMut(&[crate::merge::Violation]);
+
 impl Store {
     /// A stream at its start: the initial environment and no store.
     pub fn new() -> Store {
@@ -1645,6 +1647,29 @@ impl Store {
 
     /// Runs one command of the stream ([API §2.1]) and returns its result.
     pub fn run(&mut self, cmd: &Cmd, ctx: &Ctx) -> Reply {
+        self.run_with_merge_continue_observer(cmd, ctx, None)
+    }
+
+    /// Runs one command and lends the original ordered violations of a fresh continuation of a staged merge.
+    ///
+    /// The callback runs synchronously once if that continuation reaches projection, including dry runs and empty
+    /// results. Keep the callback non-panicking and associate any saved observations with the returned reply.
+    /// Landing can still fail after the callback.
+    pub fn run_with_merge_continue_violations(
+        &mut self,
+        cmd: &Cmd,
+        ctx: &Ctx,
+        observe: &mut dyn FnMut(&[crate::merge::Violation]),
+    ) -> Reply {
+        self.run_with_merge_continue_observer(cmd, ctx, Some(observe))
+    }
+
+    fn run_with_merge_continue_observer(
+        &mut self,
+        cmd: &Cmd,
+        ctx: &Ctx,
+        observe: Option<MergeContinueObserver<'_>>,
+    ) -> Reply {
         self.n += 1;
         let write = !matches!(
             cmd,
@@ -1667,7 +1692,7 @@ impl Store {
             before.without = None;
             before.reserved = None;
             let bulk = bulk_class(cmd, ctx) || self.moves_a_directory(cmd, ctx);
-            let _ = self.dispatch(cmd, ctx);
+            let _ = self.dispatch(cmd, ctx, None);
             self.reserved = bulk.then(|| {
                 let mut r = before.clone();
                 r.next_id = self.next_id;
@@ -1684,7 +1709,7 @@ impl Store {
                 .key("key", ctx.key.clone()),
             );
         }
-        match self.dispatch(cmd, ctx) {
+        match self.dispatch(cmd, ctx, observe) {
             Ok(r) => r,
             Err(e) => Reply::refused(e),
         }
@@ -1713,7 +1738,12 @@ impl Store {
         }
     }
 
-    fn dispatch(&mut self, cmd: &Cmd, ctx: &Ctx) -> Res<Reply> {
+    fn dispatch(
+        &mut self,
+        cmd: &Cmd,
+        ctx: &Ctx,
+        observe: Option<MergeContinueObserver<'_>>,
+    ) -> Res<Reply> {
         match cmd {
             Cmd::EnvClock(a) => {
                 self.env.clock(a);
@@ -2011,7 +2041,7 @@ impl Store {
                 ctx,
             ),
             Cmd::MergeContinue { src, into } => {
-                self.merge_continue(src.as_deref(), into.as_deref(), ctx)
+                self.merge_continue(src.as_deref(), into.as_deref(), ctx, observe)
             }
             Cmd::MergeAbort { src, into } => self.merge_abort(src.as_deref(), into.as_deref(), ctx),
             Cmd::Sync { lane, check } => self.sync_cmd(lane.as_deref(), *check, ctx),
@@ -4262,7 +4292,7 @@ impl Store {
             return self.procedure_moving(name, params.to_vec(), move_lease, ctx);
         }
         if let Some(cmd) = file_mutation(name, params)? {
-            return self.dispatch(&cmd, ctx);
+            return self.dispatch(&cmd, ctx, None);
         }
         let caller = self.resolve_keyed(ctx, false, move_lease)?;
         let tip = self.dag.live(&caller.branch).and_then(|r| r.tip);
