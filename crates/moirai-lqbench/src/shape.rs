@@ -706,13 +706,33 @@ pub fn render_table(body: &Body) -> String {
         }
         _ => (body.columns.as_slice(), body.rows.as_slice()),
     };
+    render_table_grid(columns, body_rows, std::iter::empty())
+}
+
+/// Renders the grid using the supplied ordered positions of reserved body marks.
+pub(crate) fn render_table_grid(
+    columns: &[String],
+    body_rows: &[Row],
+    body_positions: impl Iterator<Item = (usize, usize)>,
+) -> String {
+    let mut body_positions = body_positions.peekable();
     let mut rows: Vec<Vec<String>> = Vec::new();
     if !columns.is_empty() {
         rows.push(columns.to_vec());
     }
-    for row in body_rows {
+    for (row_index, row) in body_rows.iter().enumerate() {
         if let Row::Cells(cells) = row {
-            rows.push(cells.iter().map(render_value).collect());
+            let cells = cells.iter().enumerate().map(|(column_index, cell)| {
+                if body_positions
+                    .next_if_eq(&(row_index, column_index))
+                    .is_some()
+                {
+                    "{body}".to_owned()
+                } else {
+                    render_value(cell)
+                }
+            });
+            rows.push(cells.collect());
         }
     }
     let width = rows.iter().map(Vec::len).max().unwrap_or(0);

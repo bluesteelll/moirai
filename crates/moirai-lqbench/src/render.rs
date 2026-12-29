@@ -11,9 +11,10 @@ use crate::footer::{
 use crate::header::{
     SearchDisplay, ordinary_header_parts, render_compact_header, render_header, render_reader_note,
 };
-use crate::input::{Input, LoadResult, Rev, Row, Shape, View};
+use crate::input::{DetailBody, Input, LoadResult, Rev, Row, Shape, Value, View};
 use crate::shape::{
-    render_body_with_child_counts, render_compact_node_body, render_detail_row_with_uid,
+    render_body_with_child_counts, render_compact_node_body, render_detail_body,
+    render_detail_row_with_uid, render_table_grid,
 };
 
 /// Renders one input: the result's bytes, LF-ended.
@@ -50,6 +51,145 @@ pub struct PageDisplay<'a> {
 pub fn render_with_page_display(input: &Input, page: &PageDisplay<'_>) -> String {
     let body = render_body_with_child_counts(&input.body, true);
     render_ordinary_envelope_with_page(input, &body, None, &[], &[], Some(page))
+}
+
+/// One supplied projected body position in an ordinary Table.
+#[derive(Clone, Copy)]
+pub struct TableBodyDisplay<'a> {
+    /// Zero-based displayed row.
+    pub row_index: usize,
+    /// Zero-based projected column.
+    pub column_index: usize,
+    /// The record or a position withheld by the projection.
+    pub body: ProjectedBody<'a>,
+}
+
+/// The supplied display state at a projected body position.
+#[derive(Clone, Copy)]
+pub enum ProjectedBody<'a> {
+    /// A complete supplied body or an owner-dropped replacement.
+    Record(&'a DetailBody),
+    /// The projection withheld this body.
+    Withheld,
+}
+
+/// Renders the ordinary Table with supplied projected bodies and an optional prepared page.
+///
+/// A populated facts slice requires rectangular Table cell rows. Facts are in displayed row and
+/// projected column order, with one fact per supplied position and an absent scalar at each
+/// position. A withheld position requires the result's supplied bodies-dropped footer fact.
+/// Each record supplies either LF-ended text or an owner-drop reason.
+/// Page fields follow the preconditions of [`render_with_page_display`].
+pub fn render_with_table_bodies(
+    input: &Input,
+    facts: &[TableBodyDisplay<'_>],
+    page: Option<&PageDisplay<'_>>,
+) -> LoadResult<String> {
+    if input.body.shape != Shape::Table {
+        return Err("input.body.shape: body display requires the Table shape".to_owned());
+    }
+    if facts.is_empty() {
+        return Ok(page.map_or_else(
+            || render(input),
+            |page| render_with_page_display(input, page),
+        ));
+    }
+    validate_table_bodies(input, facts)?;
+
+    let marked_positions = facts.iter().filter_map(|fact| match fact.body {
+        ProjectedBody::Record(_) => Some((fact.row_index, fact.column_index)),
+        ProjectedBody::Withheld => None,
+    });
+    let mut body = render_table_grid(&input.body.columns, &input.body.rows, marked_positions);
+    for fact in facts {
+        if let ProjectedBody::Record(record) = fact.body {
+            body.push_str(&render_detail_body(record));
+        }
+    }
+    Ok(render_ordinary_envelope_with_page(
+        input,
+        &body,
+        None,
+        &[],
+        &[],
+        page,
+    ))
+}
+
+fn validate_table_bodies(input: &Input, facts: &[TableBodyDisplay<'_>]) -> LoadResult<()> {
+    let rows = &input.body.rows;
+    let columns = input.body.columns.len();
+    for (row, value) in rows.iter().enumerate() {
+        let Row::Cells(cells) = value else {
+            return Err(format!("input.body.rows[{row}]: expected a Table cell row"));
+        };
+        if cells.len() != columns {
+            return Err(format!(
+                "input.body.rows[{row}]: expected {columns} cells, got {}",
+                cells.len()
+            ));
+        }
+    }
+
+    let mut previous = None;
+    for (index, fact) in facts.iter().enumerate() {
+        let row = fact.row_index;
+        let column = fact.column_index;
+        let Some(Row::Cells(cells)) = rows.get(row) else {
+            return Err(format!(
+                "table_bodies[{index}].row_index: displayed row {row} is out of range"
+            ));
+        };
+        let Some(cell) = cells.get(column) else {
+            return Err(format!(
+                "table_bodies[{index}].column_index: projected column {column} is out of range"
+            ));
+        };
+        let position = (row, column);
+        if let Some((previous_row, previous_column)) = previous {
+            if position == (previous_row, previous_column) {
+                return Err(format!(
+                    "table_bodies[{index}].column_index: duplicate displayed position ({row}, {column})"
+                ));
+            }
+            if position < (previous_row, previous_column) {
+                return Err(format!(
+                    "table_bodies[{index}]: displayed position ({row}, {column}) must follow ({previous_row}, {previous_column})"
+                ));
+            }
+        }
+        previous = Some(position);
+        if !matches!(cell, Value::Absent) {
+            return Err(format!(
+                "table_bodies[{index}]: displayed position ({row}, {column}) requires an absent cell"
+            ));
+        }
+        match fact.body {
+            ProjectedBody::Record(record) => validate_table_record(record, index)?,
+            ProjectedBody::Withheld if !input.footer.bodies_dropped => {
+                return Err(format!(
+                    "table_bodies[{index}]: a withheld body requires input.footer.bodies_dropped"
+                ));
+            }
+            ProjectedBody::Withheld => {}
+        }
+    }
+    Ok(())
+}
+
+fn validate_table_record(record: &DetailBody, index: usize) -> LoadResult<()> {
+    match (record.text.as_deref(), record.dropped) {
+        (Some(_), Some(_)) => Err(format!(
+            "table_bodies[{index}].body: a body carries a text or a drop reason, not both"
+        )),
+        (None, None) => Err(format!(
+            "table_bodies[{index}].body: a body carries a text or a drop reason"
+        )),
+        (Some(text), None) if !text.ends_with('\n') => Err(format!(
+            "table_bodies[{index}].body.text: a body text must end with LF"
+        )),
+        _ => Ok(()),
+    }
 }
 
 /// The supplied display text and the row it belongs to in an ordinary Detail result.
