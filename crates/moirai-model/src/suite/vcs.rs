@@ -3137,6 +3137,419 @@ fn r1059_merge_continue_rechecks_after_destination_repair_without_overlay() {
     assert!(tip(&s, &stage).is_none());
 }
 
+const R1059_HANDOFF_STAGE: &str = "merge/lane/x/from/main";
+
+fn r1059_handoff_fixture() -> (S, u64) {
+    let (mut s, base) = r1059_fixture(true, false, true);
+    for (branch, src, dst) in [("lane/x", 1, 2), ("main", 2, 1)] {
+        let parent = tip(&s, branch).unwrap();
+        let reply = s.ok(tx(vec![link(src, "r1059_forest", dst)]), fresh_on(branch));
+        let commit = reply.commit.unwrap();
+        assert_eq!(tip(&s, branch), Some(commit));
+        assert_eq!(s.st.dag.commits[&commit].parents, [parent]);
+    }
+    (s, base)
+}
+
+fn r1059_handoff_tips(s: &S) -> [Option<u64>; 3] {
+    ["lane/x", "main", R1059_HANDOFF_STAGE].map(|branch| tip(s, branch))
+}
+
+fn r1059_handoff_stage(
+    s: &S,
+    reply: &crate::api::Reply,
+    base: u64,
+    parents: [u64; 2],
+    kind: &str,
+) -> u64 {
+    assert_eq!(reply.outcome, Outcome::Staged, "{:?}", reply.error);
+    assert_eq!(reply.exit, 6);
+    assert_eq!(reply.error.as_ref().unwrap().code, "staged");
+    let result = data(reply);
+    assert_eq!(result.outcome, "staged");
+    assert_eq!(result.src, "main");
+    assert_eq!(result.into, "lane/x");
+    assert_eq!(result.lca, [base]);
+    assert!(result.origin.is_none() && result.sync.is_none() && !result.virtual_base);
+    assert_eq!(result.staging_ref.as_deref(), Some(R1059_HANDOFF_STAGE));
+    let seq = reply.commit.unwrap();
+    let [dst, src] = parents;
+    assert_eq!(r1059_handoff_tips(s), [Some(dst), Some(src), Some(seq)]);
+    let commit = &s.st.dag.commits[&seq];
+    assert_eq!(commit.kind, kind);
+    assert!(commit.origin.is_none());
+    assert_eq!(commit.parents, parents);
+    assert_eq!(commit.sync_base, (kind == "sync").then_some(src));
+    assert!(!commit.stage.as_ref().is_some_and(|group| group.strict));
+    seq
+}
+
+fn r1059_handoff_projection(s: &S, reply: &crate::api::Reply, typed: &[crate::merge::Violation]) {
+    use crate::err::Kv;
+    use crate::merge::Violation;
+    use crate::state::{Alloc, EdgeKey};
+
+    let (one, two) = (Nid(1), Nid(2));
+    let (src, dst) = if s.st.alloc.uid(two) < s.st.alloc.uid(one) {
+        (two, one)
+    } else {
+        (one, two)
+    };
+    let kind = "r1059_forest";
+    let node_key = format!("edge:#{}:{kind}:#{}", src.0, dst.0);
+    let instance = Violation {
+        class: "SchemaConflict",
+        code: 69,
+        key: Some(Key::Node(
+            src,
+            Aspect::Edge(EdgeKey {
+                kind: kind.into(),
+                dst,
+                disc: None,
+            }),
+        )),
+        description: format!("{node_key} lies on a directed cycle"),
+        suggested: format!("moirai resolve '{node_key}' --take ours"),
+    };
+    let expected = [
+        r1059_earlier_alpha(),
+        instance,
+        r1059_declaration_report(R1059_NAMES[0], R1059_SHARED),
+    ];
+    assert_eq!(typed, expected);
+    assert!(
+        !typed[0].suggested.is_empty(),
+        "earlier occurrence retains its suggestion"
+    );
+    assert!(
+        typed[2].suggested.is_empty(),
+        "fresh occurrence has an empty original suggestion"
+    );
+
+    let keys = [
+        "schema:edge:r1059_alpha",
+        node_key.as_str(),
+        "schema:edge:r1059_alpha",
+    ];
+    let result = data(reply);
+    assert_eq!(result.violations.len(), expected.len());
+    for ((projected, expected), key) in result.violations.iter().zip(&expected).zip(keys) {
+        assert_eq!(projected.key, key);
+        assert_eq!(projected.class, expected.class);
+        assert_eq!(projected.code, expected.code);
+        assert_eq!(projected.description, expected.description);
+        assert_eq!(projected.suggested, expected.suggested);
+    }
+    if reply.outcome == Outcome::Staged {
+        let objects = expected
+            .iter()
+            .zip(keys)
+            .map(|(v, key)| {
+                Kv::Obj(vec![
+                    ("key".into(), Kv::Str(key.into())),
+                    ("class".into(), Kv::Str(v.class.into())),
+                    ("code".into(), Kv::Int(i64::from(v.code))),
+                    ("description".into(), Kv::Str(v.description.clone())),
+                    ("suggested".into(), Kv::Str(v.suggested.clone())),
+                ])
+            })
+            .collect();
+        assert_eq!(
+            reply.error.as_ref().unwrap().get("violations"),
+            Some(&Kv::List(objects))
+        );
+    }
+}
+
+fn r1059_handoff_reply_eq(a: &crate::api::Reply, b: &crate::api::Reply) {
+    assert_eq!(a, b);
+    assert_eq!(
+        a.error.as_ref().map(|e| (&e.detail, &e.more)),
+        b.error.as_ref().map(|e| (&e.detail, &e.more)),
+    );
+}
+
+#[test]
+fn r1059_typed_handoff_write_matches_legacy() {
+    let (mut s, base) = r1059_handoff_fixture();
+    let mut legacy = S { st: s.st.clone() };
+    let cmd = r1059_merge(false);
+    let ctx = fresh_on("lane/x");
+    let [Some(dst), Some(src), None] = r1059_handoff_tips(&s) else {
+        panic!("live divergent recipe branches without a stage");
+    };
+    let parents = [dst, src];
+    let mut observed_batches = Vec::new();
+    let initial =
+        s.st.run_with_merge_continue_violations(&cmd, &ctx, &mut |rows| {
+            observed_batches.push(rows.to_vec());
+        });
+    let old = legacy.st.run(&cmd, &ctx);
+    r1059_handoff_reply_eq(&initial, &old);
+    let generation = r1059_handoff_stage(&s, &initial, base, parents, "merge");
+    assert_eq!(r1059_handoff_tips(&s), r1059_handoff_tips(&legacy));
+    assert_eq!(s.st.dag.commits, legacy.st.dag.commits);
+    assert!(observed_batches.is_empty(), "initial merge must not lend");
+
+    let cmd = continue_("main", "lane/x");
+    let observed =
+        s.st.run_with_merge_continue_violations(&cmd, &ctx, &mut |rows| {
+            observed_batches.push(rows.to_vec());
+        });
+    let ordinary = legacy.st.run(&cmd, &ctx);
+    r1059_handoff_reply_eq(&observed, &ordinary);
+    let restaged = r1059_handoff_stage(&s, &observed, base, parents, "merge");
+    assert_ne!(restaged, generation);
+    assert_eq!(r1059_handoff_tips(&s), r1059_handoff_tips(&legacy));
+    assert_eq!(s.st.dag.commits, legacy.st.dag.commits);
+    assert_eq!(
+        observed_batches.len(),
+        1,
+        "fresh writing continue must lend once"
+    );
+    r1059_handoff_projection(&s, &observed, &observed_batches[0]);
+    r1059_handoff_check_sync();
+}
+
+fn r1059_handoff_start() -> (S, u64, [u64; 2], u64) {
+    let (mut s, base) = r1059_handoff_fixture();
+    let parents = [tip(&s, "lane/x").unwrap(), tip(&s, "main").unwrap()];
+    let initial = s.run(r1059_merge(false), fresh_on("lane/x"));
+    let generation = r1059_handoff_stage(&s, &initial, base, parents, "merge");
+    (s, base, parents, generation)
+}
+
+fn r1059_handoff_check_sync() {
+    let (mut s, base) = r1059_fixture(false, false, false);
+    let dst = tip(&s, "lane/x").unwrap();
+    let src = tip(&s, "main").unwrap();
+    let parents = [dst, src];
+    r1059_set_strict(&mut s, false);
+    let initial = s.run(
+        Cmd::Sync {
+            lane: Some("lane/x".into()),
+            check: false,
+        },
+        fresh_on("lane/x"),
+    );
+    let generation = r1059_handoff_stage(&s, &initial, base, parents, "sync");
+    let expected = crate::history::ViolationOut {
+        key: "schema:edge:r1059_alpha".into(),
+        class: "SchemaConflict".into(),
+        code: 69,
+        description: r1059_declaration_report(R1059_NAMES[0], R1059_SHARED).description,
+        suggested: String::new(),
+    };
+    assert_eq!(
+        data(&initial).violations.as_slice(),
+        std::slice::from_ref(&expected)
+    );
+
+    r1059_set_strict(&mut s, true);
+    assert_eq!(
+        r1059_handoff_tips(&s),
+        [Some(dst), Some(src), Some(generation)]
+    );
+    let mut legacy = S { st: s.st.clone() };
+    let cmd = continue_("main", "lane/x");
+    let ctx = fresh_on("lane/x");
+    let mut calls = 0;
+    let observed =
+        s.st.run_with_merge_continue_violations(&cmd, &ctx, &mut |_| calls += 1);
+    let ordinary = legacy.st.run(&cmd, &ctx);
+    r1059_handoff_reply_eq(&observed, &ordinary);
+    let new = r1059_handoff_stage(&s, &observed, base, parents, "sync");
+    assert_ne!(new, generation);
+    assert_eq!(r1059_handoff_tips(&s), r1059_handoff_tips(&legacy));
+    assert_eq!(s.st.dag.commits, legacy.st.dag.commits);
+    assert_eq!(data(&observed).violations, [expected]);
+    assert_eq!(calls, 0, "sync-origin continue must not lend");
+}
+
+#[test]
+fn r1059_typed_handoff_dry_observes_without_publishing() {
+    let (mut s, _, _, _) = r1059_handoff_start();
+    let tips = r1059_handoff_tips(&s);
+    let commits = s.st.dag.commits.clone();
+    let ctx = Ctx {
+        dry: true,
+        ..fresh_on("lane/x")
+    };
+    let mut observed = Vec::new();
+    let reply =
+        s.st.run_with_merge_continue_violations(&continue_("main", "lane/x"), &ctx, &mut |rows| {
+            observed.push(rows.to_vec())
+        });
+    assert_eq!(reply.outcome, Outcome::Dry);
+    assert_eq!(reply.exit, 0);
+    assert!(reply.commit.is_none() && reply.rev_new.is_none() && reply.error.is_none());
+    assert!(data(&reply).staging_ref.is_none());
+    assert_eq!(r1059_handoff_tips(&s), tips);
+    assert_eq!(s.st.dag.commits, commits);
+    assert_eq!(observed.len(), 1, "fresh dry continue must lend once");
+    r1059_handoff_projection(&s, &reply, &observed[0]);
+}
+
+#[test]
+fn r1059_typed_handoff_observes_empty_validated_result() {
+    let (mut s, base) = r1059_fixture(false, false, false);
+    let [Some(dst), Some(src), None] = r1059_handoff_tips(&s) else {
+        panic!("live divergent recipe branches without a stage");
+    };
+    let initial = s.run(r1059_merge(false), fresh_on("lane/x"));
+    let generation = r1059_handoff_stage(&s, &initial, base, [dst, src], "merge");
+    assert_eq!(
+        data(&initial).violations[0].description,
+        r1059_declaration_report(R1059_NAMES[0], R1059_SHARED).description,
+    );
+    let repaired = r1059_edit_edge(
+        &mut s,
+        R1059_NAMES[0],
+        crate::schema::EdgePatch {
+            lq_name: Some("R1059_ALPHA_REPAIRED".into()),
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        r1059_handoff_tips(&s),
+        [Some(repaired), Some(src), Some(generation)]
+    );
+
+    let mut lengths = Vec::new();
+    let reply = s.st.run_with_merge_continue_violations(
+        &continue_("main", "lane/x"),
+        &fresh_on("lane/x"),
+        &mut |rows| lengths.push(rows.len()),
+    );
+    assert_eq!(reply.outcome, Outcome::Ok);
+    assert_eq!(data(&reply).outcome, "landed");
+    assert!(data(&reply).violations.is_empty());
+    let seq = reply.commit.unwrap();
+    assert_eq!(r1059_handoff_tips(&s), [Some(seq), Some(src), None]);
+    assert_eq!(s.st.dag.commits[&seq].parents, [repaired, src]);
+    assert_eq!(
+        lengths,
+        [0],
+        "fresh landed continue must lend its empty validated slice once"
+    );
+}
+
+#[test]
+fn r1059_typed_handoff_keyed_replay_does_not_observe() {
+    let (mut s, base, parents, old) = r1059_handoff_start();
+    let cmd = continue_("main", "lane/x");
+    let key = "r1059-handoff-replay";
+    let ctx = Ctx {
+        key: Some(key.into()),
+        ..fresh_on("lane/x")
+    };
+    let destination = s.st.dag.live("lane/x").unwrap().id;
+    let mut observed = Vec::new();
+    let first =
+        s.st.run_with_merge_continue_violations(&cmd, &ctx, &mut |rows| {
+            observed.push(rows.to_vec());
+        });
+    assert_eq!(first.key.as_deref(), Some(key));
+    let live_stage = r1059_handoff_stage(&s, &first, base, parents, "merge");
+    assert_ne!(live_stage, old);
+    assert_eq!(
+        observed.len(),
+        1,
+        "fresh explicitly keyed continue must lend once"
+    );
+    r1059_handoff_projection(&s, &first, &observed[0]);
+    observed.clear();
+
+    let tips = r1059_handoff_tips(&s);
+    assert_eq!(tips[2], Some(live_stage));
+    assert_eq!(s.st.dag.live("lane/x").unwrap().id, destination);
+    let refs = ["lane/x", "main", R1059_HANDOFF_STAGE];
+    let ref_ids = refs.map(|name| s.st.dag.live(name).unwrap().id);
+    let commits = s.st.dag.commits.clone();
+    let replay =
+        s.st.run_with_merge_continue_violations(&cmd, &ctx, &mut |rows| {
+            observed.push(rows.to_vec());
+        });
+    assert_eq!(replay.outcome, Outcome::Staged, "{:?}", replay.error);
+    assert_eq!(replay.exit, 6);
+    let expected_error = crate::err::Refusal::new("staged", 6, "staged on merge/lane/x/from/main")
+        .key("staging_ref", R1059_HANDOFF_STAGE)
+        .key("conflicts", 0_i64);
+    let error = replay.error.as_ref().unwrap();
+    assert_eq!(error, &expected_error);
+    assert_eq!(error.detail, expected_error.detail);
+    assert_eq!(error.more, expected_error.more);
+    assert_eq!(replay.commit, Some(live_stage));
+    assert_eq!(replay.rev_new, Some(live_stage));
+    assert_eq!(replay.key.as_deref(), Some(key));
+    assert_eq!(data(&replay), data(&first));
+    assert_eq!(r1059_handoff_tips(&s), tips);
+    assert_eq!(refs.map(|name| s.st.dag.live(name).unwrap().id), ref_ids);
+    assert_eq!(s.st.dag.commits, commits);
+    assert!(observed.is_empty(), "replayed continue must not lend");
+}
+
+#[test]
+fn r1059_typed_handoff_interrupted_dispatch_does_not_observe() {
+    let (mut s, _, [dst, src], old) = r1059_handoff_start();
+    let mut legacy = S { st: s.st.clone() };
+    let crash = Cmd::EnvCrash { in_next: true };
+    assert_eq!(
+        s.st.run(&crash, &Ctx::default()),
+        legacy.st.run(&crash, &Ctx::default())
+    );
+    let cmd = continue_("main", "lane/x");
+    let ctx = fresh_on("lane/x");
+    let mut calls = 0;
+    let reply =
+        s.st.run_with_merge_continue_violations(&cmd, &ctx, &mut |_| calls += 1);
+    let ordinary = legacy.st.run(&cmd, &ctx);
+    r1059_handoff_reply_eq(&reply, &ordinary);
+    assert_eq!(reply.outcome, Outcome::Refused);
+    assert_eq!(reply.exit, 7);
+    assert_eq!(reply.error.as_ref().unwrap().code, "outcome_unknown");
+    let live_stage = tip(&s, R1059_HANDOFF_STAGE).unwrap();
+    assert_ne!(live_stage, old, "the interrupted candidate actually staged");
+    assert_eq!(
+        r1059_handoff_tips(&s),
+        [Some(dst), Some(src), Some(live_stage)]
+    );
+    assert_eq!(r1059_handoff_tips(&s), r1059_handoff_tips(&legacy));
+    assert_eq!(s.st.dag.commits, legacy.st.dag.commits);
+    let stored = &s.st.dag.commits[&live_stage];
+    assert_eq!(stored.kind, "merge");
+    assert!(stored.origin.is_none());
+    assert_eq!(stored.parents, [dst, src]);
+    assert_eq!(calls, 0, "interrupted continue must not lend");
+}
+
+#[test]
+fn r1059_typed_handoff_early_refusal_does_not_observe() {
+    let (mut s, _) = r1059_handoff_fixture();
+    let mut legacy = S { st: s.st.clone() };
+    let tips = r1059_handoff_tips(&s);
+    assert!(tips[2].is_none());
+    let commits = s.st.dag.commits.clone();
+    let cmd = Cmd::MergeContinue {
+        src: None,
+        into: Some("lane/x".into()),
+    };
+    let ctx = fresh_on("lane/x");
+    let mut calls = 0;
+    let reply =
+        s.st.run_with_merge_continue_violations(&cmd, &ctx, &mut |_| calls += 1);
+    let ordinary = legacy.st.run(&cmd, &ctx);
+    r1059_handoff_reply_eq(&reply, &ordinary);
+    assert_eq!(reply.outcome, Outcome::Refused);
+    assert_eq!(reply.exit, 2);
+    let refusal = reply.error.as_ref().unwrap();
+    assert_eq!(refusal.code, "usage");
+    assert_eq!(refusal.detail, "lane/x has no open staging ref");
+    assert_eq!(r1059_handoff_tips(&s), tips);
+    assert_eq!(s.st.dag.commits, commits);
+    assert_eq!(calls, 0, "early refused continue must not lend");
+}
+
 #[test]
 fn r1059_merge_continue_preserves_structured_violation_order() {
     use crate::err::Kv;

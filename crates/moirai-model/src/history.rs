@@ -1506,6 +1506,7 @@ impl Store {
         src: Option<&str>,
         into: Option<&str>,
         ctx: &Ctx,
+        observe: Option<crate::api::MergeContinueObserver<'_>>,
     ) -> Res<Reply> {
         let caller = self.resolve_keyed(ctx, false, None)?;
         let g = self.named_staging(&caller, src, into)?;
@@ -1609,6 +1610,11 @@ impl Store {
         // A re-staged commit copies s's group ([F06 §4.4.16]).
         plan.stage = sc.stage.clone();
         let lm = self.landing_map(&plan.m.st, &plan.fresh)?;
+        if sc.kind == "merge"
+            && let Some(observe) = observe
+        {
+            observe(&plan.m.violations);
+        }
         let data = MergeData {
             src: src_name.clone(),
             into: dst.clone(),
