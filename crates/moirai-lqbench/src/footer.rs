@@ -1,7 +1,19 @@
-//! Footer diagnostics and the projected-body drop message (§§6.1–2).
+//! Footer diagnostics, supplied hints and the projected-body drop message (§§6.1–2).
 //! The shared envelope tail writes the compact node-key drop message and appends the supplied budget use (§6.3).
 
 use crate::input::{DiagClass, Diagnostic, Footer, diagnostic_text, printed_diagnostics};
+
+/// One already selected hint line's display facts.
+///
+/// The class name is the exact canonical spelling. The message is the final one-line text without
+/// the prefix or terminator, with printable ASCII template bytes and UTF-8 substitutions already
+/// escaped as required by the output format. The supplied text contains neither CR nor LF and
+/// observes the output control-byte rules. Including the prefix and terminating LF, the rendered
+/// line must be at most 600 UTF-8 bytes.
+pub struct HintDisplay<'a> {
+    pub class_name: &'a str,
+    pub message: &'a str,
+}
 
 /// One budget-use entry selected by the caller when usage is over half the limit and the budget is unexhausted.
 /// The key is canonical, and the quantities are already in the units shown.
@@ -36,6 +48,10 @@ fn class_rank(class: DiagClass) -> u8 {
 /// `count`, so `printed_diagnostics` cannot refuse a loaded input; an input built by hand that does prints every
 /// occurrence.
 pub fn render_footer(footer: &Footer) -> String {
+    render_footer_with_hints(footer, &[])
+}
+
+pub(crate) fn render_footer_with_hints(footer: &Footer, hints: &[HintDisplay<'_>]) -> String {
     let mut printed = match printed_diagnostics(&footer.diagnostics) {
         Ok(list) => list,
         Err(_) => footer.diagnostics.clone(),
@@ -66,6 +82,13 @@ pub fn render_footer(footer: &Footer) -> String {
     let mut out = String::new();
     for diagnostic in &printed {
         out.push_str(&diagnostic_text(diagnostic));
+    }
+    for hint in hints {
+        out.push_str("hint[");
+        out.push_str(hint.class_name);
+        out.push_str("]: ");
+        out.push_str(hint.message);
+        out.push('\n');
     }
     if footer.bodies_dropped {
         out.push_str("dropped: bodies (add --full)\n");

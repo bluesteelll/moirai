@@ -7,7 +7,7 @@ use std::num::NonZeroU64;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use moirai_lqbench::footer::BudgetUse;
+use moirai_lqbench::footer::{BudgetUse, HintDisplay, render_footer};
 use moirai_lqbench::header::{self, PartCounts, SearchDisplay, SearchScope, SearchTier};
 use moirai_lqbench::input::{
     self, AcrossGroup, AcrossValue, BlockerReason, BlockerRow, Body, BoundTree, CanonicalPath,
@@ -21,7 +21,7 @@ use moirai_lqbench::input::{
 use moirai_lqbench::render::{
     DetailUidDisplay, render, render_compact_nodes, render_compact_nodes_with_budget_use,
     render_compact_nodes_with_extras, render_compact_tree, render_for_read, render_with_budget_use,
-    render_with_detail_uids, render_with_search,
+    render_with_detail_uids, render_with_hints, render_with_search,
 };
 use moirai_lqbench::shape::{render_body, render_table};
 use serde_json::{Map, Value, json};
@@ -2227,6 +2227,87 @@ fn shape_detail_dropped() {
 #[test]
 fn footer_dropped_bodies() {
     check_case("footer-dropped-bodies");
+}
+
+#[test]
+fn footer_supplied_hint_loaded() {
+    let mut input = load_case("footer-dropped-bodies");
+    let golden = golden_text("footer-dropped-bodies");
+    assert_eq!(render(&input).as_bytes(), golden.as_bytes());
+    assert_eq!(render_with_hints(&input, &[]).as_bytes(), golden.as_bytes());
+    println!("clean loaded ordinary and empty-slice comparisons passed");
+
+    let diagnostics = load_case("footer-diagnostics");
+    let config = diagnostics
+        .footer
+        .diagnostics
+        .iter()
+        .find(|diagnostic| diagnostic.code == "CFG01")
+        .expect("footer-diagnostics includes CFG01");
+    input.footer.diagnostics.push(config.clone());
+
+    let through_diagnostics = concat!(
+        "branch: lane/u18-footer-bodies | rev 1203 | 1 row\n",
+        "#512 task open P3 \"Audit the projection\"\n",
+        "  work_kind: audit\n",
+        "W04: filtering on body scans 2 bodies (charged to the work budget)\n",
+        "N04: lane/u18-a@2026-03-04T05:06Z resolved to rev 1187 c1a2b3c4\n",
+        "CFG01: config: lane/u06-footer/config is malformed (NUL at byte 41); ",
+        "its store keys use their defaults\n",
+    );
+    let drop = "dropped: bodies (add --full)\n";
+    let legacy = format!("{through_diagnostics}{drop}");
+    assert_eq!(render(&input).as_bytes(), legacy.as_bytes());
+    assert_eq!(render_with_hints(&input, &[]).as_bytes(), legacy.as_bytes());
+    println!("CFG01-augmented ordinary and empty-slice comparisons passed");
+
+    let hints = [HintDisplay {
+        class_name: "Duplicate",
+        message: "#512 and #513 are task nodes with the same title under #510",
+    }];
+    let expected = format!(
+        "{through_diagnostics}hint[Duplicate]: #512 and #513 are task nodes with the same title under #510\n{drop}"
+    );
+    let actual = render_with_hints(&input, &hints);
+    assert_eq!(
+        actual.as_bytes(),
+        expected.as_bytes(),
+        "selected loaded output\nactual: {actual:?}\nexpected: {expected:?}",
+    );
+}
+
+#[test]
+fn footer_supplied_hint_typed() {
+    let input = compact_node_input(Vec::new());
+    let ordinary = render(&input);
+    assert!(render_footer(&input.footer).is_empty());
+    assert_eq!(
+        render_with_hints(&input, &[]).as_bytes(),
+        ordinary.as_bytes(),
+    );
+    println!("typed zero-footer and empty-slice comparisons passed");
+
+    let hints = [
+        HintDisplay {
+            class_name: "Duplicate",
+            message: "#513 and #512 are tâche nodes with the same title under #510",
+        },
+        HintDisplay {
+            class_name: "Duplicate",
+            message: "#512 and #513 are task nodes with the same title under #510",
+        },
+    ];
+    let suffix = concat!(
+        "hint[Duplicate]: #513 and #512 are tâche nodes with the same title under #510\n",
+        "hint[Duplicate]: #512 and #513 are task nodes with the same title under #510\n",
+    );
+    let expected = format!("{ordinary}{suffix}");
+    let actual = render_with_hints(&input, &hints);
+    assert_eq!(
+        actual.as_bytes(),
+        expected.as_bytes(),
+        "selected typed output\nactual: {actual:?}\nexpected: {expected:?}",
+    );
 }
 
 fn dropped_bodies_input() -> Input {
