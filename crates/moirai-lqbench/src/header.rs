@@ -54,22 +54,53 @@ pub fn base_limit(header: &Header) -> usize {
     }
 }
 
+/// Supplied search facts for display on an ordinary result header.
+pub struct SearchDisplay {
+    /// Number of terms to display.
+    pub terms: u64,
+    /// Search scope to display.
+    pub scope: SearchScope,
+    /// Search tier to display.
+    pub tier: SearchTier,
+}
+
+/// The supplied search scope label for display.
+pub enum SearchScope {
+    TitlesAndAbstracts,
+    TitlesAbstractsAndBodies,
+}
+
+/// The supplied search tier label for display.
+pub enum SearchTier {
+    Index,
+    Scan,
+}
+
+enum HeaderMode<'a> {
+    Ordinary(Option<&'a SearchDisplay>),
+    Compact(NonZeroU64),
+}
+
 /// The header line, without its LF.
 pub fn render_header(header: &Header) -> String {
-    fields(header, None).0
+    render_ordinary_header(header, None)
+}
+
+pub(crate) fn render_ordinary_header(header: &Header, search: Option<&SearchDisplay>) -> String {
+    fields(header, HeaderMode::Ordinary(search)).0
 }
 
 /// The header of a nonempty compact node page, without its LF.
 pub(crate) fn render_compact_header(header: &Header, dropped: NonZeroU64) -> String {
-    fields(header, Some(dropped)).0
+    fields(header, HeaderMode::Compact(dropped)).0
 }
 
 /// The per-part byte counts of the header line.
 pub fn part_counts(header: &Header) -> PartCounts {
-    fields(header, None).1
+    fields(header, HeaderMode::Ordinary(None)).1
 }
 
-fn fields(header: &Header, dropped: Option<NonZeroU64>) -> (String, PartCounts) {
+fn fields(header: &Header, mode: HeaderMode<'_>) -> (String, PartCounts) {
     let mut counts = PartCounts::default();
     let mut line = String::new();
     let branch = &header.branch;
@@ -98,13 +129,30 @@ fn fields(header: &Header, dropped: Option<NonZeroU64>) -> (String, PartCounts) 
     }
     let rows = rows_text(header.rows);
     push_field(&mut line, &mut counts.base, &rows);
-    if let Some(count) = dropped {
+    if let HeaderMode::Compact(count) = mode {
         write!(line, "{SEP}dropped {count}").expect("writing to a String cannot fail");
     }
     match &header.files {
         Files::Fileless => {}
         Files::Unbound => push_field(&mut line, &mut counts.files, "files: no tree bound"),
         Files::Bound(tree) => push_field(&mut line, &mut counts.files, &files_text(tree)),
+    }
+    if let HeaderMode::Ordinary(Some(search)) = mode {
+        push_field(
+            &mut line,
+            &mut counts.extras,
+            &format!("search: {} terms", search.terms),
+        );
+        let scope = match search.scope {
+            SearchScope::TitlesAndAbstracts => "titles+abstracts",
+            SearchScope::TitlesAbstractsAndBodies => "titles+abstracts+bodies",
+        };
+        push_field(&mut line, &mut counts.extras, scope);
+        let tier = match search.tier {
+            SearchTier::Index => "index",
+            SearchTier::Scan => "scan",
+        };
+        push_field(&mut line, &mut counts.extras, tier);
     }
     if let Some(recompute) = &header.recompute {
         let text = recompute_text(recompute);
@@ -377,6 +425,81 @@ fn push_field(line: &mut String, part: &mut usize, text: &str) {
 mod tests {
     use super::*;
     use crate::input::{Descriptor, Lca, Recompute, RevPart, SetOp};
+
+    const RICH_LEGACY_HEADER: &str = concat!(
+        "branch: main | rev 7 | 1 row | files: no tree bound",
+        " | derived recomputed for 2 nodes (2 ops replayed) | schema v2 | behind main 9",
+    );
+
+    fn rich_search_header() -> Header {
+        Header {
+            files: Files::Unbound,
+            recompute: Some(Recompute::Replayed { nodes: 2, ops: 2 }),
+            schema: Some(2),
+            behind: Some(9),
+            ..Header::base("main", 7, None, 1)
+        }
+    }
+
+    #[test]
+    fn search_fields_count_each_separator() {
+        use SearchScope::{TitlesAbstractsAndBodies, TitlesAndAbstracts};
+        use SearchTier::{Index, Scan};
+
+        let fileless = Header::base("main", 7, None, 1);
+        let rich = rich_search_header();
+        let cases = [
+            (&fileless, 2, TitlesAndAbstracts, Index),
+            (&fileless, 2, TitlesAndAbstracts, Scan),
+            (&fileless, 2, TitlesAbstractsAndBodies, Index),
+            (&fileless, 2, TitlesAbstractsAndBodies, Scan),
+            (&fileless, 12_345, TitlesAbstractsAndBodies, Scan),
+            (&rich, 2, TitlesAndAbstracts, Index),
+        ];
+        let present = cases.map(|(header, terms, scope, tier)| {
+            let search = SearchDisplay { terms, scope, tier };
+            fields(header, HeaderMode::Ordinary(Some(&search)))
+        });
+        let absent = [&fileless, &rich].map(|header| fields(header, HeaderMode::Ordinary(None)));
+        let split = |(_, counts): &(String, PartCounts)| (counts.base, counts.files, counts.extras);
+        eprintln!("counts with facts: {present:#?}\ncounts without facts: {absent:#?}");
+        for (line, counts) in present.iter().chain(&absent) {
+            assert_eq!(line.len(), counts.base + counts.files + counts.extras);
+            assert!(!line.ends_with('\n'));
+        }
+        assert_eq!(
+            present.each_ref().map(split),
+            [
+                (28, 0, 45),
+                (28, 0, 44),
+                (28, 0, 52),
+                (28, 0, 51),
+                (28, 0, 55),
+                (28, 23, 123),
+            ],
+        );
+        assert_eq!(absent.each_ref().map(split), [(28, 0, 0), (28, 23, 78)]);
+    }
+
+    #[test]
+    fn compact_header_omits_search_display() {
+        let header = rich_search_header();
+        let search = SearchDisplay {
+            terms: 2,
+            scope: SearchScope::TitlesAndAbstracts,
+            tier: SearchTier::Index,
+        };
+        let ordinary = render_ordinary_header(&header, Some(&search));
+        let compact = render_compact_header(&header, NonZeroU64::MIN);
+        let compact_expected = RICH_LEGACY_HEADER.replacen("1 row", "1 row | dropped 1", 1);
+        let ordinary_expected = concat!(
+            "branch: main | rev 7 | 1 row | files: no tree bound | search: 2 terms | titles+abstracts | index",
+            " | derived recomputed for 2 nodes (2 ops replayed) | schema v2 | behind main 9",
+        );
+        eprintln!("compact: {compact:?}\nordinary with facts: {ordinary:?}");
+        assert_eq!(compact, compact_expected);
+        assert_eq!(ordinary, ordinary_expected);
+    }
 
     fn full(
         rev: Rev,

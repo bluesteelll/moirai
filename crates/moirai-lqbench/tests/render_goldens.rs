@@ -7,7 +7,7 @@ use std::num::NonZeroU64;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use moirai_lqbench::header::{self, PartCounts};
+use moirai_lqbench::header::{self, PartCounts, SearchDisplay, SearchScope, SearchTier};
 use moirai_lqbench::input::{
     self, AcrossGroup, AcrossValue, BlockerReason, BlockerRow, Body, BoundTree, CanonicalPath,
     CanonicalRoot, ChangeRow, ConflictFacts, Designation, DiffAspect, DiffChange, DiffContent,
@@ -17,7 +17,7 @@ use moirai_lqbench::input::{
     Recompute, ResolvedHead, Row, Shape, ShortRef, Tombstone, TreeAccess, Value as LqValue, View,
     ViolationFacts,
 };
-use moirai_lqbench::render::{render, render_compact_nodes, render_for_read};
+use moirai_lqbench::render::{render, render_compact_nodes, render_for_read, render_with_search};
 use moirai_lqbench::shape::{render_body, render_table};
 use serde_json::{Map, Value, json};
 
@@ -238,6 +238,170 @@ fn header_parts_stay_within_the_limits_of_f19_4_2() {
 #[test]
 fn header_base() {
     check_case("header-base");
+}
+
+const FILELESS_HEADER: &str = "branch: main | rev 7 | 1 row\n";
+const LONG_SCAN_HEADER: &str =
+    "branch: main | rev 7 | 1 row | search: 2 terms | titles+abstracts+bodies | scan\n";
+
+fn fileless_search_input() -> Input {
+    let seed = load_case("header-base");
+    Input {
+        header: Header {
+            branch: "main".to_owned(),
+            rev: input::Rev::Seq(7),
+            view: None,
+            descriptor: None,
+            rows: 1,
+            files: Files::Fileless,
+            recompute: None,
+            schema: None,
+            behind: None,
+        },
+        reads: seed.reads,
+        body: seed.body,
+        footer: seed.footer,
+    }
+}
+
+fn fileless_search_document() -> Value {
+    let mut document = cases().remove("header-base").expect("header-base case");
+    document["header"] = json!({"branch": "main", "rev": {"kind": "seq", "seq": 7}, "rows": 1});
+    document
+}
+
+fn header_base_suffix(golden: &str) -> &str {
+    golden.split_once('\n').expect("header-base header LF").1
+}
+
+#[test]
+fn header_search_display_fields() {
+    use SearchScope::{TitlesAbstractsAndBodies, TitlesAndAbstracts};
+    use SearchTier::{Index, Scan};
+
+    let mut input = fileless_search_input();
+    let golden = golden_text("header-base");
+    let suffix = header_base_suffix(&golden);
+    let cases = [
+        (
+            2,
+            TitlesAndAbstracts,
+            Index,
+            "branch: main | rev 7 | 1 row | search: 2 terms | titles+abstracts | index\n",
+        ),
+        (
+            2,
+            TitlesAndAbstracts,
+            Scan,
+            "branch: main | rev 7 | 1 row | search: 2 terms | titles+abstracts | scan\n",
+        ),
+        (
+            2,
+            TitlesAbstractsAndBodies,
+            Index,
+            "branch: main | rev 7 | 1 row | search: 2 terms | titles+abstracts+bodies | index\n",
+        ),
+        (2, TitlesAbstractsAndBodies, Scan, LONG_SCAN_HEADER),
+        (
+            12_345,
+            TitlesAbstractsAndBodies,
+            Scan,
+            "branch: main | rev 7 | 1 row | search: 12345 terms | titles+abstracts+bodies | scan\n",
+        ),
+    ];
+    let (actual, expected): (Vec<_>, Vec<_>) = cases
+        .into_iter()
+        .map(|(terms, scope, tier, header)| {
+            let search = SearchDisplay { terms, scope, tier };
+            (
+                render_with_search(&input, &search),
+                format!("{header}{suffix}"),
+            )
+        })
+        .unzip();
+
+    input.header.files = Files::Unbound;
+    input.header.recompute = Some(Recompute::Replayed { nodes: 2, ops: 2 });
+    input.header.schema = Some(2);
+    input.header.behind = Some(9);
+    let search = SearchDisplay {
+        terms: 2,
+        scope: TitlesAndAbstracts,
+        tier: Index,
+    };
+    let supplied = render_with_search(&input, &search);
+    let legacy = render(&input);
+    let rich_supplied_header = concat!(
+        "branch: main | rev 7 | 1 row | files: no tree bound | search: 2 terms | titles+abstracts | index",
+        " | derived recomputed for 2 nodes (2 ops replayed) | schema v2 | behind main 9\n",
+    );
+    let rich_legacy_header = concat!(
+        "branch: main | rev 7 | 1 row | files: no tree bound",
+        " | derived recomputed for 2 nodes (2 ops replayed) | schema v2 | behind main 9\n",
+    );
+
+    eprintln!("fileless: {actual:#?}\nrich with facts: {supplied:?}\nrich legacy: {legacy:?}");
+    assert_eq!(legacy, format!("{rich_legacy_header}{suffix}"));
+    assert_eq!(actual, expected);
+    assert_eq!(supplied, format!("{rich_supplied_header}{suffix}"));
+}
+
+#[test]
+fn header_search_supplied_facts_match_loaded_input() {
+    let typed = fileless_search_input();
+    let loaded =
+        input::load(&fileless_search_document().to_string()).expect("fileless search seed loads");
+    let search = SearchDisplay {
+        terms: 2,
+        scope: SearchScope::TitlesAbstractsAndBodies,
+        tier: SearchTier::Scan,
+    };
+    let supplied = [
+        render_with_search(&typed, &search),
+        render_with_search(&loaded, &search),
+    ];
+    let legacy = [render(&typed), render(&loaded)];
+    let golden = golden_text("header-base");
+    let suffix = header_base_suffix(&golden);
+    let expected_supplied = format!("{LONG_SCAN_HEADER}{suffix}");
+    let expected_legacy = format!("{FILELESS_HEADER}{suffix}");
+
+    eprintln!("supplied (typed, loaded): {supplied:#?}\nlegacy (typed, loaded): {legacy:#?}");
+    assert_eq!(legacy, [expected_legacy.as_str(), expected_legacy.as_str()]);
+    assert_eq!(
+        supplied,
+        [expected_supplied.as_str(), expected_supplied.as_str()]
+    );
+}
+
+#[test]
+fn header_search_legacy_calls_and_loader() {
+    let input = fileless_search_input();
+    let header = header::render_header(&input.header);
+    let counts = header::part_counts(&input.header);
+    let ordinary = render(&input);
+    let read = [
+        render_for_read(&input, false),
+        render_for_read(&input, true),
+    ];
+    let read_headers = read
+        .each_ref()
+        .map(|text| text.split_inclusive('\n').next().expect("first read line"));
+    let mut document = fileless_search_document();
+    document["header"]["search"] =
+        json!({"terms": 2, "scope": "titles+abstracts", "tier": "index"});
+    let rejected = input::load(&document.to_string()).expect_err("closed header rejects search");
+    let golden = golden_text("header-base");
+    let suffix = header_base_suffix(&golden);
+
+    eprintln!(
+        "header: {header:?}\ncounts: {counts:?}\nordinary: {ordinary:?}\nread headers: {read_headers:?}\nloader: {rejected}"
+    );
+    assert_eq!(header, "branch: main | rev 7 | 1 row");
+    assert_eq!((counts.base, counts.files, counts.extras), (28, 0, 0));
+    assert_eq!(ordinary, format!("{FILELESS_HEADER}{suffix}"));
+    assert_eq!(read_headers, [FILELESS_HEADER, FILELESS_HEADER]);
+    assert_eq!(rejected, "input.header: unknown key `search`");
 }
 
 #[test]
