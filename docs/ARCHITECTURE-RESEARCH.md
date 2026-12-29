@@ -1013,6 +1013,8 @@ Merge cost (est.): a 2k-op lane vs 5k trunk ops since the LCA: two folds 1–3 m
 | `DanglingEdge`, `Cycle`, `HierarchyCycle`, `IdCollision` (import), `SchemaConflict`, `RemovedTextNotInBase`, `ImageParse` (import), `NotFound` (revert/cherry-pick), `TombstoneRemoved` (import hint escalated when the node is referenced), `QueryInvalid`, `QueryCycle` (R5, [50] F18) | structural violation | **never**; staged on `merge/<dst>/from/<src>` or `import/<ref>` | suggested fix printed; `resolve --policy` |
 | `Duplicate`, `Contradiction`, `ForeignMerge`, `MoveSkipped` | hint | yes, as a log line | none |
 
+For the numbered structural classes, including `Cardinality` (68), see [F19 §12.2].
+
 `MoveSkipped` reports a two-sided RS-007 fallback outside strict and outside a virtual merge (HT-004).
 
 Conflict values render in `show` as `~conflict: base=… ours=… theirs=… (moirai resolve '#91.body' …)`; packs render a conflicted knowledge node as one line with the **base** text and the resolve hint, never with `<<<<<<<` markers (N15). `git`-style markers appear only in `show --full --markers`.
