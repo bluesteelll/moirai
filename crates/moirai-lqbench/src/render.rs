@@ -9,7 +9,8 @@ use crate::footer::{
     BudgetUse, HintDisplay, append_budget_use, append_page_continuation, render_footer_with_hints,
 };
 use crate::header::{
-    SearchDisplay, ordinary_header_parts, render_compact_header, render_header, render_reader_note,
+    SearchDisplay, ordinary_header_parts, render_compact_header, render_compact_header_with_marker,
+    render_header, render_reader_note,
 };
 use crate::input::{DetailBody, Input, LoadResult, Rev, Row, Shape, Value, View};
 use crate::shape::{
@@ -397,7 +398,7 @@ pub fn render_compact_nodes_with_budget_use(
     if !matches!(input.body.shape, Shape::Node) {
         return Err("input.body.shape: compact node text requires the plain node shape".to_owned());
     }
-    render_compact_node_page(input, suggested_limit, budget_use, &[])
+    render_compact_node_page(input, suggested_limit, budget_use, &[], None)
 }
 
 /// Renders an already selected compact node page with supplied projected columns (§5.18).
@@ -422,12 +423,17 @@ pub fn render_compact_nodes_with_extra_bodies(
     suggested_limit: NonZeroU64,
     budget_use: &[BudgetUse<'_>],
 ) -> LoadResult<String> {
+    require_compact_node_with_extras(input)?;
+    render_compact_node_page(input, suggested_limit, budget_use, facts, None)
+}
+
+fn require_compact_node_with_extras(input: &Input) -> LoadResult<()> {
     if input.body.shape != Shape::NodeWithExtras {
         return Err(
             "input.body.shape: compact node text requires the node-with-extras shape".to_owned(),
         );
     }
-    render_compact_node_page(input, suggested_limit, budget_use, facts)
+    Ok(())
 }
 
 /// Renders an already selected compact tree page (§§5.7, 5.18).
@@ -438,7 +444,33 @@ pub fn render_compact_tree(input: &Input, suggested_limit: NonZeroU64) -> LoadRe
     if !matches!(input.body.shape, Shape::Tree) {
         return Err("input.body.shape: compact tree text requires the tree shape".to_owned());
     }
-    render_compact_node_page(input, suggested_limit, &[], &[])
+    render_compact_node_page(input, suggested_limit, &[], &[], None)
+}
+
+/// Renders an already selected compact Node, NodeWithExtras or Tree page with a supplied continuation.
+///
+/// Page fields follow the preconditions of [`render_with_page_display`]. Body facts are accepted on
+/// NodeWithExtras and follow [`render_compact_nodes_with_extra_bodies`]. Empty body facts retain the
+/// compact no-body-loss guard. The suggested limit and budget-use entries are printed as supplied.
+pub fn render_compact_with_page_display(
+    input: &Input,
+    suggested_limit: NonZeroU64,
+    budget_use: &[BudgetUse<'_>],
+    facts: &[NodeExtraBodyDisplay<'_>],
+    page: &PageDisplay<'_>,
+) -> LoadResult<String> {
+    if !facts.is_empty() {
+        require_compact_node_with_extras(input)?;
+    } else if !matches!(
+        input.body.shape,
+        Shape::Node | Shape::NodeWithExtras | Shape::Tree
+    ) {
+        return Err(
+            "input.body.shape: compact node text requires the node, node-with-extras, or tree shape"
+                .to_owned(),
+        );
+    }
+    render_compact_node_page(input, suggested_limit, budget_use, facts, Some(page))
 }
 
 fn render_compact_node_page(
@@ -446,6 +478,7 @@ fn render_compact_node_page(
     suggested_limit: NonZeroU64,
     budget_use: &[BudgetUse<'_>],
     facts: &[NodeExtraBodyDisplay<'_>],
+    page: Option<&PageDisplay<'_>>,
 ) -> LoadResult<String> {
     let rows = input.body.rows.len() as u64;
     if input.header.rows != rows {
@@ -466,7 +499,9 @@ fn render_compact_node_page(
         render_node_extra_body(input, facts, true)
     };
     let compact = NonZeroU64::new(rows).map(|count| (count, suggested_limit));
-    Ok(render_envelope(input, &body, compact, budget_use))
+    Ok(render_compact_envelope(
+        input, &body, compact, budget_use, page,
+    ))
 }
 
 fn shows_child_counts(input: &Input, recompute_requested: bool) -> bool {
@@ -518,24 +553,25 @@ fn render_ordinary_envelope_with_page(
     page: Option<&PageDisplay<'_>>,
 ) -> String {
     let (header, _) = ordinary_header_parts(&input.header, search, page.map(|page| page.marker));
-    let mut out = render_envelope_tail(header, input, body, None, hints, budget_use);
-    if let Some(page) = page {
-        append_page_continuation(&mut out, page.marker, page.remaining_rows, page.rerun_text);
-    }
-    out
+    render_envelope_tail(header, input, body, None, hints, budget_use, page)
 }
 
-fn render_envelope(
+fn render_compact_envelope(
     input: &Input,
     body: &str,
     compact: Option<(NonZeroU64, NonZeroU64)>,
     budget_use: &[BudgetUse<'_>],
+    page: Option<&PageDisplay<'_>>,
 ) -> String {
-    let header = match compact {
-        Some((count, _)) => render_compact_header(&input.header, count),
-        None => render_header(&input.header),
+    let header = match (compact, page.map(|page| page.marker)) {
+        (Some((count, _)), Some(marker)) => {
+            render_compact_header_with_marker(&input.header, count, Some(marker))
+        }
+        (Some((count, _)), None) => render_compact_header(&input.header, count),
+        (None, Some(marker)) => ordinary_header_parts(&input.header, None, Some(marker)).0,
+        (None, None) => render_header(&input.header),
     };
-    render_envelope_tail(header, input, body, compact, &[], budget_use)
+    render_envelope_tail(header, input, body, compact, &[], budget_use, page)
 }
 
 fn render_envelope_tail(
@@ -545,6 +581,7 @@ fn render_envelope_tail(
     compact: Option<(NonZeroU64, NonZeroU64)>,
     hints: &[HintDisplay<'_>],
     budget_use: &[BudgetUse<'_>],
+    page: Option<&PageDisplay<'_>>,
 ) -> String {
     out.push('\n');
     if let Some(note) = render_reader_note(&input.header) {
@@ -562,6 +599,9 @@ fn render_envelope_tail(
         .expect("writing to a String cannot fail");
     }
     append_budget_use(&mut out, budget_use);
+    if let Some(page) = page {
+        append_page_continuation(&mut out, page.marker, page.remaining_rows, page.rerun_text);
+    }
     out
 }
 

@@ -81,7 +81,10 @@ enum HeaderMode<'a> {
         search: Option<&'a SearchDisplay>,
         marker: Option<&'a str>,
     },
-    Compact(NonZeroU64),
+    Compact {
+        dropped: NonZeroU64,
+        marker: Option<&'a str>,
+    },
 }
 
 /// The header line, without its LF.
@@ -103,7 +106,16 @@ pub(crate) fn ordinary_header_parts(
 
 /// The header of a nonempty compact node page, without its LF.
 pub(crate) fn render_compact_header(header: &Header, dropped: NonZeroU64) -> String {
-    fields(header, HeaderMode::Compact(dropped)).0
+    render_compact_header_with_marker(header, dropped, None)
+}
+
+/// The header of a nonempty compact node page with a supplied marker, without its LF.
+pub(crate) fn render_compact_header_with_marker(
+    header: &Header,
+    dropped: NonZeroU64,
+    marker: Option<&str>,
+) -> String {
+    fields(header, HeaderMode::Compact { dropped, marker }).0
 }
 
 /// The per-part byte counts of the header line.
@@ -140,14 +152,18 @@ fn fields(header: &Header, mode: HeaderMode<'_>) -> (String, PartCounts) {
     }
     let rows = rows_text(header.rows);
     push_field(&mut line, &mut counts.base, &rows);
-    if let HeaderMode::Compact(count) = mode {
-        write!(line, "{SEP}dropped {count}").expect("writing to a String cannot fail");
-    }
-    if let HeaderMode::Ordinary {
-        marker: Some(marker),
-        ..
-    } = mode
-    {
+    let marker = match mode {
+        HeaderMode::Ordinary { marker, .. } => marker,
+        HeaderMode::Compact { dropped, marker } => {
+            push_field(
+                &mut line,
+                &mut counts.continuation,
+                &format!("dropped {dropped}"),
+            );
+            marker
+        }
+    };
+    if let Some(marker) = marker {
         push_field(&mut line, &mut counts.continuation, "more: cursor ");
         line.push_str(marker);
     }
@@ -453,6 +469,76 @@ mod tests {
         "branch: main | rev 7 | 1 row | files: no tree bound",
         " | derived recomputed for 2 nodes (2 ops replayed) | schema v2 | behind main 9",
     );
+
+    #[test]
+    fn compact_page_header_counts_both_continuation_fields() {
+        let header = Header {
+            files: Files::Unbound,
+            schema: Some(3),
+            ..Header::base("main", 7, None, 2)
+        };
+        let dropped = NonZeroU64::new(2).unwrap();
+        let tuple = |counts: PartCounts| {
+            (
+                counts.base,
+                counts.files,
+                counts.extras,
+                counts.continuation,
+            )
+        };
+        let (legacy, counts) = fields(
+            &header,
+            HeaderMode::Compact {
+                dropped,
+                marker: None,
+            },
+        );
+        assert_eq!(
+            legacy,
+            "branch: main | rev 7 | 2 rows | dropped 2 | files: no tree bound | schema v3",
+        );
+        assert_eq!(legacy.len(), 76);
+        assert_eq!(tuple(counts), (29, 23, 12, 12));
+
+        for marker in ["p", "sample-page"] {
+            let (line, counts) = fields(
+                &header,
+                HeaderMode::Compact {
+                    dropped,
+                    marker: Some(marker),
+                },
+            );
+            assert_eq!(
+                line,
+                format!(
+                    "branch: main | rev 7 | 2 rows | dropped 2 | more: cursor {marker} | files: no tree bound | schema v3"
+                ),
+            );
+            assert_eq!(tuple(counts), (29, 23, 12, 28));
+            assert_eq!(line.len(), 92 + marker.len());
+        }
+
+        for (rows, expected_base) in [(2, 29), (1, 28)] {
+            let fileless = Header::base("main", 7, None, rows);
+            let dropped = NonZeroU64::new(rows).unwrap();
+            let (_, counts) = fields(
+                &fileless,
+                HeaderMode::Compact {
+                    dropped,
+                    marker: Some("p"),
+                },
+            );
+            assert_eq!(tuple(counts), (expected_base, 0, 0, 28));
+        }
+
+        let (ordinary, counts) = ordinary_header_parts(&header, None, Some("p"));
+        assert_eq!(
+            ordinary,
+            "branch: main | rev 7 | 2 rows | more: cursor p | files: no tree bound | schema v3",
+        );
+        assert_eq!(tuple(counts), (29, 23, 12, 16));
+        assert_eq!(tuple(part_counts(&header)), (29, 23, 12, 0));
+    }
 
     fn rich_search_header() -> Header {
         Header {

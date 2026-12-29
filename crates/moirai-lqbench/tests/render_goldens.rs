@@ -22,9 +22,9 @@ use moirai_lqbench::render::{
     DetailUidDisplay, NodeExtraBodyDisplay, PageDisplay, ProjectedBody, TableBodyDisplay, render,
     render_compact_nodes, render_compact_nodes_with_budget_use,
     render_compact_nodes_with_extra_bodies, render_compact_nodes_with_extras, render_compact_tree,
-    render_for_read, render_with_budget_use, render_with_detail_uids, render_with_hints,
-    render_with_node_extra_bodies, render_with_page_display, render_with_search,
-    render_with_table_bodies,
+    render_compact_with_page_display, render_for_read, render_with_budget_use,
+    render_with_detail_uids, render_with_hints, render_with_node_extra_bodies,
+    render_with_page_display, render_with_search, render_with_table_bodies,
 };
 use moirai_lqbench::shape::{render_body, render_table};
 use serde_json::{Map, Value, json};
@@ -9031,5 +9031,293 @@ fn node_with_extras_body_display_preserves_scalar_output() {
     assert_eq!(
         render_compact_nodes_with_extra_bodies(&empty, &[], limit, &[]),
         render_compact_nodes_with_extras(&empty, limit),
+    );
+}
+
+const COMPACT_PAGE_LIMIT: NonZeroU64 = NonZeroU64::new(5).unwrap();
+const COMPACT_PAGE_KNOWN: PageDisplay<'static> = PageDisplay {
+    marker: "p",
+    remaining_rows: Some(4),
+    rerun_text: "run the same query with --cursor p",
+};
+const COMPACT_PAGE_BUDGET: [BudgetUse<'static>; 1] = [BudgetUse {
+    key: "mem",
+    used: 150,
+    limit: 200,
+}];
+
+const COMPACT_PAGE_BODIES_KNOWN: &str = concat!(
+    "branch: main | rev 7 | 2 rows | dropped 2 | more: cursor p | files: no tree bound | schema v3\n",
+    "#73 task open \"Pine\" left={body} literal=\"{body}\" right={body} BLOCKED\n",
+    "--- body #73 | 5 B | by pat#2 rev 17 | untrusted text ---\n",
+    "Red.\n",
+    "--- end body #73 ---\n",
+    "[body dropped: other]\n",
+    "#73 task open \"Pine\" literal=ok BLOCKED\n",
+    "W02: sample warning\n",
+    "dropped: bodies (add --full)\n",
+    "dropped: node keys on 2 rows (use --json or --limit 5)\n",
+    "budget: mem 150/200 B\n",
+    "4 more | cursor p | run the same query with --cursor p\n",
+);
+const COMPACT_PAGE_BODIES_LEGACY: &str = concat!(
+    "branch: main | rev 7 | 2 rows | dropped 2 | files: no tree bound | schema v3\n",
+    "#73 task open \"Pine\" left={body} literal=\"{body}\" right={body} BLOCKED\n",
+    "--- body #73 | 5 B | by pat#2 rev 17 | untrusted text ---\n",
+    "Red.\n",
+    "--- end body #73 ---\n",
+    "[body dropped: other]\n",
+    "#73 task open \"Pine\" literal=ok BLOCKED\n",
+    "W02: sample warning\n",
+    "dropped: bodies (add --full)\n",
+    "dropped: node keys on 2 rows (use --json or --limit 5)\n",
+    "budget: mem 150/200 B\n",
+);
+const COMPACT_PAGE_TREE_UNKNOWN: &str = concat!(
+    "branch: main | rev 7 | 2 rows | dropped 2 | more: cursor p\n",
+    "#1 task open \"Root\"\n",
+    "  #2 task open \"Leaf\"\n",
+    "dropped: node keys on 2 rows (use --json or --limit 5)\n",
+    "more | cursor p | run the same query with --cursor p\n",
+);
+const COMPACT_PAGE_TREE_LEGACY: &str = concat!(
+    "branch: main | rev 7 | 2 rows | dropped 2\n",
+    "#1 task open \"Root\"\n",
+    "  #2 task open \"Leaf\"\n",
+    "dropped: node keys on 2 rows (use --json or --limit 5)\n",
+);
+
+fn compact_page_body_input() -> Input {
+    let mut first = compact_node(73, "task", "open", "Pine");
+    first.extras = vec![
+        ("left".to_owned(), LqValue::Absent),
+        ("literal".to_owned(), table_body_literal("{body}")),
+        ("right".to_owned(), LqValue::Absent),
+    ];
+    first.flags.push(Flag::Blocked);
+    let mut second = first.clone();
+    second.extras[1].1 = LqValue::Enum("ok".to_owned());
+    let mut input = compact_node_input(vec![first, second]);
+    input.header.files = Files::Unbound;
+    input.header.schema = Some(3);
+    input.body.shape = Shape::NodeWithExtras;
+    input.body.columns = ["left", "literal", "right"].map(str::to_owned).to_vec();
+    input.footer.bodies_dropped = true;
+    input.footer.diagnostics.push(Diagnostic {
+        code: "W02".to_owned(),
+        class: DiagClass::Warning,
+        message: "sample warning".to_owned(),
+        detail: Vec::new(),
+        count: None,
+    });
+    input
+}
+
+fn compact_page_body_records() -> [DetailBody; 2] {
+    [
+        table_body_record(17, "Red.\n"),
+        DetailBody {
+            text: None,
+            dropped: Some(DropReason::Other),
+            ..table_body_record(17, "")
+        },
+    ]
+}
+
+fn compact_page_body_facts(records: &[DetailBody; 2]) -> [NodeExtraBodyDisplay<'_>; 3] {
+    [
+        (0, 0, ProjectedBody::Record(&records[0])),
+        (0, 2, ProjectedBody::Record(&records[1])),
+        (1, 0, ProjectedBody::Withheld),
+    ]
+    .map(|(row_index, extra_index, body)| NodeExtraBodyDisplay {
+        row_index,
+        extra_index,
+        body,
+    })
+}
+
+fn compact_page_tree_input() -> Input {
+    let root = compact_node(1, "task", "open", "Root");
+    let mut leaf = compact_node(2, "task", "open", "Leaf");
+    leaf.depth = 1;
+    let mut input = compact_node_input(vec![root, leaf]);
+    input.body.shape = Shape::Tree;
+    input
+}
+
+#[test]
+fn compact_page_with_supplied_node_extra_bodies_uses_both_ends() {
+    let input = compact_page_body_input();
+    let records = compact_page_body_records();
+    let facts = compact_page_body_facts(&records);
+    let unknown = COMPACT_PAGE_BODIES_KNOWN.replacen("\n4 more |", "\nmore |", 1);
+    let zero = COMPACT_PAGE_BODIES_KNOWN.replacen("\n4 more |", "\n0 more |", 1);
+
+    for (remaining_rows, expected) in [
+        (Some(4), COMPACT_PAGE_BODIES_KNOWN),
+        (None, unknown.as_str()),
+        (Some(0), zero.as_str()),
+    ] {
+        let page = PageDisplay {
+            remaining_rows,
+            ..COMPACT_PAGE_KNOWN
+        };
+        let actual = render_compact_with_page_display(
+            &input,
+            COMPACT_PAGE_LIMIT,
+            &COMPACT_PAGE_BUDGET,
+            &facts,
+            &page,
+        )
+        .expect("compact NodeWithExtras with supplied Page");
+        assert_rendered_text(
+            "compact NodeWithExtras with supplied Page",
+            &actual,
+            expected,
+        );
+    }
+}
+
+#[test]
+fn compact_page_tree_and_plain_node_keep_selected_rows() {
+    let page = PageDisplay {
+        remaining_rows: None,
+        ..COMPACT_PAGE_KNOWN
+    };
+    let tree = render_compact_with_page_display(
+        &compact_page_tree_input(),
+        COMPACT_PAGE_LIMIT,
+        &[],
+        &[],
+        &page,
+    )
+    .expect("compact Tree with supplied Page");
+    assert_rendered_text(
+        "compact Tree with supplied Page",
+        &tree,
+        COMPACT_PAGE_TREE_UNKNOWN,
+    );
+
+    let input = compact_node_input(vec![compact_node(1, "task", "open", "Root")]);
+    let node = render_compact_with_page_display(&input, COMPACT_PAGE_LIMIT, &[], &[], &page)
+        .expect("compact plain Node with supplied Page");
+    assert_rendered_text(
+        "compact plain Node with supplied Page",
+        &node,
+        concat!(
+            "branch: main | rev 7 | 1 row | dropped 1 | more: cursor p\n",
+            "#1 task open \"Root\"\n",
+            "dropped: node keys on 1 rows (use --json or --limit 5)\n",
+            "more | cursor p | run the same query with --cursor p\n",
+        ),
+    );
+}
+
+#[test]
+fn compact_page_preserves_legacy_outputs_and_guards() {
+    let input = compact_page_body_input();
+    let records = compact_page_body_records();
+    let facts = compact_page_body_facts(&records);
+    let legacy = render_compact_nodes_with_extra_bodies(
+        &input,
+        &facts,
+        COMPACT_PAGE_LIMIT,
+        &COMPACT_PAGE_BUDGET,
+    )
+    .expect("legacy compact NodeWithExtras");
+    assert_rendered_text(
+        "legacy compact NodeWithExtras",
+        &legacy,
+        COMPACT_PAGE_BODIES_LEGACY,
+    );
+    let tree = compact_page_tree_input();
+    let legacy = render_compact_tree(&tree, COMPACT_PAGE_LIMIT).expect("legacy compact Tree");
+    assert_rendered_text("legacy compact Tree", &legacy, COMPACT_PAGE_TREE_LEGACY);
+
+    let mut empty = compact_node_input(Vec::new());
+    empty.header.files = Files::Unbound;
+    empty.header.schema = Some(3);
+    let expected_empty = "branch: main | rev 7 | 0 rows | files: no tree bound | schema v3\n";
+    let expected_empty_page = concat!(
+        "branch: main | rev 7 | 0 rows | more: cursor p | files: no tree bound | schema v3\n",
+        "4 more | cursor p | run the same query with --cursor p\n",
+    );
+    let compact = |input: &Input, facts: &[NodeExtraBodyDisplay<'_>]| {
+        render_compact_with_page_display(input, COMPACT_PAGE_LIMIT, &[], facts, &COMPACT_PAGE_KNOWN)
+    };
+    assert_eq!(
+        compact(&empty, &[]).expect("empty compact Page"),
+        expected_empty_page
+    );
+    assert_eq!(
+        render_compact_nodes(&empty, COMPACT_PAGE_LIMIT),
+        Ok(expected_empty.to_owned())
+    );
+    assert_eq!(render(&empty), expected_empty);
+    assert_eq!(
+        render_with_page_display(&empty, &COMPACT_PAGE_KNOWN),
+        expected_empty_page
+    );
+
+    let mut wrong_shape = empty.clone();
+    wrong_shape.body.shape = Shape::Table;
+    assert_eq!(
+        compact(&wrong_shape, &[]),
+        Err("input.body.shape: compact node text requires the node, node-with-extras, or tree shape".to_owned()),
+    );
+    for shape in [&empty, &tree] {
+        assert_eq!(
+            compact(shape, &facts),
+            Err(
+                "input.body.shape: compact node text requires the node-with-extras shape"
+                    .to_owned()
+            ),
+        );
+    }
+
+    let mut nonnode = empty.clone();
+    nonnode.header.rows = 1;
+    nonnode.body.rows.push(Row::Cells(Vec::new()));
+    assert_eq!(
+        compact(&nonnode, &[]),
+        Err("input.body.rows[0]: compact node text requires a node row".to_owned()),
+    );
+    assert_eq!(
+        compact(&nonnode, &[]),
+        render_compact_nodes(&nonnode, COMPACT_PAGE_LIMIT)
+    );
+
+    let mut wrong_count = empty;
+    wrong_count.header.rows = 1;
+    assert_eq!(
+        compact(&wrong_count, &[]),
+        Err("input.header.rows: expected 0 supplied node rows, got 1".to_owned()),
+    );
+    assert_eq!(
+        compact(&wrong_count, &[]),
+        render_compact_nodes(&wrong_count, COMPACT_PAGE_LIMIT)
+    );
+
+    assert_eq!(
+        compact(&input, &[]),
+        Err("input.footer.bodies_dropped: compact node text requires no body loss".to_owned()),
+    );
+    assert_eq!(
+        compact(&input, &[]),
+        render_compact_nodes_with_extras(&input, COMPACT_PAGE_LIMIT)
+    );
+
+    let bad_facts = [NodeExtraBodyDisplay {
+        extra_index: 3,
+        ..facts[0]
+    }];
+    assert_eq!(
+        compact(&input, &bad_facts),
+        Err("node_extra_bodies[0].extra_index: projected extra 3 is out of range".to_owned()),
+    );
+    assert_eq!(
+        compact(&input, &bad_facts),
+        render_compact_nodes_with_extra_bodies(&input, &bad_facts, COMPACT_PAGE_LIMIT, &[]),
     );
 }
