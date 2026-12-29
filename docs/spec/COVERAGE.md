@@ -76,6 +76,9 @@
   is a twelfth; no record states which rows they changed or that those rows' citations were re-opened. A row added or
   changed after 2026-09-28 is outside this record until its citations are re-opened and the date is written here.
 
+  On 2026-12-29, the F13-I40′ row was re-checked against [F13 §3.7] at `8a14b63d9c08589d6de62d688d0c82938006dabc`.
+  Its citation states the invariant, enforcement points, Model function and gates.
+
 ## 2. Summary
 
 | group | rows | mapped | CONFLICTING | UNMAPPED |
