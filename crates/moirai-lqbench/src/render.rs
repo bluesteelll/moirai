@@ -1,13 +1,15 @@
-//! §2.4's order: the header line, any reader note, the reading echo, the body and the footer block, each line ended
-//! by LF.
+//! §2.4's order: the header line, any reader note, the reading echo, the body, the footer block and any supplied
+//! page continuation, each line ended by LF.
 
 use std::fmt::Write as _;
 use std::num::NonZeroU64;
 
 use crate::echo::render_echo;
-use crate::footer::{BudgetUse, HintDisplay, append_budget_use, render_footer_with_hints};
+use crate::footer::{
+    BudgetUse, HintDisplay, append_budget_use, append_page_continuation, render_footer_with_hints,
+};
 use crate::header::{
-    SearchDisplay, render_compact_header, render_header, render_ordinary_header, render_reader_note,
+    SearchDisplay, ordinary_header_parts, render_compact_header, render_header, render_reader_note,
 };
 use crate::input::{Input, LoadResult, Rev, Row, Shape, View};
 use crate::shape::{
@@ -29,6 +31,25 @@ pub fn render_with_budget_use(input: &Input, budget_use: &[BudgetUse<'_>]) -> St
 /// An empty slice renders the same bytes as [`render`].
 pub fn render_with_hints(input: &Input, hints: &[HintDisplay<'_>]) -> String {
     render_ordinary_result_with_footer(input, true, None, hints, &[])
+}
+
+/// The supplied continuation display for one ordinary page.
+pub struct PageDisplay<'a> {
+    /// Nonempty, prepared single-line marker without CR or LF.
+    pub marker: &'a str,
+    /// The remaining row count, when known.
+    pub remaining_rows: Option<u64>,
+    /// Nonempty, prepared single-line rerun text without CR or LF.
+    pub rerun_text: &'a str,
+}
+
+/// Renders an ordinary result with a supplied continuation at both ends.
+///
+/// The marker and rerun text must be nonempty, prepared single-line fields for the same page,
+/// with neither CR nor LF. Both are copied verbatim.
+pub fn render_with_page_display(input: &Input, page: &PageDisplay<'_>) -> String {
+    let body = render_body_with_child_counts(&input.body, true);
+    render_ordinary_envelope_with_page(input, &body, None, &[], &[], Some(page))
 }
 
 /// The supplied display text and the row it belongs to in an ordinary Detail result.
@@ -193,8 +214,23 @@ fn render_ordinary_envelope(
     hints: &[HintDisplay<'_>],
     budget_use: &[BudgetUse<'_>],
 ) -> String {
-    let header = render_ordinary_header(&input.header, search);
-    render_envelope_tail(header, input, body, None, hints, budget_use)
+    render_ordinary_envelope_with_page(input, body, search, hints, budget_use, None)
+}
+
+fn render_ordinary_envelope_with_page(
+    input: &Input,
+    body: &str,
+    search: Option<&SearchDisplay>,
+    hints: &[HintDisplay<'_>],
+    budget_use: &[BudgetUse<'_>],
+    page: Option<&PageDisplay<'_>>,
+) -> String {
+    let (header, _) = ordinary_header_parts(&input.header, search, page.map(|page| page.marker));
+    let mut out = render_envelope_tail(header, input, body, None, hints, budget_use);
+    if let Some(page) = page {
+        append_page_continuation(&mut out, page.marker, page.remaining_rows, page.rerun_text);
+    }
+    out
 }
 
 fn render_envelope(
@@ -240,7 +276,34 @@ fn render_envelope_tail(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::input::{Body, DiagClass, Diagnostic, Footer, Header, Row, Shape, Value};
+    use crate::input::{Body, DiagClass, Diagnostic, Files, Footer, Header, Row, Shape, Value};
+
+    const SHORT_MARKER: &str = "page-example";
+    const LONG_MARKER: &str = "page-extended-0123456789-abcdefghijklmnopqrstuvw";
+    const FREE_FORM_RERUN: &str = "run the same query with --cursor page-example";
+    const SHORT_TOOL_RERUN: &str = "call query again with cursor=page-example";
+    const LONG_TOOL_RERUN: &str =
+        "call query again with cursor=page-extended-0123456789-abcdefghijklmnopqrstuvw";
+
+    const ABSENT_HEADER: &str = "branch: main | rev 7 | 1 row | files: no tree bound | schema v3";
+    const SHORT_HEADER: &str = "branch: main | rev 7 | 1 row | more: cursor page-example | files: no tree bound | schema v3";
+    const LONG_HEADER: &str = concat!(
+        "branch: main | rev 7 | 1 row | more: cursor ",
+        "page-extended-0123456789-abcdefghijklmnopqrstuvw | files: no tree bound | schema v3",
+    );
+    const PAGE_BODY: &str = "reads: a T b | r\nc\n1\nW02: m\ndropped: bodies (add --full)\n";
+    const PAGE_BUDGET_LINE: &str = "budget: mem 15,200/16,000 B\n";
+    const SHORT_TOOL_FOOTER: &str =
+        "more | cursor page-example | call query again with cursor=page-example\n";
+    const LONG_TOOL_FOOTER: &str = concat!(
+        "more | cursor page-extended-0123456789-abcdefghijklmnopqrstuvw | ",
+        "call query again with cursor=page-extended-0123456789-abcdefghijklmnopqrstuvw\n",
+    );
+    const PAGE_BUDGET: [BudgetUse<'static>; 1] = [BudgetUse {
+        key: "mem",
+        used: 15_200,
+        limit: 16_000,
+    }];
 
     fn input(reads: Vec<String>, diagnostics: Vec<Diagnostic>) -> Input {
         Input {
@@ -257,6 +320,143 @@ mod tests {
                 bodies_dropped: false,
                 diagnostics,
             },
+        }
+    }
+
+    fn page_input() -> Input {
+        let diagnostic = Diagnostic {
+            code: "W02".to_string(),
+            class: DiagClass::Warning,
+            message: "m".to_string(),
+            detail: Vec::new(),
+            count: None,
+        };
+        let mut input = input(vec!["a T b | r".to_string()], vec![diagnostic]);
+        input.header.branch = "main".to_string();
+        input.header.files = Files::Unbound;
+        input.header.schema = Some(3);
+        input.footer.bodies_dropped = true;
+        input
+    }
+
+    fn render_page_with_budget(input: &Input, page: Option<&PageDisplay<'_>>) -> String {
+        let body = render_body_with_child_counts(&input.body, true);
+        render_ordinary_envelope_with_page(input, &body, None, &[], &PAGE_BUDGET, page)
+    }
+
+    fn assert_page_output(input: &Input, page: &PageDisplay<'_>, header: &str, footer: &str) {
+        assert_eq!(
+            render_with_page_display(input, page),
+            format!("{header}\n{PAGE_BODY}{footer}"),
+            "public page",
+        );
+        assert_eq!(
+            render_page_with_budget(input, Some(page)),
+            format!("{header}\n{PAGE_BODY}{PAGE_BUDGET_LINE}{footer}"),
+            "page with supplied budget use",
+        );
+    }
+
+    #[test]
+    fn supplied_page_known_count_renders_exactly() {
+        let input = page_input();
+        for (remaining_rows, footer) in [
+            (
+                32,
+                "32 more | cursor page-example | run the same query with --cursor page-example\n",
+            ),
+            (
+                0,
+                "0 more | cursor page-example | run the same query with --cursor page-example\n",
+            ),
+        ] {
+            let page = PageDisplay {
+                marker: SHORT_MARKER,
+                remaining_rows: Some(remaining_rows),
+                rerun_text: FREE_FORM_RERUN,
+            };
+            assert_page_output(&input, &page, SHORT_HEADER, footer);
+        }
+    }
+
+    #[test]
+    fn supplied_page_unknown_count_renders_exactly() {
+        let input = page_input();
+        for (marker, rerun_text, header, footer) in [
+            (
+                SHORT_MARKER,
+                SHORT_TOOL_RERUN,
+                SHORT_HEADER,
+                SHORT_TOOL_FOOTER,
+            ),
+            (
+                SHORT_MARKER,
+                FREE_FORM_RERUN,
+                SHORT_HEADER,
+                "more | cursor page-example | run the same query with --cursor page-example\n",
+            ),
+            (LONG_MARKER, LONG_TOOL_RERUN, LONG_HEADER, LONG_TOOL_FOOTER),
+        ] {
+            let page = PageDisplay {
+                marker,
+                remaining_rows: None,
+                rerun_text,
+            };
+            assert_page_output(&input, &page, header, footer);
+        }
+    }
+
+    #[test]
+    fn absent_page_preserves_ordinary_output_bytes() {
+        let input = page_input();
+        let plain = format!("{ABSENT_HEADER}\n{PAGE_BODY}");
+        let budget = format!("{plain}{PAGE_BUDGET_LINE}");
+        assert_eq!(render(&input), plain);
+        assert_eq!(render_with_budget_use(&input, &PAGE_BUDGET), budget);
+        assert_eq!(render_page_with_budget(&input, None), budget);
+    }
+
+    #[test]
+    fn supplied_page_header_placement_and_byte_count() {
+        let input = page_input();
+        for (marker, first_line, continuation) in [
+            (None, ABSENT_HEADER, 0),
+            (Some(SHORT_MARKER), SHORT_HEADER, 16),
+            (Some(LONG_MARKER), LONG_HEADER, 16),
+        ] {
+            let (line, counts) = ordinary_header_parts(&input.header, None, marker);
+            assert_eq!(
+                (
+                    line.as_str(),
+                    (
+                        counts.base,
+                        counts.files,
+                        counts.extras,
+                        counts.continuation
+                    )
+                ),
+                (first_line, (28, 23, 12, continuation)),
+            );
+        }
+    }
+
+    #[test]
+    fn supplied_page_footer_is_final() {
+        let input = page_input();
+        for (marker, rerun_text, footer) in [
+            (SHORT_MARKER, SHORT_TOOL_RERUN, SHORT_TOOL_FOOTER),
+            (LONG_MARKER, LONG_TOOL_RERUN, LONG_TOOL_FOOTER),
+        ] {
+            let page = PageDisplay {
+                marker,
+                remaining_rows: None,
+                rerun_text,
+            };
+            let output = render_page_with_budget(&input, Some(&page));
+            let mut lines = output.split_inclusive('\n').rev();
+            let final_line = lines.next().unwrap();
+            let previous_line = lines.next().unwrap();
+            assert_eq!((previous_line, final_line), (PAGE_BUDGET_LINE, footer));
         }
     }
 
