@@ -4656,6 +4656,168 @@ fn assert_project_lands(merged: &Merged) {
     assert_eq!(land_or_stage(0, 0, false), "land");
 }
 
+fn r1059_origin_held() -> (State, [crate::schema::EdgeItem; 2], Violation) {
+    let both = [
+        r1059_held_edge("r1059_alpha", 64, "R1059_SHARED"),
+        r1059_held_edge("r1059_beta", 65, "R1059_SHARED"),
+    ];
+    let mut held = base();
+    for edge in &both {
+        set_project_forest(&mut held, edge);
+        assert_project_rows(&held, edge, &[]);
+    }
+    let report = r1059_schema_violation(
+        &both[0].name,
+        "active edge declarations share display name `R1059_SHARED`",
+    );
+    (held, both, report)
+}
+
+#[test]
+fn r1059_ordinary_declarations_follow_validator_scope() {
+    let (held, both, report) = r1059_origin_held();
+    let names = both.each_ref().map(|edge| edge.name.as_str());
+    let (ordinary, ordinary_frames, ordinary_trace) =
+        i25p::capture_r1059(&names, &[], false, || {
+            run_project_candidate(&held, &held, &held, Op::Merge)
+        });
+    let mut per_node_state = held.clone();
+    let (per_node, per_node_frames, per_node_trace) =
+        i25p::capture_r1059(&names, &[], false, || {
+            crate::mvalid::validate_foreign_removal(&mut per_node_state, &held, &uid)
+        });
+    let (virtual_merge, virtual_frames, virtual_trace) =
+        i25p::capture_r1059(&names, &[], false, || {
+            run_project_candidate(&held, &held, &held, Op::Virtual)
+        });
+    let [ordinary_frame] = ordinary_frames.as_slice() else {
+        panic!("one ordinary held frame");
+    };
+    let [virtual_frame] = virtual_frames.as_slice() else {
+        panic!("one virtual held frame");
+    };
+    for (frame, op) in [(ordinary_frame, Op::Merge), (virtual_frame, Op::Virtual)] {
+        assert_eq!(frame.context.op, op);
+        let typed = frame.typed.as_ref().unwrap();
+        let entry = frame.validation_entry.as_ref().unwrap();
+        assert_eq!(typed.declarations, entry.declarations);
+        assert_eq!(
+            typed
+                .declarations
+                .iter()
+                .map(|fact| fact.active.as_ref().unwrap())
+                .collect::<Vec<_>>(),
+            both.each_ref(),
+        );
+        assert!(typed.r1059_events.is_empty() && entry.r1059_events.is_empty());
+    }
+    assert!(per_node_frames.is_empty());
+    for candidate in [&ordinary.st, &per_node_state, &virtual_merge.st] {
+        for edge in &both {
+            assert_project_rows(candidate, edge, &[]);
+        }
+    }
+    assert!(per_node.violations.is_empty());
+    assert!(virtual_merge.violations.is_empty());
+    assert!(virtual_trace.events.is_empty());
+    assert_eq!(per_node_trace.events, ["V08", "V09", "V10", "V11"]);
+    assert_eq!(
+        ordinary.violations,
+        [report],
+        "missing ordinary declaration"
+    );
+    assert_eq!(
+        ordinary_trace.events,
+        ["V08", "V09", "ordinary-declarations", "V10", "V11"],
+    );
+}
+
+#[test]
+fn r1059_ordinary_declarations_keep_equal_shape_earlier_origin() {
+    let (held, both, expected) = r1059_origin_held();
+    let names = both.each_ref().map(|edge| edge.name.as_str());
+    let control = r1059_schema_violation(names[0], "independent earlier equal-key order control");
+    let auto = BTreeMap::new();
+    let cx = ctx(&auto, Op::Merge);
+    let ((merged, provisional, earlier_ids), frames, trace) =
+        i25p::capture_r1059(&names, &[], true, || {
+            let mut fresh = Fresh::default();
+            let mut pending = typed(&held, &held, &held, &cx, &mut fresh);
+            assert!(pending.m.violations.is_empty());
+            pending
+                .m
+                .violations
+                .extend([expected.clone(), control.clone()]);
+            let earlier_ids = pending
+                .m
+                .violations
+                .iter()
+                .map(|v| v.description.as_ptr() as usize)
+                .collect::<Vec<_>>();
+            let provisional_state = held.clone();
+            let provisional = crate::mvalid::r1059_provisional(&provisional_state, &uid);
+            pending.settle(&|_| false);
+            (pending.validate(&cx), provisional, earlier_ids)
+        });
+
+    assert_eq!(
+        provisional.as_slice(),
+        std::slice::from_ref(&expected),
+        "missing separate provisional declaration"
+    );
+    assert_eq!(
+        merged.violations,
+        [expected.clone(), control.clone(), expected],
+        "missing fresh declaration or changed complete tuple order",
+    );
+    let [frame] = frames.as_slice() else {
+        panic!("one actual Pending");
+    };
+    assert!(frame.typed.as_ref().unwrap().r1059_events.is_empty());
+    let entry = frame.validation_entry.as_ref().unwrap();
+    assert_eq!(entry.r1059_events, ["test-provisional-declarations"]);
+    assert_eq!(
+        entry.violations.iter().map(|(_, v)| v).collect::<Vec<_>>(),
+        [&merged.violations[0], &control],
+    );
+    assert_eq!(
+        trace.events,
+        [
+            "test-provisional-declarations",
+            "V08",
+            "V09",
+            "ordinary-declarations",
+            "V10",
+            "V11"
+        ],
+    );
+    let provisional_id = provisional[0].description.as_ptr() as usize;
+    let final_ids = merged
+        .violations
+        .iter()
+        .map(|v| v.description.as_ptr() as usize)
+        .collect::<Vec<_>>();
+    let [settled, before_append, fresh, after_append, exit] = trace.allocations.as_slice() else {
+        panic!("settled, pre-append, fresh, post-append and validation-exit");
+    };
+    assert_eq!(settled, &("settled", earlier_ids.clone()));
+    assert_eq!(before_append, &("pre-append", earlier_ids.clone()));
+    assert_eq!(fresh, &("fresh", vec![final_ids[2]]));
+    assert_ne!(earlier_ids[0], provisional_id);
+    assert_ne!(final_ids[2], earlier_ids[0]);
+    assert_ne!(final_ids[2], provisional_id);
+    assert_eq!(
+        after_append,
+        &(
+            "post-append",
+            vec![earlier_ids[0], earlier_ids[1], final_ids[2]]
+        ),
+        "earlier allocation must survive the real append",
+    );
+    assert_eq!(exit, &("validation-exit", final_ids.clone()));
+    assert_eq!(&final_ids[..2], &earlier_ids);
+}
+
 #[test]
 fn project_forest_cycle_stages_on_ordinary_typed_routes() {
     let declaration = project_forest(2);

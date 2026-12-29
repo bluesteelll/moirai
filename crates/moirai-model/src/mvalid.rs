@@ -131,7 +131,11 @@ fn validate_ordered(
     v05_forest(&mut v, st);
     v06_supersedes(&mut v, st, o);
     v07_cardinality(&mut v, st, &schema_scope);
+    #[cfg(test)]
+    crate::merge::i25p::record_r1059_event("V08");
     v08_path_claims(&mut v, st, sides);
+    #[cfg(test)]
+    crate::merge::i25p::record_r1059_event("V09");
     v09_schema(&mut v, st, schema_scope);
     v10_v11_queries(&mut v, st, o, sides);
     if dst_plan {
@@ -775,6 +779,8 @@ fn v09_schema(v: &mut V<'_>, st: &State, scope: SchemaScope) {
         SchemaScope::PerNode => found,
         SchemaScope::Ordinary => {
             let issues = crate::inv::merge_project_forest_issues(st);
+            #[cfg(test)]
+            crate::merge::i25p::record_r1059_event("ordinary-declarations");
             declarations = ordinary_schema_declarations(st, &issues.forest);
             let graph_rows = issues.forest.into_iter().flat_map(|failure| {
                 let detail = failure.detail();
@@ -810,6 +816,22 @@ fn v09_schema(v: &mut V<'_>, st: &State, scope: SchemaScope) {
         (k, d, format!("moirai resolve '{t}' --take ours"))
     }));
     v.emit(st, "SchemaConflict", declarations);
+}
+
+#[cfg(test)]
+pub(crate) fn r1059_provisional(st: &State, uid: &dyn Fn(Nid) -> Uid) -> Vec<Violation> {
+    crate::merge::i25p::record_r1059_event("test-provisional-declarations");
+    let issues = crate::inv::merge_project_forest_issues(st);
+    let mut v = V {
+        uid,
+        out: Found::default(),
+    };
+    v.emit(
+        st,
+        "SchemaConflict",
+        ordinary_schema_declarations(st, &issues.forest),
+    );
+    v.out.violations
 }
 
 /// Ordinary own-key findings for declarations in the final schema.
@@ -1152,6 +1174,8 @@ fn v10_v11_queries(v: &mut V<'_>, st: &State, d: &State, sides: [&State; 3]) {
         };
         invalid.push((key, description, suggested));
     }
+    #[cfg(test)]
+    crate::merge::i25p::record_r1059_event("V10");
     v.emit(st, "QueryInvalid", invalid);
     let mut cyc = Vec::new();
     for c in cycles {
@@ -1170,6 +1194,8 @@ fn v10_v11_queries(v: &mut V<'_>, st: &State, d: &State, sides: [&State; 3]) {
             ),
         ));
     }
+    #[cfg(test)]
+    crate::merge::i25p::record_r1059_event("V11");
     v.emit(st, "QueryCycle", cyc);
 }
 

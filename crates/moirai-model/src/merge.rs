@@ -2147,6 +2147,8 @@ impl Pending<'_> {
         self.skipped
             .retain(|n| !settled(&Key::Node(*n, Aspect::Hierarchy)));
         self.hinted.retain(|(k, _)| !settled(k));
+        #[cfg(test)]
+        i25p::record_r1059_allocations("settled", &self.m.violations);
     }
 
     /// The validators V01–V13 of [F13 §5] on the candidate, in their order after the typed records, over the merge's
@@ -2170,12 +2172,22 @@ impl Pending<'_> {
                 &uid,
             );
             self.m.conflicts.extend(v.conflicts);
+            #[cfg(test)]
+            {
+                i25p::record_r1059_allocations("pre-append", &self.m.violations);
+                i25p::record_r1059_allocations("fresh", &v.violations);
+            }
             self.m.violations.extend(v.violations);
+            #[cfg(test)]
+            i25p::record_r1059_allocations("post-append", &self.m.violations);
             // The typed step's hints first, then V13's ([F13 §5] VO-2).
             self.m.hints.extend(v.hints);
         }
         #[cfg(test)]
-        i25p::validation_exit(&self, cx);
+        {
+            i25p::record_r1059_allocations("validation-exit", &self.m.violations);
+            i25p::validation_exit(&self, cx);
+        }
         self.m
     }
 }
@@ -2326,6 +2338,49 @@ pub(crate) mod i25p {
         pub hints: Vec<Hint>,
         pub skipped: BTreeSet<Uid>,
         pub keyed_hints: Vec<(CKey, Hint)>,
+        pub declarations: Vec<DeclarationFact>,
+        pub r1059_rows: Vec<DeclarationRowFact>,
+        pub r1059_events: Vec<&'static str>,
+    }
+
+    #[derive(Debug, PartialEq)]
+    pub(crate) struct DeclarationFact {
+        pub key: Key,
+        pub value: KState,
+        pub active: Option<crate::schema::EdgeItem>,
+        pub decision: Option<String>,
+    }
+
+    #[derive(Debug, PartialEq)]
+    pub(crate) struct DeclarationRowFact {
+        pub row: crate::state::EdgeKey,
+        pub source: Uid,
+        pub destination: Uid,
+        pub source_live: bool,
+        pub destination_live: bool,
+        pub properties: KState,
+        pub declaration: Option<crate::schema::EdgeItem>,
+    }
+
+    #[derive(Debug, PartialEq)]
+    pub(crate) struct DeclarationOverlay {
+        pub total: usize,
+        pub admitted: BTreeMap<Key, KState>,
+    }
+
+    #[derive(Debug, Default)]
+    pub(crate) struct DeclarationTrace {
+        pub events: Vec<&'static str>,
+        pub overlay: Option<DeclarationOverlay>,
+        pub allocations: Vec<(&'static str, Vec<usize>)>,
+    }
+
+    #[derive(Default)]
+    struct DeclarationCapture {
+        names: Vec<String>,
+        rows: Vec<(Nid, crate::state::EdgeKey)>,
+        live_origin: bool,
+        trace: DeclarationTrace,
     }
 
     #[derive(Debug)]
@@ -2355,6 +2410,7 @@ pub(crate) mod i25p {
 
     thread_local! {
         static CAPTURE: RefCell<Option<Vec<Frame>>> = const { RefCell::new(None) };
+        static DECLARATIONS: RefCell<Option<DeclarationCapture>> = const { RefCell::new(None) };
     }
 
     struct CaptureGuard;
@@ -2362,6 +2418,9 @@ pub(crate) mod i25p {
     impl Drop for CaptureGuard {
         fn drop(&mut self) {
             CAPTURE.with_borrow_mut(|capture| {
+                capture.take();
+            });
+            DECLARATIONS.with_borrow_mut(|capture| {
                 capture.take();
             });
         }
@@ -2376,6 +2435,67 @@ pub(crate) mod i25p {
         let result = run();
         let frames = CAPTURE.with_borrow_mut(|capture| capture.take().unwrap());
         (result, frames)
+    }
+
+    pub(crate) fn capture_r1059<T>(
+        names: &[&str],
+        rows: &[(Nid, crate::state::EdgeKey)],
+        live_origin: bool,
+        run: impl FnOnce() -> T,
+    ) -> (T, Vec<Frame>, DeclarationTrace) {
+        let ((answer, trace), frames) = capture(|| {
+            DECLARATIONS.with_borrow_mut(|requested| {
+                *requested = Some(DeclarationCapture {
+                    names: names.iter().map(|name| (*name).to_owned()).collect(),
+                    rows: rows.to_vec(),
+                    live_origin,
+                    trace: DeclarationTrace::default(),
+                });
+            });
+            let answer = run();
+            let trace = DECLARATIONS.with_borrow_mut(|capture| capture.take().unwrap().trace);
+            (answer, trace)
+        });
+        (answer, frames, trace)
+    }
+
+    pub(crate) fn record_r1059_event(event: &'static str) {
+        DECLARATIONS.with_borrow_mut(|capture| {
+            if let Some(capture) = capture {
+                capture.trace.events.push(event);
+            }
+        });
+    }
+
+    pub(crate) fn record_r1059_overlay(overlay: &BTreeMap<Key, KState>) {
+        DECLARATIONS.with_borrow_mut(|capture| {
+            let Some(capture) = capture else { return };
+            let admitted = capture
+                .names
+                .iter()
+                .filter_map(|name| {
+                    let key = Key::Schema(crate::schema::ItemKey::Edge(name.clone()));
+                    overlay.get(&key).map(|value| (key, value.clone()))
+                })
+                .collect();
+            let actual = DeclarationOverlay {
+                total: overlay.len(),
+                admitted,
+            };
+            assert!(capture.trace.overlay.replace(actual).is_none());
+        });
+    }
+
+    pub(super) fn record_r1059_allocations(where_: &'static str, reports: &[Violation]) {
+        DECLARATIONS.with_borrow_mut(|capture| {
+            if let Some(capture) = capture.as_mut().filter(|c| c.live_origin) {
+                let actual = reports
+                    .iter()
+                    .map(|v| v.description.as_ptr() as usize)
+                    .collect();
+                capture.trace.allocations.push((where_, actual));
+            }
+        });
     }
 
     pub(crate) fn frame_count() -> Option<usize> {
@@ -2450,6 +2570,44 @@ pub(crate) mod i25p {
             hints: p.m.hints.clone(),
             skipped: p.skipped.iter().copied().map(uid).collect(),
             keyed_hints: p.hinted.iter().map(|(k, h)| (key(k), h.clone())).collect(),
+            declarations: DECLARATIONS.with_borrow(|capture| {
+                capture
+                    .iter()
+                    .flat_map(|capture| &capture.names)
+                    .map(|name| {
+                        let key = Key::Schema(crate::schema::ItemKey::Edge(name.clone()));
+                        DeclarationFact {
+                            value: p.m.st.kstate(&key),
+                            active: p.m.st.schema.edge(name).cloned(),
+                            decision: p.m.rows.get(&key).cloned(),
+                            key,
+                        }
+                    })
+                    .collect()
+            }),
+            r1059_rows: DECLARATIONS.with_borrow(|capture| {
+                capture
+                    .iter()
+                    .flat_map(|capture| &capture.rows)
+                    .map(|(src, row)| {
+                        let dst = row.dst;
+                        DeclarationRowFact {
+                            row: row.clone(),
+                            source: uid(*src),
+                            destination: uid(dst),
+                            source_live: p.m.st.live(*src).is_some(),
+                            destination_live: p.m.st.live(dst).is_some(),
+                            properties: p.m.st.kstate(&Key::Node(*src, Aspect::Edge(row.clone()))),
+                            declaration: p.m.st.schema.edge(&row.kind).cloned(),
+                        }
+                    })
+                    .collect()
+            }),
+            r1059_events: DECLARATIONS.with_borrow(|capture| {
+                capture
+                    .as_ref()
+                    .map_or_else(Vec::new, |capture| capture.trace.events.clone())
+            }),
         }
     }
 
