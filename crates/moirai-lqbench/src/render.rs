@@ -6,13 +6,20 @@ use std::num::NonZeroU64;
 
 use crate::echo::render_echo;
 use crate::footer::render_footer;
-use crate::header::{render_compact_header, render_header, render_reader_note};
+use crate::header::{
+    SearchDisplay, render_compact_header, render_header, render_ordinary_header, render_reader_note,
+};
 use crate::input::{Input, LoadResult, Rev, Shape, View};
 use crate::shape::{render_body_with_child_counts, render_compact_node_body};
 
 /// Renders one input: the result's bytes, LF-ended.
 pub fn render(input: &Input) -> String {
     render_result(input, true)
+}
+
+/// Renders an ordinary result with supplied search facts on its header.
+pub fn render_with_search(input: &Input, search: &SearchDisplay) -> String {
+    render_ordinary_result(input, true, Some(search))
 }
 
 /// Renders a typed read invocation. The recomputation request and any header report are independent.
@@ -53,15 +60,33 @@ fn shows_child_counts(input: &Input, recompute_requested: bool) -> bool {
 }
 
 fn render_result(input: &Input, show_child_counts: bool) -> String {
+    render_ordinary_result(input, show_child_counts, None)
+}
+
+fn render_ordinary_result(
+    input: &Input,
+    show_child_counts: bool,
+    search: Option<&SearchDisplay>,
+) -> String {
     let body = render_body_with_child_counts(&input.body, show_child_counts);
-    render_envelope(input, &body, None)
+    let header = render_ordinary_header(&input.header, search);
+    render_envelope_tail(header, input, &body, None)
 }
 
 fn render_envelope(input: &Input, body: &str, compact: Option<(NonZeroU64, NonZeroU64)>) -> String {
-    let mut out = match compact {
+    let header = match compact {
         Some((count, _)) => render_compact_header(&input.header, count),
         None => render_header(&input.header),
     };
+    render_envelope_tail(header, input, body, compact)
+}
+
+fn render_envelope_tail(
+    mut out: String,
+    input: &Input,
+    body: &str,
+    compact: Option<(NonZeroU64, NonZeroU64)>,
+) -> String {
     out.push('\n');
     if let Some(note) = render_reader_note(&input.header) {
         out.push_str(&note);
