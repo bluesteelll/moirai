@@ -302,8 +302,9 @@ the fixed template spaces of [50 §2.9] Q16.
   DEL, append `  resolve: TX ON <ref> { RESOLVE '<key>' TAKE OURS }   (or THEIRS, BASE, VALUE $text)`. The action has two
   leading spaces and three before `(or`. Use the canonical key in the single-quoted literal, escaping `'` as `\'` and `\`
   as `\\` ([LQ/std §7]). A public `hint` does not determine applicability or supply action bytes.
-- **Violation.** `<shown key> <class> <shown detail>`. When the row has a usable prepared statement and the result has
-  usable prepared source and destination refs, append
+- **Violation.** `<shown key> <class> <shown detail>`. Omit the entire action line when the class code is 69, the row
+  has a present schema edge-declaration key, and its stored suggestion is empty. For all other rows, when the row has
+  a usable prepared statement and the result has usable prepared source and destination refs, append
   `  suggested: <statement>, then moirai merge --continue <src> --into <dst>` with two leading spaces. The statement
   ends immediately before the template's comma. An unkeyed Violation can emit this action.
 
