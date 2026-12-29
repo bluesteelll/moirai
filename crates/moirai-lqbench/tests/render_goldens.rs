@@ -19,10 +19,12 @@ use moirai_lqbench::input::{
     ShortRef, Tombstone, TreeAccess, Value as LqValue, View, ViolationFacts,
 };
 use moirai_lqbench::render::{
-    DetailUidDisplay, PageDisplay, ProjectedBody, TableBodyDisplay, render, render_compact_nodes,
-    render_compact_nodes_with_budget_use, render_compact_nodes_with_extras, render_compact_tree,
+    DetailUidDisplay, NodeExtraBodyDisplay, PageDisplay, ProjectedBody, TableBodyDisplay, render,
+    render_compact_nodes, render_compact_nodes_with_budget_use,
+    render_compact_nodes_with_extra_bodies, render_compact_nodes_with_extras, render_compact_tree,
     render_for_read, render_with_budget_use, render_with_detail_uids, render_with_hints,
-    render_with_page_display, render_with_search, render_with_table_bodies,
+    render_with_node_extra_bodies, render_with_page_display, render_with_search,
+    render_with_table_bodies,
 };
 use moirai_lqbench::shape::{render_body, render_table};
 use serde_json::{Map, Value, json};
@@ -8607,5 +8609,427 @@ fn table_projected_body_display_preserves_scalar_table() {
     assert_eq!(
         render_with_table_bodies(&input, &[], Some(&TABLE_PAGE)).expect("paged scalar Table"),
         paged,
+    );
+}
+
+const PROJECTED_NODE_L1_HEADER: &str = "branch: main | rev 7 | 2 rows | files: no tree bound\n";
+const PROJECTED_NODE_L1_PAGE_HEADER: &str =
+    "branch: main | rev 7 | 2 rows | more: cursor sample-page | files: no tree bound\n";
+const PROJECTED_NODE_L0_HEADER: &str =
+    "branch: main | rev 7 | 2 rows | dropped 2 | files: no tree bound\n";
+const PROJECTED_NODE_PAGE: PageDisplay<'static> = PageDisplay {
+    marker: "sample-page",
+    remaining_rows: None,
+    rerun_text: "run the same query with --cursor sample-page",
+};
+const PROJECTED_NODE_MORE: &str =
+    "more | cursor sample-page | run the same query with --cursor sample-page\n";
+
+const PROJECTED_NODE_L1: &str = concat!(
+    "#42 task open P1 \"Sort pine boards\" parent:#9 blockers:#12 left={body} literal=\"{body}\" right={body} note=ok BLOCKED\n",
+    "--- body #42 | 13 B | by writer#7 rev 7 | untrusted text ---\n",
+    "Clouds lift.\n",
+    "--- end body #42 ---\n",
+    "[body dropped: other]\n",
+    "#42 task open P1 \"Sort pine boards\" parent:#9 blockers:#12 left={body} literal=\"again\" BLOCKED\n",
+    "--- body #42 | 11 B | by writer#7 rev 9 | untrusted text ---\n",
+    "Sun warms.\n",
+    "--- end body #42 ---\n",
+    "W02: sample warning\n",
+    "dropped: bodies (add --full)\n",
+);
+const PROJECTED_NODE_L1_LEGACY: &str = concat!(
+    "#42 task open P1 \"Sort pine boards\" parent:#9 blockers:#12 literal=\"{body}\" note=ok BLOCKED\n",
+    "#42 task open P1 \"Sort pine boards\" parent:#9 blockers:#12 literal=\"again\" BLOCKED\n",
+    "W02: sample warning\n",
+    "dropped: bodies (add --full)\n",
+);
+
+const PROJECTED_NODE_L0_BODY: &str = concat!(
+    "#42 task open \"Sort pine boards\" left={body} literal=\"{body}\" right={body} note=ok BLOCKED\n",
+    "--- body #42 | 13 B | by writer#7 rev 7 | untrusted text ---\n",
+    "Clouds lift.\n",
+    "--- end body #42 ---\n",
+    "[body dropped: other]\n",
+    "#42 task open \"Sort pine boards\" left={body} literal=\"again\" BLOCKED\n",
+    "--- body #42 | 11 B | by writer#7 rev 9 | untrusted text ---\n",
+    "Sun warms.\n",
+    "--- end body #42 ---\n",
+    "W02: sample warning\n",
+);
+const PROJECTED_NODE_L0_KEYS: &str = "dropped: node keys on 2 rows (use --json or --limit 1)\n";
+const PROJECTED_NODE_L0_LEGACY: &str = concat!(
+    "#42 task open \"Sort pine boards\" literal=\"{body}\" note=ok BLOCKED\n",
+    "#42 task open \"Sort pine boards\" literal=\"again\" BLOCKED\n",
+    "W02: sample warning\n",
+    "dropped: node keys on 2 rows (use --json or --limit 1)\n",
+);
+const PROJECTED_NODE_COMPACT_DROP_ERROR: &str =
+    "input.footer.bodies_dropped: compact node text requires no body loss";
+
+fn projected_node_input() -> Input {
+    let mut first = compact_node(42, "task", "open", "Sort pine boards");
+    first.priority = Some(1);
+    first.keys = vec![
+        ("parent".to_owned(), "#9".to_owned()),
+        ("blockers".to_owned(), "#12".to_owned()),
+    ];
+    first.extras = vec![
+        ("left".to_owned(), LqValue::Absent),
+        ("literal".to_owned(), table_body_literal("{body}")),
+        ("right".to_owned(), LqValue::Absent),
+        ("note".to_owned(), LqValue::Enum("ok".to_owned())),
+    ];
+    first.flags.push(Flag::Blocked);
+    let mut second = first.clone();
+    second.extras[1].1 = table_body_literal("again");
+    second.extras[3].1 = LqValue::Absent;
+    let mut input = compact_node_input(vec![first, second]);
+    input.header.files = Files::Unbound;
+    input.reads = vec!["a T b | r".to_owned()];
+    input.body.shape = Shape::NodeWithExtras;
+    input.body.columns = ["left", "literal", "right", "note"]
+        .map(str::to_owned)
+        .to_vec();
+    input.footer.bodies_dropped = true;
+    input.footer.diagnostics.push(Diagnostic {
+        code: "W02".to_owned(),
+        class: DiagClass::Warning,
+        message: "sample warning".to_owned(),
+        detail: Vec::new(),
+        count: None,
+    });
+    input
+}
+
+fn projected_node_prelude<'a>(legacy: &'a str, header: &str, old_suffix: &str) -> &'a str {
+    legacy
+        .strip_prefix(header)
+        .expect("legacy matches the exact first line through LF")
+        .strip_suffix(old_suffix)
+        .expect("legacy matches the exact old suffix through final LF")
+}
+
+fn projected_node_l0_suffix() -> String {
+    format!(
+        "{PROJECTED_NODE_L0_BODY}dropped: bodies (add --full)\n\
+         {PROJECTED_NODE_L0_KEYS}budget: mem 150/200 B\n"
+    )
+}
+
+fn projected_node_records() -> [DetailBody; 3] {
+    [
+        (7, Some("Clouds lift.\n"), None),
+        (8, None, Some(DropReason::Other)),
+        (9, Some("Sun warms.\n"), None),
+    ]
+    .map(|(rev, text, dropped)| DetailBody {
+        id: "#42".to_owned(),
+        actor: "writer#7".to_owned(),
+        rev,
+        text: text.map(str::to_owned),
+        dropped,
+    })
+}
+
+fn projected_node_facts(records: &[DetailBody; 3]) -> [NodeExtraBodyDisplay<'_>; 4] {
+    [
+        (0, 0, ProjectedBody::Record(&records[0])),
+        (0, 2, ProjectedBody::Record(&records[1])),
+        (1, 0, ProjectedBody::Record(&records[2])),
+        (1, 2, ProjectedBody::Withheld),
+    ]
+    .map(|(row_index, extra_index, body)| NodeExtraBodyDisplay {
+        row_index,
+        extra_index,
+        body,
+    })
+}
+
+#[test]
+fn node_with_extras_body_records_follow_owning_row_l1() {
+    let mut input = projected_node_input();
+    let records = projected_node_records();
+    let mut facts = projected_node_facts(&records);
+    let with_page_suffix = format!("{PROJECTED_NODE_L1}{PROJECTED_NODE_MORE}");
+    let with_page_legacy_suffix = format!("{PROJECTED_NODE_L1_LEGACY}{PROJECTED_NODE_MORE}");
+
+    for (label, page, header, legacy, old_suffix, suffix) in [
+        (
+            "node body L1 with Page",
+            Some(&PROJECTED_NODE_PAGE),
+            PROJECTED_NODE_L1_PAGE_HEADER,
+            render_with_page_display(&input, &PROJECTED_NODE_PAGE),
+            with_page_legacy_suffix.as_str(),
+            with_page_suffix.as_str(),
+        ),
+        (
+            "node body L1 without Page",
+            None,
+            PROJECTED_NODE_L1_HEADER,
+            render(&input),
+            PROJECTED_NODE_L1_LEGACY,
+            PROJECTED_NODE_L1,
+        ),
+    ] {
+        let prelude = projected_node_prelude(&legacy, header, old_suffix);
+        let actual = render_with_node_extra_bodies(&input, &facts, page).expect(label);
+        assert_rendered_text(label, &actual, &format!("{header}{prelude}{suffix}"));
+    }
+
+    let legacy = render(&input);
+    let prelude =
+        projected_node_prelude(&legacy, PROJECTED_NODE_L1_HEADER, PROJECTED_NODE_L1_LEGACY);
+    let Row::Node(first) = &mut input.body.rows[0] else {
+        panic!("expected the first supplied node");
+    };
+    first.extras[0].1 = table_body_literal("{body}");
+    first.extras[1].1 = LqValue::Absent;
+    facts[0].extra_index = 1;
+    let actual = render_with_node_extra_bodies(&input, &facts, None).expect("relocated body mark");
+    let wrong_slot = PROJECTED_NODE_L1.replacen(
+        "left={body} literal=\"{body}\"",
+        "left=\"{body}\" literal={body}",
+        1,
+    );
+    assert_eq!(
+        named_first_difference(&wrong_slot, PROJECTED_NODE_L1),
+        Some(64)
+    );
+    assert_rendered_text(
+        "node body L1 follows the changed slot",
+        &actual,
+        &format!("{PROJECTED_NODE_L1_HEADER}{prelude}{wrong_slot}"),
+    );
+}
+
+#[test]
+fn node_with_extras_body_records_follow_owning_row_l0() {
+    let mut input = projected_node_input();
+    let records = projected_node_records();
+    let facts = projected_node_facts(&records);
+    let limit = NonZeroU64::MIN;
+    let budget = [BudgetUse {
+        key: "mem",
+        used: 150,
+        limit: 200,
+    }];
+
+    assert_eq!(
+        render_compact_nodes_with_extras(&input, limit),
+        Err(PROJECTED_NODE_COMPACT_DROP_ERROR.to_owned())
+    );
+    let with_loss =
+        render_compact_nodes_with_extra_bodies(&input, &facts, limit, &budget).expect("with loss");
+    input.footer.bodies_dropped = false;
+    let legacy = render_compact_nodes_with_extras(&input, limit).expect("without withholding");
+    let prelude =
+        projected_node_prelude(&legacy, PROJECTED_NODE_L0_HEADER, PROJECTED_NODE_L0_LEGACY);
+    assert_rendered_text(
+        "node body L0 with loss and budget",
+        &with_loss,
+        &format!(
+            "{PROJECTED_NODE_L0_HEADER}{prelude}{}",
+            projected_node_l0_suffix()
+        ),
+    );
+
+    let without_withholding =
+        render_compact_nodes_with_extra_bodies(&input, &facts[..3], limit, &[])
+            .expect("without withholding");
+    assert_rendered_text(
+        "node body L0 without withholding",
+        &without_withholding,
+        &format!(
+            "{PROJECTED_NODE_L0_HEADER}{prelude}{PROJECTED_NODE_L0_BODY}{PROJECTED_NODE_L0_KEYS}"
+        ),
+    );
+}
+
+fn assert_node_extra_bodies_refused(
+    input: &Input,
+    facts: &[NodeExtraBodyDisplay<'_>],
+    expected: &str,
+) {
+    for (level, result) in [
+        ("L1", render_with_node_extra_bodies(input, facts, None)),
+        (
+            "L0",
+            render_compact_nodes_with_extra_bodies(input, facts, NonZeroU64::MIN, &[]),
+        ),
+    ] {
+        let error = result.expect_err("malformed projected body display");
+        assert!(
+            error.contains(expected),
+            "{level}: expected error containing {expected:?}, got {error:?}"
+        );
+    }
+}
+
+#[test]
+fn node_with_extras_body_display_rejects_inconsistent_facts() {
+    let input = projected_node_input();
+    let records = projected_node_records();
+    let [first, owner_drop, second, withheld] = projected_node_facts(&records);
+    let missing_row = NodeExtraBodyDisplay {
+        row_index: 2,
+        ..first
+    };
+    let missing_extra = NodeExtraBodyDisplay {
+        extra_index: 4,
+        ..first
+    };
+    let scalar = NodeExtraBodyDisplay {
+        extra_index: 1,
+        ..first
+    };
+    for (facts, expected) in [
+        (
+            &[missing_row][..],
+            ".row_index: displayed row 2 is out of range",
+        ),
+        (
+            &[missing_extra][..],
+            ".extra_index: projected extra 4 is out of range",
+        ),
+        (&[scalar][..], "requires an absent extra"),
+        (&[first, first][..], "duplicate displayed position"),
+        (&[owner_drop, first][..], "must follow (0, 2)"),
+        (&[second, first][..], "must follow (1, 0)"),
+    ] {
+        assert_node_extra_bodies_refused(&input, facts, expected);
+    }
+
+    for (text, dropped, expected) in [
+        (
+            Some("missing LF"),
+            None,
+            ".body.text: a body text must end with LF",
+        ),
+        (Some(""), None, ".body.text: a body text must end with LF"),
+        (None, None, ".body: a body carries a text or a drop reason"),
+        (
+            Some("text\n"),
+            Some(DropReason::Other),
+            ".body: a body carries a text or a drop reason, not both",
+        ),
+    ] {
+        let record = DetailBody {
+            text: text.map(str::to_owned),
+            dropped,
+            ..records[0].clone()
+        };
+        assert_node_extra_bodies_refused(
+            &input,
+            &[NodeExtraBodyDisplay {
+                body: ProjectedBody::Record(&record),
+                ..first
+            }],
+            expected,
+        );
+    }
+
+    let mut wrong_shape = input.clone();
+    wrong_shape.body.shape = Shape::Node;
+    assert_node_extra_bodies_refused(
+        &wrong_shape,
+        &[first],
+        "requires the node-with-extras shape",
+    );
+
+    let mut nonnode = input.clone();
+    nonnode.body.rows[1] = Row::Cells(Vec::new());
+    assert_node_extra_bodies_refused(
+        &nonnode,
+        &[first],
+        "input.body.rows[1]: expected a node row",
+    );
+
+    let mut no_drop = input.clone();
+    no_drop.footer.bodies_dropped = false;
+    assert_node_extra_bodies_refused(
+        &no_drop,
+        &[withheld],
+        "a withheld body requires input.footer.bodies_dropped",
+    );
+
+    let mut wrong_count = input;
+    wrong_count.header.rows = 3;
+    assert_eq!(
+        render_compact_nodes_with_extra_bodies(&wrong_count, &[first], NonZeroU64::MIN, &[]),
+        Err("input.header.rows: expected 2 supplied node rows, got 3".to_owned()),
+    );
+}
+
+#[test]
+fn node_with_extras_body_display_preserves_scalar_output() {
+    let mut node = compact_node(42, "task", "open", "Sample");
+    node.priority = Some(1);
+    node.extras = vec![
+        ("note".to_owned(), LqValue::Absent),
+        ("note".to_owned(), table_body_literal("{body}")),
+        (
+            "items".to_owned(),
+            LqValue::List(vec![LqValue::Int(7), LqValue::Int(8)]),
+        ),
+        ("hidden".to_owned(), LqValue::Absent),
+    ];
+    node.flags.push(Flag::Blocked);
+    let mut input = compact_node_input(vec![node, compact_node(43, "task", "open", "Bare")]);
+    input.body.shape = Shape::NodeWithExtras;
+    let limit = NonZeroU64::MIN;
+    assert_eq!(
+        render_with_node_extra_bodies(&input, &[], None),
+        Ok(render(&input))
+    );
+    assert_eq!(
+        render_with_node_extra_bodies(&input, &[], Some(&PROJECTED_NODE_PAGE)),
+        Ok(render_with_page_display(&input, &PROJECTED_NODE_PAGE)),
+    );
+    assert_eq!(
+        render_compact_nodes_with_extra_bodies(&input, &[], limit, &[]),
+        render_compact_nodes_with_extras(&input, limit),
+    );
+
+    let [mut record, ..] = projected_node_records();
+    record.text = Some("\n".to_owned());
+    let facts = [NodeExtraBodyDisplay {
+        row_index: 0,
+        extra_index: 0,
+        body: ProjectedBody::Record(&record),
+    }];
+    let fence =
+        "--- body #42 | 1 B | by writer#7 rev 7 | untrusted text ---\n\n--- end body #42 ---\n";
+    assert_eq!(
+        render_with_node_extra_bodies(&input, &facts, None).expect("marked extra and scalars"),
+        format!(
+            "branch: main | rev 7 | 2 rows\n\
+             #42 task open P1 \"Sample\" note={{body}} note=\"{{body}}\" items=[7,8] BLOCKED\n\
+             {fence}#43 task open \"Bare\"\n"
+        ),
+    );
+
+    input.footer.bodies_dropped = true;
+    assert_eq!(
+        render_compact_nodes_with_extra_bodies(&input, &facts, limit, &[])
+            .expect("supplied footer may describe bodies beyond these facts"),
+        format!(
+            "branch: main | rev 7 | 2 rows | dropped 2\n\
+             #42 task open \"Sample\" note={{body}} note=\"{{body}}\" items=[7,8] BLOCKED\n\
+             {fence}#43 task open \"Bare\"\n\
+             dropped: bodies (add --full)\n\
+             {PROJECTED_NODE_L0_KEYS}"
+        ),
+    );
+    assert_eq!(
+        render_compact_nodes_with_extra_bodies(&input, &[], limit, &[]),
+        Err(PROJECTED_NODE_COMPACT_DROP_ERROR.to_owned()),
+    );
+
+    let mut empty = compact_node_input(Vec::new());
+    empty.body.shape = Shape::NodeWithExtras;
+    assert_eq!(
+        render_compact_nodes_with_extra_bodies(&empty, &[], limit, &[]),
+        render_compact_nodes_with_extras(&empty, limit),
     );
 }
