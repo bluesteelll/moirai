@@ -34,6 +34,9 @@ use moirai_lqbench::render::{
 use moirai_lqbench::shape::{render_body, render_table};
 use serde_json::{Map, Value, json};
 
+const R16_LINKS_DETAIL_GOLDEN_ID: &str = "shape-links-r16-detail";
+const R16_LINKS_TRASH_GOLDEN_ID: &str = "shape-links-r16-trash";
+
 fn render_dir() -> PathBuf {
     let root = env!("CARGO_MANIFEST_DIR");
     PathBuf::from(format!("{root}/../../fixtures/lqbench/render"))
@@ -215,6 +218,12 @@ fn every_case_has_a_golden_and_every_golden_a_case() {
     let mut case_ids: BTreeSet<String> = BTreeSet::new();
     for id in all.keys() {
         case_ids.insert(id.clone());
+    }
+    for id in [R16_LINKS_DETAIL_GOLDEN_ID, R16_LINKS_TRASH_GOLDEN_ID] {
+        assert!(
+            case_ids.insert(id.to_owned()),
+            "duplicate golden case ID {id}"
+        );
     }
     let mut golden_ids: BTreeSet<String> = BTreeSet::new();
     let entries = fs::read_dir(render_dir()).expect("the render directory is readable");
@@ -2948,6 +2957,140 @@ fn links_typed_no_tree_check_text() {
         "a456  unverified            notes/binding.md  no tree\n",
     );
     assert_rendered_text("typed no-tree Links witness", &render(&witness), want);
+}
+
+#[test]
+fn links_supplied_r16_detail_bytes() {
+    let rows = vec![
+        supplied_link(
+            LinksHandle::File(701),
+            LinksState::Ok,
+            "notes/r16/spelling.md",
+            Some("notes/r16/Spelling.md"),
+            &[(2, "spelling differs on disk (notes/r16/Spelling.md)")],
+            None,
+        ),
+        supplied_link(
+            LinksHandle::File(702),
+            LinksState::Ok,
+            "notes/r16/normalization.md",
+            None,
+            &[(3, "normalization differs on disk")],
+            None,
+        ),
+        supplied_link(
+            LinksHandle::File(703),
+            LinksState::Ambiguous,
+            "notes/r16/collision.md",
+            None,
+            &[(27, "normalization collision")],
+            None,
+        ),
+        supplied_link(
+            LinksHandle::File(704),
+            LinksState::Replaced,
+            "notes/r16/readded.md",
+            None,
+            &[
+                (
+                    34,
+                    "re-created with unrelated content (containment 0.03/0.08)",
+                ),
+                (35, "deleted in git 1a2b3c4, re-added in 5d6e7f8"),
+            ],
+            None,
+        ),
+        supplied_link(
+            LinksHandle::File(705),
+            LinksState::Missing,
+            "notes/r16/on-this-os.md",
+            None,
+            &[
+                (44, "not representable on this OS"),
+                (46, "nothing written"),
+            ],
+            None,
+        ),
+        supplied_link(
+            LinksHandle::File(706),
+            LinksState::Missing,
+            "notes/r16/unrepresentable.md",
+            None,
+            &[(45, "unrepresentable path"), (46, "nothing written")],
+            None,
+        ),
+        supplied_link(
+            LinksHandle::Anchor(707),
+            LinksState::StaleAnchor,
+            "notes/r16/quote-boundary.md",
+            None,
+            &[
+                (62, "edited 0.84"),
+                (66, r#"was: "abcdefghijklmnop\\é...""#),
+            ],
+            None,
+        ),
+        supplied_link(
+            LinksHandle::Anchor(708),
+            LinksState::StaleAnchor,
+            "notes/r16/quote-cap.md",
+            None,
+            &[
+                (62, "edited 0.84"),
+                (66, r#"was: "abcdefghijklmnopqrst\té""#),
+            ],
+            None,
+        ),
+    ];
+    let result = render(&typed_links(1461, LinksSource::Standalone, rows));
+    assert_rendered_text(
+        "ordinary Links supplied R-16 details",
+        &result,
+        &golden_text(R16_LINKS_DETAIL_GOLDEN_ID),
+    );
+}
+
+#[test]
+fn links_supplied_r16_trash_detail_golden_bytes() {
+    let spellings = ["in the Recycle Bin", "in the trash"];
+    let raw = spellings.map(|part| {
+        let row = supplied_link(
+            LinksHandle::File(709),
+            LinksState::Missing,
+            "notes/r16/trash.md",
+            None,
+            &[(40, part), (46, "nothing written")],
+            None,
+        );
+        render(&typed_links(1462, LinksSource::Standalone, vec![row]))
+    });
+    let expected = [
+        concat!(
+            "branch: lane/links | rev 1462 | 1 row\n",
+            "#709  missing               notes/r16/trash.md  in the Recycle Bin | nothing written\n",
+        ),
+        concat!(
+            "branch: lane/links | rev 1462 | 1 row\n",
+            "#709  missing               notes/r16/trash.md  in the trash | nothing written\n",
+        ),
+    ];
+    assert_eq!(
+        raw.each_ref().map(String::as_str),
+        expected,
+        "complete Windows-shaped and POSIX-shaped Links output",
+    );
+
+    let common = golden_text(R16_LINKS_TRASH_GOLDEN_ID);
+    for (mut result, spelling) in raw.into_iter().zip(spellings) {
+        let suffix = format!("  {spelling} | nothing written\n");
+        assert_eq!(result.match_indices(&suffix).count(), 1);
+        let prefix = result
+            .strip_suffix(&suffix)
+            .expect("final #709 trash detail");
+        let start = prefix.len() + 2;
+        result.replace_range(start..start + spelling.len(), "<OS-DETAIL>");
+        assert_rendered_text("ordinary Links shared R-16 trash detail", &result, &common);
+    }
 }
 
 #[test]
