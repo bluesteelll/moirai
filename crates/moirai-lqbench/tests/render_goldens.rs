@@ -3656,6 +3656,7 @@ fn r1059_bodies(
     display: &[R1059Display<'_>],
     src: &str,
     dst: &str,
+    empty_suggestion_at: Option<usize>,
 ) -> [input::LoadResult<String>; 2] {
     [true, false].map(|projected| {
         let columns = if projected {
@@ -3664,6 +3665,18 @@ fn r1059_bodies(
             vec![]
         };
         let rows = r1059_occurrences(reports, display, projected);
+        if let Some(ordinal) = empty_suggestion_at {
+            let row = rows.get(ordinal).ok_or_else(|| format!("missing occurrence at ordinal {ordinal}"))?;
+            let cells = row.occurrence.cells.as_slice();
+            if projected {
+                let expected = [LqValue::Text { text: String::new(), free: true }];
+                if columns != ["suggested"] || cells != expected {
+                    return Err(format!("suggested-included ordinal {ordinal}: expected present empty free text, got columns {columns:?} and cells {cells:?}"));
+                }
+            } else if !columns.is_empty() || !cells.is_empty() {
+                return Err(format!("suggested-projected-out ordinal {ordinal}: expected no suggested column or cell, got columns {columns:?} and cells {cells:?}"));
+            }
+        }
         let context = NamedDisplayContext::Violation {
             bound_rows: Some(display.len() as u64),
             src: Some(src.into()),
@@ -3772,7 +3785,7 @@ fn r1059_typed_ordinary_violation_action_matrix() {
         R1059_ACTION
     );
     assert_r1059_bodies(
-        r1059_bodies(&reports, &display, "stage/review", "main"),
+        r1059_bodies(&reports, &display, "stage/review", "main", None),
         &expected,
         11,
     );
@@ -3838,7 +3851,7 @@ fn r1059_typed_ordinary_violation_suggested_projection_agreement() {
         R1059_ACTION
     );
     assert_r1059_bodies(
-        r1059_bodies(&reports, &display, "stage/review", "main"),
+        r1059_bodies(&reports, &display, "stage/review", "main", None),
         &expected,
         6,
     );
@@ -3959,37 +3972,53 @@ fn r1059_ordinary_merge_continue_renders_produced_violation() {
 
     let schema = |store: &mut Store, branch, name: &str, id, lq_name: &str, acyclic, max_depth| {
         let parent = tip(store, branch);
+        let declaration = EdgeItem {
+            name: name.into(),
+            id,
+            lq_name: lq_name.into(),
+            class: EdgeClass::Historical,
+            on_src: "retain",
+            on_dst: "tombstone",
+            card: Card::Many,
+            props: Props::None,
+            symmetric: false,
+            same_kind: false,
+            src: Ends::Any,
+            dst: Ends::Any,
+            reverse: vec![],
+            reading: "{a} relates to {b}".into(),
+            acyclic,
+            max_depth,
+            retired: false,
+        };
         run(
             store,
             Cmd::Schema {
-                items: vec![Item::Edge(EdgeItem {
-                    name: name.into(),
-                    id,
-                    lq_name: lq_name.into(),
-                    class: EdgeClass::Historical,
-                    on_src: "retain",
-                    on_dst: "tombstone",
-                    card: Card::Many,
-                    props: Props::None,
-                    symmetric: false,
-                    same_kind: false,
-                    src: Ends::Any,
-                    dst: Ends::Any,
-                    reverse: vec![],
-                    reading: "{a} relates to {b}".into(),
-                    acyclic,
-                    max_depth,
-                    retired: false,
-                })],
+                items: vec![Item::Edge(declaration.clone())],
                 message: String::new(),
             },
             &fresh(branch),
         );
         let advanced = tip(store, branch);
         assert_eq!(store.dag.commits[&advanced].parents.as_slice(), [parent]);
-        advanced
+        let state = store.dag.state_at(Some(advanced), &store.alloc);
+        let actual = state.schema.edge(name).expect("active edge declaration");
+        assert!(
+            (64..=254).contains(&actual.id),
+            "allocated edge ID for {name} on {branch}: {}",
+            actual.id
+        );
+        let expected = EdgeItem {
+            id: actual.id,
+            ..declaration
+        };
+        assert_eq!(
+            actual, &expected,
+            "allocated edge declaration {name} on {branch}"
+        );
+        (advanced, expected)
     };
-    let base = schema(
+    let (base, forest) = schema(
         &mut store,
         SRC,
         FOREST,
@@ -3998,6 +4027,10 @@ fn r1059_ordinary_merge_continue_renders_produced_violation() {
         Acyclic::Forest,
         8,
     );
+    let base_state = store.dag.state_at(Some(base), &store.alloc);
+    assert_eq!(base_state.schema.edge(FOREST), Some(&forest));
+    assert!(base_state.schema.edge("r1059_alpha").is_none());
+    assert!(base_state.schema.edge("r1059_beta").is_none());
     run(
         &mut store,
         Cmd::BranchCreate {
@@ -4008,7 +4041,7 @@ fn r1059_ordinary_merge_continue_renders_produced_violation() {
         &session,
     );
     assert_eq!(tip(&store, DST), base);
-    let dst_schema = schema(
+    let (dst_schema, dst_alpha) = schema(
         &mut store,
         DST,
         "r1059_alpha",
@@ -4018,7 +4051,7 @@ fn r1059_ordinary_merge_continue_renders_produced_violation() {
         0,
     );
     assert_eq!(tip(&store, SRC), base);
-    schema(
+    let (_, src_alpha) = schema(
         &mut store,
         SRC,
         "r1059_alpha",
@@ -4028,7 +4061,7 @@ fn r1059_ordinary_merge_continue_renders_produced_violation() {
         0,
     );
     assert_eq!(tip(&store, DST), dst_schema);
-    let src_schema = schema(
+    let (src_schema, src_beta) = schema(
         &mut store,
         SRC,
         "r1059_beta",
@@ -4059,6 +4092,27 @@ fn r1059_ordinary_merge_continue_renders_produced_violation() {
     link(&mut store, SRC, 2, 1);
     let dst_tip = tip(&store, DST);
     let src_tip = tip(&store, SRC);
+    for (branch, rev, alpha, beta) in [
+        (DST, dst_tip, &dst_alpha, None),
+        (SRC, src_tip, &src_alpha, Some(&src_beta)),
+    ] {
+        let state = store.dag.state_at(Some(rev), &store.alloc);
+        assert_eq!(
+            state.schema.edge(FOREST),
+            Some(&forest),
+            "live forest on {branch}"
+        );
+        assert_eq!(
+            state.schema.edge("r1059_alpha"),
+            Some(alpha),
+            "live alpha on {branch}"
+        );
+        assert_eq!(
+            state.schema.edge("r1059_beta"),
+            beta,
+            "live beta on {branch}"
+        );
+    }
     let (winner, other) = if store.alloc.uid(Nid(2)) < store.alloc.uid(Nid(1)) {
         (2, 1)
     } else {
@@ -4199,7 +4253,7 @@ fn r1059_ordinary_merge_continue_renders_produced_violation() {
                     )
                 })
                 .collect::<Vec<_>>();
-            let bodies = r1059_bodies(reports, &display, SRC, DST);
+            let bodies = r1059_bodies(reports, &display, SRC, DST, Some(2));
             observed.push((typed_order, bodies));
         },
     );
