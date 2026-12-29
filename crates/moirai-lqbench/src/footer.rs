@@ -1,9 +1,15 @@
-//! §6.1's footer block with the `CFG` placement of [LQ/errors §4.2], the `Wnn: `/`Nnn: `/`CFGnn: ` prefixes,
-//! the five- and seven-space continuation indents, the once-per-code rule and the two renderer diagnostics
-//! (WP-71a, rung 1 and rung 2). §6.2's first `dropped:` form (node keys) and §6.3's budget line left the rung;
-//! §6.2's second form, `dropped: bodies (add --full)`, prints after the whole diagnostics block.
+//! Footer diagnostics and the projected-body drop message (§§6.1–2).
+//! The shared envelope tail writes the compact node-key drop message and appends the supplied budget use (§6.3).
 
 use crate::input::{DiagClass, Diagnostic, Footer, diagnostic_text, printed_diagnostics};
+
+/// One budget-use entry selected by the caller when usage is over half the limit and the budget is unexhausted.
+/// The key is canonical, and the quantities are already in the units shown.
+pub struct BudgetUse<'a> {
+    pub key: &'a str,
+    pub used: u64,
+    pub limit: u64,
+}
 
 /// W06's frozen text without its prefix (`docs/spec/lq/errors.md:491`).
 const W06_MESSAGE: &str = "live result: rows may have entered or left since page 1";
@@ -65,6 +71,43 @@ pub fn render_footer(footer: &Footer) -> String {
         out.push_str("dropped: bodies (add --full)\n");
     }
     out
+}
+
+/// Appends the supplied budget-use entries in order, and emits zero bytes for an empty slice.
+pub(crate) fn append_budget_use(out: &mut String, budget_use: &[BudgetUse<'_>]) {
+    if budget_use.is_empty() {
+        return;
+    }
+
+    out.push_str("budget: ");
+    for (index, entry) in budget_use.iter().enumerate() {
+        if index != 0 {
+            out.push_str(", ");
+        }
+        let suffix = match entry.key {
+            "mem" | "wmem" | "bytes" => " B",
+            "deadline-cli" | "deadline-mcp" => " ms",
+            _ => "",
+        };
+
+        out.push_str(entry.key);
+        out.push(' ');
+        append_grouped(out, entry.used);
+        out.push('/');
+        append_grouped(out, entry.limit);
+        out.push_str(suffix);
+    }
+    out.push('\n');
+}
+
+fn append_grouped(out: &mut String, value: u64) {
+    let digits = value.to_string();
+    for (index, digit) in digits.bytes().enumerate() {
+        if index != 0 && (digits.len() - index).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(char::from(digit));
+    }
 }
 
 #[cfg(test)]

@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 use std::num::NonZeroU64;
 
 use crate::echo::render_echo;
-use crate::footer::render_footer;
+use crate::footer::{BudgetUse, append_budget_use, render_footer};
 use crate::header::{
     SearchDisplay, render_compact_header, render_header, render_ordinary_header, render_reader_note,
 };
@@ -17,6 +17,11 @@ use crate::shape::{
 /// Renders one input: the result's bytes, LF-ended.
 pub fn render(input: &Input) -> String {
     render_result(input, true)
+}
+
+/// Renders the ordinary result with the caller's selected budget-use entries.
+pub fn render_with_budget_use(input: &Input, budget_use: &[BudgetUse<'_>]) -> String {
+    render_ordinary_result_with_budget_use(input, true, None, budget_use)
 }
 
 /// The supplied display text and the row it belongs to in an ordinary Detail result.
@@ -62,7 +67,7 @@ pub fn render_with_detail_uids(input: &Input, uids: &[DetailUidDisplay<'_>]) -> 
         }
         body.push_str(&render_detail_row_with_uid(detail, Some(uid.text)));
     }
-    Ok(render_ordinary_envelope(input, &body, None))
+    Ok(render_ordinary_envelope(input, &body, None, &[]))
 }
 
 /// Renders an ordinary result with supplied search facts on its header.
@@ -80,10 +85,19 @@ pub fn render_for_read(input: &Input, recompute_requested: bool) -> String {
 /// The rows supply their display kind, resolved live status, title and ordinary flags. The suggested limit
 /// is printed as supplied. A wrong shape, nonnode row, mismatched header count or projected-body loss is refused.
 pub fn render_compact_nodes(input: &Input, suggested_limit: NonZeroU64) -> LoadResult<String> {
+    render_compact_nodes_with_budget_use(input, suggested_limit, &[])
+}
+
+/// Renders the checked flat compact node page with the caller's selected budget-use entries.
+pub fn render_compact_nodes_with_budget_use(
+    input: &Input,
+    suggested_limit: NonZeroU64,
+    budget_use: &[BudgetUse<'_>],
+) -> LoadResult<String> {
     if !matches!(input.body.shape, Shape::Node) {
         return Err("input.body.shape: compact node text requires the plain node shape".to_owned());
     }
-    render_compact_node_page(input, suggested_limit)
+    render_compact_node_page(input, suggested_limit, budget_use)
 }
 
 /// Renders an already selected compact node page with supplied projected columns (§5.18).
@@ -99,7 +113,7 @@ pub fn render_compact_nodes_with_extras(
             "input.body.shape: compact node text requires the node-with-extras shape".to_owned(),
         );
     }
-    render_compact_node_page(input, suggested_limit)
+    render_compact_node_page(input, suggested_limit, &[])
 }
 
 /// Renders an already selected compact tree page (§§5.7, 5.18).
@@ -110,10 +124,14 @@ pub fn render_compact_tree(input: &Input, suggested_limit: NonZeroU64) -> LoadRe
     if !matches!(input.body.shape, Shape::Tree) {
         return Err("input.body.shape: compact tree text requires the tree shape".to_owned());
     }
-    render_compact_node_page(input, suggested_limit)
+    render_compact_node_page(input, suggested_limit, &[])
 }
 
-fn render_compact_node_page(input: &Input, suggested_limit: NonZeroU64) -> LoadResult<String> {
+fn render_compact_node_page(
+    input: &Input,
+    suggested_limit: NonZeroU64,
+    budget_use: &[BudgetUse<'_>],
+) -> LoadResult<String> {
     let rows = input.body.rows.len() as u64;
     if input.header.rows != rows {
         return Err(format!(
@@ -128,7 +146,7 @@ fn render_compact_node_page(input: &Input, suggested_limit: NonZeroU64) -> LoadR
     }
     let body = render_compact_node_body(&input.body)?;
     let compact = NonZeroU64::new(rows).map(|count| (count, suggested_limit));
-    Ok(render_envelope(input, &body, compact))
+    Ok(render_envelope(input, &body, compact, budget_use))
 }
 
 fn shows_child_counts(input: &Input, recompute_requested: bool) -> bool {
@@ -147,21 +165,40 @@ fn render_ordinary_result(
     show_child_counts: bool,
     search: Option<&SearchDisplay>,
 ) -> String {
+    render_ordinary_result_with_budget_use(input, show_child_counts, search, &[])
+}
+
+fn render_ordinary_result_with_budget_use(
+    input: &Input,
+    show_child_counts: bool,
+    search: Option<&SearchDisplay>,
+    budget_use: &[BudgetUse<'_>],
+) -> String {
     let body = render_body_with_child_counts(&input.body, show_child_counts);
-    render_ordinary_envelope(input, &body, search)
+    render_ordinary_envelope(input, &body, search, budget_use)
 }
 
-fn render_ordinary_envelope(input: &Input, body: &str, search: Option<&SearchDisplay>) -> String {
+fn render_ordinary_envelope(
+    input: &Input,
+    body: &str,
+    search: Option<&SearchDisplay>,
+    budget_use: &[BudgetUse<'_>],
+) -> String {
     let header = render_ordinary_header(&input.header, search);
-    render_envelope_tail(header, input, body, None)
+    render_envelope_tail(header, input, body, None, budget_use)
 }
 
-fn render_envelope(input: &Input, body: &str, compact: Option<(NonZeroU64, NonZeroU64)>) -> String {
+fn render_envelope(
+    input: &Input,
+    body: &str,
+    compact: Option<(NonZeroU64, NonZeroU64)>,
+    budget_use: &[BudgetUse<'_>],
+) -> String {
     let header = match compact {
         Some((count, _)) => render_compact_header(&input.header, count),
         None => render_header(&input.header),
     };
-    render_envelope_tail(header, input, body, compact)
+    render_envelope_tail(header, input, body, compact, budget_use)
 }
 
 fn render_envelope_tail(
@@ -169,6 +206,7 @@ fn render_envelope_tail(
     input: &Input,
     body: &str,
     compact: Option<(NonZeroU64, NonZeroU64)>,
+    budget_use: &[BudgetUse<'_>],
 ) -> String {
     out.push('\n');
     if let Some(note) = render_reader_note(&input.header) {
@@ -185,6 +223,7 @@ fn render_envelope_tail(
         )
         .expect("writing to a String cannot fail");
     }
+    append_budget_use(&mut out, budget_use);
     out
 }
 
