@@ -18,8 +18,8 @@ use moirai_lqbench::input::{
     ViolationFacts,
 };
 use moirai_lqbench::render::{
-    render, render_compact_nodes, render_compact_nodes_with_extras, render_for_read,
-    render_with_search,
+    render, render_compact_nodes, render_compact_nodes_with_extras, render_compact_tree,
+    render_for_read, render_with_search,
 };
 use moirai_lqbench::shape::{render_body, render_table};
 use serde_json::{Map, Value, json};
@@ -1394,6 +1394,120 @@ fn compact_node_structure_and_l1_compatibility() {
         }
     }
     assert!(admitted.is_empty(), "ordinary success for {admitted:?}");
+}
+
+#[test]
+fn compact_tree_preserves_depth_order_and_guards() {
+    let mut root = compact_node(301, "task", "open", "Root");
+    root.depth = 0;
+    let mut child = compact_node(
+        205,
+        "task",
+        "open",
+        "123456789012345678901234567890123456\"long",
+    );
+    child.depth = 1;
+    child.priority = Some(2);
+    child.keys = vec![("parent".to_owned(), "#301".to_owned())];
+    child.flags = vec![Flag::Suspect, Flag::Blocked];
+    child.extras = vec![("weight".to_owned(), LqValue::Int(3))];
+    let mut leaf = compact_node(299, "task", "done", "Leaf");
+    leaf.depth = 2;
+    let mut typed = compact_node_input(vec![root, child, leaf]);
+    typed.body.shape = Shape::Tree;
+
+    let wire = json!({
+        "header": {"branch":"main", "rev":{"kind":"seq", "seq":7}, "rows":3},
+        "reads": [],
+        "body": {
+            "shape":"tree",
+            "columns":[],
+            "rows":[
+                {"node":{
+                    "id":301, "kind":"task", "status":"open", "title":"Root",
+                    "keys":[], "extras":[], "flags":[], "depth":0
+                }},
+                {"node":{
+                    "id":205, "kind":"task", "status":"open", "priority":2,
+                    "title":"123456789012345678901234567890123456\"long",
+                    "keys":[{"name":"parent", "value":"#301"}],
+                    "extras":[{"name":"weight", "value":{"type":"int", "int":3}}],
+                    "flags":["SUSPECT", "BLOCKED"], "depth":1
+                }},
+                {"node":{
+                    "id":299, "kind":"task", "status":"done", "title":"Leaf",
+                    "keys":[], "extras":[], "flags":[], "depth":2
+                }}
+            ]
+        },
+        "footer": {"live_page":false, "duplicate_rows":0, "bodies_dropped":false, "diagnostics":[]}
+    });
+    let loaded = input::load(&wire.to_string()).expect("synthetic tree page loads");
+    assert_eq!(typed, loaded);
+
+    let limit = NonZeroU64::new(17).unwrap();
+    let expected = concat!(
+        "branch: main | rev 7 | 3 rows | dropped 3\n",
+        "#301 task open \"Root\"\n",
+        "  #205 task open \"123456789012345678901234567890123456...\" BLOCKED SUSPECT\n",
+        "    #299 task done \"Leaf\"\n",
+        "dropped: node keys on 3 rows (use --json or --limit 17)\n",
+    );
+    let typed_text = render_compact_tree(&typed, limit);
+    let loaded_text = render_compact_tree(&loaded, limit);
+    assert_eq!(
+        (typed_text.as_deref(), loaded_text.as_deref()),
+        (Ok(expected), Ok(expected)),
+        "compact tree text from typed and loaded inputs"
+    );
+
+    let mut empty = compact_node_input(Vec::new());
+    empty.body.shape = Shape::Tree;
+    assert_eq!(
+        render_compact_tree(&empty, limit).expect("empty tree renders"),
+        "branch: main | rev 7 | 0 rows\n"
+    );
+
+    let mut wrong_shape = compact_node_input(vec![compact_node(1, "task", "open", "Sample")]);
+    let tree_shape_error = "input.body.shape: compact tree text requires the tree shape";
+    assert_eq!(
+        render_compact_tree(&wrong_shape, limit),
+        Err(tree_shape_error.to_owned()),
+        "compact tree entry refuses a plain node page"
+    );
+    wrong_shape.body.shape = Shape::NodeWithExtras;
+    assert_eq!(
+        render_compact_tree(&wrong_shape, limit),
+        Err(tree_shape_error.to_owned()),
+        "compact tree entry refuses a node-with-extras page"
+    );
+    assert_eq!(
+        render_compact_nodes(&typed, limit),
+        Err("input.body.shape: compact node text requires the plain node shape".to_owned())
+    );
+    assert_eq!(
+        render_compact_nodes_with_extras(&typed, limit),
+        Err("input.body.shape: compact node text requires the node-with-extras shape".to_owned())
+    );
+
+    let mut wrong_count = typed.clone();
+    wrong_count.header.rows = 4;
+    assert_eq!(
+        render_compact_tree(&wrong_count, limit),
+        Err("input.header.rows: expected 3 supplied node rows, got 4".to_owned())
+    );
+    let mut bodies_dropped = typed.clone();
+    bodies_dropped.footer.bodies_dropped = true;
+    assert_eq!(
+        render_compact_tree(&bodies_dropped, limit),
+        Err("input.footer.bodies_dropped: compact node text requires no body loss".to_owned())
+    );
+    let mut wrong_row = typed;
+    wrong_row.body.rows[1] = Row::Cells(Vec::new());
+    assert_eq!(
+        render_compact_tree(&wrong_row, limit),
+        Err("input.body.rows[1]: compact node text requires a node row".to_owned())
+    );
 }
 
 #[test]

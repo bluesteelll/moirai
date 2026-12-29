@@ -35,7 +35,7 @@ pub fn render_compact_nodes(input: &Input, suggested_limit: NonZeroU64) -> LoadR
     if !matches!(input.body.shape, Shape::Node) {
         return Err("input.body.shape: compact node text requires the plain node shape".to_owned());
     }
-    render_compact_node_page(input, suggested_limit, false)
+    render_compact_node_page(input, suggested_limit)
 }
 
 /// Renders an already selected compact node page with supplied projected columns (§5.18).
@@ -51,14 +51,21 @@ pub fn render_compact_nodes_with_extras(
             "input.body.shape: compact node text requires the node-with-extras shape".to_owned(),
         );
     }
-    render_compact_node_page(input, suggested_limit, true)
+    render_compact_node_page(input, suggested_limit)
 }
 
-fn render_compact_node_page(
-    input: &Input,
-    suggested_limit: NonZeroU64,
-    with_extras: bool,
-) -> LoadResult<String> {
+/// Renders an already selected compact tree page (§§5.7, 5.18).
+///
+/// Rows stay in supplied order and use two spaces per supplied depth. The suggested limit
+/// is printed as supplied. A wrong shape, nonnode row, mismatched header count or body loss is refused.
+pub fn render_compact_tree(input: &Input, suggested_limit: NonZeroU64) -> LoadResult<String> {
+    if !matches!(input.body.shape, Shape::Tree) {
+        return Err("input.body.shape: compact tree text requires the tree shape".to_owned());
+    }
+    render_compact_node_page(input, suggested_limit)
+}
+
+fn render_compact_node_page(input: &Input, suggested_limit: NonZeroU64) -> LoadResult<String> {
     let rows = input.body.rows.len() as u64;
     if input.header.rows != rows {
         return Err(format!(
@@ -71,7 +78,7 @@ fn render_compact_node_page(
             "input.footer.bodies_dropped: compact node text requires no body loss".to_owned(),
         );
     }
-    let body = render_compact_node_body(&input.body.rows, with_extras)?;
+    let body = render_compact_node_body(&input.body)?;
     let compact = NonZeroU64::new(rows).map(|count| (count, suggested_limit));
     Ok(render_envelope(input, &body, compact))
 }
