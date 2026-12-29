@@ -32,7 +32,7 @@ fn flag_text(flag: Flag) -> &'static str {
 /// §5.3's node line: the ten fields in order, separated by one space. `with_extras` selects §5.4's `name=value`
 /// columns, which are inserted before the flags; an absent value is omitted. The kind keys of §5.3 item 7 print in
 /// the chapter's order whatever order the input gives them; a key the row's kind does not carry is not printed,
-/// and a key whose value is empty is omitted.
+/// and a key whose value is empty is omitted except for the Rule key `applies_to`, which prints `*`.
 pub fn render_node_line(row: &NodeRow, with_extras: bool) -> String {
     let extras = if with_extras {
         row.extras.as_slice()
@@ -84,11 +84,21 @@ fn render_node_line_with_child_counts(
         if !show_child_counts && *name == "children" {
             continue;
         }
+        let mut displayed_value = None;
         for (key, value) in &row.keys {
-            if key == name && !value.is_empty() {
-                parts.push(format!("{name}:{value}"));
+            if key != name {
+                continue;
+            }
+            if !value.is_empty() {
+                displayed_value = Some(value.as_str());
                 break;
             }
+            if *name == "applies_to" {
+                displayed_value = Some("*");
+            }
+        }
+        if let Some(value) = displayed_value {
+            parts.push(format!("{name}:{value}"));
         }
     }
     for (name, value) in extras {

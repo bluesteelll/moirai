@@ -879,6 +879,106 @@ fn compact_node_input(nodes: Vec<NodeRow>) -> Input {
     }
 }
 
+#[test]
+fn ordinary_rule_applies_to_display_matches_loaded_input() {
+    let rows = [
+        (
+            42,
+            "rule",
+            "active",
+            "Use one deck",
+            &[("applies_to", "")][..],
+        ),
+        (43, "rule", "active", "Use one deck", &[]),
+        (44, "rule", "active", "Use one deck", &[("applies_to", "*")]),
+        (
+            45,
+            "rule",
+            "active",
+            "Use one deck",
+            &[("applies_to", "samples/**")],
+        ),
+        (
+            20,
+            "finding",
+            "confirmed",
+            "A duplicate card",
+            &[("about", "")],
+        ),
+        (
+            46,
+            "rule",
+            "active",
+            "Use one deck",
+            &[("applies_to", ""), ("applies_to", "samples/**")],
+        ),
+    ];
+    let mut typed_rows = Vec::new();
+    let mut wire_rows = Vec::new();
+    for (id, kind, status, title, keys) in rows {
+        let mut node = compact_node(id, kind, status, title);
+        node.keys = keys
+            .iter()
+            .map(|&(name, value)| (name.to_owned(), value.to_owned()))
+            .collect();
+        typed_rows.push(node);
+        let wire_keys: Vec<_> = keys
+            .iter()
+            .map(|&(name, value)| json!({"name": name, "value": value}))
+            .collect();
+        wire_rows.push(json!({"node": {
+            "id": id, "kind": kind, "status": status, "title": title,
+            "keys": wire_keys, "extras": [], "flags": [], "depth": 0
+        }}));
+    }
+
+    let typed = compact_node_input(typed_rows);
+    let wire = json!({
+        "header": {"branch": "main", "rev": {"kind": "seq", "seq": 7}, "rows": 6},
+        "reads": [],
+        "body": {"shape": "node", "columns": [], "rows": wire_rows},
+        "footer": {"live_page": false, "duplicate_rows": 0, "diagnostics": []}
+    });
+    let loaded = input::load(&wire.to_string()).expect("synthetic rule and finding page loads");
+    assert_eq!(typed, loaded);
+
+    let ordinary_rows = concat!(
+        "branch: main | rev 7 | 6 rows\n",
+        "#42 rule active \"Use one deck\" applies_to:*\n",
+        "#43 rule active \"Use one deck\"\n",
+        "#44 rule active \"Use one deck\" applies_to:*\n",
+        "#45 rule active \"Use one deck\" applies_to:samples/**\n",
+        "#20 finding confirmed \"A duplicate card\"\n",
+        "#46 rule active \"Use one deck\" applies_to:samples/**\n",
+    );
+    let compact_rows = concat!(
+        "#42 rule active \"Use one deck\"\n",
+        "#43 rule active \"Use one deck\"\n",
+        "#44 rule active \"Use one deck\"\n",
+        "#45 rule active \"Use one deck\"\n",
+        "#20 finding confirmed \"A duplicate card\"\n",
+        "#46 rule active \"Use one deck\"\n",
+    );
+    let mut differences = Vec::new();
+    for (route, input) in [("typed", &typed), ("loaded", &loaded)] {
+        let ordinary = render(input);
+        if ordinary != ordinary_rows {
+            differences.push(format!(
+                "{route} L1: expected {ordinary_rows:?}, got {ordinary:?}"
+            ));
+        }
+        let compact = render_compact_nodes(input, NonZeroU64::MIN)
+            .unwrap_or_else(|error| panic!("{route} compact page: {error}"));
+        let body: String = compact
+            .split_inclusive('\n')
+            .skip(1)
+            .take(rows.len())
+            .collect();
+        assert_eq!(body, compact_rows, "{route} L0 body");
+    }
+    assert!(differences.is_empty(), "{}", differences.join("\n"));
+}
+
 fn compact_node_pages() -> (Input, Value) {
     let rows = [
         (51, "task", "open", "Sort sample cards"),
