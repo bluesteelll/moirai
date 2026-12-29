@@ -31,14 +31,20 @@ fn render_dir() -> PathBuf {
     PathBuf::from(format!("{root}/../../fixtures/lqbench/render"))
 }
 
-fn cases() -> Map<String, Value> {
+fn try_cases() -> input::LoadResult<Map<String, Value>> {
     let path = render_dir().join("cases.json");
-    let text = fs::read_to_string(&path).expect("cases.json is readable");
-    let value: Value = serde_json::from_str(&text).expect("cases.json is JSON");
+    let text =
+        fs::read_to_string(&path).map_err(|error| format!("cases.json is readable: {error:?}"))?;
+    let value: Value =
+        serde_json::from_str(&text).map_err(|error| format!("cases.json is JSON: {error:?}"))?;
     match value {
-        Value::Object(map) => map,
-        _ => panic!("cases.json holds an object of case id to input"),
+        Value::Object(map) => Ok(map),
+        _ => Err("cases.json holds an object of case id to input".to_owned()),
     }
+}
+
+fn cases() -> Map<String, Value> {
+    try_cases().unwrap_or_else(|error| panic!("{error}"))
 }
 
 fn load_case(id: &str) -> Input {
@@ -53,9 +59,13 @@ fn load_case(id: &str) -> Input {
     }
 }
 
-fn golden_text(id: &str) -> String {
+fn try_golden_text(id: &str) -> input::LoadResult<String> {
     let path = render_dir().join(format!("{id}.txt"));
-    fs::read_to_string(&path).unwrap_or_else(|error| panic!("{path:?} is readable: {error}"))
+    fs::read_to_string(&path).map_err(|error| format!("{path:?} is readable: {error}"))
+}
+
+fn golden_text(id: &str) -> String {
+    try_golden_text(id).unwrap_or_else(|error| panic!("{error}"))
 }
 
 fn line_at(text: &str, offset: usize) -> &str {
@@ -2265,38 +2275,60 @@ fn dropped_bodies_input() -> Input {
     }
 }
 
+fn report_budget_use_route(
+    route: &str,
+    actual: &input::LoadResult<String>,
+    legacy_match: impl std::fmt::Display,
+    selected_match: impl std::fmt::Display,
+) {
+    match actual {
+        Ok(actual) => eprintln!(
+            "route={route} legacy_match={legacy_match} selected_match={selected_match} actual={actual:?}"
+        ),
+        Err(error) => eprintln!(
+            "route={route} legacy_match={legacy_match} selected_match={selected_match} error={error:?}"
+        ),
+    }
+}
+
 fn check_budget_use_routes(
     routes: &[(&str, input::LoadResult<String>)],
-    legacy: &str,
+    legacy: input::LoadResult<String>,
     drop_footer: &str,
     budget_line: &str,
 ) {
-    let selected = format!("{legacy}{budget_line}");
-    let comparisons: Vec<_> = routes
-        .iter()
-        .map(|(_, actual)| {
-            (
-                actual.as_deref() == Ok(legacy),
-                actual.as_deref() == Ok(selected.as_str()),
-            )
-        })
-        .collect();
-    let legacy_drop_matches = legacy.ends_with(drop_footer);
-    if legacy_drop_matches && comparisons.iter().all(|&(_, matches)| matches) {
-        return;
-    }
+    match legacy {
+        Ok(legacy) => {
+            let selected = format!("{legacy}{budget_line}");
+            let legacy_drop_matches = legacy.ends_with(drop_footer);
+            if legacy_drop_matches
+                && routes
+                    .iter()
+                    .all(|(_, actual)| actual.as_deref() == Ok(selected.as_str()))
+            {
+                return;
+            }
 
-    eprintln!("legacy_expectation={legacy:?}");
-    eprintln!("selected_expectation={selected:?}");
-    eprintln!("legacy_drop_matches={legacy_drop_matches}");
-    for ((route, actual), (legacy_match, selected_match)) in routes.iter().zip(comparisons) {
-        match actual {
-            Ok(actual) => eprintln!(
-                "route={route} legacy_match={legacy_match} selected_match={selected_match} actual={actual:?}"
-            ),
-            Err(error) => eprintln!(
-                "route={route} legacy_match={legacy_match} selected_match={selected_match} error={error:?}"
-            ),
+            eprintln!("legacy_expectation={legacy:?}");
+            eprintln!("selected_expectation={selected:?}");
+            eprintln!("legacy_drop_matches={legacy_drop_matches}");
+            for (route, actual) in routes {
+                report_budget_use_route(
+                    route,
+                    actual,
+                    actual.as_deref() == Ok(legacy.as_str()),
+                    actual.as_deref() == Ok(selected.as_str()),
+                );
+            }
+        }
+        Err(error) => {
+            eprintln!("legacy_expectation=unavailable");
+            eprintln!("selected_expectation=unavailable");
+            eprintln!("legacy_drop_matches=unavailable");
+            eprintln!("oracle_error={error:?}");
+            for (route, actual) in routes {
+                report_budget_use_route(route, actual, "unavailable", "unavailable");
+            }
         }
     }
     panic!("budget-use routes differ from the expected envelope");
@@ -2305,10 +2337,12 @@ fn check_budget_use_routes(
 fn check_budget_use_after_dropped_bodies(budget_use: &[BudgetUse<'_>], budget_line: &str) {
     let typed = dropped_bodies_input();
     let typed_selected = render_with_budget_use(&typed, budget_use);
-    let loaded = cases()
-        .get("footer-dropped-bodies")
-        .ok_or_else(|| "footer-dropped-bodies is missing from cases.json".to_owned())
-        .and_then(input::load_value);
+    let loaded = try_cases().and_then(|all| {
+        let value = all
+            .get("footer-dropped-bodies")
+            .ok_or_else(|| "footer-dropped-bodies is missing from cases.json".to_owned())?;
+        input::load_value(value)
+    });
     let mut routes = vec![
         ("typed", Ok(typed_selected)),
         (
@@ -2331,7 +2365,7 @@ fn check_budget_use_after_dropped_bodies(budget_use: &[BudgetUse<'_>], budget_li
 
     check_budget_use_routes(
         &routes,
-        &golden_text("footer-dropped-bodies"),
+        try_golden_text("footer-dropped-bodies"),
         "dropped: bodies (add --full)\n",
         budget_line,
     );
@@ -2369,7 +2403,7 @@ fn check_budget_use_after_compact_node_keys(budget_use: &[BudgetUse<'_>], budget
 
     check_budget_use_routes(
         &routes,
-        &compact_node_envelope_parts().concat(),
+        Ok(compact_node_envelope_parts().concat()),
         "N01: sample notice\ndropped: node keys on 15 rows (use --json or --limit 3)\n",
         budget_line,
     );
