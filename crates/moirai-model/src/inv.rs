@@ -607,7 +607,7 @@ pub(crate) type ForestRow<'a> = (Nid, &'a EdgeKey);
 
 #[derive(Default)]
 pub(crate) struct ProjectForestIssues<'a> {
-    /// Malformed forward rows, excluded from declaration use and the graph.
+    /// Ordinary row defects. Merge may still use a row with an endpoint-kind or property defect.
     pub(crate) ordinary: Vec<(ForestRow<'a>, &'static str)>,
     /// Failures of the declaration or its graph, independent of ordinary conformance.
     pub(crate) forest: Vec<ForestFailure<'a>>,
@@ -618,6 +618,12 @@ pub(crate) struct ForestFailure<'a> {
     detail: &'static str,
     /// The supporting forward rows. An empty set attributes the failure to the declaration.
     pub(crate) rows: Vec<ForestRow<'a>>,
+}
+
+impl ForestFailure<'_> {
+    pub(crate) fn detail(&self) -> &'static str {
+        self.detail
+    }
 }
 
 impl ProjectForestIssues<'_> {
@@ -650,6 +656,20 @@ impl ProjectForestIssues<'_> {
 
 /// Observes only forward rows under held project forest declarations ([F08 §§8.4.6, 8.6]).
 pub(crate) fn project_forest_issues(st: &State) -> ProjectForestIssues<'_> {
+    collect_project_forest_issues(st, ForestRows::Conforming)
+}
+
+/// Ordinary merge V09 keeps eligible rows in the graph despite independent local defects.
+pub(crate) fn merge_project_forest_issues(st: &State) -> ProjectForestIssues<'_> {
+    collect_project_forest_issues(st, ForestRows::Eligible)
+}
+
+enum ForestRows {
+    Conforming,
+    Eligible,
+}
+
+fn collect_project_forest_issues(st: &State, scope: ForestRows) -> ProjectForestIssues<'_> {
     let mut issues = ProjectForestIssues::default();
     let mut kinds: BTreeMap<_, _> = st
         .schema
@@ -663,11 +683,20 @@ pub(crate) fn project_forest_issues(st: &State) -> ProjectForestIssues<'_> {
         for (key, props) in &node.out {
             if let Some((kind, rows)) = kinds.get_mut(key.kind.as_str()) {
                 let row = (src, key);
-                if let Some(detail) = project_forest_row_issue(st, node, row, props, kind) {
+                let dst = match eligible_forest_destination(st, node, row, props, kind) {
+                    Ok(dst) => dst,
+                    Err(detail) => {
+                        issues.ordinary.push((row, detail));
+                        continue;
+                    }
+                };
+                if let Some(detail) = project_forest_local_issue(node, dst, props, kind) {
                     issues.ordinary.push((row, detail));
-                } else {
-                    rows.push(row);
+                    if matches!(scope, ForestRows::Conforming) {
+                        continue;
+                    }
                 }
+                rows.push(row);
             }
         }
     }
@@ -687,25 +716,35 @@ pub(crate) fn project_forest_issues(st: &State) -> ProjectForestIssues<'_> {
     issues
 }
 
-fn project_forest_row_issue(
-    st: &State,
+fn eligible_forest_destination<'a>(
+    st: &'a State,
     source: &Node,
     (src, key): ForestRow<'_>,
     props: &EdgeProps,
     kind: &EdgeItem,
-) -> Option<&'static str> {
-    let Some(dst) = st.nodes.get(&key.dst) else {
-        return Some("has no destination in the written view");
-    };
+) -> Result<&'a Node, &'static str> {
+    let dst = st
+        .nodes
+        .get(&key.dst)
+        .ok_or("has no destination in the written view")?;
     if conforming_edge(st, source, key, props).is_none()
         || !source.live() && !retains_source_edge(st, key, props, kind)
         || !dst.live() && (kind.class != EdgeClass::Historical || kind.on_dst != "tombstone")
     {
-        return Some("is ineligible for retention");
+        return Err("is ineligible for retention");
     }
     if key.dst == src || key.disc.is_some() || kind.symmetric && dst.uid < source.uid {
-        return Some("has an invalid project edge key");
+        return Err("has an invalid project edge key");
     }
+    Ok(dst)
+}
+
+fn project_forest_local_issue(
+    source: &Node,
+    dst: &Node,
+    props: &EdgeProps,
+    kind: &EdgeItem,
+) -> Option<&'static str> {
     if (props.flagged && kind.props != Props::Flagged)
         || (props.pinned.is_some() && kind.props != Props::Pinned)
         || props.anchor.is_some()

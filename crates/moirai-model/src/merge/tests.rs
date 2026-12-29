@@ -3813,3 +3813,642 @@ fn i8_reopened_status_uses_normal_merge_minima() {
         );
     }
 }
+
+fn project_forest(max_depth: u8) -> crate::schema::EdgeItem {
+    use crate::schema::{Acyclic, Card, EdgeClass, EdgeItem, Ends, Props};
+
+    EdgeItem {
+        name: "test_forest".into(),
+        id: 64,
+        class: EdgeClass::Historical,
+        on_dst: "tombstone",
+        on_src: "retain",
+        acyclic: Acyclic::Forest,
+        card: Card::Many,
+        max_depth,
+        props: Props::None,
+        symmetric: false,
+        same_kind: false,
+        lq_name: "TEST_FOREST".into(),
+        src: Ends::Any,
+        dst: Ends::Any,
+        reverse: Vec::new(),
+        reading: "{a} belongs to {b}".into(),
+        retired: false,
+    }
+}
+
+fn set_project_forest(st: &mut State, e: &crate::schema::EdgeItem) {
+    let item = crate::schema::Item::Edge(e.clone());
+    st.schema.items.insert(item.key(), item);
+}
+
+fn set_test_uids(st: &mut State, order: [u32; 4]) {
+    for (n, rank) in (1..=4).zip(order) {
+        st.nodes.get_mut(&Nid(n)).unwrap().uid = uid(Nid(rank));
+    }
+}
+
+fn run_project_candidate(b: &State, o: &State, t: &State, op: Op) -> Merged {
+    let lookup = |n| b.nodes.get(&n).map_or_else(|| uid(n), |node| node.uid);
+    let auto = BTreeMap::new();
+    merge(
+        b,
+        o,
+        t,
+        &Ctx {
+            uid: &lookup,
+            ..ctx(&auto, op)
+        },
+        &mut Fresh::default(),
+    )
+}
+
+type ProjectRow = (Nid, EdgeKey, EdgeProps);
+
+fn forest_row(src: u32, dst: u32) -> ProjectRow {
+    (
+        Nid(src),
+        EdgeKey {
+            kind: "test_forest".into(),
+            dst: Nid(dst),
+            disc: None,
+        },
+        EdgeProps::default(),
+    )
+}
+
+fn with_project_rows(base: &State, rows: &[ProjectRow]) -> State {
+    let mut st = base.clone();
+    for (src, key, props) in rows {
+        st.nodes
+            .get_mut(src)
+            .unwrap()
+            .out
+            .insert(key.clone(), props.clone());
+    }
+    st
+}
+
+fn assert_project_rows(st: &State, declaration: &crate::schema::EdgeItem, expected: &[ProjectRow]) {
+    let item = crate::schema::Item::Edge(declaration.clone());
+    assert_eq!(st.schema.items.get(&item.key()), Some(&item));
+    assert_eq!(
+        st.schema.edge(&declaration.name),
+        (!declaration.retired).then_some(declaration)
+    );
+    let actual: BTreeMap<_, _> = st
+        .nodes
+        .iter()
+        .flat_map(|(&src, node)| {
+            node.out
+                .iter()
+                .filter(|(key, _)| key.kind == declaration.name)
+                .map(move |(key, props)| ((src, key.clone()), props.clone()))
+        })
+        .collect();
+    let expected = expected
+        .iter()
+        .filter(|(_, key, _)| key.kind == declaration.name)
+        .map(|(src, key, props)| ((*src, key.clone()), props.clone()))
+        .collect();
+    assert_eq!(actual, expected);
+}
+
+fn project_key(row: &ProjectRow) -> Key {
+    Key::Node(row.0, Aspect::Edge(row.1.clone()))
+}
+
+fn schema_violation(key: Key, description: impl Into<String>) -> Violation {
+    let suggested = format!("moirai resolve '{}' --take ours", key_text(&key, &uid));
+    Violation {
+        class: "SchemaConflict",
+        code: 69,
+        key: Some(key),
+        description: description.into(),
+        suggested,
+    }
+}
+
+fn forest_violation(row: &ProjectRow, detail: &str) -> Violation {
+    let key = project_key(row);
+    let description = format!("{} {detail}", key_text(&key, &uid));
+    schema_violation(key, description)
+}
+
+const FOREST_CYCLE: &str = "lies on a directed cycle";
+const FOREST_QUALIFIERS: &str = "requires directed edges and a positive depth bound";
+const INVALID_PROJECT_KEY: &str = "has an invalid project edge key";
+
+fn assert_project_lands(merged: &Merged) {
+    assert!(merged.conflicts.is_empty(), "{:?}", merged.conflicts);
+    assert!(merged.violations.is_empty(), "{:?}", merged.violations);
+    assert_eq!(land_or_stage(0, 0, false), "land");
+}
+
+#[test]
+fn project_forest_cycle_stages_on_ordinary_typed_routes() {
+    let declaration = project_forest(2);
+    let mut b = base();
+    set_test_uids(&mut b, [2, 1, 3, 4]);
+    set_project_forest(&mut b, &declaration);
+    let [ab, ba] = [forest_row(1, 2), forest_row(2, 1)];
+    let o = with_project_rows(&b, std::slice::from_ref(&ab));
+    let t = with_project_rows(&b, std::slice::from_ref(&ba));
+
+    let mut other = declaration.clone();
+    other.name = "other_forest".into();
+    other.id = 65;
+    other.lq_name = "OTHER_FOREST".into();
+    let mut shared = b.clone();
+    set_project_forest(&mut shared, &other);
+    let mut other_ba = ba.clone();
+    other_ba.1.kind.clone_from(&other.name);
+    let independent_dst = with_project_rows(&shared, std::slice::from_ref(&ab));
+    let independent_src = with_project_rows(&shared, std::slice::from_ref(&other_ba));
+    let independent = run_project_candidate(&shared, &independent_dst, &independent_src, Op::Merge);
+    assert_project_rows(&independent.st, &declaration, std::slice::from_ref(&ab));
+    assert_project_rows(&independent.st, &other, &[other_ba]);
+    assert_project_lands(&independent);
+
+    let mut results = Vec::new();
+    for op in [Op::Merge, Op::Sync, Op::Revert, Op::CherryPick] {
+        let ours = run_project_candidate(&b, &o, &b, op);
+        assert_project_rows(&ours.st, &declaration, std::slice::from_ref(&ab));
+        assert_project_lands(&ours);
+        let theirs = run_project_candidate(&b, &b, &t, op);
+        assert_project_rows(&theirs.st, &declaration, std::slice::from_ref(&ba));
+        assert_project_lands(&theirs);
+
+        let merged = run_project_candidate(&b, &o, &t, op);
+        assert_project_rows(&merged.st, &declaration, &[ab.clone(), ba.clone()]);
+        assert_eq!(merged.st.nodes[&Nid(1)].uid, uid(Nid(2)));
+        assert_eq!(merged.st.nodes[&Nid(2)].uid, uid(Nid(1)));
+        assert!(
+            merged.conflicts.is_empty(),
+            "{op:?}: {:?}",
+            merged.conflicts
+        );
+        let decision = land_or_stage(merged.violations.len(), merged.conflicts.len(), false);
+        results.push((op, merged.violations, decision));
+    }
+    let expected = [Op::Merge, Op::Sync, Op::Revert, Op::CherryPick]
+        .map(|op| (op, vec![forest_violation(&ba, FOREST_CYCLE)], "stage"));
+    assert_eq!(results, expected, "ordinary typed route cycle results");
+}
+
+#[test]
+fn project_forest_multiple_parents_and_branching_cycle_stage() {
+    let declaration = project_forest(2);
+    let mut b = base();
+    set_test_uids(&mut b, [1, 3, 2, 4]);
+    set_project_forest(&mut b, &declaration);
+    let [ab, ac, bc, ba] = [
+        forest_row(1, 2),
+        forest_row(1, 3),
+        forest_row(2, 3),
+        forest_row(2, 1),
+    ];
+    let o = with_project_rows(&b, std::slice::from_ref(&ab));
+    let t = with_project_rows(&b, std::slice::from_ref(&ac));
+    let both = run_project_candidate(&b, &o, &t, Op::Merge);
+    assert_project_rows(&both.st, &declaration, &[ab.clone(), ac.clone()]);
+    assert_project_lands(&run_project_candidate(&b, &o, &b, Op::Merge));
+    assert_project_lands(&run_project_candidate(&b, &b, &t, Op::Merge));
+
+    let siblings = with_project_rows(&b, std::slice::from_ref(&bc));
+    let shared_parent = run_project_candidate(&b, &siblings, &t, Op::Merge);
+    assert_project_rows(&shared_parent.st, &declaration, &[bc, ac.clone()]);
+    assert_project_lands(&shared_parent);
+
+    set_test_uids(&mut b, [3, 1, 2, 4]);
+    let o = with_project_rows(&b, std::slice::from_ref(&ab));
+    let t = with_project_rows(&b, &[ac.clone(), ba.clone()]);
+    assert_project_lands(&run_project_candidate(&b, &o, &b, Op::Merge));
+    assert_project_lands(&run_project_candidate(&b, &b, &t, Op::Merge));
+    let branching = run_project_candidate(&b, &o, &t, Op::Merge);
+    assert_project_rows(&branching.st, &declaration, &[ab, ac.clone(), ba.clone()]);
+    assert_eq!(
+        [both.violations, branching.violations],
+        [
+            vec![forest_violation(
+                &ac,
+                "gives its child more than one parent"
+            )],
+            vec![forest_violation(&ba, FOREST_CYCLE)],
+        ],
+        "first outgoing key and the branching cycle's least-UID source",
+    );
+}
+
+#[test]
+fn project_forest_depth_stages_above_bound() {
+    let [ab, bc, cd] = [forest_row(1, 2), forest_row(2, 3), forest_row(3, 4)];
+    let mut results = Vec::new();
+    for bound in [2, 3] {
+        let declaration = project_forest(bound);
+        let mut b = base();
+        set_project_forest(&mut b, &declaration);
+        let o = with_project_rows(&b, &[ab.clone(), bc.clone()]);
+        let t = with_project_rows(&b, std::slice::from_ref(&cd));
+        let one = run_project_candidate(&b, &o, &b, Op::Merge);
+        assert_project_rows(&one.st, &declaration, &[ab.clone(), bc.clone()]);
+        assert_project_lands(&one);
+        let both = run_project_candidate(&b, &o, &t, Op::Merge);
+        assert_project_rows(
+            &both.st,
+            &declaration,
+            &[ab.clone(), bc.clone(), cd.clone()],
+        );
+        results.push(both.violations);
+    }
+    assert_eq!(
+        results,
+        [
+            vec![forest_violation(
+                &ab,
+                "gives its child more ancestors than the forest bound"
+            )],
+            vec![],
+        ],
+        "three hops at bounds two and three",
+    );
+}
+
+#[test]
+fn project_forest_chain_cardinality_precedes_cycle() {
+    let mut declaration = project_forest(2);
+    declaration.card = crate::schema::Card::Chain1;
+    let mut b = base();
+    set_test_uids(&mut b, [2, 1, 3, 4]);
+    set_project_forest(&mut b, &declaration);
+    let [ab, ba] = [forest_row(1, 2), forest_row(2, 1)];
+    let o = with_project_rows(&b, std::slice::from_ref(&ab));
+    let t = with_project_rows(&b, std::slice::from_ref(&ba));
+    assert_project_lands(&run_project_candidate(&b, &o, &b, Op::Merge));
+    assert_project_lands(&run_project_candidate(&b, &b, &t, Op::Merge));
+    let both = run_project_candidate(&b, &o, &t, Op::Merge);
+    assert_project_rows(&both.st, &declaration, &[ab.clone(), ba.clone()]);
+    let cardinality = |row: &ProjectRow| {
+        let key = project_key(row);
+        let text = key_text(&key, &uid);
+        Violation {
+            class: "Cardinality",
+            code: 68,
+            key: Some(key),
+            description: format!("{text} breaks its edge kind's cardinality"),
+            suggested: format!("moirai resolve '{text}' --take ours"),
+        }
+    };
+    assert_eq!(both.violations[..2], [cardinality(&ba), cardinality(&ab)]);
+    assert_eq!(
+        both.violations[2..],
+        [forest_violation(&ba, FOREST_CYCLE)],
+        "V09 after two V07 cardinality entries",
+    );
+}
+
+#[test]
+fn project_forest_retention_and_bad_keys_are_distinct() {
+    let mut declaration = project_forest(2);
+    let mut b = base();
+    set_project_forest(&mut b, &declaration);
+    b.nodes.get_mut(&Nid(1)).unwrap().tomb = Some(Tomb::default());
+    let [ab, ba] = [forest_row(1, 2), forest_row(2, 1)];
+    let o = with_project_rows(&b, std::slice::from_ref(&ab));
+    let t = with_project_rows(&b, std::slice::from_ref(&ba));
+    let active = run_project_candidate(&b, &o, &t, Op::Merge);
+    assert_project_rows(&active.st, &declaration, &[ab.clone(), ba.clone()]);
+    assert!(!active.st.nodes[&Nid(1)].live());
+    assert!(active.st.nodes[&Nid(2)].live());
+
+    let mut retired = active.st.clone();
+    declaration.retired = true;
+    set_project_forest(&mut retired, &declaration);
+    let retired_merge = run_project_candidate(&retired, &retired, &retired, Op::Merge);
+    assert_project_rows(&retired_merge.st, &declaration, &[ab.clone(), ba.clone()]);
+    assert!(!retired_merge.st.nodes[&Nid(1)].live());
+    assert!(retired_merge.st.nodes[&Nid(2)].live());
+
+    let mut live = base();
+    declaration.retired = false;
+    set_project_forest(&mut live, &declaration);
+    let mut malformed = ba;
+    malformed.1.disc = Some(uid(Nid(10)));
+    let o = with_project_rows(&live, std::slice::from_ref(&ab));
+    let t = with_project_rows(&live, std::slice::from_ref(&malformed));
+    let bad_key = run_project_candidate(&live, &o, &t, Op::Merge);
+    assert_project_rows(&bad_key.st, &declaration, &[ab, malformed.clone()]);
+
+    let missing = forest_row(2, 9);
+    let t = with_project_rows(&live, std::slice::from_ref(&missing));
+    let bad_dst = run_project_candidate(&live, &live, &t, Op::Merge);
+    assert_project_rows(&bad_dst.st, &declaration, std::slice::from_ref(&missing));
+    assert!(!bad_dst.st.nodes.contains_key(&Nid(9)));
+
+    assert_eq!(
+        [
+            active.violations,
+            retired_merge.violations,
+            bad_key.violations,
+            bad_dst.violations,
+        ],
+        [
+            vec![forest_violation(&forest_row(1, 2), FOREST_CYCLE)],
+            vec![schema_violation(
+                project_key(&forest_row(2, 1)),
+                "edge kind test_forest is not in the schema"
+            )],
+            vec![forest_violation(&malformed, INVALID_PROJECT_KEY)],
+            vec![forest_violation(
+                &missing,
+                "has no destination in the written view"
+            )],
+        ],
+        "active retained cycle, retired live-source exclusion, invalid key, missing destination",
+    );
+}
+
+#[test]
+fn project_forest_local_defects_preserve_eligibility() {
+    use crate::schema::Ends;
+
+    let [ab, ba] = [forest_row(1, 5), forest_row(5, 1)];
+    let mut results = Vec::new();
+    let mut expected = Vec::new();
+    for property_only in [true, false] {
+        let mut declaration = project_forest(2);
+        let mut b = base();
+        let mut bad = ba.clone();
+        let description = if property_only {
+            bad.2.pinned = Some([1; 32]);
+            "test_forest carries a property its kind does not admit"
+        } else {
+            declaration.src = Ends::Kinds(vec!["task".into()]);
+            "test_forest joins note to task"
+        };
+        set_project_forest(&mut b, &declaration);
+        let o = with_project_rows(&b, std::slice::from_ref(&ab));
+        let t = with_project_rows(&b, std::slice::from_ref(&bad));
+        let both = run_project_candidate(&b, &o, &t, Op::Merge);
+        assert_project_rows(&both.st, &declaration, &[ab.clone(), bad.clone()]);
+        let alone = run_project_candidate(&b, &b, &t, Op::Merge);
+        assert_project_rows(&alone.st, &declaration, std::slice::from_ref(&bad));
+        results.push((both.violations, alone.violations));
+        expected.push((
+            vec![forest_violation(&ab, FOREST_CYCLE)],
+            vec![schema_violation(project_key(&bad), description)],
+        ));
+    }
+    assert_eq!(
+        results, expected,
+        "mixed cycles and isolated ordinary row details"
+    );
+}
+
+#[test]
+fn project_forest_in_use_qualifiers_precede_graph() {
+    let [ab, ba] = [forest_row(1, 2), forest_row(2, 1)];
+    let mut results = Vec::new();
+    let mut expected = Vec::new();
+    for (symmetric, retired, tombstone, rows) in [
+        (false, false, false, vec![ab.clone(), ba.clone()]),
+        (true, false, false, vec![ab.clone()]),
+        (false, true, true, vec![ab.clone()]),
+        (false, true, true, vec![ba.clone()]),
+        (false, true, true, Vec::new()),
+    ] {
+        let mut declaration = project_forest(if symmetric { 2 } else { 0 });
+        declaration.symmetric = symmetric;
+        declaration.retired = retired;
+        let mut b = base();
+        if tombstone {
+            b.nodes.get_mut(&Nid(1)).unwrap().tomb = Some(Tomb::default());
+        }
+        set_project_forest(&mut b, &declaration);
+        let shared = with_project_rows(&b, &rows);
+        let merged = run_project_candidate(&shared, &shared, &shared, Op::Merge);
+        assert_project_rows(&merged.st, &declaration, &rows);
+        assert_eq!(merged.st.nodes[&Nid(1)].live(), !tombstone);
+        let want = match rows.first() {
+            Some(row) if row == &ba => vec![schema_violation(
+                project_key(&ba),
+                "edge kind test_forest is not in the schema",
+            )],
+            Some(row) => vec![forest_violation(row, FOREST_QUALIFIERS)],
+            None => Vec::new(),
+        };
+        results.push(merged.violations);
+        expected.push(want);
+    }
+    assert_eq!(results, expected, "active and retired qualifier witnesses");
+}
+
+fn with_effort() -> State {
+    use crate::schema::{FieldItem, Item, Storage, Ty};
+
+    let mut b = base();
+    let item = Item::Field(FieldItem {
+        kind: Some("task".into()),
+        name: "effort".into(),
+        ty: Ty::Int,
+        class: "scalar",
+        storage: Storage::Field,
+        decl: crate::schema::core()
+            .fields
+            .iter()
+            .map(|f| f.decl)
+            .max()
+            .unwrap()
+            + 1,
+        optional: true,
+        default: None,
+        range: Some((0, 10)),
+        one_line: false,
+        ascii: false,
+        shape: Shape::Plain,
+        index: "none",
+        coerce: "none",
+        retired: false,
+    });
+    b.schema.items.insert(item.key(), item);
+    b
+}
+
+fn narrowed_effort(side: &State) -> State {
+    use crate::schema::{Item, ItemKey};
+
+    let mut narrowed = side.clone();
+    let key = ItemKey::Field("task".into(), "effort".into());
+    let Some(Item::Field(field)) = narrowed.schema.items.get_mut(&key) else {
+        panic!("missing effort declaration");
+    };
+    field.range = Some((2, 5));
+    narrowed
+}
+
+fn add_effort(st: &mut State, n: Nid) {
+    st.nodes
+        .get_mut(&n)
+        .unwrap()
+        .set_field(&st.schema, "effort", Some(Value::Int(8)));
+}
+
+fn assert_effort(st: &State, n: Nid) {
+    assert_eq!(
+        st.schema.field("task", "effort").unwrap().range,
+        Some((2, 5))
+    );
+    assert_eq!(st.nodes[&n].fields.get("effort"), Some(&Value::Int(8)));
+}
+
+fn effort_violation(n: Nid) -> Violation {
+    schema_violation(
+        Key::Node(n, Aspect::Field("effort".into())),
+        "task.effort holds integer 8 is outside [2, 5]",
+    )
+}
+
+#[test]
+fn ordinary_v09_selects_least_uid_across_bad_nodes_without_forest() {
+    let mut b = with_effort();
+    set_test_uids(&mut b, [2, 1, 3, 4]);
+    let o = narrowed_effort(&b);
+    let mut t = b.clone();
+    add_effort(&mut t, Nid(1));
+    add_effort(&mut t, Nid(2));
+    assert_project_lands(&run_project_candidate(&b, &o, &b, Op::Merge));
+    assert_project_lands(&run_project_candidate(&b, &b, &t, Op::Merge));
+    let both = run_project_candidate(&b, &o, &t, Op::Merge);
+    assert_effort(&both.st, Nid(1));
+    assert_effort(&both.st, Nid(2));
+    assert_eq!(both.st.schema.project_forests().count(), 0);
+    assert_eq!(both.st.nodes[&Nid(1)].uid, uid(Nid(2)));
+    assert_eq!(both.st.nodes[&Nid(2)].uid, uid(Nid(1)));
+    assert_eq!(
+        both.violations,
+        [effort_violation(Nid(2))],
+        "forest-free least UID and multiplicity"
+    );
+}
+
+#[test]
+fn ordinary_v09_keeps_endpoint_detail_on_equal_edge_key() {
+    use crate::schema::Ends;
+
+    let mut declaration = project_forest(2);
+    declaration.src = Ends::Kinds(vec!["task".into()]);
+    let mut b = base();
+    set_project_forest(&mut b, &declaration);
+    let mut bad = forest_row(5, 1);
+    bad.2.pinned = Some([1; 32]);
+    let t = with_project_rows(&b, std::slice::from_ref(&bad));
+    let merged = run_project_candidate(&b, &b, &t, Op::Merge);
+    assert_project_rows(&merged.st, &declaration, std::slice::from_ref(&bad));
+    assert_eq!(
+        merged.violations,
+        [Violation {
+            class: "SchemaConflict",
+            code: 69,
+            key: Some(project_key(&bad)),
+            description: "test_forest joins note to task".into(),
+            suggested: "moirai resolve 'edge:#5:test_forest:#1' --take ours".into(),
+        }],
+    );
+
+    let mut rule = Node::new(uid(Nid(5)), "rule", &b.schema, Creator::default());
+    rule.set_field(
+        &b.schema,
+        "title",
+        Some(Value::Text("synthetic rule".into())),
+    );
+    let rule_b = {
+        let mut rule_b = b;
+        rule_b.nodes.insert(Nid(5), rule);
+        rule_b
+    };
+    let mut owner = rule_b.clone();
+    owner.nodes.get_mut(&Nid(5)).unwrap().set_field(
+        &owner.schema,
+        "authority",
+        Some(Value::Enum("owner".into())),
+    );
+    let missing_quote = run_project_candidate(&rule_b, &rule_b, &owner, Op::Merge);
+    assert_eq!(
+        missing_quote.st.nodes[&Nid(5)].fields.get("authority"),
+        Some(&Value::Enum("owner".into())),
+    );
+    assert!(
+        !missing_quote.st.nodes[&Nid(5)]
+            .fields
+            .contains_key("owner_quote")
+    );
+    assert_eq!(
+        missing_quote.violations,
+        [schema_violation(
+            Key::Node(Nid(5), Aspect::Field("owner_quote".into())),
+            "a rule with authority owner needs owner_quote",
+        )],
+    );
+}
+
+#[test]
+fn ordinary_v09_selects_canonical_key_across_field_and_forest() {
+    let [ab, ba] = [forest_row(1, 2), forest_row(2, 1)];
+    let declaration = project_forest(2);
+    let mut results = Vec::new();
+    for (ranks, field_node) in [
+        ([1, 3, 2, 4], Nid(3)),
+        ([2, 3, 1, 4], Nid(3)),
+        ([1, 3, 2, 4], Nid(1)),
+    ] {
+        let mut b = with_effort();
+        set_test_uids(&mut b, ranks);
+        set_project_forest(&mut b, &declaration);
+        let o = with_project_rows(&narrowed_effort(&b), std::slice::from_ref(&ab));
+        let mut t = with_project_rows(&b, std::slice::from_ref(&ba));
+        add_effort(&mut t, field_node);
+        let both = run_project_candidate(&b, &o, &t, Op::Merge);
+        assert_project_rows(&both.st, &declaration, &[ab.clone(), ba.clone()]);
+        assert_effort(&both.st, field_node);
+        results.push(both.violations);
+    }
+    assert_eq!(
+        results,
+        [
+            vec![forest_violation(&ab, FOREST_CYCLE)],
+            vec![effort_violation(Nid(3))],
+            vec![effort_violation(Nid(1))],
+        ],
+        "field and forest in both UID orders and at the same source",
+    );
+}
+
+#[test]
+fn ordinary_v09_selects_stored_source_before_symmetric_key_order() {
+    let mut declaration = project_forest(2);
+    declaration.symmetric = true;
+    let mut b = with_effort();
+    set_test_uids(&mut b, [3, 2, 1, 4]);
+    set_project_forest(&mut b, &declaration);
+    let [al, ah] = [forest_row(1, 3), forest_row(1, 4)];
+    let o = with_project_rows(&narrowed_effort(&b), &[al.clone(), ah.clone()]);
+    let mut t = b.clone();
+    add_effort(&mut t, Nid(2));
+    let mixed = run_project_candidate(&b, &o, &t, Op::Merge);
+    assert_project_rows(&mixed.st, &declaration, &[al.clone(), ah.clone()]);
+    assert_effort(&mixed.st, Nid(2));
+    for (n, rank) in [(1, 3), (2, 2), (3, 1), (4, 4)] {
+        assert_eq!(mixed.st.nodes[&Nid(n)].uid, uid(Nid(rank)));
+    }
+    let edge_only = run_project_candidate(&b, &o, &b, Op::Merge);
+    assert_project_rows(&edge_only.st, &declaration, &[al.clone(), ah]);
+    assert_eq!(
+        [mixed.violations, edge_only.violations],
+        [
+            vec![effort_violation(Nid(2))],
+            vec![forest_violation(&al, INVALID_PROJECT_KEY)],
+        ],
+        "stored source winner before symmetric key order",
+    );
+}
