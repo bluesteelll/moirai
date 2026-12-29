@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 use std::num::NonZeroU64;
 
 use crate::echo::render_echo;
-use crate::footer::{BudgetUse, append_budget_use, render_footer};
+use crate::footer::{BudgetUse, HintDisplay, append_budget_use, render_footer_with_hints};
 use crate::header::{
     SearchDisplay, render_compact_header, render_header, render_ordinary_header, render_reader_note,
 };
@@ -21,7 +21,14 @@ pub fn render(input: &Input) -> String {
 
 /// Renders the ordinary result with the caller's selected budget-use entries.
 pub fn render_with_budget_use(input: &Input, budget_use: &[BudgetUse<'_>]) -> String {
-    render_ordinary_result_with_budget_use(input, true, None, budget_use)
+    render_ordinary_result_with_footer(input, true, None, &[], budget_use)
+}
+
+/// Renders the ordinary result with the caller's selected hints in the supplied order.
+/// Each line copies the supplied class name and message verbatim and ends with LF.
+/// An empty slice renders the same bytes as [`render`].
+pub fn render_with_hints(input: &Input, hints: &[HintDisplay<'_>]) -> String {
+    render_ordinary_result_with_footer(input, true, None, hints, &[])
 }
 
 /// The supplied display text and the row it belongs to in an ordinary Detail result.
@@ -67,7 +74,7 @@ pub fn render_with_detail_uids(input: &Input, uids: &[DetailUidDisplay<'_>]) -> 
         }
         body.push_str(&render_detail_row_with_uid(detail, Some(uid.text)));
     }
-    Ok(render_ordinary_envelope(input, &body, None, &[]))
+    Ok(render_ordinary_envelope(input, &body, None, &[], &[]))
 }
 
 /// Renders an ordinary result with supplied search facts on its header.
@@ -165,27 +172,29 @@ fn render_ordinary_result(
     show_child_counts: bool,
     search: Option<&SearchDisplay>,
 ) -> String {
-    render_ordinary_result_with_budget_use(input, show_child_counts, search, &[])
+    render_ordinary_result_with_footer(input, show_child_counts, search, &[], &[])
 }
 
-fn render_ordinary_result_with_budget_use(
+fn render_ordinary_result_with_footer(
     input: &Input,
     show_child_counts: bool,
     search: Option<&SearchDisplay>,
+    hints: &[HintDisplay<'_>],
     budget_use: &[BudgetUse<'_>],
 ) -> String {
     let body = render_body_with_child_counts(&input.body, show_child_counts);
-    render_ordinary_envelope(input, &body, search, budget_use)
+    render_ordinary_envelope(input, &body, search, hints, budget_use)
 }
 
 fn render_ordinary_envelope(
     input: &Input,
     body: &str,
     search: Option<&SearchDisplay>,
+    hints: &[HintDisplay<'_>],
     budget_use: &[BudgetUse<'_>],
 ) -> String {
     let header = render_ordinary_header(&input.header, search);
-    render_envelope_tail(header, input, body, None, budget_use)
+    render_envelope_tail(header, input, body, None, hints, budget_use)
 }
 
 fn render_envelope(
@@ -198,7 +207,7 @@ fn render_envelope(
         Some((count, _)) => render_compact_header(&input.header, count),
         None => render_header(&input.header),
     };
-    render_envelope_tail(header, input, body, compact, budget_use)
+    render_envelope_tail(header, input, body, compact, &[], budget_use)
 }
 
 fn render_envelope_tail(
@@ -206,6 +215,7 @@ fn render_envelope_tail(
     input: &Input,
     body: &str,
     compact: Option<(NonZeroU64, NonZeroU64)>,
+    hints: &[HintDisplay<'_>],
     budget_use: &[BudgetUse<'_>],
 ) -> String {
     out.push('\n');
@@ -215,7 +225,7 @@ fn render_envelope_tail(
     }
     out.push_str(&render_echo(&input.reads));
     out.push_str(body);
-    out.push_str(&render_footer(&input.footer));
+    out.push_str(&render_footer_with_hints(&input.footer, hints));
     if let Some((count, suggested_limit)) = compact {
         writeln!(
             out,
