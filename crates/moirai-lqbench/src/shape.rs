@@ -48,6 +48,20 @@ fn render_node_line_with_child_counts(
     show_child_counts: bool,
     flagged: bool,
 ) -> String {
+    render_node_line_with_fields(
+        row,
+        projected_fields(extras, std::iter::empty()),
+        show_child_counts,
+        flagged,
+    )
+}
+
+fn render_node_line_with_fields(
+    row: &NodeRow,
+    fields: impl Iterator<Item = String>,
+    show_child_counts: bool,
+    flagged: bool,
+) -> String {
     let mut parts: Vec<String> = Vec::new();
     let id = row.id;
     parts.push(format!("#{id}"));
@@ -101,7 +115,7 @@ fn render_node_line_with_child_counts(
             parts.push(format!("{name}:{value}"));
         }
     }
-    parts.extend(projected_fields(extras));
+    parts.extend(fields);
     parts.extend(
         node_flag_texts(row, &ORDINARY_FLAGS)
             .chain(node_flag_texts(row, &RUNTIME_FLAGS))
@@ -144,11 +158,39 @@ fn node_flag_texts<'a>(
         .map(flag_text)
 }
 
-fn projected_fields(extras: &[(String, Value)]) -> impl Iterator<Item = String> + '_ {
+fn projected_fields<'a>(
+    extras: &'a [(String, Value)],
+    marked_indices: impl Iterator<Item = usize> + 'a,
+) -> impl Iterator<Item = String> + 'a {
+    let mut marked_indices = marked_indices.peekable();
     extras
         .iter()
-        .filter(|(_, value)| !matches!(value, Value::Absent))
-        .map(|(name, value)| format!("{name}={}", render_value(value)))
+        .enumerate()
+        .filter_map(move |(index, (name, value))| {
+            if marked_indices.next_if_eq(&index).is_some() {
+                Some(format!("{name}={{body}}"))
+            } else if matches!(value, Value::Absent) {
+                None
+            } else {
+                Some(format!("{name}={}", render_value(value)))
+            }
+        })
+}
+
+/// Appends a checked node-with-extras line with the supplied extra indices marked as bodies.
+pub(crate) fn append_node_line_with_body_marks(
+    out: &mut String,
+    node: &NodeRow,
+    marked_indices: impl Iterator<Item = usize>,
+    compact: bool,
+) {
+    let fields = projected_fields(&node.extras, marked_indices);
+    if compact {
+        append_compact_node_line(out, node, fields);
+    } else {
+        out.push_str(&render_node_line_with_fields(node, fields, true, false));
+        out.push('\n');
+    }
 }
 
 /// The body of an already selected compact node page, with one LF per row.
@@ -167,31 +209,39 @@ pub(crate) fn render_compact_node_body(body: &Body) -> LoadResult<String> {
                 out.push_str("  ");
             }
         }
-        write!(
-            out,
-            "#{} {} {} {}",
-            node.id,
-            node.kind,
-            node_status(node),
-            quote_compact_title(&node.title),
-        )
-        .expect("writing to a String cannot fail");
         let extras = if with_extras {
             node.extras.as_slice()
         } else {
             &[]
         };
-        for field in projected_fields(extras) {
-            out.push(' ');
-            out.push_str(&field);
-        }
-        for flag in node_flag_texts(node, &ORDINARY_FLAGS) {
-            out.push(' ');
-            out.push_str(flag);
-        }
-        out.push('\n');
+        append_compact_node_line(&mut out, node, projected_fields(extras, std::iter::empty()));
     }
     Ok(out)
+}
+
+fn append_compact_node_line(
+    out: &mut String,
+    node: &NodeRow,
+    fields: impl Iterator<Item = String>,
+) {
+    write!(
+        out,
+        "#{} {} {} {}",
+        node.id,
+        node.kind,
+        node_status(node),
+        quote_compact_title(&node.title),
+    )
+    .expect("writing to a String cannot fail");
+    for field in fields {
+        out.push(' ');
+        out.push_str(&field);
+    }
+    for flag in node_flag_texts(node, &ORDINARY_FLAGS) {
+        out.push(' ');
+        out.push_str(flag);
+    }
+    out.push('\n');
 }
 
 /// The rank of a storage-code group in §5.6's order: the header columns (code 1), then the remaining cold

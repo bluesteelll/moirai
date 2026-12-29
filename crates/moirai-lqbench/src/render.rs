@@ -1,7 +1,7 @@
 //! §2.4's order: the header line, any reader note, the reading echo, the body and the footer block.
 //! Each line ends with LF. A supplied page continuation is the last optional part of the footer (§6.1).
 
-use std::fmt::Write as _;
+use std::fmt::{Arguments, Write as _};
 use std::num::NonZeroU64;
 
 use crate::echo::render_echo;
@@ -13,8 +13,8 @@ use crate::header::{
 };
 use crate::input::{DetailBody, Input, LoadResult, Rev, Row, Shape, Value, View};
 use crate::shape::{
-    render_body_with_child_counts, render_compact_node_body, render_detail_body,
-    render_detail_row_with_uid, render_table_grid,
+    append_node_line_with_body_marks, render_body_with_child_counts, render_compact_node_body,
+    render_detail_body, render_detail_row_with_uid, render_table_grid,
 };
 
 /// Renders one input: the result's bytes, LF-ended.
@@ -165,7 +165,9 @@ fn validate_table_bodies(input: &Input, facts: &[TableBodyDisplay<'_>]) -> LoadR
             ));
         }
         match fact.body {
-            ProjectedBody::Record(record) => validate_table_record(record, index)?,
+            ProjectedBody::Record(record) => {
+                validate_projected_record(record, format_args!("table_bodies[{index}].body"))?
+            }
             ProjectedBody::Withheld if !input.footer.bodies_dropped => {
                 return Err(format!(
                     "table_bodies[{index}]: a withheld body requires input.footer.bodies_dropped"
@@ -177,19 +179,149 @@ fn validate_table_bodies(input: &Input, facts: &[TableBodyDisplay<'_>]) -> LoadR
     Ok(())
 }
 
-fn validate_table_record(record: &DetailBody, index: usize) -> LoadResult<()> {
+fn validate_projected_record(record: &DetailBody, field: Arguments<'_>) -> LoadResult<()> {
     match (record.text.as_deref(), record.dropped) {
         (Some(_), Some(_)) => Err(format!(
-            "table_bodies[{index}].body: a body carries a text or a drop reason, not both"
+            "{field}: a body carries a text or a drop reason, not both"
         )),
-        (None, None) => Err(format!(
-            "table_bodies[{index}].body: a body carries a text or a drop reason"
-        )),
-        (Some(text), None) if !text.ends_with('\n') => Err(format!(
-            "table_bodies[{index}].body.text: a body text must end with LF"
-        )),
+        (None, None) => Err(format!("{field}: a body carries a text or a drop reason")),
+        (Some(text), None) if !text.ends_with('\n') => {
+            Err(format!("{field}.text: a body text must end with LF"))
+        }
         _ => Ok(()),
     }
+}
+
+/// One supplied projected body position in an ordinary node-with-extras row.
+#[derive(Clone, Copy)]
+pub struct NodeExtraBodyDisplay<'a> {
+    /// Zero-based displayed row.
+    pub row_index: usize,
+    /// Zero-based position in the row's supplied extras before omission, excluding the node.
+    pub extra_index: usize,
+    /// The record or a position withheld by the projection.
+    pub body: ProjectedBody<'a>,
+}
+
+/// Renders the ordinary node-with-extras result with projected bodies and an optional prepared page.
+///
+/// A populated facts slice requires node rows. Facts address absent placeholders in each row's
+/// extras in strictly ascending row and extra order. Each record supplies LF-ended text or an
+/// owner-drop reason. A withheld position is omitted and requires the supplied bodies-dropped footer
+/// fact. Page fields follow the preconditions of [`render_with_page_display`].
+pub fn render_with_node_extra_bodies(
+    input: &Input,
+    facts: &[NodeExtraBodyDisplay<'_>],
+    page: Option<&PageDisplay<'_>>,
+) -> LoadResult<String> {
+    if input.body.shape != Shape::NodeWithExtras {
+        return Err(
+            "input.body.shape: body display requires the node-with-extras shape".to_owned(),
+        );
+    }
+    if facts.is_empty() {
+        return Ok(page.map_or_else(
+            || render(input),
+            |page| render_with_page_display(input, page),
+        ));
+    }
+    validate_node_extra_bodies(input, facts)?;
+    let body = render_node_extra_body(input, facts, false);
+    Ok(render_ordinary_envelope_with_page(
+        input,
+        &body,
+        None,
+        &[],
+        &[],
+        page,
+    ))
+}
+
+fn validate_node_extra_bodies(input: &Input, facts: &[NodeExtraBodyDisplay<'_>]) -> LoadResult<()> {
+    let rows = &input.body.rows;
+    for (row_index, row) in rows.iter().enumerate() {
+        if !matches!(row, Row::Node(_)) {
+            return Err(format!("input.body.rows[{row_index}]: expected a node row"));
+        }
+    }
+
+    let mut previous = None;
+    for (index, fact) in facts.iter().enumerate() {
+        let row = fact.row_index;
+        let extra = fact.extra_index;
+        let Some(Row::Node(node)) = rows.get(row) else {
+            return Err(format!(
+                "node_extra_bodies[{index}].row_index: displayed row {row} is out of range"
+            ));
+        };
+        let Some((_, value)) = node.extras.get(extra) else {
+            return Err(format!(
+                "node_extra_bodies[{index}].extra_index: projected extra {extra} is out of range"
+            ));
+        };
+        let position = (row, extra);
+        if let Some((previous_row, previous_extra)) = previous {
+            if position == (previous_row, previous_extra) {
+                return Err(format!(
+                    "node_extra_bodies[{index}].extra_index: duplicate displayed position ({row}, {extra})"
+                ));
+            }
+            if position < (previous_row, previous_extra) {
+                return Err(format!(
+                    "node_extra_bodies[{index}]: displayed position ({row}, {extra}) must follow ({previous_row}, {previous_extra})"
+                ));
+            }
+        }
+        previous = Some(position);
+        if !matches!(value, Value::Absent) {
+            return Err(format!(
+                "node_extra_bodies[{index}]: displayed position ({row}, {extra}) requires an absent extra"
+            ));
+        }
+        match fact.body {
+            ProjectedBody::Record(record) => {
+                validate_projected_record(record, format_args!("node_extra_bodies[{index}].body"))?
+            }
+            ProjectedBody::Withheld if !input.footer.bodies_dropped => {
+                return Err(format!(
+                    "node_extra_bodies[{index}]: a withheld body requires input.footer.bodies_dropped"
+                ));
+            }
+            ProjectedBody::Withheld => {}
+        }
+    }
+    Ok(())
+}
+
+fn render_node_extra_body(
+    input: &Input,
+    mut facts: &[NodeExtraBodyDisplay<'_>],
+    compact: bool,
+) -> String {
+    let mut out = String::new();
+    for (row_index, row) in input.body.rows.iter().enumerate() {
+        let Row::Node(node) = row else {
+            unreachable!("validated node-with-extras display contains only node rows");
+        };
+        let count = facts
+            .iter()
+            .take_while(|fact| fact.row_index == row_index)
+            .count();
+        let (row_facts, remaining) = facts.split_at(count);
+        facts = remaining;
+
+        let marked_indices = row_facts.iter().filter_map(|fact| match fact.body {
+            ProjectedBody::Record(_) => Some(fact.extra_index),
+            ProjectedBody::Withheld => None,
+        });
+        append_node_line_with_body_marks(&mut out, node, marked_indices, compact);
+        for fact in row_facts {
+            if let ProjectedBody::Record(record) = fact.body {
+                out.push_str(&render_detail_body(record));
+            }
+        }
+    }
+    out
 }
 
 /// The supplied display text and the row it belongs to in an ordinary Detail result.
@@ -265,7 +397,7 @@ pub fn render_compact_nodes_with_budget_use(
     if !matches!(input.body.shape, Shape::Node) {
         return Err("input.body.shape: compact node text requires the plain node shape".to_owned());
     }
-    render_compact_node_page(input, suggested_limit, budget_use)
+    render_compact_node_page(input, suggested_limit, budget_use, &[])
 }
 
 /// Renders an already selected compact node page with supplied projected columns (§5.18).
@@ -276,12 +408,26 @@ pub fn render_compact_nodes_with_extras(
     input: &Input,
     suggested_limit: NonZeroU64,
 ) -> LoadResult<String> {
-    if !matches!(input.body.shape, Shape::NodeWithExtras) {
+    render_compact_nodes_with_extra_bodies(input, &[], suggested_limit, &[])
+}
+
+/// Renders an already selected compact node-with-extras page with supplied projected bodies.
+///
+/// The supplied rows must match the header count. Body facts follow
+/// [`render_with_node_extra_bodies`]. An empty facts slice retains the compact no-body-loss guard.
+/// The suggested limit and budget-use entries are printed as supplied.
+pub fn render_compact_nodes_with_extra_bodies(
+    input: &Input,
+    facts: &[NodeExtraBodyDisplay<'_>],
+    suggested_limit: NonZeroU64,
+    budget_use: &[BudgetUse<'_>],
+) -> LoadResult<String> {
+    if input.body.shape != Shape::NodeWithExtras {
         return Err(
             "input.body.shape: compact node text requires the node-with-extras shape".to_owned(),
         );
     }
-    render_compact_node_page(input, suggested_limit, &[])
+    render_compact_node_page(input, suggested_limit, budget_use, facts)
 }
 
 /// Renders an already selected compact tree page (§§5.7, 5.18).
@@ -292,13 +438,14 @@ pub fn render_compact_tree(input: &Input, suggested_limit: NonZeroU64) -> LoadRe
     if !matches!(input.body.shape, Shape::Tree) {
         return Err("input.body.shape: compact tree text requires the tree shape".to_owned());
     }
-    render_compact_node_page(input, suggested_limit, &[])
+    render_compact_node_page(input, suggested_limit, &[], &[])
 }
 
 fn render_compact_node_page(
     input: &Input,
     suggested_limit: NonZeroU64,
     budget_use: &[BudgetUse<'_>],
+    facts: &[NodeExtraBodyDisplay<'_>],
 ) -> LoadResult<String> {
     let rows = input.body.rows.len() as u64;
     if input.header.rows != rows {
@@ -307,12 +454,17 @@ fn render_compact_node_page(
             input.header.rows,
         ));
     }
-    if input.footer.bodies_dropped {
-        return Err(
-            "input.footer.bodies_dropped: compact node text requires no body loss".to_owned(),
-        );
-    }
-    let body = render_compact_node_body(&input.body)?;
+    let body = if facts.is_empty() {
+        if input.footer.bodies_dropped {
+            return Err(
+                "input.footer.bodies_dropped: compact node text requires no body loss".to_owned(),
+            );
+        }
+        render_compact_node_body(&input.body)?
+    } else {
+        validate_node_extra_bodies(input, facts)?;
+        render_node_extra_body(input, facts, true)
+    };
     let compact = NonZeroU64::new(rows).map(|count| (count, suggested_limit));
     Ok(render_envelope(input, &body, compact, budget_use))
 }
