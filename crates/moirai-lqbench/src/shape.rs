@@ -211,8 +211,17 @@ fn detail_group_rank(code: u8) -> u8 {
 /// group in ascending `decl`, ties by field name in ascending byte order. The input states each field's storage
 /// code and `decl`; the renderer owns the order and the line form.
 pub fn render_detail_row(row: &DetailRow) -> String {
+    render_detail_row_with_uid(row, None)
+}
+
+pub(crate) fn render_detail_row_with_uid(row: &DetailRow, uid: Option<&str>) -> String {
     let mut out = render_node_line(&row.node, false);
     out.push('\n');
+    if let Some(uid) = uid {
+        out.push_str("  uid: ");
+        out.push_str(uid);
+        out.push('\n');
+    }
     let mut fields: Vec<&DetailField> = row.fields.iter().collect();
     fields.sort_by(|left, right| {
         detail_group_rank(left.code)

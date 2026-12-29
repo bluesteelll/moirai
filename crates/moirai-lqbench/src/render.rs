@@ -9,12 +9,60 @@ use crate::footer::render_footer;
 use crate::header::{
     SearchDisplay, render_compact_header, render_header, render_ordinary_header, render_reader_note,
 };
-use crate::input::{Input, LoadResult, Rev, Shape, View};
-use crate::shape::{render_body_with_child_counts, render_compact_node_body};
+use crate::input::{Input, LoadResult, Rev, Row, Shape, View};
+use crate::shape::{
+    render_body_with_child_counts, render_compact_node_body, render_detail_row_with_uid,
+};
 
 /// Renders one input: the result's bytes, LF-ended.
 pub fn render(input: &Input) -> String {
     render_result(input, true)
+}
+
+/// The supplied display text and the row it belongs to in an ordinary Detail result.
+#[derive(Clone, Copy)]
+pub struct DetailUidDisplay<'a> {
+    pub row_index: usize,
+    pub node_id: u64,
+    pub text: &'a str,
+}
+
+/// Renders an ordinary Detail result with one supplied UID for each row in body order.
+///
+/// Each fact must match the zero-based row slot and that row's node number. The caller supplies
+/// preformatted 32-digit lower-case hexadecimal text and keeps `uid` out of each row's generic fields.
+pub fn render_with_detail_uids(input: &Input, uids: &[DetailUidDisplay<'_>]) -> LoadResult<String> {
+    if input.body.shape != Shape::Detail {
+        return Err("input.body.shape: UID display requires the Detail shape".to_owned());
+    }
+    let row_count = input.body.rows.len();
+    if uids.len() != row_count {
+        return Err(format!(
+            "uids: expected one fact for each of {row_count} Detail rows, got {}",
+            uids.len()
+        ));
+    }
+
+    let mut body = String::new();
+    for (index, (row, uid)) in input.body.rows.iter().zip(uids).enumerate() {
+        let Row::Detail(detail) = row else {
+            return Err(format!("input.body.rows[{index}]: expected a Detail row"));
+        };
+        if uid.row_index != index {
+            return Err(format!(
+                "uids[{index}].row_index: expected {index}, got {}",
+                uid.row_index
+            ));
+        }
+        if uid.node_id != detail.node.id {
+            return Err(format!(
+                "uids[{index}].node_id: expected {}, got {}",
+                detail.node.id, uid.node_id
+            ));
+        }
+        body.push_str(&render_detail_row_with_uid(detail, Some(uid.text)));
+    }
+    Ok(render_ordinary_envelope(input, &body, None))
 }
 
 /// Renders an ordinary result with supplied search facts on its header.
@@ -100,8 +148,12 @@ fn render_ordinary_result(
     search: Option<&SearchDisplay>,
 ) -> String {
     let body = render_body_with_child_counts(&input.body, show_child_counts);
+    render_ordinary_envelope(input, &body, search)
+}
+
+fn render_ordinary_envelope(input: &Input, body: &str, search: Option<&SearchDisplay>) -> String {
     let header = render_ordinary_header(&input.header, search);
-    render_envelope_tail(header, input, &body, None)
+    render_envelope_tail(header, input, body, None)
 }
 
 fn render_envelope(input: &Input, body: &str, compact: Option<(NonZeroU64, NonZeroU64)>) -> String {
