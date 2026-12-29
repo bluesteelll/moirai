@@ -1,16 +1,18 @@
 # fixtures/lqbench/render - the WP-71a goldens of rung 1 and rung 2
 
-One golden per case: the bytes `render()` returns for the case's input, LF-ended and nothing else. The harness
-`crates/moirai-lqbench/tests/render_goldens.rs` loads `cases.json`, renders each case and compares the bytes; its
-index test fails on an orphan golden or a case without one, and its part-limit test re-derives the header's parts
-from the golden and checks them against F19 §4.2.
+Each case has one LF-ended golden. The harness at `crates/moirai-lqbench/tests/render_goldens.rs` loads serialized
+cases from `cases.json` and constructs the two R-16 Links cases directly in typed tests. The inventory test compares
+the full set of golden file stems against serialized case IDs and explicitly registered typed case IDs, with no overlap.
+The header part-limit test re-derives the parts of serialized cases from their goldens and checks them against F19 §4.2.
+For `shape-links-r16-trash`, the typed test checks both raw outputs and replaces only the verified detail-40 text with
+`<OS-DETAIL>` for comparison with the single shared golden.
 
 ## Layout
 
 | Path | Content |
 |---|---|
-| `cases.json` | `{ "<case-id>": { <input> }, ... }` - one object per case, strict keys |
-| `<case-id>.txt` | the golden bytes: exactly what `render()` returns, LF-ended |
+| `cases.json` | `{ "<case-id>": { <input> }, ... }` - one object per serialized case, strict keys |
+| `<case-id>.txt` | LF-ended output for a serialized or registered typed case, with the documented detail-40 substitution for `shape-links-r16-trash` |
 | `README.md` | the layout, the case index and the chapter lines each case exercises |
 
 ## Case index

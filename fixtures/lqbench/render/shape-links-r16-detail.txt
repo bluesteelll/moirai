@@ -1,0 +1,9 @@
+branch: lane/links | rev 1461 | 8 rows
+#701  ok                    notes/r16/spelling.md -> notes/r16/Spelling.md  spelling differs on disk (notes/r16/Spelling.md)
+#702  ok                    notes/r16/normalization.md  normalization differs on disk
+#703  ambiguous             notes/r16/collision.md  normalization collision
+#704  replaced              notes/r16/readded.md  re-created with unrelated content (containment 0.03/0.08) | deleted in git 1a2b3c4, re-added in 5d6e7f8
+#705  missing               notes/r16/on-this-os.md  not representable on this OS | nothing written
+#706  missing               notes/r16/unrepresentable.md  unrepresentable path | nothing written
+a707  stale-anchor          notes/r16/quote-boundary.md  edited 0.84 | was: "abcdefghijklmnop\\é..."
+a708  stale-anchor          notes/r16/quote-cap.md  edited 0.84 | was: "abcdefghijklmnopqrst\té"
