@@ -233,9 +233,17 @@ Examples ([50 §2.9]): `#51 task open P1 "Wire lease reclaim" parent:#9 blockers
 The runtime parts (`lease:`, `DELETED-ELSEWHERE`, `SETTLED-ELSEWHERE`) are *decorations*: read from the tip's runtime tables when
 the line is rendered, excluded from the byte-identity guarantee, and in JSON under the node's `runtime` key ([50 §3.5]).
 
-5.4. **Node with extras.** The node line with each further column as `name=value` (§5.2 rendering) inserted before the flags, in
-column order, absent values omitted ([50 §2.9] Q8 `score=7.412`, Q26 `depth=2 via=#90`). `name` is the column name of §5.5.
-For ordinary text rows of this shape rendered at L0, see §5.18.
+5.4. **Node with extras.** The node line with each present further column as `name=value` inserted before the flags, in
+column order. Ordinary values use §5.2 ([50 §2.9] Q8 `score=7.412`, Q26 `depth=2 via=#90`). `name` is the column name
+of §5.5. For ordinary text rows of this shape rendered at L0, see §5.18.
+
+In ordinary text at L1 and L0, a projected body with a §5.16 record prints as `name={body}`, using the reserved unquoted
+value `{body}`. A literal scalar uses §5.2, so the scalar text `{body}` prints as `"{body}"`. Omit absent extras,
+including a body withheld by the projection (§6.2). An omitted extra has no body record.
+
+Immediately after each node line and before the next row or any footer, print one body record for each marked extra in
+projected column order. The ordinal of a marked extra on the row identifies its record, including when a source ID
+repeats. A body record is the §5.16 fenced body or its one-line replacement for a body whose bytes the owner dropped.
 
 5.5. **Table.** A line of column names, then one line per row. Columns are separated by two spaces; every column but the last is
 padded with spaces to the width, in Unicode scalar values, of its widest cell on the page (name line included); no line has
@@ -405,6 +413,7 @@ closing fence gains `-` characters on both sides, until no body line equals it; 
 A body whose bytes the owner dropped ([F06 §8.1]; spec sync 3) prints, in place of the fenced body, the one line
 `[body dropped: <reason>]`, `<reason>` being `secret`, `private` or `other` ([F06 §8.1] DB-2).
 In a Table, place a projected body's record as §5.5 specifies. Detail places its body as §5.6 specifies.
+For ordinary text rows of the `node with extras` shape at L1 and L0, place a projected body's record as §5.4 specifies.
 `authority` prints on the node line when it is not `agent` (§5.3 item 5), which is what makes an owner ruling
 distinguishable from an agent note, and `owner_quote` prints as a detail field line, always quoted (§5.2's `*_quote`
 rule), in the field-block group at its `decl` ([F08 §8.4.2] code 4; [F08 §9.3] `rule` decl 25, `decision` decl 26).
@@ -417,6 +426,7 @@ re-rendered at L0. The compact line consists of `#N kind status "<title cut at 4
 for ordinary text rows of the `node with extras` shape, then any flags in §5.3 order. Separate fields with one space.
 Print each present projected column as `name=value` in supplied column order, using §5.4 value rendering. Omit absent
 projected values.
+Follow the compact node line with its projected body records as §5.4 specifies.
 
 The 40 B counts the title's escaped value as §5.16 escapes it: a title whose escaped value is 40 B or fewer prints whole;
 a longer one is cut at the last scalar-value boundary at or before byte 37 that does not split an escape and `...` is
