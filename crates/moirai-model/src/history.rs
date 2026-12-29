@@ -416,6 +416,8 @@ impl Store {
     /// Sets each overlaid key of a pending candidate to its staged value and settles its typed records ([F12 §9.4]
     /// step 2), so that the validators re-check the overlaid candidate (step 3).
     fn overlay(&self, p: &mut merge::Pending<'_>, ov: &Overlay) {
+        #[cfg(test)]
+        merge::i25p::record_r1059_overlay(ov);
         let mut cs = crate::state::Changeset::new();
         for (k, want) in ov {
             let now = p.m.st.kstate(k);

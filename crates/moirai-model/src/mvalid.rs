@@ -131,7 +131,11 @@ fn validate_ordered(
     v05_forest(&mut v, st);
     v06_supersedes(&mut v, st, o);
     v07_cardinality(&mut v, st, &schema_scope);
+    #[cfg(test)]
+    crate::merge::i25p::record_r1059_event("V08");
     v08_path_claims(&mut v, st, sides);
+    #[cfg(test)]
+    crate::merge::i25p::record_r1059_event("V09");
     v09_schema(&mut v, st, schema_scope);
     v10_v11_queries(&mut v, st, o, sides);
     if dst_plan {
@@ -770,10 +774,14 @@ fn v09_schema(v: &mut V<'_>, st: &State, scope: SchemaScope) {
             found.push((*n, first(v, st, bad)));
         }
     }
+    let mut declarations = Vec::new();
     let found = match scope {
         SchemaScope::PerNode => found,
         SchemaScope::Ordinary => {
             let issues = crate::inv::merge_project_forest_issues(st);
+            #[cfg(test)]
+            crate::merge::i25p::record_r1059_event("ordinary-declarations");
+            declarations = ordinary_schema_declarations(st, &issues.forest);
             let graph_rows = issues.forest.into_iter().flat_map(|failure| {
                 let detail = failure.detail();
                 failure.rows.into_iter().map(move |row| (row, detail))
@@ -803,14 +811,86 @@ fn v09_schema(v: &mut V<'_>, st: &State, scope: SchemaScope) {
                 .collect()
         }
     };
-    let found: Vec<(Key, String, String)> = found
+    declarations.extend(found.into_iter().map(|(_, (k, d))| {
+        let t = v.text(&k);
+        (k, d, format!("moirai resolve '{t}' --take ours"))
+    }));
+    v.emit(st, "SchemaConflict", declarations);
+}
+
+#[cfg(test)]
+pub(crate) fn r1059_provisional(st: &State, uid: &dyn Fn(Nid) -> Uid) -> Vec<Violation> {
+    crate::merge::i25p::record_r1059_event("test-provisional-declarations");
+    let issues = crate::inv::merge_project_forest_issues(st);
+    let mut v = V {
+        uid,
+        out: Found::default(),
+    };
+    v.emit(
+        st,
+        "SchemaConflict",
+        ordinary_schema_declarations(st, &issues.forest),
+    );
+    v.out.violations
+}
+
+/// Ordinary own-key findings for declarations in the final schema.
+fn ordinary_schema_declarations(
+    st: &State,
+    forest: &[crate::inv::ForestFailure<'_>],
+) -> Vec<(Key, String, String)> {
+    let mut held = BTreeSet::new();
+    let mut groups = BTreeMap::<String, BTreeSet<&str>>::new();
+    // The effective core declarations come first in Schema::edges.
+    for edge in st.schema.edges() {
+        let name = edge.name.as_str();
+        if held.insert(name) {
+            groups
+                .entry(edge.lq_name.to_ascii_uppercase())
+                .or_default()
+                .insert(name);
+        }
+    }
+
+    let mut reports = BTreeMap::new();
+    for (token, names) in groups {
+        if names.len() > 1 {
+            let name = *names.first().unwrap();
+            reports.insert(
+                name,
+                format!("active edge declarations share display name `{token}`"),
+            );
+        }
+    }
+    for failure in forest {
+        let edge = failure.declaration;
+        if edge.retired || !failure.rows.is_empty() {
+            continue;
+        }
+        let reason = match (edge.symmetric, edge.max_depth == 0) {
+            (true, false) => "active project forest is symmetric",
+            (false, true) => "active project forest has max_depth 0",
+            (true, true) => "active project forest is symmetric and has max_depth 0",
+            (false, false) => continue,
+        };
+        reports
+            .entry(edge.name.as_str())
+            .and_modify(|description| {
+                description.push_str(". ");
+                description.push_str(reason);
+            })
+            .or_insert_with(|| reason.to_owned());
+    }
+    reports
         .into_iter()
-        .map(|(_, (k, d))| {
-            let t = v.text(&k);
-            (k, d, format!("moirai resolve '{t}' --take ours"))
+        .map(|(name, description)| {
+            (
+                Key::Schema(ItemKey::Edge(name.to_owned())),
+                description,
+                String::new(),
+            )
         })
-        .collect();
-    v.emit(st, "SchemaConflict", found);
+        .collect()
 }
 
 fn first(v: &V<'_>, st: &State, mut bad: Vec<(Key, String)>) -> (Key, String) {
@@ -1094,6 +1174,8 @@ fn v10_v11_queries(v: &mut V<'_>, st: &State, d: &State, sides: [&State; 3]) {
         };
         invalid.push((key, description, suggested));
     }
+    #[cfg(test)]
+    crate::merge::i25p::record_r1059_event("V10");
     v.emit(st, "QueryInvalid", invalid);
     let mut cyc = Vec::new();
     for c in cycles {
@@ -1112,6 +1194,8 @@ fn v10_v11_queries(v: &mut V<'_>, st: &State, d: &State, sides: [&State; 3]) {
             ),
         ));
     }
+    #[cfg(test)]
+    crate::merge::i25p::record_r1059_event("V11");
     v.emit(st, "QueryCycle", cyc);
 }
 

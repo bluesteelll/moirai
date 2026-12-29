@@ -2168,6 +2168,1108 @@ fn two_tasks() -> S {
     s
 }
 
+fn r1059_edge(name: &str, id: u8, token: &str) -> crate::schema::EdgeItem {
+    use crate::schema::{Acyclic, Card, EdgeClass, EdgeItem, Ends, Props};
+
+    EdgeItem {
+        name: name.into(),
+        id,
+        class: EdgeClass::Historical,
+        on_src: "retain",
+        on_dst: "tombstone",
+        acyclic: Acyclic::None,
+        card: Card::Many,
+        max_depth: 0,
+        props: Props::None,
+        symmetric: false,
+        same_kind: false,
+        lq_name: token.into(),
+        src: Ends::Any,
+        dst: Ends::Any,
+        reverse: Vec::new(),
+        reading: "{a} relates to {b}".into(),
+        retired: false,
+    }
+}
+
+fn r1059_add_edge(s: &mut S, branch: &str, expected: &crate::schema::EdgeItem) -> u64 {
+    use crate::schema::Item;
+
+    let old_tip = tip(s, branch).unwrap();
+    let item = Item::Edge(expected.clone());
+    let key = Key::Schema(item.key());
+    assert_eq!(state(s, branch).kstate(&key), KState::ABSENT);
+    let landed = s.ok(
+        Cmd::Schema {
+            items: vec![item],
+            message: String::new(),
+        },
+        fresh_on(branch),
+    );
+    let commit = landed.commit.expect("R-1059: schema write must commit");
+    assert_ne!(commit, old_tip);
+    assert_eq!(tip(s, branch), Some(commit));
+    assert_eq!(s.st.dag.commits[&commit].parents, [old_tip]);
+    let stored = state(s, branch);
+    let actual = stored.schema.edge(&expected.name).unwrap();
+    assert!((64..=254).contains(&actual.id), "R-1059: allocated edge ID");
+    let mut expected = expected.clone();
+    expected.id = actual.id;
+    assert_eq!(*actual, expected, "R-1059: committed branch declaration");
+    assert_eq!(
+        stored.kstate(&key),
+        KState::Plain(Some(KVal::Item(Item::Edge(expected))))
+    );
+    commit
+}
+
+fn r1059_declaration_report(name: &str, token: &str) -> crate::merge::Violation {
+    crate::merge::Violation {
+        class: "SchemaConflict",
+        code: 69,
+        key: Some(Key::Schema(crate::schema::ItemKey::Edge(name.into()))),
+        description: format!("active edge declarations share display name `{token}`"),
+        suggested: String::new(),
+    }
+}
+
+#[test]
+fn r1059_merge_continue_without_applying_overlay() {
+    for strict in [false, true] {
+        r1059_merge_empty_overlay(strict);
+    }
+}
+
+fn r1059_merge_empty_overlay(strict: bool) {
+    use crate::merge::{Op, i25p};
+    use crate::schema::{Item, ItemKey};
+    use crate::state::Alloc;
+
+    let mut s = S::base();
+    let base = s.ok(tx(vec![task("base", "base")]), orch()).commit.unwrap();
+    s.ok(branch("x", "main"), orch());
+    assert_eq!(tip(&s, "lane/x"), Some(base));
+    assert_eq!(tip(&s, "main"), Some(base));
+
+    let names = ["r1059_alpha", "r1059_beta"];
+    let token = "R1059_SHARED";
+    let common = state(&s, "main");
+    assert!(common.schema.edges().iter().all(|edge| {
+        !edge.lq_name.eq_ignore_ascii_case(token)
+            && !names.contains(&edge.name.as_str())
+            && !edge
+                .reverse
+                .iter()
+                .any(|alias| alias.eq_ignore_ascii_case(token))
+    }));
+    let parent = r1059_add_edge(&mut s, "lane/x", &r1059_edge(names[0], 64, token));
+    let source = r1059_add_edge(&mut s, "main", &r1059_edge(names[1], 65, token));
+    assert_ne!(parent, source, "R-1059: independent branch tips");
+    let ours = state(&s, "lane/x");
+    let theirs = state(&s, "main");
+    assert!(ours.schema.edge(names[1]).is_none());
+    assert!(theirs.schema.edge(names[0]).is_none());
+
+    let run = r1059_capture(&mut s, r1059_merge(strict), Op::Merge, strict, &names, &[]);
+    let frame = &run.frame;
+    let reply = &run.reply;
+    assert_eq!(frame.context.op, Op::Merge);
+    assert_eq!(frame.context.strict, strict);
+    assert!(!frame.context.dst_main && !frame.context.dst_plan);
+    let project = |state| i25p::project(state, &|n| s.st.alloc.uid(n));
+    assert_eq!(
+        frame.raw,
+        [project(&common), project(&ours), project(&theirs)]
+    );
+    let d = data(reply);
+    assert_eq!((d.src.as_str(), d.into.as_str()), ("main", "lane/x"));
+    assert_eq!(d.lca, [base]);
+    assert!(!d.virtual_base && d.sync.is_none());
+    assert_eq!(
+        s.st.dag.commits[&reply.commit.unwrap()].parents,
+        [parent, source]
+    );
+
+    let typed = frame.typed.as_ref().unwrap();
+    let entry = frame.validation_entry.as_ref().unwrap();
+    let validated = frame.validated.as_ref().unwrap();
+    assert_eq!(typed.declarations, entry.declarations);
+    let selected = &entry.declarations;
+    assert_eq!(selected.len(), 2);
+    for (fact, (name, side)) in selected.iter().zip(names.into_iter().zip([&ours, &theirs])) {
+        assert_eq!(fact.key, Key::Schema(ItemKey::Edge(name.into())));
+        let active = fact
+            .active
+            .as_ref()
+            .expect("R-1059: effective active declaration");
+        assert!(
+            (64..=254).contains(&active.id),
+            "R-1059: usable candidate ID"
+        );
+        let mut expected = side.schema.edge(name).unwrap().clone();
+        expected.id = active.id;
+        assert_eq!(*active, expected, "R-1059: selected full declaration");
+        assert_eq!(active.lq_name, token);
+        assert!(fact.decision.is_some(), "R-1059: actual schema decision");
+        assert_eq!(
+            fact.value,
+            KState::Plain(Some(KVal::Item(Item::Edge(expected))))
+        );
+    }
+    assert_ne!(
+        selected[0].active.as_ref().unwrap().id,
+        selected[1].active.as_ref().unwrap().id,
+        "R-1059: independently usable selected IDs",
+    );
+    assert!(
+        typed.violations.is_empty(),
+        "R-1059: no prior typed reports"
+    );
+    assert_eq!(
+        validated
+            .violations
+            .iter()
+            .map(|(_, v)| v.clone())
+            .collect::<Vec<_>>(),
+        [r1059_declaration_report(names[0], token)],
+        "R-1059: missing exact ordinary declaration with both plain active keys selected, outcome={:?}, stage={:?}",
+        reply.outcome,
+        d.staging_ref,
+    );
+    assert_eq!(reply.outcome, Outcome::Staged);
+    assert_eq!(tip(&s, "lane/x"), Some(parent));
+    run.once();
+    r1059_restage_empty(&mut s, &run, parent, Some(source), "merge", None);
+}
+
+const R1059_NAMES: [&str; 2] = ["r1059_alpha", "r1059_beta"];
+const R1059_SHARED: &str = "R1059_SHARED";
+
+fn r1059_key(name: &str) -> Key {
+    Key::Schema(crate::schema::ItemKey::Edge(name.into()))
+}
+
+fn r1059_base(forest: bool) -> (S, u64) {
+    let mut s = S::base();
+    s.ok(
+        tx(vec![
+            task("a", "ordinary declaration"),
+            task("b", "ordinary declaration"),
+        ]),
+        orch(),
+    );
+    if forest {
+        let mut edge = r1059_edge("r1059_forest", 70, "R1059_FOREST");
+        edge.acyclic = crate::schema::Acyclic::Forest;
+        edge.max_depth = 8;
+        r1059_add_edge(&mut s, "main", &edge);
+    }
+    let base = tip(&s, "main").unwrap();
+    s.ok(branch("x", "main"), orch());
+    assert_eq!(tip(&s, "lane/x"), Some(base));
+    (s, base)
+}
+
+fn r1059_fixture(conflicting_alpha: bool, second_group: bool, forest: bool) -> (S, u64) {
+    let (mut s, base) = r1059_base(forest);
+    let [alpha, beta] = R1059_NAMES;
+    r1059_add_edge(&mut s, "lane/x", &r1059_edge(alpha, 64, R1059_SHARED));
+    if conflicting_alpha {
+        r1059_add_edge(
+            &mut s,
+            "main",
+            &r1059_edge(alpha, 66, "R1059_ALPHA_DISTINCT"),
+        );
+    }
+    r1059_add_edge(&mut s, "main", &r1059_edge(beta, 65, R1059_SHARED));
+    if second_group {
+        r1059_add_edge(&mut s, "lane/x", &r1059_edge("r1059_c", 67, "R1059_OTHER"));
+        r1059_add_edge(&mut s, "main", &r1059_edge("r1059_d", 68, "R1059_OTHER"));
+    }
+    (s, base)
+}
+
+fn r1059_merge(strict: bool) -> Cmd {
+    Cmd::Merge {
+        src: "main".into(),
+        into: Some("lane/x".into()),
+        policy: None,
+        strict: Some(strict),
+        base: None,
+        message: String::new(),
+    }
+}
+
+fn r1059_set_strict(s: &mut S, strict: bool) {
+    s.ok(
+        Cmd::ConfigSet {
+            key: "merge.strict".into(),
+            value: strict.to_string(),
+            scope: crate::confcmd::FileScope::Store,
+        },
+        Ctx::default(),
+    );
+}
+
+struct R1059Run {
+    reply: crate::api::Reply,
+    frame: crate::merge::i25p::Frame,
+    trace: crate::merge::i25p::DeclarationTrace,
+}
+
+impl R1059Run {
+    fn typed(&self) -> &crate::merge::i25p::Result {
+        self.frame.typed.as_ref().unwrap()
+    }
+
+    fn entered(&self) -> &crate::merge::i25p::Result {
+        self.frame.validation_entry.as_ref().unwrap()
+    }
+
+    fn validated(&self) -> &crate::merge::i25p::Result {
+        self.frame.validated.as_ref().unwrap()
+    }
+
+    fn reports(&self) -> Vec<&crate::merge::Violation> {
+        self.validated().violations.iter().map(|(_, v)| v).collect()
+    }
+
+    fn overlay(&self, wanted: &[(Key, KState)]) {
+        let overlay = self
+            .trace
+            .overlay
+            .as_ref()
+            .expect("actual ordinary overlay call");
+        assert_eq!(overlay.total, wanted.len(), "total admitted keys");
+        assert_eq!(
+            overlay.admitted,
+            wanted.iter().cloned().collect(),
+            "exact admitted keys and states"
+        );
+    }
+
+    fn once(&self) {
+        assert!(
+            self.typed().r1059_events.is_empty(),
+            "ordinary typed assembly never evaluates declarations"
+        );
+        assert!(self.entered().r1059_events.is_empty());
+        assert_eq!(
+            self.trace.events,
+            ["V08", "V09", "ordinary-declarations", "V10", "V11"],
+            "one actual final ordinary declaration evaluation",
+        );
+        assert_eq!(self.validated().r1059_events, self.trace.events);
+    }
+
+    fn stage(
+        &self,
+        s: &S,
+        dst: u64,
+        parent2: Option<u64>,
+        kind: &str,
+        origin: Option<u64>,
+    ) -> String {
+        assert_eq!(
+            self.reply.outcome,
+            Outcome::Staged,
+            "actual stage: {:?}",
+            self.reply.error
+        );
+        assert_eq!(self.reply.exit, 6);
+        assert_eq!(
+            tip(s, "lane/x"),
+            Some(dst),
+            "staging leaves live destination in place"
+        );
+        let d = data(&self.reply);
+        assert_eq!(d.outcome, "staged");
+        assert_eq!(d.into, "lane/x");
+        assert_eq!(d.origin, origin);
+        assert!(!d.virtual_base && d.sync.is_none());
+        let stage = d.staging_ref.clone().unwrap();
+        let commit = self.reply.commit.unwrap();
+        assert_eq!(tip(s, &stage), Some(commit));
+        let landed = &s.st.dag.commits[&commit];
+        assert_eq!(landed.kind, kind);
+        assert_eq!(landed.origin, origin);
+        assert_eq!(
+            landed.parents,
+            std::iter::once(dst).chain(parent2).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            landed.stage.as_ref().is_some_and(|group| group.strict),
+            self.frame.context.strict
+        );
+        stage
+    }
+
+    fn side_states(&self, s: &S, commits: [u64; 3]) {
+        use crate::merge::i25p::project;
+        use crate::state::Alloc;
+        assert_eq!(
+            self.frame.raw,
+            commits.map(|c| project(&s.st.dag.state_at(Some(c), &s.st.alloc), &|n| s
+                .st
+                .alloc
+                .uid(n))),
+            "actual ordered planner inputs",
+        );
+    }
+
+    fn pair(
+        &self,
+        result: &crate::merge::i25p::Result,
+        alpha: &crate::schema::EdgeItem,
+        beta: &crate::schema::EdgeItem,
+    ) {
+        let [a, b, ..] = result.declarations.as_slice() else {
+            panic!("both scoped candidate declarations");
+        };
+        r1059_selected(a, alpha);
+        r1059_selected(b, beta);
+        assert_ne!(a.active.as_ref().unwrap().id, b.active.as_ref().unwrap().id);
+    }
+}
+
+fn r1059_selected(fact: &crate::merge::i25p::DeclarationFact, expected: &crate::schema::EdgeItem) {
+    let active = fact
+        .active
+        .as_ref()
+        .expect("active, usable candidate declaration");
+    assert_eq!(fact.key, r1059_key(&expected.name));
+    assert!((64..=254).contains(&active.id));
+    let mut expected = expected.clone();
+    expected.id = active.id;
+    assert_eq!(active, &expected);
+    assert_eq!(
+        fact.value,
+        KState::Plain(Some(KVal::Item(crate::schema::Item::Edge(expected))))
+    );
+}
+
+fn r1059_capture(
+    s: &mut S,
+    cmd: Cmd,
+    op: crate::merge::Op,
+    strict: bool,
+    names: &[&str],
+    rows: &[(Nid, crate::state::EdgeKey)],
+) -> R1059Run {
+    let (reply, frames, trace) =
+        crate::merge::i25p::capture_r1059(names, rows, false, || s.run(cmd, fresh_on("lane/x")));
+    let [frame] = frames.try_into().unwrap_or_else(|frames: Vec<_>| {
+        panic!(
+            "one real {op:?} frame, got {} for {:?}",
+            frames.len(),
+            reply.error
+        )
+    });
+    assert_eq!((frame.context.op, frame.context.strict), (op, strict));
+    assert!(!frame.context.dst_main && !frame.context.dst_plan);
+    R1059Run {
+        reply,
+        frame,
+        trace,
+    }
+}
+
+fn r1059_initial_pair(run: &R1059Run, s: &S, base: u64, dst: u64, src: u64) {
+    let ours = state(s, "lane/x");
+    let theirs = state(s, "main");
+    let [alpha, beta] = R1059_NAMES;
+    assert!(ours.schema.edge(beta).is_none());
+    assert!(theirs.schema.edge(alpha).is_none());
+    run.side_states(s, [base, dst, src]);
+    assert_eq!(run.typed().declarations, run.entered().declarations);
+    run.pair(
+        run.typed(),
+        ours.schema.edge(alpha).unwrap(),
+        theirs.schema.edge(beta).unwrap(),
+    );
+    assert!(
+        run.typed()
+            .declarations
+            .iter()
+            .all(|fact| fact.decision.is_some())
+    );
+}
+
+fn r1059_restage_empty(
+    s: &mut S,
+    run: &R1059Run,
+    dst: u64,
+    parent2: Option<u64>,
+    kind: &str,
+    origin: Option<u64>,
+) {
+    let stage = run.stage(s, dst, parent2, kind, origin);
+    let staged_tip = tip(s, &stage).unwrap();
+    let src = data(&run.reply).src.clone();
+    r1059_set_strict(s, !run.frame.context.strict);
+    let next = r1059_capture(
+        s,
+        continue_(&src, "lane/x"),
+        run.frame.context.op,
+        run.frame.context.strict,
+        &R1059_NAMES,
+        &[],
+    );
+    next.overlay(&[]);
+    next.once();
+    assert_eq!(
+        next.frame.raw, run.frame.raw,
+        "continue recomputes the original ordered sides"
+    );
+    assert_eq!(next.typed().declarations, next.entered().declarations);
+    assert_eq!(next.entered().declarations, run.entered().declarations);
+    assert_eq!(next.reports(), run.reports());
+    assert_eq!(next.stage(s, dst, parent2, kind, origin), stage);
+    assert_ne!(tip(s, &stage), Some(staged_tip));
+}
+
+#[test]
+fn r1059_sync_continue_without_applying_overlay() {
+    use crate::merge::Op;
+    for strict in [false, true] {
+        let (mut s, base) = r1059_fixture(false, false, false);
+        let dst = tip(&s, "lane/x").unwrap();
+        let src = tip(&s, "main").unwrap();
+        r1059_set_strict(&mut s, strict);
+        let run = r1059_capture(
+            &mut s,
+            Cmd::Sync {
+                lane: Some("lane/x".into()),
+                check: false,
+            },
+            Op::Sync,
+            strict,
+            &R1059_NAMES,
+            &[],
+        );
+        r1059_initial_pair(&run, &s, base, dst, src);
+        assert_eq!(data(&run.reply).src, "main");
+        assert_eq!(data(&run.reply).lca, [base]);
+        assert_eq!(
+            run.reports(),
+            [&r1059_declaration_report(R1059_NAMES[0], R1059_SHARED)]
+        );
+        run.once();
+        assert_eq!(
+            s.st.dag.commits[&run.reply.commit.unwrap()].sync_base,
+            Some(src)
+        );
+        r1059_restage_empty(&mut s, &run, dst, Some(src), "sync", None);
+    }
+}
+
+#[test]
+fn r1059_cherry_pick_continue_without_applying_overlay() {
+    use crate::merge::Op;
+    let (mut s, base) = r1059_fixture(false, false, false);
+    let dst = tip(&s, "lane/x").unwrap();
+    let src = tip(&s, "main").unwrap();
+    let run = r1059_capture(
+        &mut s,
+        Cmd::CherryPick {
+            commit: format!("s{src}"),
+            onto: Some("lane/x".into()),
+            message: String::new(),
+        },
+        Op::CherryPick,
+        false,
+        &R1059_NAMES,
+        &[],
+    );
+    r1059_initial_pair(&run, &s, base, dst, src);
+    assert!(data(&run.reply).lca.is_empty());
+    assert_eq!(
+        run.reports(),
+        [&r1059_declaration_report(R1059_NAMES[0], R1059_SHARED)]
+    );
+    run.once();
+    r1059_restage_empty(&mut s, &run, dst, None, "cherry-pick", Some(src));
+}
+
+fn r1059_edit_edge(s: &mut S, name: &str, change: crate::schema::EdgePatch) -> u64 {
+    use crate::schema::{Item, ItemEdit, Patch};
+    let old_tip = tip(s, "lane/x").unwrap();
+    let before = state(s, "lane/x");
+    let mut expected = before.schema.edge(name).unwrap().clone();
+    assert!(change.reading.is_some() ^ change.lq_name.is_some());
+    if let Some(reading) = &change.reading {
+        expected.reading.clone_from(reading);
+    }
+    if let Some(label) = &change.lq_name {
+        expected.lq_name.clone_from(label);
+    }
+    let old = before.kstate(&r1059_key(name));
+    let want = KState::Plain(Some(KVal::Item(Item::Edge(expected.clone()))));
+    assert_ne!(old, want);
+    let reply = s.ok(
+        Cmd::Migrate {
+            items: vec![ItemEdit::Edge(name.into(), Patch::Edit(change))],
+            stmts: Vec::new(),
+            message: String::new(),
+        },
+        fresh_on("lane/x"),
+    );
+    assert_eq!(
+        reply.data,
+        Data::Migrate {
+            items: vec![format!("schema:edge:{name}")],
+            migrated: Vec::new()
+        },
+    );
+    let commit = reply.commit.unwrap();
+    assert_eq!(tip(s, "lane/x"), Some(commit));
+    let entry = &s.st.dag.commits[&commit];
+    assert_eq!(entry.parents, [old_tip]);
+    assert_eq!(
+        entry.changeset,
+        [(r1059_key(name), (old, want.clone()))].into()
+    );
+    assert!(entry.resolves.is_empty());
+    assert_eq!(entry.stmt_sym.as_deref(), Some("migrate"));
+    let after = state(s, "lane/x");
+    assert_eq!(after.schema.edge(name), Some(&expected));
+    assert_eq!(after.kstate(&r1059_key(name)), want);
+    assert_eq!(
+        after.nodes.keys().collect::<Vec<_>>(),
+        before.nodes.keys().collect::<Vec<_>>()
+    );
+    for (nid, node) in &before.nodes {
+        let new = &after.nodes[nid];
+        assert_eq!(new.live(), node.live());
+        assert_eq!(new.out, node.out);
+    }
+    commit
+}
+
+#[test]
+fn r1059_revert_continue_without_applying_overlay() {
+    use crate::merge::Op;
+    let (mut s, _) = r1059_base(false);
+    let [alpha, beta] = R1059_NAMES;
+    let p = r1059_add_edge(&mut s, "lane/x", &r1059_edge(beta, 65, R1059_SHARED));
+    let old_beta = state(&s, "lane/x").schema.edge(beta).unwrap().clone();
+    let c = r1059_edit_edge(
+        &mut s,
+        beta,
+        crate::schema::EdgePatch {
+            lq_name: Some("R1059_BETA_DISTINCT".into()),
+            ..Default::default()
+        },
+    );
+    let d = r1059_add_edge(&mut s, "lane/x", &r1059_edge(alpha, 64, R1059_SHARED));
+    let current = state(&s, "lane/x");
+    assert_eq!(
+        current.schema.edge(beta).unwrap().lq_name,
+        "R1059_BETA_DISTINCT"
+    );
+    let run = r1059_capture(
+        &mut s,
+        Cmd::Revert {
+            commit: format!("s{c}"),
+            onto: Some("lane/x".into()),
+            mainline: None,
+            message: String::new(),
+        },
+        Op::Revert,
+        false,
+        &R1059_NAMES,
+        &[],
+    );
+    run.side_states(&s, [c, d, p]);
+    run.pair(run.typed(), current.schema.edge(alpha).unwrap(), &old_beta);
+    assert_eq!(run.typed().declarations, run.entered().declarations);
+    assert_eq!(
+        run.entered().declarations[0].active.as_ref(),
+        current.schema.edge(alpha),
+        "revert keeps the destination declaration and its allocated ID",
+    );
+    let before = current.schema.edge(beta).unwrap();
+    let restored = run.entered().declarations[1].active.as_ref().unwrap();
+    assert_eq!(restored.id, before.id);
+    assert_eq!(restored, &old_beta);
+    assert_eq!(
+        run.reports(),
+        [&r1059_declaration_report(alpha, R1059_SHARED)]
+    );
+    run.once();
+    r1059_restage_empty(&mut s, &run, d, None, "revert", Some(c));
+}
+
+fn r1059_earlier_alpha() -> crate::merge::Violation {
+    let mut report = r1059_declaration_report(R1059_NAMES[0], R1059_SHARED);
+    report.description = "SchemaConflict on schema:edge:r1059_alpha".into();
+    report.suggested = "moirai resolve the key with --take ours|theirs|base".into();
+    report
+}
+
+fn r1059_natural_prior(run: &R1059Run, s: &S, base: u64, dst: u64, src: u64) {
+    let [alpha, beta] = R1059_NAMES;
+    let b = s.st.dag.state_at(Some(base), &s.st.alloc);
+    assert_eq!(b.kstate(&r1059_key(alpha)), KState::ABSENT);
+    let o = state(s, "lane/x");
+    let t = state(s, "main");
+    assert_eq!(
+        t.schema.edge(alpha).unwrap().lq_name,
+        "R1059_ALPHA_DISTINCT"
+    );
+    run.side_states(s, [base, dst, src]);
+    run.pair(
+        run.typed(),
+        o.schema.edge(alpha).unwrap(),
+        t.schema.edge(beta).unwrap(),
+    );
+    assert_eq!(
+        run.typed().declarations[0].decision.as_deref(),
+        Some("MR-056")
+    );
+    assert_eq!(
+        run.typed()
+            .violations
+            .iter()
+            .map(|(_, v)| v)
+            .collect::<Vec<_>>(),
+        [&r1059_earlier_alpha()],
+    );
+}
+
+fn r1059_resolve(s: &mut S, stage: &str, name: &str, take: Take, want: &KState) {
+    let prev = tip(s, stage).unwrap();
+    let reply = s.ok(
+        resolve(&format!("schema:edge:{name}"), take),
+        fresh_on(stage),
+    );
+    let commit = reply.commit.unwrap();
+    assert_eq!(tip(s, stage), Some(commit));
+    let saved = &s.st.dag.commits[&commit];
+    assert_eq!(saved.parents, [prev]);
+    assert!(
+        saved
+            .resolves
+            .iter()
+            .any(|(key, _)| *key == r1059_key(name))
+    );
+    assert_eq!(&state(s, stage).kstate(&r1059_key(name)), want);
+}
+
+#[test]
+fn r1059_merge_continue_admits_same_value_schema_resolution() {
+    use crate::merge::Op;
+    let (mut s, base) = r1059_fixture(true, false, false);
+    let [alpha, beta] = R1059_NAMES;
+    let dst = tip(&s, "lane/x").unwrap();
+    let src = tip(&s, "main").unwrap();
+    let want_alpha = state(&s, "lane/x").kstate(&r1059_key(alpha));
+    let old = r1059_capture(
+        &mut s,
+        r1059_merge(false),
+        Op::Merge,
+        false,
+        &R1059_NAMES,
+        &[],
+    );
+    r1059_natural_prior(&old, &s, base, dst, src);
+    assert_eq!(old.typed().declarations, old.entered().declarations);
+    assert_eq!(old.typed().violations, old.entered().violations);
+    let fresh = r1059_declaration_report(alpha, R1059_SHARED);
+    assert_eq!(old.reports(), [&r1059_earlier_alpha(), &fresh]);
+    let stage = old.stage(&s, dst, Some(src), "merge", None);
+    assert_eq!(state(&s, &stage).kstate(&r1059_key(alpha)), want_alpha);
+    r1059_resolve(&mut s, &stage, alpha, Take::Ours, &want_alpha);
+    let next = r1059_capture(
+        &mut s,
+        continue_("main", "lane/x"),
+        Op::Merge,
+        false,
+        &R1059_NAMES,
+        &[],
+    );
+    r1059_natural_prior(&next, &s, base, dst, src);
+    next.overlay(&[(r1059_key(alpha), want_alpha)]);
+    next.once();
+    assert_eq!(next.typed().declarations, next.entered().declarations);
+    assert!(
+        next.entered().violations.is_empty(),
+        "same-value resolution settles the typed report"
+    );
+    assert_eq!(next.entered().declarations[1].key, r1059_key(beta));
+    assert_eq!(
+        next.reports(),
+        [&fresh],
+        "one fresh report after actual settlement"
+    );
+    assert_eq!(next.stage(&s, dst, Some(src), "merge", None), stage);
+}
+
+#[test]
+fn r1059_merge_continue_repairs_from_absent_base_or_theirs() {
+    use crate::merge::Op;
+    for take in [Take::Base, Take::Theirs] {
+        let (mut s, base) = r1059_fixture(false, false, false);
+        let [alpha, beta] = R1059_NAMES;
+        let dst = tip(&s, "lane/x").unwrap();
+        let src = tip(&s, "main").unwrap();
+        let old = r1059_capture(
+            &mut s,
+            r1059_merge(false),
+            Op::Merge,
+            false,
+            &R1059_NAMES,
+            &[],
+        );
+        r1059_initial_pair(&old, &s, base, dst, src);
+        assert_eq!(
+            old.reports(),
+            [&r1059_declaration_report(alpha, R1059_SHARED)]
+        );
+        let stage = old.stage(&s, dst, Some(src), "merge", None);
+        assert_eq!(
+            s.st.dag
+                .state_at(Some(base), &s.st.alloc)
+                .kstate(&r1059_key(alpha)),
+            KState::ABSENT
+        );
+        assert_eq!(state(&s, "main").kstate(&r1059_key(alpha)), KState::ABSENT);
+        r1059_resolve(&mut s, &stage, alpha, take, &KState::ABSENT);
+        let next = r1059_capture(
+            &mut s,
+            continue_("main", "lane/x"),
+            Op::Merge,
+            false,
+            &R1059_NAMES,
+            &[],
+        );
+        next.overlay(&[(r1059_key(alpha), KState::ABSENT)]);
+        next.once();
+        assert_eq!(next.typed().declarations, old.typed().declarations);
+        assert_eq!(next.entered().declarations[0].value, KState::ABSENT);
+        assert!(next.entered().declarations[0].active.is_none());
+        assert_eq!(
+            next.entered().declarations[1],
+            old.entered().declarations[1]
+        );
+        assert!(next.reports().is_empty());
+        assert_eq!(next.reply.outcome, Outcome::Ok);
+        assert_eq!(data(&next.reply).outcome, "landed");
+        assert_eq!(tip(&s, "lane/x"), next.reply.commit);
+        assert!(tip(&s, &stage).is_none());
+        let final_state = state(&s, "lane/x");
+        assert_eq!(final_state.kstate(&r1059_key(alpha)), KState::ABSENT);
+        assert!(final_state.schema.edge(beta).is_some());
+    }
+}
+
+#[test]
+fn r1059_merge_continue_applies_resolution_on_different_schema_key() {
+    use crate::merge::Op;
+    let (mut s, base) = r1059_fixture(true, true, false);
+    let [alpha, beta] = R1059_NAMES;
+    let names = [alpha, beta, "r1059_c", "r1059_d"];
+    let dst = tip(&s, "lane/x").unwrap();
+    let src = tip(&s, "main").unwrap();
+    let old = r1059_capture(&mut s, r1059_merge(false), Op::Merge, false, &names, &[]);
+    r1059_natural_prior(&old, &s, base, dst, src);
+    let prior = r1059_earlier_alpha();
+    let fresh = r1059_declaration_report(alpha, R1059_SHARED);
+    let other = r1059_declaration_report("r1059_c", "R1059_OTHER");
+    assert_eq!(old.reports(), [&prior, &fresh, &other]);
+    let stage = old.stage(&s, dst, Some(src), "merge", None);
+    r1059_resolve(&mut s, &stage, "r1059_c", Take::Base, &KState::ABSENT);
+    let next = r1059_capture(
+        &mut s,
+        continue_("main", "lane/x"),
+        Op::Merge,
+        false,
+        &names,
+        &[],
+    );
+    r1059_natural_prior(&next, &s, base, dst, src);
+    next.overlay(&[(r1059_key("r1059_c"), KState::ABSENT)]);
+    next.once();
+    assert_eq!(
+        next.entered().declarations[..2],
+        next.typed().declarations[..2]
+    );
+    assert_eq!(next.entered().declarations[2].value, KState::ABSENT);
+    assert_eq!(next.entered().declarations[3], next.typed().declarations[3]);
+    assert_eq!(next.entered().violations, next.typed().violations);
+    assert_eq!(next.reports(), [&prior, &fresh]);
+    assert_eq!(next.stage(&s, dst, Some(src), "merge", None), stage);
+}
+
+#[test]
+fn r1059_merge_continue_excludes_stale_schema_resolution() {
+    use crate::merge::Op;
+    let (mut s, base) = r1059_fixture(false, false, false);
+    let [alpha, beta] = R1059_NAMES;
+    let key = r1059_key(alpha);
+    let dst = tip(&s, "lane/x").unwrap();
+    let src = tip(&s, "main").unwrap();
+    let old = r1059_capture(
+        &mut s,
+        r1059_merge(false),
+        Op::Merge,
+        false,
+        &R1059_NAMES,
+        &[],
+    );
+    r1059_initial_pair(&old, &s, base, dst, src);
+    let fresh = r1059_declaration_report(alpha, R1059_SHARED);
+    assert_eq!(old.reports(), [&fresh]);
+    let stage = old.stage(&s, dst, Some(src), "merge", None);
+    let staged = tip(&s, &stage).unwrap();
+    let dk = s.st.dag.commits[&staged].parents[0];
+    assert_eq!(dk, dst);
+    let value_dk = s.st.dag.state_at(Some(dk), &s.st.alloc).kstate(&key);
+    r1059_resolve(&mut s, &stage, alpha, Take::Ours, &value_dk);
+    let resolved_tip = tip(&s, &stage).unwrap();
+    let d1 = r1059_edit_edge(
+        &mut s,
+        alpha,
+        crate::schema::EdgePatch {
+            reading: Some("{a} accompanies {b}".into()),
+            ..Default::default()
+        },
+    );
+    let ours = state(&s, "lane/x");
+    let theirs = state(&s, "main");
+    assert_eq!(tip(&s, &stage), Some(resolved_tip));
+    let value_d1 = ours.kstate(&key);
+    assert_ne!(value_d1, value_dk, "whole alpha values on actual D1 and Dk");
+    assert_eq!(ours.schema.edge(alpha).unwrap().lq_name, R1059_SHARED);
+    let next = r1059_capture(
+        &mut s,
+        continue_("main", "lane/x"),
+        Op::Merge,
+        false,
+        &R1059_NAMES,
+        &[],
+    );
+    next.side_states(&s, [base, d1, src]);
+    assert_eq!(
+        data(&next.reply).notices,
+        ["the resolution of schema:edge:r1059_alpha is stale: lane/x changed it after staging"]
+    );
+    next.overlay(&[]);
+    next.once();
+    next.pair(
+        next.typed(),
+        ours.schema.edge(alpha).unwrap(),
+        theirs.schema.edge(beta).unwrap(),
+    );
+    assert_eq!(next.entered().declarations[0].value, value_d1);
+    assert_eq!(next.entered().declarations, next.typed().declarations);
+    assert_eq!(next.reports(), [&fresh]);
+    assert_eq!(next.stage(&s, d1, Some(src), "merge", None), stage);
+}
+
+#[test]
+fn r1059_merge_continue_rechecks_after_destination_repair_without_overlay() {
+    use crate::merge::Op;
+    let (mut s, base) = r1059_fixture(false, false, false);
+    let [alpha, beta] = R1059_NAMES;
+    let dst = tip(&s, "lane/x").unwrap();
+    let src = tip(&s, "main").unwrap();
+    let old = r1059_capture(
+        &mut s,
+        r1059_merge(false),
+        Op::Merge,
+        false,
+        &R1059_NAMES,
+        &[],
+    );
+    r1059_initial_pair(&old, &s, base, dst, src);
+    assert_eq!(
+        old.reports(),
+        [&r1059_declaration_report(alpha, R1059_SHARED)]
+    );
+    let stage = old.stage(&s, dst, Some(src), "merge", None);
+    let staged = tip(&s, &stage);
+    let repaired = r1059_edit_edge(
+        &mut s,
+        alpha,
+        crate::schema::EdgePatch {
+            lq_name: Some("R1059_ALPHA_REPAIRED".into()),
+            ..Default::default()
+        },
+    );
+    assert_eq!(tip(&s, &stage), staged);
+    let ours = state(&s, "lane/x");
+    let theirs = state(&s, "main");
+    let next = r1059_capture(
+        &mut s,
+        continue_("main", "lane/x"),
+        Op::Merge,
+        false,
+        &R1059_NAMES,
+        &[],
+    );
+    next.side_states(&s, [base, repaired, src]);
+    next.overlay(&[]);
+    next.once();
+    next.pair(
+        next.entered(),
+        ours.schema.edge(alpha).unwrap(),
+        theirs.schema.edge(beta).unwrap(),
+    );
+    assert_eq!(next.typed().declarations, next.entered().declarations);
+    assert_eq!(
+        next.entered()
+            .declarations
+            .iter()
+            .map(|fact| fact.active.as_ref().unwrap().lq_name.as_str())
+            .collect::<Vec<_>>(),
+        ["R1059_ALPHA_REPAIRED", R1059_SHARED],
+    );
+    assert!(data(&next.reply).notices.is_empty());
+    assert!(next.reports().is_empty());
+    assert_eq!(next.reply.outcome, Outcome::Ok);
+    assert_eq!(data(&next.reply).outcome, "landed");
+    assert_eq!(tip(&s, "lane/x"), next.reply.commit);
+    assert_eq!(
+        s.st.dag.commits[&next.reply.commit.unwrap()].parents,
+        [repaired, src]
+    );
+    assert!(tip(&s, &stage).is_none());
+}
+
+#[test]
+fn r1059_merge_continue_preserves_structured_violation_order() {
+    use crate::err::Kv;
+    use crate::merge::{Op, Violation};
+    use crate::state::{Alloc, EdgeKey, EdgeProps};
+    let (mut s, base) = r1059_fixture(true, false, true);
+    let [alpha, _] = R1059_NAMES;
+    let forest = "r1059_forest";
+    let rows = [(Nid(1), Nid(2)), (Nid(2), Nid(1))].map(|(src, dst)| {
+        (
+            src,
+            EdgeKey {
+                kind: forest.into(),
+                dst,
+                disc: None,
+            },
+        )
+    });
+    let mut tips = Vec::new();
+    let present = KState::Plain(Some(KVal::Edge(EdgeProps::default())));
+    let nodes = rows
+        .each_ref()
+        .map(|(src, row)| Key::Node(*src, Aspect::Edge(row.clone())));
+    for (ix, branch_name) in ["lane/x", "main"].into_iter().enumerate() {
+        let (src, row) = &rows[ix];
+        let before = tip(&s, branch_name).unwrap();
+        let reply = s.ok(
+            tx(vec![link(src.0, forest, row.dst.0)]),
+            fresh_on(branch_name),
+        );
+        let commit = reply.commit.unwrap();
+        assert_eq!(tip(&s, branch_name), Some(commit));
+        assert_eq!(s.st.dag.commits[&commit].parents, [before]);
+        let actual = state(&s, branch_name);
+        assert!(actual.live(*src).is_some() && actual.live(row.dst).is_some());
+        assert_eq!(actual.kstate(&nodes[ix]), present);
+        assert_eq!(actual.kstate(&nodes[1 - ix]), KState::ABSENT);
+        tips.push(commit);
+    }
+    let [dst, src] = tips[..] else {
+        panic!("both real forest-side tips");
+    };
+    let selected_forest = state(&s, "lane/x").schema.edge(forest).unwrap().clone();
+    assert_eq!(
+        state(&s, "main").schema.edge(forest),
+        Some(&selected_forest)
+    );
+    let dst_uid = |n| s.st.alloc.uid(n);
+    let ix = usize::from(dst_uid(rows[1].0) < dst_uid(rows[0].0));
+    let node_key = &nodes[ix];
+    let node_text = format!("edge:#{}:{forest}:#{}", rows[ix].0.0, rows[ix].1.dst.0);
+    let prior = r1059_earlier_alpha();
+    let instance = Violation {
+        class: "SchemaConflict",
+        code: 69,
+        key: Some(node_key.clone()),
+        description: format!("{node_text} lies on a directed cycle"),
+        suggested: format!("moirai resolve '{node_text}' --take ours"),
+    };
+    let fresh = r1059_declaration_report(alpha, R1059_SHARED);
+    let first = r1059_capture(
+        &mut s,
+        r1059_merge(false),
+        Op::Merge,
+        false,
+        &R1059_NAMES,
+        &rows,
+    );
+    r1059_natural_prior(&first, &s, base, dst, src);
+    assert_eq!(first.entered().declarations, first.typed().declarations);
+    assert_eq!(first.entered().violations, first.typed().violations);
+    assert!(first.trace.overlay.is_none());
+    assert_eq!(first.reports(), [&prior, &instance, &fresh]);
+    let stage = first.stage(&s, dst, Some(src), "merge", None);
+    let next = r1059_capture(
+        &mut s,
+        continue_("main", "lane/x"),
+        Op::Merge,
+        false,
+        &R1059_NAMES,
+        &rows,
+    );
+    r1059_natural_prior(&next, &s, base, dst, src);
+    next.overlay(&[]);
+    next.once();
+    assert_eq!(next.typed().violations, next.entered().violations);
+    assert_eq!(next.typed().declarations, next.entered().declarations);
+    for actual in [
+        first.typed(),
+        first.entered(),
+        next.typed(),
+        next.entered(),
+        next.validated(),
+    ] {
+        assert_eq!(actual.r1059_rows.len(), rows.len());
+        for (fact, (src, row)) in actual.r1059_rows.iter().zip(&rows) {
+            assert_eq!(fact.row, *row);
+            assert_eq!(
+                (fact.source, fact.destination),
+                (s.st.alloc.uid(*src), s.st.alloc.uid(row.dst))
+            );
+            assert!(fact.source_live && fact.destination_live);
+            assert_eq!(fact.properties, present);
+            assert_eq!(fact.declaration.as_ref(), Some(&selected_forest));
+        }
+    }
+    assert_eq!(next.reports(), [&prior, &instance, &fresh]);
+    assert_eq!(next.stage(&s, dst, Some(src), "merge", None), stage);
+    let declaration_key = "schema:edge:r1059_alpha";
+    let tuples = [
+        (declaration_key, &prior),
+        (node_text.as_str(), &instance),
+        (declaration_key, &fresh),
+    ];
+    let structured = tuples
+        .into_iter()
+        .map(|(key, v)| {
+            Kv::Obj(vec![
+                ("key".into(), Kv::Str(key.into())),
+                ("class".into(), Kv::Str(v.class.into())),
+                ("code".into(), Kv::Int(i64::from(v.code))),
+                ("description".into(), Kv::Str(v.description.clone())),
+                ("suggested".into(), Kv::Str(v.suggested.clone())),
+            ])
+        })
+        .collect();
+    assert_eq!(
+        next.reply.error.as_ref().unwrap().get("violations"),
+        Some(&Kv::List(structured)),
+        "real staged structured result in typed order, including present empty declaration suggestion",
+    );
+}
+
 fn status_value(status: &str) -> KVal {
     KVal::Status {
         status: status.into(),

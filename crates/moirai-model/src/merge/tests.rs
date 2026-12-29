@@ -4362,6 +4362,291 @@ fn project_forest_v07_preserves_nonforest_chain() {
 }
 
 const FOREST_CYCLE: &str = "lies on a directed cycle";
+fn r1059_schema_violation(name: &str, description: impl Into<String>) -> Violation {
+    Violation {
+        class: "SchemaConflict",
+        code: 69,
+        key: Some(Key::Schema(crate::schema::ItemKey::Edge(name.into()))),
+        description: description.into(),
+        suggested: String::new(),
+    }
+}
+
+fn r1059_held_edge(name: &str, id: u8, token: &str) -> crate::schema::EdgeItem {
+    let mut edge = project_forest(2);
+    edge.name = name.into();
+    edge.id = id;
+    edge.lq_name = token.into();
+    edge.acyclic = crate::schema::Acyclic::None;
+    edge.max_depth = 0;
+    edge
+}
+
+#[test]
+fn r1059_ordinary_display_groups_and_reason_order() {
+    use crate::schema::Acyclic;
+
+    let mut b = base();
+    let core = b.schema.edge("parent").unwrap().clone();
+    assert!(core.id < 64);
+    assert!(
+        !b.schema
+            .items
+            .contains_key(&crate::schema::ItemKey::Edge(core.name.clone()))
+    );
+
+    let mut alpha = r1059_held_edge("r1059_alpha", 74, "r1059_sharED");
+    alpha.acyclic = Acyclic::Forest;
+    alpha.symmetric = true;
+    let mut retired = r1059_held_edge("r1059_aaa_retired", 64, "R1059_SHARED");
+    retired.retired = true;
+    let mut alias = r1059_held_edge("r1059_alias_owner", 69, "R1059_ALIAS_OWNER");
+    alias.reverse.push("R1059_ALIAS_ONLY".into());
+    let mut unused = r1059_held_edge("r1059_unused", 73, "R1059_UNUSED");
+    unused.acyclic = Acyclic::Forest;
+    let mut instance = project_forest(0);
+    instance.id = 72;
+    let held = [
+        alpha,
+        retired,
+        r1059_held_edge("r1059_beta", 65, "R1059_SHARED"),
+        r1059_held_edge("r1059_gamma", 66, "R1059_SHARED"),
+        r1059_held_edge("r1059_core_peer", 67, &core.lq_name),
+        r1059_held_edge("r1059_alias_peer", 68, "R1059_ALIAS_ONLY"),
+        alias,
+        r1059_held_edge("r1059_spelling", 70, "R1059_ALPHA"),
+        r1059_held_edge("r1059_instance_peer", 71, &instance.lq_name),
+        unused,
+        instance,
+    ];
+    for edge in &held {
+        set_project_forest(&mut b, edge);
+    }
+    let instance_row = forest_row(1, 2);
+    let b = with_project_rows(&b, std::slice::from_ref(&instance_row));
+    let merged = run_project_candidate(&b, &b, &b, Op::Merge);
+    for edge in &held {
+        assert_project_rows(
+            &merged.st,
+            edge,
+            if edge.name == "test_forest" {
+                std::slice::from_ref(&instance_row)
+            } else {
+                &[]
+            },
+        );
+    }
+    let effective = merged.st.schema.edges();
+    assert!(effective.contains(&&core));
+    let active_tokens = |token: &str| {
+        effective
+            .iter()
+            .filter(|edge| edge.lq_name.eq_ignore_ascii_case(token))
+            .map(|edge| (edge.name.as_str(), edge.id))
+            .collect::<BTreeMap<_, _>>()
+    };
+    assert_eq!(
+        active_tokens("R1059_SHARED"),
+        BTreeMap::from([("r1059_alpha", 74), ("r1059_beta", 65), ("r1059_gamma", 66)])
+    );
+    assert_eq!(
+        active_tokens(&core.lq_name),
+        BTreeMap::from([(core.name.as_str(), core.id), ("r1059_core_peer", 67)])
+    );
+    assert_eq!(
+        active_tokens("R1059_ALIAS_ONLY"),
+        BTreeMap::from([("r1059_alias_peer", 68)])
+    );
+    assert_eq!(
+        active_tokens("R1059_ALPHA"),
+        BTreeMap::from([("r1059_spelling", 70)])
+    );
+    assert_eq!(
+        active_tokens("TEST_FOREST"),
+        BTreeMap::from([("r1059_instance_peer", 71), ("test_forest", 72)])
+    );
+    let mut expected = [
+        r1059_schema_violation(
+            "r1059_alpha",
+            "active edge declarations share display name `R1059_SHARED`. active project forest is symmetric and has max_depth 0",
+        ),
+        r1059_schema_violation(
+            &core.name,
+            format!(
+                "active edge declarations share display name `{}`",
+                core.lq_name.to_ascii_uppercase()
+            ),
+        ),
+        r1059_schema_violation(
+            "r1059_instance_peer",
+            "active edge declarations share display name `TEST_FOREST`",
+        ),
+        r1059_schema_violation("r1059_unused", "active project forest has max_depth 0"),
+        forest_violation(&instance_row, FOREST_QUALIFIERS),
+    ];
+    expected
+        .sort_by_cached_key(|v| canonical_key(v.key.as_ref().unwrap(), &uid, &merged.st.schema));
+    assert_eq!(
+        merged.violations, expected,
+        "R-1059: missing canonical declaration reports after held active population and instance row admission"
+    );
+}
+
+#[test]
+fn r1059_ordinary_unused_forest_final_population() {
+    let ab = forest_row(1, 2);
+    let mut actual = Vec::new();
+    let mut expected = Vec::new();
+    for (symmetric, depth, retired, source_retained, target_retained, sides, rule) in [
+        (
+            true,
+            2,
+            false,
+            false,
+            false,
+            0,
+            Some("active project forest is symmetric"),
+        ),
+        (
+            false,
+            0,
+            false,
+            false,
+            false,
+            0,
+            Some("active project forest has max_depth 0"),
+        ),
+        (
+            true,
+            0,
+            false,
+            false,
+            false,
+            0,
+            Some("active project forest is symmetric and has max_depth 0"),
+        ),
+        (false, 2, false, false, false, 0, None),
+        (false, 0, true, true, false, 0, None),
+        (false, 0, false, false, false, 1, None),
+        (false, 0, false, false, false, 2, None),
+        (false, 0, false, true, true, 1, None),
+        (false, 0, true, true, false, 1, None),
+        (
+            false,
+            0,
+            false,
+            false,
+            false,
+            3,
+            Some("active project forest has max_depth 0"),
+        ),
+    ] {
+        let mut declaration = project_forest(depth);
+        declaration.symmetric = symmetric;
+        declaration.retired = retired;
+        let mut empty = base();
+        if source_retained {
+            empty.nodes.get_mut(&Nid(1)).unwrap().tomb = Some(Tomb::default());
+        }
+        if target_retained {
+            empty.nodes.get_mut(&Nid(2)).unwrap().tomb = Some(Tomb::default());
+        }
+        set_project_forest(&mut empty, &declaration);
+        let occupied = with_project_rows(&empty, std::slice::from_ref(&ab));
+        let (b, o, t) = match sides {
+            0 => (&empty, &empty, &empty),
+            1 => (&occupied, &occupied, &occupied),
+            2 => (&empty, &empty, &occupied),
+            3 => (&occupied, &occupied, &empty),
+            _ => unreachable!(),
+        };
+        let merged = run_project_candidate(b, o, t, Op::Merge);
+        let has_row = sides == 1 || sides == 2;
+        assert_project_rows(
+            &merged.st,
+            &declaration,
+            if has_row {
+                std::slice::from_ref(&ab)
+            } else {
+                &[]
+            },
+        );
+        assert_eq!(merged.st.nodes[&Nid(1)].live(), !source_retained);
+        assert_eq!(merged.st.nodes[&Nid(2)].live(), !target_retained);
+        let want = if has_row {
+            vec![forest_violation(&ab, FOREST_QUALIFIERS)]
+        } else {
+            rule.into_iter()
+                .map(|rule| r1059_schema_violation(&declaration.name, rule))
+                .collect()
+        };
+        actual.push(
+            merged
+                .violations
+                .into_iter()
+                .filter(|v| v.code == 69)
+                .collect::<Vec<_>>(),
+        );
+        expected.push(want);
+    }
+
+    let mut declaration = project_forest(0);
+    declaration.symmetric = true;
+    let mut b = base();
+    set_project_forest(&mut b, &declaration);
+    let mut local = ab.clone();
+    local.2.flagged = true;
+    let mut bad_key = ab.clone();
+    bad_key.1.disc = Some(uid(Nid(90)));
+    let mut absent_endpoint = ab.clone();
+    absent_endpoint.1.dst = Nid(90);
+    let reverse_only = forest_row(2, 1);
+    for (row, detail, usable) in [
+        (local, "carries a property its kind does not admit", true),
+        (bad_key, "has an invalid project edge key", false),
+        (
+            absent_endpoint,
+            "has no destination in the written view",
+            false,
+        ),
+        (reverse_only, "has an invalid project edge key", false),
+    ] {
+        let occupied = with_project_rows(&b, std::slice::from_ref(&row));
+        let merged = run_project_candidate(&occupied, &occupied, &occupied, Op::Merge);
+        assert_project_rows(&merged.st, &declaration, std::slice::from_ref(&row));
+        let instance = if usable {
+            schema_violation(
+                project_key(&row),
+                "test_forest carries a property its kind does not admit",
+            )
+        } else {
+            forest_violation(&row, detail)
+        };
+        let mut want = vec![instance];
+        if !usable {
+            want.push(r1059_schema_violation(
+                &declaration.name,
+                "active project forest is symmetric and has max_depth 0",
+            ));
+        }
+        want.sort_by_cached_key(|v| {
+            canonical_key(v.key.as_ref().unwrap(), &uid, &merged.st.schema)
+        });
+        actual.push(
+            merged
+                .violations
+                .into_iter()
+                .filter(|v| v.code == 69)
+                .collect::<Vec<_>>(),
+        );
+        expected.push(want);
+    }
+    assert_eq!(
+        actual, expected,
+        "R-1059: missing declaration only for the active invalid forest without an eligible forward row"
+    );
+}
+
 const FOREST_QUALIFIERS: &str = "requires directed edges and a positive depth bound";
 const INVALID_PROJECT_KEY: &str = "has an invalid project edge key";
 
@@ -4369,6 +4654,168 @@ fn assert_project_lands(merged: &Merged) {
     assert!(merged.conflicts.is_empty(), "{:?}", merged.conflicts);
     assert!(merged.violations.is_empty(), "{:?}", merged.violations);
     assert_eq!(land_or_stage(0, 0, false), "land");
+}
+
+fn r1059_origin_held() -> (State, [crate::schema::EdgeItem; 2], Violation) {
+    let both = [
+        r1059_held_edge("r1059_alpha", 64, "R1059_SHARED"),
+        r1059_held_edge("r1059_beta", 65, "R1059_SHARED"),
+    ];
+    let mut held = base();
+    for edge in &both {
+        set_project_forest(&mut held, edge);
+        assert_project_rows(&held, edge, &[]);
+    }
+    let report = r1059_schema_violation(
+        &both[0].name,
+        "active edge declarations share display name `R1059_SHARED`",
+    );
+    (held, both, report)
+}
+
+#[test]
+fn r1059_ordinary_declarations_follow_validator_scope() {
+    let (held, both, report) = r1059_origin_held();
+    let names = both.each_ref().map(|edge| edge.name.as_str());
+    let (ordinary, ordinary_frames, ordinary_trace) =
+        i25p::capture_r1059(&names, &[], false, || {
+            run_project_candidate(&held, &held, &held, Op::Merge)
+        });
+    let mut per_node_state = held.clone();
+    let (per_node, per_node_frames, per_node_trace) =
+        i25p::capture_r1059(&names, &[], false, || {
+            crate::mvalid::validate_foreign_removal(&mut per_node_state, &held, &uid)
+        });
+    let (virtual_merge, virtual_frames, virtual_trace) =
+        i25p::capture_r1059(&names, &[], false, || {
+            run_project_candidate(&held, &held, &held, Op::Virtual)
+        });
+    let [ordinary_frame] = ordinary_frames.as_slice() else {
+        panic!("one ordinary held frame");
+    };
+    let [virtual_frame] = virtual_frames.as_slice() else {
+        panic!("one virtual held frame");
+    };
+    for (frame, op) in [(ordinary_frame, Op::Merge), (virtual_frame, Op::Virtual)] {
+        assert_eq!(frame.context.op, op);
+        let typed = frame.typed.as_ref().unwrap();
+        let entry = frame.validation_entry.as_ref().unwrap();
+        assert_eq!(typed.declarations, entry.declarations);
+        assert_eq!(
+            typed
+                .declarations
+                .iter()
+                .map(|fact| fact.active.as_ref().unwrap())
+                .collect::<Vec<_>>(),
+            both.each_ref(),
+        );
+        assert!(typed.r1059_events.is_empty() && entry.r1059_events.is_empty());
+    }
+    assert!(per_node_frames.is_empty());
+    for candidate in [&ordinary.st, &per_node_state, &virtual_merge.st] {
+        for edge in &both {
+            assert_project_rows(candidate, edge, &[]);
+        }
+    }
+    assert!(per_node.violations.is_empty());
+    assert!(virtual_merge.violations.is_empty());
+    assert!(virtual_trace.events.is_empty());
+    assert_eq!(per_node_trace.events, ["V08", "V09", "V10", "V11"]);
+    assert_eq!(
+        ordinary.violations,
+        [report],
+        "missing ordinary declaration"
+    );
+    assert_eq!(
+        ordinary_trace.events,
+        ["V08", "V09", "ordinary-declarations", "V10", "V11"],
+    );
+}
+
+#[test]
+fn r1059_ordinary_declarations_keep_equal_shape_earlier_origin() {
+    let (held, both, expected) = r1059_origin_held();
+    let names = both.each_ref().map(|edge| edge.name.as_str());
+    let control = r1059_schema_violation(names[0], "independent earlier equal-key order control");
+    let auto = BTreeMap::new();
+    let cx = ctx(&auto, Op::Merge);
+    let ((merged, provisional, earlier_ids), frames, trace) =
+        i25p::capture_r1059(&names, &[], true, || {
+            let mut fresh = Fresh::default();
+            let mut pending = typed(&held, &held, &held, &cx, &mut fresh);
+            assert!(pending.m.violations.is_empty());
+            pending
+                .m
+                .violations
+                .extend([expected.clone(), control.clone()]);
+            let earlier_ids = pending
+                .m
+                .violations
+                .iter()
+                .map(|v| v.description.as_ptr() as usize)
+                .collect::<Vec<_>>();
+            let provisional_state = held.clone();
+            let provisional = crate::mvalid::r1059_provisional(&provisional_state, &uid);
+            pending.settle(&|_| false);
+            (pending.validate(&cx), provisional, earlier_ids)
+        });
+
+    assert_eq!(
+        provisional.as_slice(),
+        std::slice::from_ref(&expected),
+        "missing separate provisional declaration"
+    );
+    assert_eq!(
+        merged.violations,
+        [expected.clone(), control.clone(), expected],
+        "missing fresh declaration or changed complete tuple order",
+    );
+    let [frame] = frames.as_slice() else {
+        panic!("one actual Pending");
+    };
+    assert!(frame.typed.as_ref().unwrap().r1059_events.is_empty());
+    let entry = frame.validation_entry.as_ref().unwrap();
+    assert_eq!(entry.r1059_events, ["test-provisional-declarations"]);
+    assert_eq!(
+        entry.violations.iter().map(|(_, v)| v).collect::<Vec<_>>(),
+        [&merged.violations[0], &control],
+    );
+    assert_eq!(
+        trace.events,
+        [
+            "test-provisional-declarations",
+            "V08",
+            "V09",
+            "ordinary-declarations",
+            "V10",
+            "V11"
+        ],
+    );
+    let provisional_id = provisional[0].description.as_ptr() as usize;
+    let final_ids = merged
+        .violations
+        .iter()
+        .map(|v| v.description.as_ptr() as usize)
+        .collect::<Vec<_>>();
+    let [settled, before_append, fresh, after_append, exit] = trace.allocations.as_slice() else {
+        panic!("settled, pre-append, fresh, post-append and validation-exit");
+    };
+    assert_eq!(settled, &("settled", earlier_ids.clone()));
+    assert_eq!(before_append, &("pre-append", earlier_ids.clone()));
+    assert_eq!(fresh, &("fresh", vec![final_ids[2]]));
+    assert_ne!(earlier_ids[0], provisional_id);
+    assert_ne!(final_ids[2], earlier_ids[0]);
+    assert_ne!(final_ids[2], provisional_id);
+    assert_eq!(
+        after_append,
+        &(
+            "post-append",
+            vec![earlier_ids[0], earlier_ids[1], final_ids[2]]
+        ),
+        "earlier allocation must survive the real append",
+    );
+    assert_eq!(exit, &("validation-exit", final_ids.clone()));
+    assert_eq!(&final_ids[..2], &earlier_ids);
 }
 
 #[test]
