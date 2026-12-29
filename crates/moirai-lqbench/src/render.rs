@@ -10,8 +10,8 @@ use crate::footer::{
     append_page_continuation, render_footer_with_hints,
 };
 use crate::header::{
-    SearchDisplay, ordinary_header_parts, render_compact_header, render_compact_header_with_marker,
-    render_header, render_reader_note,
+    SearchDisplay, ordinary_header_parts, ordinary_header_parts_with_moved_view,
+    render_compact_header, render_compact_header_with_marker, render_header, render_reader_note,
 };
 use crate::input::{DetailBody, Input, LoadResult, Rev, Row, Shape, Value, View};
 use crate::shape::{
@@ -43,6 +43,7 @@ pub fn render_with_budget_stop_display(
         &[],
         budget_use,
         FooterEnd::BudgetStop(stop),
+        None,
     )
 }
 
@@ -70,6 +71,26 @@ pub struct PageDisplay<'a> {
 pub fn render_with_page_display(input: &Input, page: &PageDisplay<'_>) -> String {
     let body = render_body_with_child_counts(&input.body, true);
     render_ordinary_envelope_with_page(input, &body, None, &[], &[], Some(page))
+}
+
+/// Renders an ordinary result with a supplied moved-view commit count in the header.
+///
+/// An optional outbound page uses the same prepared fields as [`render_with_page_display`].
+pub fn render_with_moved_view_count(
+    input: &Input,
+    moved_commits: u64,
+    page: Option<&PageDisplay<'_>>,
+) -> String {
+    let body = render_body_with_child_counts(&input.body, true);
+    render_ordinary_envelope_with_end(
+        input,
+        &body,
+        None,
+        &[],
+        &[],
+        page.map_or(FooterEnd::None, FooterEnd::Page),
+        Some(moved_commits),
+    )
 }
 
 /// One supplied projected body position in an ordinary Table.
@@ -565,7 +586,15 @@ fn render_ordinary_envelope(
     hints: &[HintDisplay<'_>],
     budget_use: &[BudgetUse<'_>],
 ) -> String {
-    render_ordinary_envelope_with_end(input, body, search, hints, budget_use, FooterEnd::None)
+    render_ordinary_envelope_with_end(
+        input,
+        body,
+        search,
+        hints,
+        budget_use,
+        FooterEnd::None,
+        None,
+    )
 }
 
 fn render_ordinary_envelope_with_page(
@@ -583,6 +612,7 @@ fn render_ordinary_envelope_with_page(
         hints,
         budget_use,
         page.map_or(FooterEnd::None, FooterEnd::Page),
+        None,
     )
 }
 
@@ -593,12 +623,14 @@ fn render_ordinary_envelope_with_end(
     hints: &[HintDisplay<'_>],
     budget_use: &[BudgetUse<'_>],
     end: FooterEnd<'_>,
+    moved_commits: Option<u64>,
 ) -> String {
     let marker = match &end {
         FooterEnd::Page(page) => Some(page.marker),
         FooterEnd::None | FooterEnd::BudgetStop(_) => None,
     };
-    let (header, _) = ordinary_header_parts(&input.header, search, marker);
+    let (header, _) =
+        ordinary_header_parts_with_moved_view(&input.header, search, marker, moved_commits);
     render_envelope_tail(header, input, body, None, hints, budget_use, end)
 }
 
@@ -882,6 +914,127 @@ mod tests {
         assert_eq!(render(&input), plain);
         assert_eq!(render_with_budget_use(&input, &PAGE_BUDGET), budget);
         assert_eq!(render_page_with_budget(&input, None), budget);
+    }
+
+    fn moved_view_input() -> Input {
+        let mut input = page_input();
+        input.header = Header::base("lane", 12, None, 1);
+        input
+    }
+
+    fn header_and_suffix(output: &str) -> (&str, &str) {
+        output.split_at(output.find('\n').unwrap() + 1)
+    }
+
+    fn moved_view_header(
+        header: &Header,
+        marker: Option<&str>,
+        moved_commits: Option<u64>,
+    ) -> (String, (usize, usize, usize, usize)) {
+        let (mut line, counts) =
+            ordinary_header_parts_with_moved_view(header, None, marker, moved_commits);
+        line.push('\n');
+        (
+            line,
+            (
+                counts.base,
+                counts.files,
+                counts.extras,
+                counts.continuation,
+            ),
+        )
+    }
+
+    #[test]
+    fn supplied_moved_view_renders_without_outbound_page() {
+        let input = moved_view_input();
+        let plain = render(&input);
+        let (plain_header, plain_suffix) = header_and_suffix(&plain);
+        assert_eq!(plain_header, "branch: lane | rev 12 | 1 row\n");
+        assert_eq!(plain_suffix, PAGE_BODY);
+        assert_eq!(
+            moved_view_header(&input.header, None, None),
+            (plain_header.to_owned(), (29, 0, 0, 0)),
+        );
+
+        let moved = render_with_moved_view_count(&input, 2, None);
+        let (moved_header, moved_suffix) = header_and_suffix(&moved);
+        let widest = render_with_moved_view_count(&input, u64::MAX, None);
+        let (widest_header, widest_suffix) = header_and_suffix(&widest);
+        assert_eq!(moved_suffix, plain_suffix);
+        assert_eq!(widest_suffix, plain_suffix);
+
+        let expected_moved = "branch: lane | rev 12 | 1 row | view moved +2 commits since page 1\n";
+        let expected_widest = "branch: lane | rev 12 | 1 row | view moved +18446744073709551615 commits since page 1\n";
+        assert_eq!(
+            (
+                moved_header,
+                widest_header,
+                widest_header.len(),
+                moved_view_header(&input.header, None, Some(2)),
+                moved_view_header(&input.header, None, Some(u64::MAX)),
+            ),
+            (
+                expected_moved,
+                expected_widest,
+                86,
+                (expected_moved.to_owned(), (29, 0, 37, 0)),
+                (expected_widest.to_owned(), (29, 0, 56, 0)),
+            ),
+        );
+    }
+
+    #[test]
+    fn supplied_moved_view_composes_and_counts_as_extra() {
+        let mut input = moved_view_input();
+        input.header.files = Files::Unbound;
+        input.header.behind = Some(3);
+        let page = PageDisplay {
+            marker: "p3",
+            remaining_rows: Some(1),
+            rerun_text: "rerun",
+        };
+        let plain = render_with_page_display(&input, &page);
+        let (plain_header, plain_suffix) = header_and_suffix(&plain);
+        assert_eq!(
+            plain_header,
+            "branch: lane | rev 12 | 1 row | more: cursor p3 | files: no tree bound | behind main 3\n",
+        );
+        assert_eq!(
+            plain_suffix,
+            format!("{PAGE_BODY}1 more | cursor p3 | rerun\n")
+        );
+        assert_eq!(
+            moved_view_header(&input.header, Some(page.marker), None),
+            (plain_header.to_owned(), (29, 23, 16, 16)),
+        );
+
+        let moved = render_with_moved_view_count(&input, 2, Some(&page));
+        let (moved_header, moved_suffix) = header_and_suffix(&moved);
+        assert_eq!(moved_suffix, plain_suffix);
+
+        let mut catalog = moved_view_input().header;
+        catalog.schema = Some(7);
+        let expected_moved = concat!(
+            "branch: lane | rev 12 | 1 row | more: cursor p3 | files: no tree bound | behind main 3",
+            " | view moved +2 commits since page 1\n",
+        );
+        assert_eq!(
+            (
+                moved_header,
+                moved_view_header(&input.header, Some(page.marker), Some(2)),
+                moved_view_header(&catalog, None, Some(0)),
+            ),
+            (
+                expected_moved,
+                (expected_moved.to_owned(), (29, 23, 53, 16)),
+                (
+                    "branch: lane | rev 12 | 1 row | schema v7 | view moved +0 commits since page 1\n"
+                        .to_owned(),
+                    (29, 0, 49, 0),
+                ),
+            ),
+        );
     }
 
     #[test]
