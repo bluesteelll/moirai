@@ -18,8 +18,8 @@ use moirai_lqbench::input::{
     ViolationFacts,
 };
 use moirai_lqbench::render::{
-    render, render_compact_nodes, render_compact_nodes_with_extras, render_compact_tree,
-    render_for_read, render_with_search,
+    DetailUidDisplay, render, render_compact_nodes, render_compact_nodes_with_extras,
+    render_compact_tree, render_for_read, render_with_detail_uids, render_with_search,
 };
 use moirai_lqbench::shape::{render_body, render_table};
 use serde_json::{Map, Value, json};
@@ -1806,6 +1806,395 @@ fn footer_diagnostics() {
 #[test]
 fn shape_detail() {
     check_case("shape-detail");
+}
+
+const DETAIL_UID: &str = "0123456789abcdef0123456789abcdef";
+const OTHER_DETAIL_UID: &str = "fedcba9876543210fedcba9876543210";
+const DETAIL_UID_GOLDEN: &str = concat!(
+    "branch: lane/u18-detail | rev 1203 | 1 row\n",
+    "#204 task in_progress P2 \"Compact the index segments\" parent:#187\n",
+    "  uid: 0123456789abcdef0123456789abcdef\n",
+    "  resolution: wontfix\n",
+    "  confidence: unset\n",
+    "  due: 2026-04-09T17:30Z\n",
+    "  work_kind: refactor\n",
+    "  acceptance: \"the index compacts without a reader stall\"\n",
+    "  estimate: 12\n",
+);
+
+fn typed_detail_input(branch: &str, rows: Vec<input::DetailRow>) -> Input {
+    Input {
+        header: Header::base(branch, 1203, None, rows.len() as u64),
+        reads: Vec::new(),
+        body: Body {
+            shape: Shape::Detail,
+            columns: Vec::new(),
+            rows: rows
+                .into_iter()
+                .map(|row| Row::Detail(Box::new(row)))
+                .collect(),
+        },
+        footer: Footer {
+            live_page: false,
+            duplicate_rows: 0,
+            bodies_dropped: false,
+            diagnostics: Vec::new(),
+        },
+    }
+}
+
+fn detail_field(name: &str, code: u8, decl: u64, value: LqValue) -> input::DetailField {
+    input::DetailField {
+        name: name.to_owned(),
+        code,
+        decl,
+        value,
+    }
+}
+
+fn detail_uid_text(actual: input::LoadResult<String>, expected: &str) -> Result<(), String> {
+    let actual = actual.map_err(|error| format!("expected text, got Err({error})"))?;
+    if actual.as_bytes() == expected.as_bytes() {
+        return Ok(());
+    }
+
+    let offset = actual
+        .bytes()
+        .zip(expected.bytes())
+        .position(|(actual, expected)| actual != expected)
+        .unwrap_or(actual.len().min(expected.len()));
+    Err(format!(
+        "first difference at byte {offset}: expected {:?}, got {:?}; expected {} bytes and {} UID lines, got {} bytes and {} UID lines",
+        line_at(expected, offset),
+        line_at(&actual, offset),
+        expected.len(),
+        expected.matches("\n  uid: ").count(),
+        actual.len(),
+        actual.matches("\n  uid: ").count(),
+    ))
+}
+
+fn detail_uid_refused(input: &Input, uids: &[DetailUidDisplay<'_>]) -> Result<(), String> {
+    match render_with_detail_uids(input, uids) {
+        Err(_) => Ok(()),
+        Ok(text) if text == render(input) => Err(format!(
+            "expected Err, got Ok with {} bytes of ordinary text",
+            text.len()
+        )),
+        Ok(text) => Err(format!(
+            "expected Err, got Ok with {} bytes of text",
+            text.len()
+        )),
+    }
+}
+
+fn assert_detail_uid_comparisons<const N: usize>(comparisons: [(&str, Result<(), String>); N]) {
+    let mut failures = 0;
+    for (label, outcome) in comparisons {
+        match outcome {
+            Ok(()) => println!("{label}: pass"),
+            Err(reason) => {
+                println!("{label}: fail: {reason}");
+                failures += 1;
+            }
+        }
+    }
+    assert_eq!(failures, 0, "detail UID comparison failures");
+}
+
+fn detail_text_with_uids(ordinary: &str, rows: &[(&str, &str)]) -> String {
+    let mut expected = ordinary.to_owned();
+    for (node_line, uid) in rows {
+        let offset = expected
+            .find(node_line)
+            .expect("known node line in ordinary text");
+        expected.insert_str(offset + node_line.len(), &format!("  uid: {uid}\n"));
+    }
+    expected
+}
+
+#[test]
+fn shape_detail_uid() {
+    let mut node = compact_node(204, "task", "in_progress", "Compact the index segments");
+    node.priority = Some(2);
+    node.keys = vec![("parent".to_owned(), "#187".to_owned())];
+    let typed = typed_detail_input(
+        "lane/u18-detail",
+        vec![input::DetailRow {
+            node,
+            fields: vec![
+                detail_field(
+                    "acceptance",
+                    4,
+                    23,
+                    LqValue::Text {
+                        text: "the index compacts without a reader stall".to_owned(),
+                        free: true,
+                    },
+                ),
+                detail_field(
+                    "due",
+                    3,
+                    16,
+                    LqValue::Timestamp("2026-04-09T17:30Z".to_owned()),
+                ),
+                detail_field("confidence", 1, 7, LqValue::Enum("unset".to_owned())),
+                detail_field("estimate", 4, 25, LqValue::Int(12)),
+                detail_field("resolution", 1, 4, LqValue::Enum("wontfix".to_owned())),
+                detail_field("work_kind", 4, 20, LqValue::Enum("refactor".to_owned())),
+            ],
+            body: None,
+        }],
+    );
+    let loaded = load_case("shape-detail");
+    let omission = golden_text("shape-detail");
+    let uid = [DetailUidDisplay {
+        row_index: 0,
+        node_id: 204,
+        text: DETAIL_UID,
+    }];
+
+    let mut body_node = compact_node(318, "task", "in_progress", "Fold the shard map");
+    body_node.priority = Some(1);
+    let present = typed_detail_input(
+        "lane/u18-detail-body",
+        vec![input::DetailRow {
+            node: body_node,
+            fields: vec![
+                detail_field("estimate", 4, 25, LqValue::Int(8)),
+                detail_field("resolution", 1, 4, LqValue::Enum("none".to_owned())),
+            ],
+            body: Some(input::DetailBody {
+                id: "#318".to_owned(),
+                actor: "dev#2".to_owned(),
+                rev: 1203,
+                text: Some(
+                    "first pass: fold the shards\nsecond pass: verify the reader\n".to_owned(),
+                ),
+                dropped: None,
+            }),
+        }],
+    );
+    let mut dropped_node = compact_node(409, "finding", "open", "The fence prints a dropped body");
+    dropped_node.severity = Some("blocker".to_owned());
+    dropped_node.f_kind = Some("correctness".to_owned());
+    dropped_node.round = Some(2);
+    dropped_node.local_id = Some("K7".to_owned());
+    let dropped = typed_detail_input(
+        "lane/u18-detail-dropped",
+        vec![input::DetailRow {
+            node: dropped_node,
+            fields: vec![
+                detail_field(
+                    "reason",
+                    4,
+                    17,
+                    LqValue::Text {
+                        text: "the owner dropped the bytes".to_owned(),
+                        free: true,
+                    },
+                ),
+                detail_field("confidence", 1, 7, LqValue::Enum("confirmed".to_owned())),
+            ],
+            body: Some(input::DetailBody {
+                id: "#409".to_owned(),
+                actor: "owner#1".to_owned(),
+                rev: 1187,
+                text: None,
+                dropped: Some(input::DropReason::Secret),
+            }),
+        }],
+    );
+    let present_expected = detail_text_with_uids(
+        &golden_text("shape-detail-body"),
+        &[(
+            "#318 task in_progress P1 \"Fold the shard map\"\n",
+            DETAIL_UID,
+        )],
+    );
+    let dropped_expected = detail_text_with_uids(
+        &golden_text("shape-detail-dropped"),
+        &[(
+            "#409 finding open blocker correctness r2 K7 \"The fence prints a dropped body\"\n",
+            DETAIL_UID,
+        )],
+    );
+
+    assert_detail_uid_comparisons([
+        (
+            "typed_selected",
+            detail_uid_text(render_with_detail_uids(&typed, &uid), DETAIL_UID_GOLDEN),
+        ),
+        (
+            "loaded_selected",
+            detail_uid_text(render_with_detail_uids(&loaded, &uid), DETAIL_UID_GOLDEN),
+        ),
+        (
+            "typed_legacy",
+            detail_uid_text(Ok(render(&typed)), &omission),
+        ),
+        (
+            "loaded_legacy",
+            detail_uid_text(Ok(render(&loaded)), &omission),
+        ),
+        (
+            "present_body",
+            detail_uid_text(
+                render_with_detail_uids(
+                    &present,
+                    &[DetailUidDisplay {
+                        node_id: 318,
+                        ..uid[0]
+                    }],
+                ),
+                &present_expected,
+            ),
+        ),
+        (
+            "dropped_body",
+            detail_uid_text(
+                render_with_detail_uids(
+                    &dropped,
+                    &[DetailUidDisplay {
+                        node_id: 409,
+                        ..uid[0]
+                    }],
+                ),
+                &dropped_expected,
+            ),
+        ),
+    ]);
+}
+
+#[test]
+fn shape_detail_uid_rows() {
+    let branch = "lane/u18-detail-rows";
+    let empty = typed_detail_input(branch, Vec::new());
+    let first = input::DetailRow {
+        node: compact_node(17, "task", "open", "First row"),
+        fields: vec![detail_field("estimate", 4, 25, LqValue::Int(5))],
+        body: None,
+    };
+    let mut second = input::DetailRow {
+        node: compact_node(23, "task", "open", "Second row"),
+        fields: vec![detail_field(
+            "resolution",
+            1,
+            4,
+            LqValue::Enum("none".to_owned()),
+        )],
+        body: None,
+    };
+    let one = typed_detail_input(branch, vec![first.clone()]);
+    let mut distinct = typed_detail_input(branch, vec![first.clone(), second.clone()]);
+    distinct.reads.push("sample T cards | r1203".to_owned());
+    distinct.footer.bodies_dropped = true;
+    let distinct_facts = [
+        DetailUidDisplay {
+            row_index: 0,
+            node_id: 17,
+            text: DETAIL_UID,
+        },
+        DetailUidDisplay {
+            row_index: 1,
+            node_id: 23,
+            text: OTHER_DETAIL_UID,
+        },
+    ];
+    let distinct_lines = [
+        ("#17 task open \"First row\"\n", distinct_facts[0].text),
+        ("#23 task open \"Second row\"\n", distinct_facts[1].text),
+    ];
+    let mut small_header = distinct.clone();
+    small_header.header.rows = 1;
+    let ordinary_small = render(&small_header);
+    let small_header_comparison = if ordinary_small.lines().next()
+        == Some("branch: lane/u18-detail-rows | rev 1203 | 1 row")
+    {
+        detail_uid_text(
+            render_with_detail_uids(&small_header, &distinct_facts),
+            &detail_text_with_uids(&ordinary_small, &distinct_lines),
+        )
+    } else {
+        Err("the ordinary reduced header did not display one row".to_owned())
+    };
+
+    second.node.id = 17;
+    let repeated = typed_detail_input(branch, vec![first.clone(), second]);
+    let repeated_facts = [
+        distinct_facts[0],
+        DetailUidDisplay {
+            node_id: 17,
+            ..distinct_facts[1]
+        },
+    ];
+    let swapped_slots = [
+        DetailUidDisplay {
+            row_index: 1,
+            ..repeated_facts[0]
+        },
+        DetailUidDisplay {
+            row_index: 0,
+            ..repeated_facts[1]
+        },
+    ];
+    let wrong_node = [
+        distinct_facts[0],
+        DetailUidDisplay {
+            node_id: 17,
+            ..distinct_facts[1]
+        },
+    ];
+    let repeated_lines = [
+        distinct_lines[0],
+        ("#17 task open \"Second row\"\n", repeated_facts[1].text),
+    ];
+
+    let node_shape = compact_node_input(Vec::new());
+    let mut wrong_row = one.clone();
+    wrong_row.body.rows[0] = Row::Node(Box::new(first.node));
+
+    assert_detail_uid_comparisons([
+        (
+            "empty",
+            detail_uid_text(
+                render_with_detail_uids(&empty, &[]),
+                "branch: lane/u18-detail-rows | rev 1203 | 0 rows\n",
+            ),
+        ),
+        (
+            "distinct_rows",
+            detail_uid_text(
+                render_with_detail_uids(&distinct, &distinct_facts),
+                &detail_text_with_uids(&render(&distinct), &distinct_lines),
+            ),
+        ),
+        (
+            "repeated_node",
+            detail_uid_text(
+                render_with_detail_uids(&repeated, &repeated_facts),
+                &detail_text_with_uids(&render(&repeated), &repeated_lines),
+            ),
+        ),
+        ("header_count_differs", small_header_comparison),
+        ("non_detail_shape", detail_uid_refused(&node_shape, &[])),
+        (
+            "non_detail_row",
+            detail_uid_refused(&wrong_row, &distinct_facts[..1]),
+        ),
+        ("short", detail_uid_refused(&distinct, &distinct_facts[..1])),
+        ("long", detail_uid_refused(&one, &distinct_facts)),
+        (
+            "empty_with_fact",
+            detail_uid_refused(&empty, &distinct_facts[..1]),
+        ),
+        (
+            "header_count_only",
+            detail_uid_refused(&small_header, &distinct_facts[..1]),
+        ),
+        ("slot_only", detail_uid_refused(&repeated, &swapped_slots)),
+        ("node_only", detail_uid_refused(&distinct, &wrong_node)),
+    ]);
 }
 
 #[test]
