@@ -157,7 +157,7 @@ Checked in this order before anything is written; the first failure refuses the 
 | EG-023 | `answers` | src-deleted | * | - | other-answer | drop | none | derived | [AR §3.3] `answers`; [F08 §8.4.6] `max-1-active-per-dst` | Another live answer remains. "≤ 1 active" bounds only in-edges whose source is **active**, live with a status that is not a side state ([F08 §8.4.6] card 2), so a question can hold one active answer beside the answers of superseded, retracted, archived or rejected sources; deleting one of two answers leaves the question `answered` (spec sync 2b). |
 | EG-024 | `scoped_to` | dst-deleted | none | - | - | refuse | none | design | [AR §3.3] `scoped_to` "restrict" | - |
 | EG-025 | `scoped_to` | dst-deleted | reassign | - | has-parent-area | repoint | scope-moved | design | [AR §3.3] `scoped_to` "`--reassign` to the parent area" | - |
-| EG-026 | `scoped_to` | dst-deleted | reassign | - | no-parent-area | refuse | none | proposed | [AR §3.3]; [OP-6] | There is no parent area to reassign to. |
+| EG-026 | `scoped_to` | dst-deleted | reassign | - | no-parent-area | refuse | none | design | [OP-6] | There is no parent area to reassign to. |
 | EG-027 | `scoped_to` | src-deleted | * | - | - | drop | none | design | [AR §3.3] `scoped_to` | - |
 | EG-028 | `duplicate_of` | dst-deleted | none | - | - | refuse | none | design | [AR §3.3] `duplicate_of` "restrict" | - |
 | EG-029 | `duplicate_of` | dst-deleted | replaced-by | - | - | repoint | canonical-moved | proposed | [AR §3.3] `duplicate_of` "re-point to canonical"; [OP-4] | - |
@@ -523,7 +523,9 @@ value changes only whether `affected` is complete (DS-010).
    Proposed: drop the edge and name the dependent section in `affected` with the reason, so the change feed and hook
    deltas carry it; no lasting `suspect`. The alternative, keeping a flagged `depends_on` edge, would widen I2, I39′
    and the tombstone format ([F14]).
-6. **`--reassign` with no parent area** (EG-026). Proposed: refused like the plain restrict.
+6. **`--reassign` with no parent area** (EG-026). Accepted. An ordinary typed transaction that tries to delete a root
+   Area with a live incoming `scoped_to` edge under explicit `reassign` refuses as plain restrict with E409
+   (`restricted_delete`) and `written: false`. The transaction appends nothing.
 7. **`implements` on a deleted target** (EG-039). [AR §3.3]'s `implements` row says "src `suspect` if the target is
    superseded"; [AR §3.5]'s `suspect` includes a deleted target for `implements`. This table follows [AR §3.5], the
    single definition of the derived predicate.
