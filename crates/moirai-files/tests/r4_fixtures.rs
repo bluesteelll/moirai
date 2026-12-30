@@ -1213,6 +1213,8 @@ mod ordinary_capture {
     use super::{b3_128, b16, json, kind, parse};
 
     const INDEX_PATH: &str = "fixtures/r4/INDEX.md";
+    const CASE_BODY_LOCATION: &str =
+        "fixtures/r4/INDEX.md (R4C-24 fenced payload after the two header lines)";
     const INDEX: &str = include_str!("../../../fixtures/r4/INDEX.md");
     const BEGIN: &str = "<!-- r4c24-ordinary-anchor-capture-v1:begin -->";
     const END: &str = "<!-- r4c24-ordinary-anchor-capture-v1:end -->";
@@ -1239,8 +1241,7 @@ mod ordinary_capture {
             .split_once(END)
             .unwrap_or_else(|| panic!("{INDEX_PATH}: malformed R4C-24 corpus sentinel order"));
         assert!(
-            (before.is_empty() || before.ends_with('\n'))
-                && (after.is_empty() || after.starts_with('\n')),
+            (before.is_empty() || before.ends_with('\n')) && after.starts_with('\n'),
             "{INDEX_PATH}: malformed R4C-24 corpus sentinel line boundary"
         );
         let payload = enclosed
@@ -1262,7 +1263,7 @@ mod ordinary_capture {
         let body = corpus()
             .strip_prefix(HEADER)
             .unwrap_or_else(|| panic!("{INDEX_PATH}: malformed R4C-24 corpus version or profile"));
-        let cases = parse(INDEX_PATH, body);
+        let cases = parse(CASE_BODY_LOCATION, body);
         let roster = ["live", "pinned"]
             .into_iter()
             .flat_map(|mode| SUFFIXES.map(|suffix| format!("{mode}-{suffix}")))
