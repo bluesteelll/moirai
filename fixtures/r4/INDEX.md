@@ -256,3 +256,15 @@ file's bytes and drives the real resolver.
 | Row | Fixture |
 |---|---|
 | 60-AU-R14-copy | `fixtures/r4/cases/r14-copy.cases` |
+
+## R4C-11 ordinary settle revision guard
+
+`cases/if6-settle-revision.cases` provides two synthetic WP-21 expectations for
+baseline ordinary EP-ST. In `if6-stale-a-keeps-b`, one resume lands one commit
+directly after the intervening edit, rebinds B only, and preserves A's full
+pre-resume state. In `if6-both-revisions-unchanged`, one resume lands one commit
+with both original rebinds.
+
+| Row | Fixture | Cases |
+|---|---|---|
+| R4C-11 · R-12/I-F6 · EP-ST | [`fixtures/r4/cases/if6-settle-revision.cases`](cases/if6-settle-revision.cases) | `if6-stale-a-keeps-b`, `if6-both-revisions-unchanged` |
