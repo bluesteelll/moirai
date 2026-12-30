@@ -397,6 +397,202 @@ mod tests {
         );
     }
 
+    struct StoredPathCase<'a> {
+        id: &'a str,
+        root: &'a str,
+        path: &'a str,
+        origin: &'a str,
+        aliases: Vec<&'a str>,
+        moves: Vec<PathMove>,
+        expected: bool,
+    }
+
+    fn fixture_field<'a>(
+        lines: &mut impl Iterator<Item = &'a str>,
+        prefix: &str,
+    ) -> Result<&'a str, String> {
+        let line = lines.next().ok_or_else(|| format!("missing {prefix:?}"))?;
+        line.strip_prefix(prefix)
+            .ok_or_else(|| format!("expected {prefix:?}, found {line:?}"))
+    }
+
+    fn fixture_token(token: &str) -> Result<&str, String> {
+        if token.is_empty()
+            || !token
+                .bytes()
+                .all(|byte| byte.is_ascii_graphic() && byte != b'"')
+        {
+            return Err(format!("invalid token {token:?}"));
+        }
+        Ok(token)
+    }
+
+    fn fixture_string_prefix(input: &str) -> Result<(&str, &str), String> {
+        let (text, rest) = input
+            .strip_prefix('"')
+            .and_then(|quoted| quoted.split_once('"'))
+            .ok_or_else(|| format!("invalid quoted string {input:?}"))?;
+        if !text
+            .bytes()
+            .all(|byte| matches!(byte, b' '..=b'~') && byte != b'\\')
+        {
+            return Err(format!("invalid quoted string {input:?}"));
+        }
+        Ok((text, rest))
+    }
+
+    fn fixture_string(input: &str) -> Result<&str, String> {
+        let (text, rest) = fixture_string_prefix(input)?;
+        if !rest.is_empty() {
+            return Err(format!("unexpected text after quoted string: {rest:?}"));
+        }
+        Ok(text)
+    }
+
+    fn fixture_move_endpoint(input: &str) -> Result<(PathVal, &str), String> {
+        let (root, quoted) = input.split_once(' ').ok_or_else(|| {
+            format!("expected move endpoint root and quoted string, found {input:?}")
+        })?;
+        let root = fixture_token(root)?;
+        let (text, rest) = fixture_string_prefix(quoted)?;
+        Ok((
+            PathVal {
+                root: root.into(),
+                text: text.into(),
+            },
+            rest,
+        ))
+    }
+
+    fn fixture_move(input: &str) -> Result<PathMove, String> {
+        let (from, rest) = fixture_move_endpoint(input)?;
+        let to_input = rest
+            .strip_prefix(' ')
+            .ok_or_else(|| format!("missing destination move endpoint in {input:?}"))?;
+        let (to, rest) = fixture_move_endpoint(to_input)?;
+        if !rest.is_empty() {
+            return Err(format!("unexpected text after move endpoint: {rest:?}"));
+        }
+        Ok(PathMove {
+            hlc: 1,
+            class: MoveClass::Explicit,
+            from,
+            to,
+            git: None,
+        })
+    }
+
+    fn parse_stored_path_case<'a>(
+        id: &'a str,
+        lines: impl Iterator<Item = &'a str>,
+    ) -> Result<StoredPathCase<'a>, String> {
+        let mut lines = lines.peekable();
+        let root = fixture_token(fixture_field(&mut lines, "%% root ")?)?;
+        let path = fixture_string(fixture_field(&mut lines, "%% path ")?)?;
+        let origin = fixture_string(fixture_field(&mut lines, "%% origin-path ")?)?;
+        let mut aliases = Vec::new();
+        while let Some(value) = lines.peek().and_then(|line| line.strip_prefix("%% alias ")) {
+            aliases.push(fixture_string(value)?);
+            lines.next();
+        }
+        let mut moves = Vec::new();
+        while let Some(value) = lines.peek().and_then(|line| line.strip_prefix("%% move ")) {
+            moves.push(fixture_move(value).map_err(|error| format!("%% move {value}: {error}"))?);
+            lines.next();
+        }
+        let expected = match fixture_field(&mut lines, "%% expect ")? {
+            "valid" => true,
+            "invalid" => false,
+            value => return Err(format!("invalid expectation {value:?}")),
+        };
+        match (lines.next(), lines.next()) {
+            (Some("%% end"), None) => {}
+            _ => return Err("expected %% end as the final record of the case".into()),
+        }
+        Ok(StoredPathCase {
+            id,
+            root,
+            path,
+            origin,
+            aliases,
+            moves,
+            expected,
+        })
+    }
+
+    fn parse_stored_path_fixture(input: &str) -> Result<Vec<StoredPathCase<'_>>, String> {
+        const CASE_IDS: [&str; 11] = [
+            "relative-with-moves",
+            "absolute-without-moves",
+            "from-root-mismatch",
+            "to-root-mismatch",
+            "both-endpoints-off-root",
+            "invalid-from-prefix",
+            "invalid-to-prefix",
+            "invalid-path",
+            "invalid-origin-path",
+            "invalid-alias",
+            "move-on-absolute-root",
+        ];
+        if !input.is_ascii() || input.contains('\r') {
+            return Err("expected ASCII text with LF line endings".into());
+        }
+        let blocks = input
+            .strip_prefix("if8-stored-path-moves-v1\n\n")
+            .ok_or("expected if8-stored-path-moves-v1 header followed by one empty line")?
+            .strip_suffix('\n')
+            .ok_or("expected a final LF after %% end")?;
+
+        let mut remaining = BTreeSet::from(CASE_IDS);
+        let mut cases = Vec::new();
+        for block in blocks.split("\n\n") {
+            let mut lines = block.split('\n');
+            let id = fixture_token(fixture_field(&mut lines, "%% case ")?)?;
+            if !CASE_IDS.contains(&id) {
+                return Err(format!("unexpected case ID {id:?}"));
+            }
+            if !remaining.remove(id) {
+                return Err(format!("duplicate case ID {id:?}"));
+            }
+            let case =
+                parse_stored_path_case(id, lines).map_err(|error| format!("case {id}: {error}"))?;
+            cases.push(case);
+        }
+        if !remaining.is_empty() {
+            return Err(format!("missing case IDs {remaining:?}"));
+        }
+        Ok(cases)
+    }
+
+    #[test]
+    fn if8_stored_path_moves_fixture() {
+        const FIXTURE: &str = "fixtures/r4/if8-stored-path-moves-v1.cases";
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join(FIXTURE);
+        let file = std::fs::File::open(path)
+            .unwrap_or_else(|error| panic!("{FIXTURE}: File::open {:?}: {error}", error.kind()));
+        let input = std::io::read_to_string(file)
+            .unwrap_or_else(|error| panic!("{FIXTURE}: read: {error}"));
+        let cases = parse_stored_path_fixture(&input)
+            .unwrap_or_else(|error| panic!("{FIXTURE}: parse: {error}"));
+
+        for case in cases {
+            let file = FileNode {
+                root: case.root.into(),
+                aliases: case.aliases.into_iter().map(String::from).collect(),
+                ..node(1, case.path, FileStatus::Present)
+            };
+            let actual = if8_path_rules(&file, case.origin, &case.moves, case.root);
+            assert!(
+                actual == case.expected,
+                "case {}: expected {}, actual {actual}",
+                case.id,
+                case.expected,
+            );
+        }
+    }
+
     #[test]
     fn the_invariants_find_their_violations() {
         let a = node(1, "a.md", FileStatus::Present);

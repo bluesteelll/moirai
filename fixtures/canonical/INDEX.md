@@ -776,13 +776,14 @@ at test time. F18 §2.12 and §§3.4–3.6, F13 §3.9 (I-F12), API §11.4 and th
 `docs/spec/COVERAGE.md` describe the designation rule and its coverage.
 
 Start with ordinary branches `main` and `topic`, an empty designation relation, and no effective
-`files.main-tree` designation. A and B label distinct synthetic git top-level trees with stable
-symbolic HEADs matching their captured expected refs. Bind A to `main`, refuse B for the already
-designated branch and reject A for `topic` because A is already designated for `main`. Each
-refusal preserves A's designation and names the existing tree or branch, respectively. Replace
-A with B for `main`, with A's `main` pair as the only displacement and B's `main` pair as the
-only remaining designation. Canonical identity, nested-tree exclusion and the same-group
-physical rewrite require dedicated evidence.
+`files.main-tree` designation. A and B label distinct synthetic top-level trees with no Git
+state. Bind A to `main`, refuse B for the already designated branch and reject A for `topic`
+because A is already designated for `main`. Each refusal preserves A's designation and names
+the existing tree or branch, respectively. Replace A with B for `main`, with A's `main` pair as
+the only displacement and B's `main` pair as the only remaining designation. A keeps its
+`main` target with the designation flag cleared. Both trees have absent captured refs and bases
+throughout. Canonical identity, nested-tree exclusion and the same-group physical rewrite
+require dedicated evidence.
 
 Probe at most 513 bytes before decoding and require EOF within 512 bytes. Require exactly nine
 nonempty LF-terminated printable ASCII records, up to 64 bytes before each LF, with one ASCII
@@ -1018,6 +1019,257 @@ sequences C against `canonical-inputs`. The checked-in case expects one rebind f
 `before.txt` to `after.txt` in each ordinary landing and equality in both comparisons.
 These observations exercise I-F4 for the varied mtime in those two representations on the
 ordinary settle path.
+
+## 22h. I-F14 explicit derived-file undelete and ordinary re-key
+
+[`r4c13-derived-restore-rekey-v1.cases`](r4c13-derived-restore-rekey-v1.cases) is a
+standalone WP-21 semantic fixture for F18 §2.14 and the delete matrix's UD-007 and XB-007.
+F06 §§7.4 and 7.10, F07 §10.1 and API §11.10 define explicit restoration through Revert of
+a graph Delete. F08 §§11.2–11.3, API §9.6, F12 §§6.2–6.3 and 7.6, and the link rules LC-003,
+LM-007, RK-003–RK-008, RK-010 and PC-001–PC-005 define the two absent-base merge cases
+and the observation keys of the path claimants. The paired WP-94 consumer opens the whole
+fixture at run time.
+
+### Record sequence
+
+Probe up to 4,609 bytes and require EOF within 4,608 bytes. Require exactly 119 nonempty,
+printable ASCII records, each terminated by LF and at most 112 bytes before LF. Use one
+ASCII space between tokens. Reject CR, BOM, tabs, leading or trailing padding, blank lines,
+comments, wrong arity, and unknown, missing, duplicate, reordered or surplus records.
+Validate the entire fixture before starting a Store. Each line below is one required record.
+Words outside angle brackets are literals, and each angle-bracketed field consumes one token.
+Repeated `row` or `tomb` records in one phase have distinct, ascending node numbers.
+A phase's row and tomb numbers must be disjoint. The two `conflict` records have distinct,
+ascending numeric owners. The two consecutive `add-result lane/y F` records in the last
+case refer to the first and second registration on y, in that order.
+
+```text
+r4c13-derived-restore-rekey-v1
+common-input
+root project
+tasks <title> <title> <title>
+common-expect
+tasks <n> <n> <n>
+root <n> <uid> area project root:project
+case ud-007-derived-file-revert
+input
+tree main main
+file N <path>
+add main N <bytes>
+delete main N <reason> -
+revert main delete-N
+expect
+inventory before <count> <count>
+add-result main N <n> <bool>
+inventory registered <count> <count>
+row registered <n> <uid> artifact <status> project <path> <opt-n> <path>
+inventory deleted <count> <count>
+tomb deleted <n> <uid> artifact <path> <reason> <opt-n>
+existence delete-N <n> <op> <side> <side>
+existence revert-N <n> <op> <side> <side>
+reverted main <origin> <revert-outcome> <count> <count> - <n>
+marker delete-N <marker-kind> <n> main <origin> ops -
+marker revert-N <marker-kind> <n> main <origin> ops -
+inventory restored <count> <count>
+row restored <n> <uid> artifact <status> project <path> <opt-n> <path>
+tree-result main N same-bytes
+end
+case xb-007-engine-deleted
+input
+fork lane/x main
+fork lane/y main
+tree lane/x x
+tree lane/y y
+file F <path>
+file G <path>
+add lane/x F <bytes>
+add lane/x G <bytes>
+anchor lane/x 2 F file
+mention lane/x 3 G
+add lane/y G <bytes>
+add lane/y F <bytes>
+delete lane/y F <reason> -
+delete lane/y G <reason> -
+merge A lane/x lane/y
+merge B lane/y lane/x
+expect
+inventory lca <count> <count>
+add-result lane/x F <n> <bool>
+add-result lane/x G <n> <bool>
+add-result lane/y G <n> <bool>
+add-result lane/y F <n> <bool>
+inventory x-parent <count> <count>
+row x-parent <n> <uid> artifact <status> project <path> <opt-n> <path>
+row x-parent <n> <uid> artifact <status> project <path> <opt-n> <path>
+edge x-parent <n> at <n> captured-file
+edge x-parent <n> mentions <n> empty
+inventory y-before-deletes <count> <count>
+row y-before-deletes <n> <uid> artifact <status> project <path> <opt-n> <path>
+row y-before-deletes <n> <uid> artifact <status> project <path> <opt-n> <path>
+inventory y-parent <count> <count>
+tomb y-parent <n> <uid> artifact <path> <reason> <opt-n>
+tomb y-parent <n> <uid> artifact <path> <reason> <opt-n>
+edge-count y-parent <count>
+existence delete-F <n> <op> <side> <side>
+existence delete-G <n> <op> <side> <side>
+landing A lane/x lane/y <merge-outcome> <count> <count> -
+landing B lane/y lane/x <merge-outcome> <count> <count> -
+inventory landed <count> <count>
+tomb landed <n> <uid> artifact <path> <reason> <opt-n>
+tomb landed <n> <uid> artifact <path> <reason> <opt-n>
+row landed <n> <uid> artifact <status> project <path> <opt-n> <path>
+row landed <n> <uid> artifact <status> project <path> <opt-n> <path>
+edge landed <n> at <n> same-anchor-block
+edge landed <n> mentions <n> empty
+end
+case xb-007-status-removed
+input
+fork lane/x main
+fork lane/y main
+tree lane/x x
+tree lane/y y
+file F <path>
+add lane/x F <bytes>
+mention lane/x 3 F
+add lane/y F <bytes>
+file-rm lane/y F <reason> - yes no-trash
+add lane/y F <bytes>
+merge C lane/x lane/y
+expect
+inventory lca <count> <count>
+add-result lane/x F <n> <bool>
+add-result lane/y F <n> <bool>
+add-result lane/y F <n> <bool>
+inventory x-parent <count> <count>
+row x-parent <n> <uid> artifact <status> project <path> <opt-n> <path>
+edge x-parent <n> mentions <n> empty
+inventory y-before-rm <count> <count>
+row y-before-rm <n> <uid> artifact <status> project <path> <opt-n> <path>
+rm-result lane/y F <item-outcome>
+tree-result lane/y F absent-after-rm
+status file-rm-F <n> <status> <status>
+inventory y-after-rm <count> <count>
+row y-after-rm <n> <uid> artifact <status> project <path> <opt-n> <path>
+inventory y-parent <count> <count>
+row y-parent <n> <uid> artifact <status> project <path> <opt-n> <path>
+row y-parent <n> <uid> artifact <status> project <path> <opt-n> <path>
+edge-count y-parent <count>
+landing C lane/x lane/y <merge-outcome> <count> <count> -
+inventory landed <count> <count>
+row landed <n> <uid> artifact <status> project <path> <opt-n> <path>
+row landed <n> <uid> artifact <status> project <path> <opt-n> <path>
+row landed <n> <uid> artifact <status> project <path> <opt-n> <path>
+edge landed <n> mentions <n> empty
+conflict PathClaim <observation-key>
+conflict PathClaim <observation-key>
+end
+```
+
+| Field | Admitted tokens |
+|---|---|
+| `n`, `count`, `opt-n`, `uid` | One digit from `1`–`8`, one digit from `0`–`3`, an `n` or the literal `-`, and exactly 32 lowercase hex digits, respectively. `opt-n` is used for a row's predecessor or a tombstone's replacement. `-` means absent, with no alternate spelling. A present replacement or predecessor uses the bare decimal, without `#`. The three input deletes and the input FileRm specify no replacement with a literal `-`. |
+| `title`, `reason` | 1–32 ASCII bytes matching `[a-z][a-z0-9-]*`. Common titles are distinct. |
+| `path` | 1–32 bytes for the whole root-relative path. Each component uses `[a-z0-9._-]+`, with `/` as delimiter. Empty, `.` and `..` components are invalid. The two file roles in the engine-deleted case have distinct paths. |
+| `bytes` | 2–32 pairs of lowercase hex digits. Decode the pairs in order to printable ASCII text followed by a single LF (the last pair is `0a`). The two original writes of each file in a fork case agree. The second write on y in the status-removed case differs from the original. |
+| `bool`, `status`, `op`, `side` | `true` or `false`; `present`, `planned` or `removed`; `Delete` or `Undelete`; `live` or `deleted`, respectively. |
+| `origin`, `marker-kind` | `delete-N` or `revert-N`; `deleted` or `cleared`, respectively. Commit role names bind to observed commit IDs within the current replay. |
+| `revert-outcome`, `merge-outcome`, `item-outcome` | `landed` or `staged`; `landed`, `staged` or `up-to-date`; `done`, `busy`, `exists`, `missing` or `failed`, respectively. |
+| `observation-key` | Exact API key text `#<n>.observation` (API §5.3 and F12 §6.6), with the `n` token between the literal `#` and `.observation`. |
+
+### Replay and evidence
+
+Use a fresh ordinary Store per replay. Create the three Tasks in input order without
+edges. In the fork cases use BranchCreate twice from the same three-Task tip before
+registering any file. For each tree tag create a distinct simulated non-Git top level
+with EnvTree, create the input paths' parent directories, and bind the actual top level
+to its ref with WorktreeBind. The tree starts with no files and supports directory
+flush. Use its writer-tree context for file commands. An `add` writes the decoded
+bytes to the declared path, then invokes one ordinary FileAdd. The first file
+registration on each view establishes its project root holder. Compare the holder
+with the common root row and require its globally reused identity and number on both
+forks. Before registration observe the absence of that holder and all artifacts.
+`delete` is an ordinary graph Tx delete. `anchor` is a bare-path LinkFile.
+`mention` sets the source title to `see #<observed original file number>` so the write
+creates the edge by F08 §10.4. Use direct Work-to-Work Merge with `strict=false`,
+the actual LCA and default policy.
+
+Compare the parsed expectations to actual replies, State, Runtime or the stored
+commit, as appropriate. For `add-result`, compare the complete single-file reply,
+including the resolved path, number and Boolean. For `inventory`, count all artifact
+rows with live existence (including `removed`) and all artifact tombstones, in that
+order. Join State content and local numbering through their UIDs. A `row` gives
+number, UID, kind, versioned status, root, origin path, predecessor number and current
+path after its phase. Compare the stored predecessor UID to the UID paired with that
+expected number. A `tomb` gives number, UID, kind, saved path as title, reason and
+replacement after its phase.
+
+Use public History (API §§14.4 and 15.8) for serialized commit headers, including
+kind, ref, origin, ordered parents and affected numbers. History also reports a
+changeset digest. Use the consumer's in-process read of the typed operations retained by the Store,
+selected by the actual returned commit ID, for `existence` and `status` records and
+for the stored conflict keys. Check those operations separately from the public
+History header and from State snapshots of the actual first parent and landed
+commit. In particular the F06 `Undelete` variant, owner number, tombstone reason,
+replacement and restored image must come from the stored typed operation. Verify
+the ordered deleted-to-live transition on that same UID in the two states and its
+F07 §10.1 `undeleted` rendering. A matching changeset digest or a live row after
+Revert alone does not establish that the saved operation was `Undelete`.
+
+Match complete reply conflict and violation counts and stage presence. `reverted`
+records branch, origin, outcome, the two counts, stage and the singleton affected
+number. Marker rows record emitting commit role, kind, node, origin ref, origin
+commit role, cause and optional outcome. `landing` records scope, destination,
+source, outcome, the two counts and stage. It also requires a real merge commit
+with the observed destination and source tips as first and second parent, the
+actual single LCA in its reply, no sync, and only the destination tip advanced.
+
+Compare the full set of `at` and `mentions` keys from the two tracked source Tasks
+in each phase that supplies `edge` or `edge-count`. Edge rows contain the source
+number, kind, destination number and property expectation. `captured-file` binds
+the single captured file-anchor block and discriminator on x. `same-anchor-block`
+requires the full observed anchor block, discriminator and edge properties to
+survive the move. `empty` requires an absent discriminator and no anchor, pin or
+flagged property. Compare edges directly from State, including old-destination
+absence.
+
+- **UD-007.** Delete the registered derived artifact on `main` with the given
+  reason and absent replacement. Inspect the Delete's typed operation and live-to-deleted
+  sides, its tombstone and its deleted marker. Revert that actual Delete with no
+  intervening write. Require the Delete as the Revert's sole parent and origin,
+  the explicit stored Undelete with the saved reason, replacement and restored
+  image, and its own ordered existence sides. Match the reply's clearing marker to
+  the original Delete. Compare the restored single live artifact to the pinned
+  original UID, number, status and paths. Observe that the simulated file still
+  contains the original bytes and that graph Delete and Revert create no file
+  intent. The case name describes Revert of a derived file's graph Delete.
+- **XB-007 engine deletes.** Run A (y into x) and B (x into y) in separate Stores with
+  the same complete setup. Prove the original artifacts absent at LCA, present
+  with the same identities on both branches before the deletes, and engine-deleted
+  on y at merge time. Compare both real landings against the same `landed`
+  inventory, rows and directed edge sets. Both old numbers remain tombstones and
+  each distinct successor records its own original as predecessor. The g successor
+  precedes the f successor in ascending UID allocation. Require the anchor and
+  mentions edge to move to their respective successors and neither old coordinate
+  to survive. Both merges land cleanly.
+- **XB-007 status removed.** Invoke the given confirmed non-trash FileRm on y.
+  Compare its sole item result and observe actual tree absence immediately after
+  it. Compare the saved status transition, the original's continued live
+  existence with `removed` status and the absence of a tombstone. Verify y's
+  first successor after writing the new bytes and adding F again. The merge
+  skips that occupied UID, leaving the original removed and both successors
+  present. Compare the second successor's predecessor with the first successor
+  and require the mentions edge to end only at the second successor. Compare
+  the complete two-element reply `PathClaim` set and the corresponding stored
+  and materialized typed observation keys. Both present claimants hold a conflict
+  and the removed original owns none. Compare the claimant paths and observation
+  content with their respective y registration and x original before re-key.
+
+Require the entire finite case family and all three merge scopes. Reject absent,
+empty or malformed input, including a missing or duplicate case or direction,
+bad optional-number spelling, and truncated or surplus records. A well-formed
+changed expectation still has to match its actual observation. Check the original
+UID and number, clearing origin, successor predecessor, moved destination and
+exact claimant key from the parsed records.
 
 ## 23. I4 parent-depth boundary on a Work ref and at an ordinary merge
 
