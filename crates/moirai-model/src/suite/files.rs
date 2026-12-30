@@ -573,6 +573,279 @@ fn file_add_registers_and_reports_existing_nodes() {
     s.refused(add(&["docs/none.md"]), in_tree(), "not_found");
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum If1Identity {
+    A,
+    Other,
+}
+
+struct If1FileReuseCase<'a> {
+    basename: &'a str,
+    first_created: bool,
+    first_live: &'static [If1Identity],
+    second_created: bool,
+    second_id: If1Identity,
+    second_live: &'static [If1Identity],
+}
+
+fn if1_file_reuse_case(bytes: &[u8]) -> Result<If1FileReuseCase<'_>, &'static str> {
+    use If1Identity::{A, Other};
+
+    fn reply(record: &str) -> Result<(bool, If1Identity), &'static str> {
+        let Some((created, id)) = record
+            .strip_prefix("reply ")
+            .and_then(|r| r.split_once(' '))
+        else {
+            return Err("reply record");
+        };
+        let created = match created {
+            "true" => true,
+            "false" => false,
+            _ => return Err("reply created flag"),
+        };
+        let id = match id {
+            "A" => A,
+            "other" => Other,
+            _ => return Err("reply identity"),
+        };
+        Ok((created, id))
+    }
+
+    fn live(record: &str) -> Result<&'static [If1Identity], &'static str> {
+        match record {
+            "live 0" => Ok(&[]),
+            "live 1 A" => Ok(&[A]),
+            "live 1 other" => Ok(&[Other]),
+            "live 2 A other" => Ok(&[A, Other]),
+            _ => Err("post-call live record"),
+        }
+    }
+
+    if bytes.len() > 256 {
+        return Err("file byte cap");
+    }
+    if bytes.last() != Some(&b'\n')
+        || bytes
+            .iter()
+            .any(|b| *b != b'\n' && !(b' '..=b'~').contains(b))
+    {
+        return Err("printable ASCII with terminal LF");
+    }
+    let records: Vec<_> = std::str::from_utf8(bytes)
+        .expect("ASCII validated")
+        .split_terminator('\n')
+        .collect();
+    if records.len() != 9 || records.iter().any(|r| r.is_empty() || r.len() > 64) {
+        return Err("expected nine nonempty records of at most 64 bytes");
+    }
+    let [
+        "if1-file-reuse-v1",
+        seed,
+        "live 0",
+        "add",
+        first_reply,
+        first_live,
+        "add",
+        second_reply,
+        second_live,
+    ] = records.as_slice()
+    else {
+        return Err("record order or literal");
+    };
+    let basename = seed.strip_prefix("seed R ").ok_or("seed record")?;
+    if !(1..=32).contains(&basename.len())
+        || matches!(basename, "." | "..")
+        || !basename.bytes().all(|b| {
+            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-')
+        })
+    {
+        return Err("seed basename");
+    }
+    let (first_created, A) = reply(first_reply)? else {
+        return Err("first reply must bind A");
+    };
+    let (second_created, second_id) = reply(second_reply)?;
+    Ok(If1FileReuseCase {
+        basename,
+        first_created,
+        first_live: live(first_live)?,
+        second_created,
+        second_id,
+        second_live: live(second_live)?,
+    })
+}
+
+/// Two ordinary adds of an exact key leave the same live holder in each committed view ([F18 §2.1], I-F1).
+#[test]
+fn file_add_reuses_exact_key_in_committed_view() {
+    use std::fs::File;
+    use std::io::{ErrorKind, Read};
+    use std::path::Path;
+
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/canonical/if1-file-reuse-v1.cases");
+    let file = File::open(&path).unwrap_or_else(|error| {
+        if error.kind() == ErrorKind::NotFound {
+            panic!(
+                "IF1_FILE_REUSE_INPUT_ABSENT: File::open {}: {error}",
+                path.display()
+            );
+        }
+        panic!("File::open {}: {error}", path.display());
+    });
+    let mut bytes = Vec::new();
+    file.take(257)
+        .read_to_end(&mut bytes)
+        .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+    let case = if1_file_reuse_case(&bytes)
+        .unwrap_or_else(|reason| panic!("IF1_FILE_REUSE_PARSE: {}: {reason}", path.display()));
+    let basename = case.basename;
+    let root = "project";
+
+    let mut s = S::base();
+    let seed = s.run(tx(vec![task("seed", "Seed file reuse view")]), orch());
+    assert_eq!(seed.outcome, Outcome::Ok, "seed Tx outcome");
+    let initial_tip = seed.rev_new.expect("seed Tx committed revision");
+    assert_eq!(seed.commit, Some(initial_tip), "seed Tx commit");
+    s.ok(
+        env_tree(vec![w(basename, "synthetic file\n")]),
+        Ctx::default(),
+    );
+    s.ok(
+        env_git(
+            HEAD,
+            &[(basename, "sha1:4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d")],
+            &[],
+        ),
+        Ctx::default(),
+    );
+    bind(&mut s);
+
+    let observe = |s: &mut S, phase: &str, expected_tip| {
+        let reply = s.run(
+            Cmd::State {
+                ref_: Some("main".into()),
+                at: None,
+                parts: None,
+            },
+            orch(),
+        );
+        assert_eq!(reply.outcome, Outcome::Ok, "{phase} State outcome");
+        assert_eq!(
+            reply.branch.as_deref(),
+            Some("main"),
+            "{phase} State branch"
+        );
+        assert_eq!(reply.rev, Some(expected_tip), "{phase} State revision");
+        let Data::State(snapshot) = reply.data else {
+            panic!("{phase} State data");
+        };
+        assert_eq!(snapshot.ref_.as_deref(), Some("main"), "{phase} State ref");
+        assert_eq!(snapshot.commit, Some(expected_tip), "{phase} State commit");
+
+        let mut ids = Vec::new();
+        for row in &snapshot.nodes {
+            let node = &row.node;
+            if node.live()
+                && node.kind == "artifact"
+                && matches!(node.status.as_str(), "present" | "planned")
+            {
+                let node_root = node.text("root").expect("live artifact root");
+                let Some(Value::Path(node_path)) = node.fields.get("path") else {
+                    panic!("{phase} live artifact path");
+                };
+                if node_root.as_bytes() == root.as_bytes()
+                    && node_path.text.as_bytes() == basename.as_bytes()
+                {
+                    ids.push(row.id);
+                }
+            }
+        }
+        ids
+    };
+    let assert_live = |phase: &str, ids: &[Nid], expected: &[If1Identity], bound| {
+        assert_eq!(
+            ids.len(),
+            expected.len(),
+            "{phase} committed exact-key count"
+        );
+        let actual_a = ids.iter().filter(|&&id| id == bound).count();
+        let expected_a = expected.iter().filter(|&&id| id == If1Identity::A).count();
+        assert_eq!(
+            (actual_a, ids.len() - actual_a),
+            (expected_a, expected.len() - expected_a),
+            "{phase} committed exact-key identities (A, other)"
+        );
+    };
+    assert_eq!(
+        observe(&mut s, "initial", initial_tip).len(),
+        0,
+        "initial committed exact-key count"
+    );
+
+    let add = |s: &mut S, phase: &str, key: &str, expected_created| {
+        let mut ctx = in_tree();
+        ctx.key = Some(key.into());
+        let reply = s.run(
+            Cmd::FileAdd {
+                paths: vec![basename.into()],
+                kind: None,
+                root: None,
+            },
+            ctx,
+        );
+        assert_eq!(reply.outcome, Outcome::Ok, "{phase} FileAdd outcome");
+        assert_eq!(
+            reply.branch.as_deref(),
+            Some("main"),
+            "{phase} FileAdd branch"
+        );
+        let Data::FileAdd(rows) = &reply.data else {
+            panic!("{phase} FileAdd data");
+        };
+        let [(path, id, created)] = rows.as_slice() else {
+            panic!("{phase} FileAdd expected one row, got {}", rows.len());
+        };
+        assert_eq!(
+            path.root.as_bytes(),
+            root.as_bytes(),
+            "{phase} FileAdd root"
+        );
+        assert_eq!(
+            path.text.as_bytes(),
+            basename.as_bytes(),
+            "{phase} FileAdd path"
+        );
+        assert_eq!(*created, expected_created, "{phase} FileAdd created flag");
+        let id = *id;
+        (reply, id)
+    };
+
+    let (first, bound) = add(&mut s, "first", "if1-file-reuse-first", case.first_created);
+    assert_eq!(first.rev, Some(initial_tip), "first FileAdd prior revision");
+    let first_tip = first.rev_new.expect("first FileAdd committed revision");
+    assert_eq!(first.commit, Some(first_tip), "first FileAdd commit");
+    let first_ids = observe(&mut s, "after first", first_tip);
+    assert_live("after first", &first_ids, case.first_live, bound);
+
+    let (second, reused) = add(
+        &mut s,
+        "second",
+        "if1-file-reuse-second",
+        case.second_created,
+    );
+    assert_eq!(
+        reused == bound,
+        case.second_id == If1Identity::A,
+        "second FileAdd reply identity"
+    );
+    assert_eq!(second.rev, Some(first_tip), "second FileAdd prior revision");
+    let second_tip = second.rev_new.unwrap_or(first_tip);
+    assert_eq!(second.commit, Some(second_tip), "second FileAdd commit");
+    let second_ids = observe(&mut s, "after second", second_tip);
+    assert_live("after second", &second_ids, case.second_live, bound);
+}
+
 /// A settle records reused-path ambiguity for the next live read without rebinding the artifact ([F20 §5.4.2]).
 #[test]
 fn links_sync_records_reused_path_for_live_reads() {
