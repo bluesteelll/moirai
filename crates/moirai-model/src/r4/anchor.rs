@@ -532,12 +532,16 @@ fn lcs(a: &[u16], b: &[u16]) -> usize {
     prev[b.len()]
 }
 
+fn line_hashes_capped(nt: &NText, c: &Consts) -> bool {
+    c.max_line_hashes.is_some_and(|max| nt.len() > max)
+}
+
 /// The window score ([F20 §6.3]) of a stored window against the window around lines [s, e] of the current text;
 /// `None` when the window step is unavailable (the line-hash array is capped, [F20 §2.4]) or the stored value is not
 /// valid.
 // spec: [F20 §6.3]
 fn window_score(nt: &NText, a: &Anchor, s: usize, e: usize, c: &Consts) -> Option<Ratio> {
-    if c.max_line_hashes.is_some_and(|m| nt.len() > m) {
+    if line_hashes_capped(nt, c) {
         return None;
     }
     let (bs, as_) = parse_window(&a.window, c.win)?;
@@ -567,17 +571,43 @@ fn unique_best(scores: &[Ratio], margin: Ratio) -> Option<usize> {
     }
 }
 
-/// The outcome of the exact step over the hits ([F20 §6.2] steps 5–6): the chosen hit, or `Err(true)` for
-/// `ambiguous`, `Err(false)` when there is no hit.
+enum ExactScope {
+    LiveResolution,
+    CaptureUniqueness,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ExactChoice {
+    Hit(Hit),
+    NoHit,
+    Ambiguous,
+    UnavailableSize,
+}
+
+/// The exact choice after context, window, and occurrence ([F20 §6.2] steps 5–6).
+/// In live resolution an unavailable populated window ends the cascade before occurrence.
 // spec: [F20 §6.2] steps 5, 6
-fn choose_exact(nt: &NText, a: &Anchor, hits: &[Hit], c: &Consts) -> Result<Hit, bool> {
+fn choose_exact(
+    nt: &NText,
+    a: &Anchor,
+    hits: &[Hit],
+    c: &Consts,
+    scope: ExactScope,
+) -> ExactChoice {
     match hits.len() {
-        0 => Err(false),
-        1 => Ok(hits[0]),
+        0 => ExactChoice::NoHit,
+        1 => ExactChoice::Hit(hits[0]),
         _ => {
             let ctx: Vec<Ratio> = hits.iter().map(|&h| context_score(&nt.n, a, h)).collect();
             if let Some(i) = unique_best(&ctx, r(c.context_margin)) {
-                return Ok(hits[i]);
+                return ExactChoice::Hit(hits[i]);
+            }
+            if matches!(scope, ExactScope::LiveResolution)
+                && line_hashes_capped(nt, c)
+                && parse_window(&a.window, c.win)
+                    .is_some_and(|(before, after)| !before.is_empty() || !after.is_empty())
+            {
+                return ExactChoice::UnavailableSize;
             }
             let ws: Option<Vec<Ratio>> = hits
                 .iter()
@@ -589,14 +619,14 @@ fn choose_exact(nt: &NText, a: &Anchor, hits: &[Hit], c: &Consts) -> Result<Hit,
             if let Some(ws) = ws
                 && let Some(i) = unique_best(&ws, r(c.window_margin))
             {
-                return Ok(hits[i]);
+                return ExactChoice::Hit(hits[i]);
             }
             if let Some(o) = a.occurrence
                 && let Some(h) = hits.get(usize::from(o).wrapping_sub(1))
             {
-                return Ok(*h);
+                return ExactChoice::Hit(*h);
             }
-            Err(true)
+            ExactChoice::Ambiguous
         }
     }
 }
@@ -884,7 +914,7 @@ fn fuzzy(nt: &NText, a: &Anchor, c: &Consts) -> Result<Scored, bool> {
 /// `WINDOW_MARGIN`, then the span hash; `None` when the line-hash array is capped (`unverified (size)`).
 // spec: [F20 §6.5] lines anchors
 fn lines_rule(nt: &NText, a: &Anchor, len: usize, c: &Consts) -> Option<AResult> {
-    if c.max_line_hashes.is_some_and(|m| nt.len() > m) {
+    if line_hashes_capped(nt, c) {
         return None;
     }
     if len == 0 || len > nt.len() {
@@ -1011,8 +1041,8 @@ fn resolve_live(a: &Anchor, content: Content<'_>, algo: Algo, c: &Consts) -> ARe
         return lines_rule(&nt, a, len, c).unwrap_or(AResult::of(AState::Unverified(58)));
     }
     let hits = exact_hits(&nt, a, c);
-    match choose_exact(&nt, a, &hits, c) {
-        Ok(h) => {
+    match choose_exact(&nt, a, &hits, c, ExactScope::LiveResolution) {
+        ExactChoice::Hit(h) => {
             let span = located_span(&nt, a, h);
             let changed = a.watch == Watch::Span
                 && a.span_hash != Some(xxh3(nt.st(span.0 as usize, span.1 as usize)));
@@ -1025,8 +1055,9 @@ fn resolve_live(a: &Anchor, content: Content<'_>, algo: Algo, c: &Consts) -> ARe
             };
             AResult::at(state, span)
         }
-        Err(true) => AResult::of(AState::Ambiguous),
-        Err(false) => match fuzzy(&nt, a, c) {
+        ExactChoice::Ambiguous => AResult::of(AState::Ambiguous),
+        ExactChoice::UnavailableSize => AResult::of(AState::Unverified(58)),
+        ExactChoice::NoHit => match fuzzy(&nt, a, c) {
             Ok(s) => AResult {
                 score: Some(s.score.reduced()),
                 ..AResult::at(AState::Edited, located_span(&nt, a, Hit { h: s.s, z: s.e }))
@@ -1188,7 +1219,15 @@ pub fn capture(
     a.hint = Some((s as u32, e as u32));
     // Step 8: the uniqueness ladder.
     let captured_hit = Hit { h: o, z: o2 };
-    let unique = |a: &Anchor| choose_exact(&nt, a, &exact_hits(&nt, a, c), c) == Ok(captured_hit);
+    let unique = |a: &Anchor| {
+        choose_exact(
+            &nt,
+            a,
+            &exact_hits(&nt, a, c),
+            c,
+            ExactScope::CaptureUniqueness,
+        ) == ExactChoice::Hit(captured_hit)
+    };
     if !unique(&a) {
         a.prefix = cuts(&nt.n[..o], c.context_max).to_vec();
         a.suffix = cutp(&nt.n[o2..], c.context_max).to_vec();
@@ -1239,6 +1278,7 @@ fn finish(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::r4::text::wh;
 
     const SRC: Uid = Uid([2; 16]);
     const FILE: Uid = Uid([7; 16]);
@@ -1261,6 +1301,218 @@ mod tests {
 
     fn res(a: &Anchor, content: &[u8]) -> AResult {
         resolve(a, Content::Bytes(content), Algo::Sha1, &Consts::DRAFT)
+    }
+
+    const EXACT_WINDOW_QUOTE: &str = "select this span";
+    const EXACT_WINDOW_WITNESS: &str = "window witness";
+    const EXACT_WINDOW_TEXT: &[u8] = b"\nselect this span\nwindow witness\n\nselect this span";
+
+    fn exact_window_anchor(window: Vec<u8>, occurrence: Option<u16>) -> Anchor {
+        Anchor {
+            uid: Uid([8; 16]),
+            kind: Kind::Quote,
+            mode: Mode::Live,
+            watch: Watch::Span,
+            resolver: 1,
+            captured: [0; 16],
+            pred: None,
+            hint: Some((6, 6)),
+            scope: Vec::new(),
+            text_unavailable: false,
+            quote: EXACT_WINDOW_QUOTE.as_bytes().to_vec(),
+            prefix: vec![b'\n'],
+            suffix: Vec::new(),
+            end: Vec::new(),
+            stored_digests: [None; 4],
+            occurrence,
+            window,
+            span_hash: Some(xxh3(EXACT_WINDOW_QUOTE.as_bytes())),
+            blob: Some(oid(Algo::Sha1, EXACT_WINDOW_TEXT)),
+            git: None,
+            marker: String::new(),
+        }
+    }
+
+    fn exact_window_consts(max_line_hashes: Option<usize>) -> Consts {
+        Consts {
+            max_line_hashes,
+            ..Consts::DRAFT
+        }
+    }
+
+    fn expected_exact(state: AState, span: Option<(u32, u32)>) -> AResult {
+        AResult {
+            state,
+            span,
+            score: None,
+            details: Vec::new(),
+        }
+    }
+
+    fn assert_live_exact_window_cap(a: &Anchor, winner: u32) {
+        let resolve_at_cap = |cap| {
+            resolve(
+                a,
+                Content::Bytes(EXACT_WINDOW_TEXT),
+                Algo::Sha1,
+                &exact_window_consts(cap),
+            )
+        };
+        let moved = expected_exact(AState::Moved, Some((winner, winner)));
+        assert_eq!(resolve_at_cap(None), moved, "uncapped window decides");
+        assert_eq!(
+            resolve_at_cap(Some(5)),
+            moved,
+            "window still decides at the cap"
+        );
+        assert_eq!(
+            resolve_at_cap(Some(4)),
+            expected_exact(AState::Unverified(58), None),
+            "above the cap a populated live exact window is unavailable"
+        );
+    }
+
+    #[test]
+    fn live_exact_window_cap_without_occurrence_is_unverified_size() {
+        let witness = wh(EXACT_WINDOW_WITNESS.as_bytes());
+        let a = exact_window_anchor(window_value(&[], &[witness]), None);
+        assert_live_exact_window_cap(&a, 2);
+    }
+
+    #[test]
+    fn live_exact_window_cap_with_occurrence_is_unverified_size() {
+        let witness = wh(EXACT_WINDOW_WITNESS.as_bytes());
+        let a = exact_window_anchor(window_value(&[], &[witness]), Some(2));
+        assert_live_exact_window_cap(&a, 2);
+    }
+
+    #[test]
+    fn live_exact_before_only_window_cap_is_unverified_size() {
+        let witness = wh(EXACT_WINDOW_WITNESS.as_bytes());
+        let a = exact_window_anchor(window_value(&[witness], &[]), None);
+        assert_live_exact_window_cap(&a, 5);
+    }
+
+    #[test]
+    fn exact_window_cap_keeps_earlier_and_genuine_fallback_decisions() {
+        let witness = wh(EXACT_WINDOW_WITNESS.as_bytes());
+        let mut a = exact_window_anchor(window_value(&[], &[witness]), Some(2));
+        let capped = exact_window_consts(Some(4));
+        let resolve_capped =
+            |a: &Anchor, b: &[u8]| resolve(a, Content::Bytes(b), Algo::Sha1, &capped);
+        let moved_line_two = expected_exact(AState::Moved, Some((2, 2)));
+        let moved_line_five = expected_exact(AState::Moved, Some((5, 5)));
+
+        a.hint = Some((2, 2));
+        assert_eq!(
+            resolve_capped(&a, EXACT_WINDOW_TEXT),
+            expected_exact(AState::Fresh, Some((2, 2))),
+            "the matching hint decides first"
+        );
+        a.hint = Some((6, 6));
+        assert_eq!(
+            resolve_capped(&a, b"\nother content\nwindow witness\n\nselect this span"),
+            moved_line_five,
+            "a unique exact hit decides before the window"
+        );
+        a.suffix = b"\nwindow witness".to_vec();
+        assert_eq!(
+            resolve_capped(&a, EXACT_WINDOW_TEXT),
+            moved_line_two,
+            "a unique context winner decides before the window"
+        );
+        a.suffix.clear();
+
+        for window in [vec![], window_value(&[], &[]), vec![0, 0, 1, 0]] {
+            a.window = window;
+            assert_eq!(
+                resolve_capped(&a, EXACT_WINDOW_TEXT),
+                moved_line_five,
+                "occurrence decides with stored window bytes {:?}",
+                a.window
+            );
+        }
+        a.window.clear();
+        a.occurrence = None;
+        assert_eq!(
+            resolve_capped(&a, EXACT_WINDOW_TEXT),
+            expected_exact(AState::Ambiguous, None),
+            "without a usable window or occurrence the exact hits stay ambiguous"
+        );
+
+        a.window = window_value(&[], &[witness]);
+        assert_eq!(
+            resolve(&a, Content::Unavailable(53), Algo::Sha1, &capped),
+            expected_exact(AState::Unverified(53), None),
+            "content unavailability keeps its own reason"
+        );
+
+        a.prefix.clear();
+        a.occurrence = Some(2);
+        let quote = wh(EXACT_WINDOW_QUOTE.as_bytes());
+        a.window = window_value(&[quote], &[quote]);
+        assert_eq!(
+            resolve_capped(&a, b"select this span\nselect this span"),
+            moved_line_two,
+            "occurrence decides when the available window scores tie"
+        );
+    }
+
+    #[test]
+    fn capture_exact_window_cap_preserves_uniqueness_ladder() {
+        let blank = "\n".repeat(65);
+        let text = format!(
+            "{blank}{EXACT_WINDOW_QUOTE}\n{blank}{EXACT_WINDOW_WITNESS}\n{blank}{EXACT_WINDOW_QUOTE}\n{blank}"
+        );
+        let form = Form::Lines(66, 66);
+        let capture_at_cap = |cap| {
+            capture(
+                SRC,
+                FILE,
+                &form,
+                Some(text.as_bytes()),
+                None,
+                None,
+                Algo::Sha1,
+                &[],
+                &exact_window_consts(cap),
+            )
+            .unwrap()
+            .0
+        };
+
+        let available = capture_at_cap(None);
+        assert_eq!(available.occurrence, None);
+        assert_eq!(available.prefix, vec![b'\n'; Consts::DRAFT.context]);
+        assert_eq!(available.suffix, vec![b'\n'; Consts::DRAFT.context]);
+
+        let capped = capture_at_cap(Some(4));
+        assert_eq!(capped.occurrence, Some(1));
+        assert_eq!(capped.prefix, vec![b'\n'; Consts::DRAFT.context_max]);
+        assert_eq!(capped.suffix, vec![b'\n'; Consts::DRAFT.context_max]);
+
+        let witness = wh(EXACT_WINDOW_WITNESS.as_bytes());
+        let quote = wh(EXACT_WINDOW_QUOTE.as_bytes());
+        let window = window_value(&[], &[witness, quote]);
+        for a in [&available, &capped] {
+            assert_eq!(a.kind, Kind::Quote);
+            assert_eq!(a.mode, Mode::Live);
+            assert_eq!(a.watch, Watch::Span);
+            assert_eq!(a.hint, Some((66, 66)));
+            assert_eq!(a.quote, EXACT_WINDOW_QUOTE.as_bytes());
+            assert_eq!(a.window, window);
+            assert_eq!(a.span_hash, Some(xxh3(EXACT_WINDOW_QUOTE.as_bytes())));
+        }
+
+        // The uncapped capture still has the initial context and no occurrence.
+        let nt = NText::of(text.as_bytes());
+        let c = exact_window_consts(Some(4));
+        let hits = exact_hits(&nt, &available, &c);
+        assert_eq!(
+            choose_exact(&nt, &available, &hits, &c, ExactScope::CaptureUniqueness),
+            ExactChoice::Ambiguous,
+            "a capped window cannot decide capture uniqueness"
+        );
     }
 
     const SRC_TEXT: &str = "fn main() {\n    let x = compute();\n    println!(\"{x}\");\n}\n\nfn compute() -> u32 {\n    41 + 1\n}\n";
