@@ -13,7 +13,10 @@ use crate::header::{
     SearchDisplay, ordinary_header_parts, ordinary_header_parts_with_moved_view,
     render_compact_header, render_compact_header_with_marker, render_header, render_reader_note,
 };
-use crate::input::{DetailBody, Input, LoadResult, Rev, Row, Shape, Value, View};
+use crate::input::{
+    DetailBody, Input, LinksState, LoadResult, NormalizationCollisionMarker, Rev, Row, Shape,
+    Value, View,
+};
 use crate::shape::{
     append_node_line_with_body_marks, render_body_with_child_counts, render_compact_node_body,
     render_detail_body, render_detail_row_with_uid, render_table_grid,
@@ -22,6 +25,18 @@ use crate::shape::{
 /// Renders one input: the result's bytes, LF-ended.
 pub fn render(input: &Input) -> String {
     render_result(input, true)
+}
+
+/// Renders the F19 §4.6 marker fragment, without a line ending.
+pub fn render_normalization_collision_marker(facts: NormalizationCollisionMarker) -> String {
+    let state = LinksState::Ambiguous.as_str();
+    let handle = facts.handle();
+    let qualified = format!("[{state} (normalization collision) | verify {handle}]");
+    if qualified.len() > 50 {
+        format!("[{state} | verify {handle}]")
+    } else {
+        qualified
+    }
 }
 
 /// Renders the ordinary result with the caller's selected budget-use entries.

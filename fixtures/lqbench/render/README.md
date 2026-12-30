@@ -1,11 +1,17 @@
 # fixtures/lqbench/render - the WP-71a goldens of rung 1 and rung 2
 
 Each case has one LF-ended golden. The harness at `crates/moirai-lqbench/tests/render_goldens.rs` loads serialized
-cases from `cases.json` and constructs the two R-16 Links cases directly in typed tests. The inventory test compares
-the full set of golden file stems against serialized case IDs and explicitly registered typed case IDs, with no overlap.
+cases from `cases.json` and constructs the R-16 Links and marker cases directly in typed tests. The inventory test
+compares the full set of golden file stems against serialized case IDs and explicitly registered typed case IDs, with no
+overlap.
+
 The header part-limit test re-derives the parts of serialized cases from their goldens and checks them against F19 §4.2.
 For `shape-links-r16-trash`, the typed test checks both raw outputs and replaces only the verified detail-40 text with
 `<OS-DETAIL>` for comparison with the single shared golden.
+
+The two marker cases supply a resolved file ID and principal detail 27 through the checked
+`NormalizationCollisionMarker` type. The reference renderer emits a single bracketed marker fragment. The typed golden
+tests append the fixture LF after rendering, so the LF is outside the 50-byte marker limit in F19 §4.6.
 
 ## Layout
 
@@ -36,6 +42,8 @@ For `shape-links-r16-trash`, the typed test checks both raw outputs and replaces
 | `shape-detail-dropped` | C9 | `[body dropped: <reason>]` in place of the fence | `docs/spec/lq/envelope.md:310-311` |
 | `footer-dropped-bodies` | C10 | `dropped: bodies (add --full)` after the warnings and notices | `docs/spec/lq/envelope.md:329-330`, `:332-333` |
 | `detail-missing-ids` | C11 | the resolved rows and the N01, N06 and N12 notices of a detail result | `docs/spec/lq/envelope.md:257-258`; `docs/spec/lq/errors.md:496`, `:501`, `:507` |
+| `r16-marker-qualified-at-limit` | R-16 | the qualified `ambiguous` marker for file `#99` fits at 50 bytes | F18 §4.7 rule 3, F19 §4.6 |
+| `r16-marker-bare-above-limit` | R-16 | the qualified candidate for file `#100` needs 51 bytes, so the bare marker uses 25 bytes | F18 §4.7 rule 3, F19 §4.6 |
 
 ## The input of a case
 

@@ -1704,6 +1704,23 @@ impl std::fmt::Display for LinksHandle {
     }
 }
 
+/// Supplied facts for a file-level ambiguous marker with principal detail 27.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NormalizationCollisionMarker {
+    file_id: u32,
+}
+
+impl NormalizationCollisionMarker {
+    /// Accepts the resolved file's ID if it is in the allocatable node ID range (F08 §2.1).
+    pub fn new(file_id: u32) -> Option<Self> {
+        (1..u32::MAX).contains(&file_id).then_some(Self { file_id })
+    }
+
+    pub(crate) fn handle(self) -> LinksHandle {
+        LinksHandle::File(u64::from(self.file_id))
+    }
+}
+
 /// A combined, resolved Links state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LinksState {
