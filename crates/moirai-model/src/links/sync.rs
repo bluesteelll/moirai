@@ -12,15 +12,29 @@ use crate::err::{Refusal, Res};
 use crate::idem::Cj;
 use crate::links::verbs::live_target;
 use crate::links::{Landing, TreeCtx, add_alias, path_move, rewrite_globs, set_observation};
-use crate::r4::cascade::EpochKind;
-use crate::r4::settle::{Rebind, settle};
+use crate::r4::cascade::{EpochKind, FileNode};
+use crate::r4::settle::{Rebind, SettleOut, rebuild_moves, settle};
 use crate::r4::strings::State as LState;
 use crate::r4::uid::FileStatus;
 use crate::state::{Aspect, EdgeKey, KVal, State};
 use crate::status::Door;
 use crate::tx::{Target, Yield};
-use crate::value::{MoveClass, Nid, Oid, PathVal, Value};
+use crate::value::{MoveClass, Nid, Oid, PathVal, Uid, Value};
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
+
+#[cfg(test)]
+mod tests;
+
+struct PreparedSettle {
+    tip: Option<u64>,
+    snapshot: Rc<State>,
+    revisions: BTreeMap<Nid, u64>,
+    tree: TreeCtx,
+    epoch: EpochKind,
+    explicit_all: bool,
+    out: SettleOut,
+}
 
 /// What a settle wrote, for its yields ([API §12.6]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -94,6 +108,97 @@ fn rebind_obs(
     }
 }
 
+/// Resolves only the source key whose complete ordered conflict supplied the two selectors.
+fn apply_anchor(st: &mut State, snapshot: &State, f: u32, anchor: Uid, side: usize) {
+    let edge = EdgeKey {
+        kind: "at".into(),
+        dst: Nid(f),
+        disc: Some(anchor),
+    };
+    let aspect = Aspect::Edge(edge.clone());
+    let selector =
+        |value: &Option<KVal>| matches!(value, Some(KVal::Edge(props)) if props.anchor.is_some());
+    let mut sources = snapshot.nodes.iter().filter_map(|(n, node)| {
+        let conflict = node.live().then(|| node.conflicts.get(&aspect)).flatten()?;
+        (conflict.class == "FieldEdit" && selector(&conflict.ours) && selector(&conflict.theirs))
+            .then_some((*n, conflict))
+    });
+    let Some((source, conflict)) = sources.next() else {
+        return;
+    };
+    if sources.next().is_some() {
+        return;
+    }
+    let Some(node) = st.nodes.get_mut(&source).filter(|n| n.live()) else {
+        return;
+    };
+    if node.conflicts.get(&aspect) != Some(conflict) {
+        return;
+    }
+    let winner = match side {
+        0 => &conflict.ours,
+        1 => &conflict.theirs,
+        _ => return,
+    };
+    if let Some(KVal::Edge(props)) = winner {
+        node.conflicts.remove(&aspect);
+        node.out.insert(edge, props.clone());
+    }
+}
+
+/// I-F1. Remove duplicate destinations, then propagate a rejection to any write that
+/// depended on the rejected file vacating its current exact key.
+fn accepted_claims(files: &[FileNode], out: &SettleOut) -> BTreeSet<u32> {
+    let live: BTreeMap<_, _> = files
+        .iter()
+        .filter(|f| !f.tombstone && f.status != FileStatus::Removed)
+        .map(|f| (f.n, f))
+        .collect();
+    let writes: BTreeMap<_, _> = out
+        .rebinds
+        .iter()
+        .chain(&out.resolved)
+        .map(|r| (r.n, r.to.as_str()))
+        .chain(out.binds.iter().map(|b| (b.n, b.path.as_str())))
+        .filter_map(|(n, to)| Some((n, (live.get(&n)?.root.as_str(), to))))
+        .collect();
+    let mut holds = BTreeMap::<_, Vec<_>>::new();
+    for (&n, f) in &live {
+        holds
+            .entry((f.root.as_str(), f.path.as_str()))
+            .or_default()
+            .push(n);
+    }
+    let mut counts = BTreeMap::new();
+    for &dest in writes.values() {
+        *counts.entry(dest).or_insert(0_u32) += 1;
+    }
+    let mut dependent = BTreeMap::<_, Vec<_>>::new();
+    let mut rejected = Vec::new();
+    for (&n, dest) in &writes {
+        if counts[dest] > 1 {
+            rejected.push(n);
+            continue;
+        }
+        for &holder in holds.get(dest).into_iter().flatten().filter(|h| **h != n) {
+            if writes.get(&holder).is_some_and(|target| target != dest) {
+                dependent.entry(holder).or_default().push(n);
+            } else {
+                rejected.push(n);
+            }
+        }
+    }
+    let mut accepted: BTreeSet<_> = writes.into_keys().collect();
+    while let Some(n) = rejected.pop() {
+        if accepted.remove(&n)
+            && let Some(next) = dependent.remove(&n)
+        {
+            rejected.extend(next);
+        }
+    }
+    accepted
+}
+
 impl Store {
     /// The file nodes a settle covers: with `scope`, those the scope node's subtree links through `at` edges; with
     /// `all`, every live file node of the view; otherwise every live file node some live node links.
@@ -148,29 +253,28 @@ impl Store {
             .collect()
     }
 
-    /// A settle point over `scope` in the command's tree ([API §12.6]; [40 §4.2]): the resolution, the candidate with
-    /// what the write rule allows, the runtime rows. Returns the candidate, the summary and the runtime updates to
-    /// apply once the commit lands (they are applied by [`Store::land_settle`]).
-    fn settle_cand(
+    /// Resolves the selected files against one versioned view and the command's tree.
+    fn prepare_settle(
         &self,
         caller: &Caller,
         tc: &TreeCtx,
         scope: &[Nid],
         epoch: EpochKind,
-    ) -> Res<(
-        crate::links::FileCand,
-        SyncOut,
-        crate::r4::settle::SettleOut,
-        EpochKind,
-    )> {
+        explicit_all: bool,
+    ) -> PreparedSettle {
         let tip = self.dag.live(&caller.branch).and_then(|r| r.tip);
-        let mut c = self.file_cand(caller, tip);
-        let view = self.view_of(&c.st, tip);
+        let snapshot = self.dag.state_at(tip, &self.alloc);
+        let view = self.view_of(&snapshot, tip);
+        let local = self.dag.local_seqs_all(tip);
+        let revisions = scope
+            .iter()
+            .filter_map(|n| Some((*n, local.get(n)?.0)))
+            .collect();
         let rt = self.files.runtime();
         let p = self.params(tc, &caller.branch, true, &view);
         let ns: Vec<u32> = scope.iter().map(|n| n.0).collect();
         let hlc = self.hlc.peek_commit(self.env.wall_ms);
-        let mut out = settle(
+        let out = settle(
             &ns,
             &view,
             &self.files.fs,
@@ -180,52 +284,89 @@ impl Store {
             &p,
             hlc,
         );
-        // I-F1 at write time ([F18 §2.1]): a settle writes no two re-binds or bindings to one key, and none to a key a
-        // node it does not move holds; such writes are dropped — the conservative answer (the nodes stay as they
-        // resolved), never a silent pair.
-        {
-            let root_of = |n: u32| {
-                view.files
-                    .iter()
-                    .find(|f| f.n == n)
-                    .map_or_else(|| "project".to_string(), |f| f.root.clone())
-            };
-            let writes: Vec<(u32, String)> = out
-                .rebinds
-                .iter()
-                .chain(&out.resolved)
-                .map(|r| (r.n, r.to.clone()))
-                .chain(out.binds.iter().map(|b| (b.n, b.path.clone())))
-                .collect();
-            let moving: BTreeSet<u32> = writes.iter().map(|(n, _)| *n).collect();
-            let mut count: BTreeMap<(String, String), usize> = BTreeMap::new();
-            for (n, to) in &writes {
-                *count.entry((root_of(*n), to.clone())).or_insert(0) += 1;
-            }
-            let held: BTreeSet<(String, String)> = view
-                .files
-                .iter()
-                .filter(|f| {
-                    !f.tombstone && !moving.contains(&f.n) && f.status != FileStatus::Removed
-                })
-                .map(|f| (f.root.clone(), f.path.clone()))
-                .collect();
-            let ok = |n: u32, to: &str| {
-                let k = (root_of(n), to.to_string());
-                count.get(&k) == Some(&1) && !held.contains(&k)
-            };
-            out.rebinds.retain(|r| ok(r.n, &r.to));
-            out.resolved.retain(|r| ok(r.n, &r.to));
-            out.binds.retain(|b| ok(b.n, &b.path));
-            let accepted: BTreeSet<_> = out
-                .resolved
-                .iter()
-                .map(|r| r.n)
-                .chain(out.binds.iter().map(|b| b.n))
-                .collect();
-            out.fileobs
-                .retain(|((n, _), _)| !out.conditional_fileobs.contains(n) || accepted.contains(n));
+        PreparedSettle {
+            tip,
+            snapshot,
+            revisions,
+            tree: tc.clone(),
+            epoch,
+            explicit_all,
+            out,
         }
+    }
+
+    /// Builds the versioned candidate over the branch tip at apply time.
+    fn settle_cand(
+        &self,
+        caller: &Caller,
+        prepared: PreparedSettle,
+        tip: Option<u64>,
+    ) -> Res<(crate::links::FileCand, SyncOut, SettleOut, EpochKind)> {
+        let PreparedSettle {
+            tip: prepared_tip,
+            snapshot,
+            revisions,
+            tree: tc,
+            epoch,
+            explicit_all,
+            mut out,
+        } = prepared;
+        let mut c = self.file_cand(caller, tip);
+        let view = if tip == prepared_tip {
+            self.view_of(&snapshot, tip)
+        } else {
+            self.view_of(&c.st, tip)
+        };
+        let hlc = self.hlc.peek_commit(self.env.wall_ms);
+        let live_revisions = (tip != prepared_tip).then(|| self.dag.local_seqs_all(tip));
+        let current = |n: u32| {
+            let id = Nid(n);
+            revisions.get(&id).is_some_and(|rev| {
+                live_revisions
+                    .as_ref()
+                    .is_none_or(|live| live.get(&id).is_some_and(|s| s.0 == *rev))
+            })
+        };
+        let rebind_targets: BTreeSet<_> = out.rebinds.iter().map(|r| r.n).collect();
+        out.rebinds.retain(|r| current(r.n));
+        out.resolved.retain(|r| current(r.n));
+        out.binds.retain(|b| current(b.n));
+        out.unified
+            .retain(|u| current(u.removed) && current(u.kept));
+        out.pending.retain(|p| current(p.n));
+
+        let accepted = accepted_claims(&view.files, &out);
+        out.rebinds.retain(|r| accepted.contains(&r.n));
+        out.resolved.retain(|r| accepted.contains(&r.n));
+        out.binds.retain(|b| accepted.contains(&b.n));
+        let dependent_rejected =
+            |n: u32| out.conditional_fileobs.contains(&n) && !accepted.contains(&n);
+        out.fileobs
+            .retain(|((n, _), _)| current(*n) && !dependent_rejected(*n));
+        let observed: BTreeSet<_> = out.fileobs.iter().map(|((n, _), _)| *n).collect();
+        let epoch = if epoch == EpochKind::Full
+            && (out
+                .conditional_fileobs
+                .iter()
+                .copied()
+                .any(dependent_rejected)
+                || ((explicit_all || tip != prepared_tip)
+                    && view.files.iter().any(|f| {
+                        if f.tombstone || f.root != "project" {
+                            return false;
+                        }
+                        !current(f.n)
+                            || !out.results.get(&f.n).is_some_and(|result| {
+                                // A resolution may cover the member through a FILEOBS row
+                                // or through unchanged evidence carried by the epoch.
+                                observed.contains(&f.n)
+                                    || (result.fresh && result.at.as_deref() == Some(&f.path))
+                            })
+                    }))) {
+            EpochKind::Partial
+        } else {
+            epoch
+        };
         let mut s = SyncOut::default();
         // `states`: each link's file state after the settle — `ok` for a node this settle re-bound, bound or resolved,
         // else the state it resolved to.
@@ -344,23 +485,46 @@ impl Store {
                 }
             }
         }
-        // LV-004: an anchor conflict keeps the side that resolves `fresh`.
+        // LV-004: an anchor conflict keeps the side that resolves fresh.
         for (f, anchor, side) in &out.anchors {
-            for x in c.st.nodes.values_mut() {
-                let key = x
-                    .out
-                    .keys()
-                    .find(|k| k.kind == "at" && k.dst == Nid(*f) && k.disc == Some(*anchor))
-                    .cloned();
-                let Some(k) = key else { continue };
-                let a = Aspect::Edge(k.clone());
-                if let Some(cf) = x.conflicts.remove(&a) {
-                    let v = if *side == 0 { cf.ours } else { cf.theirs };
-                    if let Some(KVal::Edge(p)) = v {
-                        x.out.insert(k, p);
+            if current(*f) && (!rebind_targets.contains(f) || accepted.contains(f)) {
+                apply_anchor(&mut c.st, &snapshot, *f, *anchor, *side);
+            }
+        }
+        // `files.deletion-inference = main-tree-commits` (I-F7, TR-053): a writer tree of `main` records a deletion
+        // committed in its HEAD.
+        if caller.branch == "main" && tc.writer && crate::links::deletion_inference(&self.conf) {
+            for (n, r) in &out.results {
+                if current(*n)
+                    && r.state == LState::Missing
+                    && r.details.iter().any(|d| d.code == 43)
+                {
+                    let n = Nid(*n);
+                    if c.st.live(n).is_some_and(|file| file.status == "present") {
+                        crate::status::transition(
+                            "artifact",
+                            "present",
+                            "removed",
+                            Door::DeletionInference,
+                        )?;
+                        self.remove_file(&mut c.st, n, "removed", None, None);
                     }
                 }
             }
+        }
+        if tc.writer {
+            let projected_files: Vec<_> =
+                c.st.nodes
+                    .iter()
+                    .filter(|(_, file)| file.kind == "artifact")
+                    .map(|(n, file)| crate::links::file_node(*n, file, 0))
+                    .collect();
+            rebuild_moves(
+                &mut out,
+                &projected_files,
+                &self.files.fs.trees[&tc.root],
+                &self.files.rt,
+            );
         }
         // Automatic `path_moves` entries ([F20 §5.16]): `committed` ones rewrite globs, `observed` ones never do.
         for m in &out.moves {
@@ -381,35 +545,12 @@ impl Store {
                 rewrite_globs(&mut c.st, &m.from, &m.to);
             }
         }
-        // `files.deletion-inference = main-tree-commits` (I-F7, TR-053): a writer tree of `main` records a deletion
-        // committed in its HEAD.
-        if caller.branch == "main" && tc.writer && crate::links::deletion_inference(&self.conf) {
-            for (n, r) in &out.results {
-                if r.state == LState::Missing && r.details.iter().any(|d| d.code == 43) {
-                    let n = Nid(*n);
-                    if c.st.nodes[&n].status == "present" {
-                        crate::status::transition(
-                            "artifact",
-                            "present",
-                            "removed",
-                            Door::DeletionInference,
-                        )?;
-                        self.remove_file(&mut c.st, n, "removed", None, None);
-                    }
-                }
-            }
-        }
         Ok((c, s, out, epoch))
     }
 
     /// Applies a settle's runtime rows ([40 §2.6]; [F11 §12.4]–§12.11): `FILEOBS`, `PENDING` (a row per (node, tree,
     /// from, to), replaced), `FPRINT`, `PREFIXEV`, `DIRMAP`, and the `TREES` row's newest epoch of the scope's kind.
-    fn apply_settle_rows(
-        &mut self,
-        tree: &str,
-        out: crate::r4::settle::SettleOut,
-        epoch: EpochKind,
-    ) {
+    fn apply_settle_rows(&mut self, tree: &str, out: SettleOut, epoch: EpochKind) {
         let hlc = self.hlc.peek(self.env.wall_ms);
         let rt = &mut self.files.rt;
         for (k, row) in out.fileobs {
@@ -522,8 +663,8 @@ impl Store {
         } else {
             EpochKind::Full
         };
-        let (reply, _) =
-            self.land_settle(&caller, ctx, &tc, &ns, epoch, key, payload, "LinksSync")?;
+        let prepared = self.prepare_settle(&caller, &tc, &ns, epoch, all);
+        let (reply, _) = self.apply_settle(&caller, ctx, prepared, key, payload, "LinksSync")?;
         Ok(reply)
     }
 
@@ -541,8 +682,22 @@ impl Store {
         payload: [u8; 16],
         cmd: &'static str,
     ) -> Res<(Reply, Option<u64>)> {
+        let prepared = self.prepare_settle(caller, tc, scope, epoch, false);
+        self.apply_settle(caller, ctx, prepared, key, payload, cmd)
+    }
+
+    fn apply_settle(
+        &mut self,
+        caller: &Caller,
+        ctx: &Ctx,
+        prepared: PreparedSettle,
+        key: Option<([u8; 16], bool)>,
+        payload: [u8; 16],
+        cmd: &'static str,
+    ) -> Res<(Reply, Option<u64>)> {
         let tip = self.dag.live(&caller.branch).and_then(|r| r.tip);
-        let (c, mut summary, out, epoch) = self.settle_cand(caller, tc, scope, epoch)?;
+        let tree = prepared.tree.root.clone();
+        let (c, mut summary, out, epoch) = self.settle_cand(caller, prepared, tip)?;
         let land = Landing {
             caller,
             ctx,
@@ -551,15 +706,26 @@ impl Store {
             cmd,
             origin: Self::named_origin(ctx),
             sym: "tx.links_sync".into(),
-            yields: Vec::new(),
+            yields: vec![sync_yield(&summary)],
         };
         let (mut reply, seq) = self.land_file(land, c, tip, "", 0)?;
         if !ctx.dry {
-            self.apply_settle_rows(&tc.root, out, epoch);
+            self.apply_settle_rows(&tree, out, epoch);
         }
-        summary.commit = seq;
-        reply.yields = vec![sync_yield(&summary)];
-        self.set_recorded_yields(&reply);
+        if let Some(seq) = seq {
+            summary.commit = Some(seq);
+            reply.yields = vec![sync_yield(&summary)];
+            let ref_id = self.branch_ref(&caller.branch).map(|r| r.id);
+            if let Some((k, _)) = key
+                && let Some(e) = self.idem.entries.get_mut(&k)
+                && e.payload == payload
+                && e.branch == caller.branch
+                && Some(e.ref_id) == ref_id
+                && e.commit.is_some_and(|(commit, _)| commit == seq)
+            {
+                e.result.yields.clone_from(&reply.yields);
+            }
+        }
         Ok((reply, seq))
     }
 

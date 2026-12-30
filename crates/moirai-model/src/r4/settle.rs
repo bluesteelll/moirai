@@ -264,7 +264,7 @@ pub struct SettleOut {
     pub pending: Vec<PendingRow>,
     /// `FILEOBS` rows written: (`#F`, tree) → row.
     pub fileobs: Vec<((u32, String), FileObs)>,
-    /// Rows from early binds and conflict resolutions, subject to acceptance of the corresponding write.
+    /// Rows whose observations depend on accepting the corresponding versioned proposal.
     pub(crate) conditional_fileobs: BTreeSet<u32>,
     /// `PREFIXEV` rows written: (tree, root, from/, to/) → the nodes re-bound so far.
     pub prefixev: Vec<(PrefixKey, BTreeSet<u32>)>,
@@ -722,8 +722,6 @@ pub fn settle(
     let t = &fs.trees[tree];
     let mut seen_paths: Vec<String> = Vec::new();
     let mut rooted_paths: BTreeSet<(&str, String)> = BTreeSet::new();
-    // The nodes this settle re-binds on exact evidence, for `PREFIXEV` ([F20 §5.16]: "re-bound exactly").
-    let mut exact_rebinds: BTreeSet<u32> = BTreeSet::new();
     for f in &nodes {
         let p2 = Params {
             siblings: siblings_for(f.n),
@@ -808,20 +806,7 @@ pub fn settle(
             let content = observe_content(fs, tree, &f.root, q, p);
             out.rebinds
                 .push(rebind_of(f, q, relink, content.as_ref(), hist, head));
-            if r.evidence.is_some() && r.guess.is_none() {
-                exact_rebinds.insert(f.n);
-            }
-            for m in &r.committed_moves {
-                let nm = NewMove {
-                    from: m.0.clone(),
-                    to: m.1.clone(),
-                    committed: true,
-                    git: Some(m.2.clone()),
-                };
-                if !out.moves.contains(&nm) {
-                    out.moves.push(nm);
-                }
-            }
+            out.conditional_fileobs.insert(f.n);
         } else if p.settle && !p.writer {
             // A reader tree keeps its observations as `PENDING` rows with their class and token ([F11 §12.6]).
             let seen = match (r.state, &r.at, r.evidence) {
@@ -883,64 +868,8 @@ pub fn settle(
             });
         }
     }
-    // `observed` path_moves entries ([F20 §5.16]): `PREFIXEV` accumulates, across settles, the nodes re-bound exactly
-    // (never a guess policy B applied) from under from/ to to/; an entry is recorded once no linked present node is left
-    // under from/, from/ is absent in T and at least 2 nodes moved.
     if p.settle && p.writer {
-        let mut acc: BTreeMap<(String, String), BTreeSet<u32>> = BTreeMap::new();
-        for rb in out
-            .rebinds
-            .iter()
-            .filter(|rb| exact_rebinds.contains(&rb.n))
-        {
-            let root = by_n
-                .get(&rb.n)
-                .map_or_else(|| "project".to_string(), |g| g.root.clone());
-            for (x, y) in splits(&rb.from, &rb.to) {
-                let key = (tree.to_string(), root.clone(), x.clone(), y.clone());
-                let e = acc
-                    .entry((x, y))
-                    .or_insert_with(|| rt.prefixev.get(&key).cloned().unwrap_or_default());
-                e.insert(rb.n);
-            }
-        }
-        let moved: BTreeMap<u32, String> =
-            out.rebinds.iter().map(|rb| (rb.n, rb.to.clone())).collect();
-        let mut observed: Vec<(String, String)> = Vec::new();
-        for ((x, y), ns) in &acc {
-            let left = view.files.iter().any(|g| {
-                !g.tombstone
-                    && g.status == FileStatus::Present
-                    && moved.get(&g.n).unwrap_or(&g.path).starts_with(x.as_str())
-            });
-            let dir = x.trim_end_matches('/');
-            if ns.len() >= 2 && !left && t.dir_id(dir).is_none() {
-                observed.push((x.clone(), y.clone()));
-            }
-            let root = ns
-                .iter()
-                .find_map(|n| by_n.get(n))
-                .map_or_else(|| "project".to_string(), |g| g.root.clone());
-            out.prefixev
-                .push(((tree.to_string(), root, x.clone(), y.clone()), ns.clone()));
-        }
-        for (x, y) in &observed {
-            let implied = observed.iter().any(|(x2, y2)| {
-                x2.len() < x.len()
-                    && x.starts_with(x2.as_str())
-                    && *y == format!("{y2}{}", &x[x2.len()..])
-            });
-            let recorded = out.moves.iter().any(|m| m.from == *x && m.to == *y);
-            if !implied && !recorded {
-                out.moves.push(NewMove {
-                    from: x.clone(),
-                    to: y.clone(),
-                    committed: false,
-                    git: None,
-                });
-            }
-        }
-        out.moves.sort();
+        rebuild_moves(&mut out, &view.files, t, rt);
     }
     let mut fprints: BTreeMap<_, _> =
         fingerprints_seen(fs, tree, &seen_paths, p.algo, p.max_read_bytes)
@@ -959,6 +888,82 @@ pub fn settle(
     out.fprint = fprints.into_iter().collect();
     out.dirmap = dirmap_rows(t, rt, p);
     out
+}
+
+/// Derives directory evidence from the rebinds this caller accepts. The Store calls this with
+/// the live runtime and the file projection after its accepted versioned writes.
+pub(crate) fn rebuild_moves(out: &mut SettleOut, files: &[FileNode], t: &Tree, rt: &Runtime) {
+    out.moves.clear();
+    out.prefixev.clear();
+    let tree = &t.root;
+    for rb in &out.rebinds {
+        for (from, to, git) in &out.results[&rb.n].committed_moves {
+            let m = NewMove {
+                from: from.clone(),
+                to: to.clone(),
+                committed: true,
+                git: Some(git.clone()),
+            };
+            if !out.moves.contains(&m) {
+                out.moves.push(m);
+            }
+        }
+    }
+
+    // Only exact rebinds add support. The row can already hold contributors from earlier settles.
+    let by_n: BTreeMap<u32, &FileNode> = files.iter().map(|f| (f.n, f)).collect();
+    let mut acc: BTreeMap<(String, String), BTreeSet<u32>> = BTreeMap::new();
+    for rb in out.rebinds.iter().filter(|rb| {
+        let result = &out.results[&rb.n];
+        result.evidence.is_some() && result.guess.is_none()
+    }) {
+        let root = by_n
+            .get(&rb.n)
+            .map_or_else(|| "project".to_string(), |g| g.root.clone());
+        for (x, y) in splits(&rb.from, &rb.to) {
+            let key = (tree.to_string(), root.clone(), x.clone(), y.clone());
+            let e = acc
+                .entry((x, y))
+                .or_insert_with(|| rt.prefixev.get(&key).cloned().unwrap_or_default());
+            e.insert(rb.n);
+        }
+    }
+    let moved: BTreeMap<u32, String> = out.rebinds.iter().map(|rb| (rb.n, rb.to.clone())).collect();
+    let mut observed: Vec<(String, String)> = Vec::new();
+    for ((x, y), ns) in &acc {
+        let left = files.iter().any(|g| {
+            !g.tombstone
+                && g.status == FileStatus::Present
+                && moved.get(&g.n).unwrap_or(&g.path).starts_with(x.as_str())
+        });
+        let dir = x.trim_end_matches('/');
+        if ns.len() >= 2 && !left && t.dir_id(dir).is_none() {
+            observed.push((x.clone(), y.clone()));
+        }
+        let root = ns
+            .iter()
+            .find_map(|n| by_n.get(n))
+            .map_or_else(|| "project".to_string(), |g| g.root.clone());
+        out.prefixev
+            .push(((tree.to_string(), root, x.clone(), y.clone()), ns.clone()));
+    }
+    for (x, y) in &observed {
+        let implied = observed.iter().any(|(x2, y2)| {
+            x2.len() < x.len()
+                && x.starts_with(x2.as_str())
+                && *y == format!("{y2}{}", &x[x2.len()..])
+        });
+        let recorded = out.moves.iter().any(|m| m.from == *x && m.to == *y);
+        if !implied && !recorded {
+            out.moves.push(NewMove {
+                from: x.clone(),
+                to: y.clone(),
+                committed: false,
+                git: None,
+            });
+        }
+    }
+    out.moves.sort();
 }
 
 /// The re-bind of a node to q: the content's `oid` (absent when the content is unavailable, [F20 §2.4]) and the raw
