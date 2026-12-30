@@ -802,6 +802,30 @@ one pair. A witness is `tree <tree>` or `branch <branch>` at either refusal. Eac
 `designations` row gives the entire relation as one designated pair. Parse expectations as
 data and compare them to the typed observations.
 
+## 22c. I-F1 ordinary exact-file reuse
+
+[`if1-file-reuse-v1.cases`](if1-file-reuse-v1.cases) is a standalone WP-21 semantic fixture for
+F18 §2.1, F13 §3.9 (I-F1) and API §12.2. The WP-94 consumer reads this exact path at run time
+and compares parsed expectations to typed observations.
+
+Probe at most 257 bytes and require EOF within 256 bytes. Require exactly nine nonempty
+LF-terminated printable ASCII records, up to 64 bytes before each LF, with one ASCII space
+between tokens. Reject CR, BOM, tabs, leading or trailing padding, blank lines, comments and
+surplus input. Read the literal `if1-file-reuse-v1`, `seed R <path>` and the literal `live 0`,
+then two groups of `add`, `reply <created> <id>` and a `live` record. The basename is 1–32 bytes
+from `[a-z0-9._-]` except `.` and `..`. Both reply records accept `true` or `false`. The first
+reply requires `A`, and the second accepts `A` or `other`. Each post-call observation accepts
+`live 0`, `live 1 A`, `live 1 other` or `live 2 A other`.
+
+`R` labels a synthetic root, and `seed` supplies the parsed basename in one fresh branch/writer
+tree. Each `add` executes a distinct, ordinary single-path `FileAdd` against the same root, path
+bytes and source file. Check the single reply row's path, creation flag and identity. Bind `A`
+to the first returned identity. `other` represents an identity distinct from `A`. Before the
+first call and after each call, independently enumerate the current branch view's `present`
+and `planned` file nodes matching the exact root and path bytes. Compare the node count before
+deduplication and compare the identities separately. The canonical case observes zero nodes
+before the first call, creation with one live node `A`, then reuse with that same live node.
+
 ## 23. I4 parent-depth boundary on a Work ref and at an ordinary merge
 
 [`i4-parent-depth-v1.cases`](i4-parent-depth-v1.cases) is a standalone WP-21 semantic
