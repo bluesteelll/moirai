@@ -1,0 +1,9 @@
+if12-writer-designation-v1
+bind A main false ok true -
+designations A main
+bind B main false binding_conflict 5 tree A
+designations A main
+bind A topic false binding_conflict 5 branch main
+designations A main
+bind B main true ok true A main
+designations B main

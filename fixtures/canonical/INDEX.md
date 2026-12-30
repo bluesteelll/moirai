@@ -768,6 +768,40 @@ discriminator order without duplicates, or `-` for none. `adjacency` gives the o
 only `b` and the adjacency, and unlinking `b` leaves an empty key set and no adjacency. Compare key
 ownership and visible adjacency against their respective observations of the same view.
 
+## 22b. I-F12 ordinary writer designation
+
+[`if12-writer-designation-v1.cases`](if12-writer-designation-v1.cases) is a standalone WP-21
+semantic fixture. The WP-94 consumer reads `fixtures/canonical/if12-writer-designation-v1.cases`
+at test time. F18 §2.12 and §§3.4–3.6, F13 §3.9 (I-F12), API §11.4 and the R-12 row in
+`docs/spec/COVERAGE.md` describe the designation rule and its coverage.
+
+Start with ordinary branches `main` and `topic`, an empty designation relation, and no effective
+`files.main-tree` designation. A and B label distinct synthetic git top-level trees with stable
+symbolic HEADs matching their captured expected refs. Bind A to `main`, refuse B for the already
+designated branch and reject A for `topic` because A is already designated for `main`. Each
+refusal preserves A's designation and names the existing tree or branch, respectively. Replace
+A with B for `main`, with A's `main` pair as the only displacement and B's `main` pair as the
+only remaining designation. Canonical identity, nested-tree exclusion and the same-group
+physical rewrite require dedicated evidence.
+
+Probe at most 513 bytes before decoding and require EOF within 512 bytes. Require exactly nine
+nonempty LF-terminated printable ASCII records, up to 64 bytes before each LF, with one ASCII
+space between tokens. Reject CR, BOM, tabs, leading or trailing padding, blank lines, comments
+and surplus input. Require `if12-writer-designation-v1` followed by the four `bind` and
+`designations` steps in order, one `designations` record immediately after each `bind`.
+
+```text
+bind <tree> <branch> <true|false> ok <true|false> <displaced>
+bind <tree> <branch> <true|false> binding_conflict 5 <witness>
+designations <tree> <branch>
+```
+
+Trees are `A` or `B`, and branches are `main` or `topic`. The input boolean is `replace`, and
+the `ok` boolean is `designated`. A displaced list is `-` for empty or `<tree> <branch>` for
+one pair. A witness is `tree <tree>` or `branch <branch>` at either refusal. Each
+`designations` row gives the entire relation as one designated pair. Parse expectations as
+data and compare them to the typed observations.
+
 ## 23. I4 parent-depth boundary on a Work ref and at an ordinary merge
 
 [`i4-parent-depth-v1.cases`](i4-parent-depth-v1.cases) is a standalone WP-21 semantic
