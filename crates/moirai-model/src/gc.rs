@@ -9,7 +9,7 @@
 
 use crate::api::{Data, Reply, Store};
 use crate::clock::Hlc;
-use crate::dag::Dag;
+use crate::dag::{Dag, RefKind};
 use crate::err::{Refusal, Res};
 use crate::idem;
 use crate::markers::Markers;
@@ -127,6 +127,18 @@ impl Store {
                 .copied()
                 .collect();
         self.pruned.extend(dropped.iter().copied());
+        // A live staged Revert can still need its origin's saved values. The origin remains
+        // publicly pruned: only this in-process operation record is kept by the stage.
+        let staged_origins = self
+            .dag
+            .live_refs()
+            .filter(|r| r.kind == RefKind::Merge)
+            .filter_map(|r| crate::history::newest_staged(&self.dag, r.id))
+            .map(|s| &self.dag.commits[&s])
+            .filter(|c| c.kind == "revert")
+            .filter_map(|c| c.origin)
+            .collect();
+        self.dag.sweep_retained(&self.pruned, &staged_origins);
         let (hlc, wall) = (&self.hlc, self.env.wall_ms);
         for r in self.dag.refs.values_mut() {
             let kept = r.moves.iter().position(|m| hlc.within(wall, m.hlc, expire));

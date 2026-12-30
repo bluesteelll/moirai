@@ -321,6 +321,51 @@ struct Cache {
     checkpoints: VecDeque<u64>,
 }
 
+/// Saved value keys of a live node, with the body represented by its digest.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct RetainedImage {
+    /// The non-default status, fields and counters under the image's schema.
+    pub values: crate::state::Image,
+    /// The body digest, if the node has a body.
+    pub body: Option<[u8; 16]>,
+}
+
+/// A selected ordinary operation recorded by the local commit writer.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum RetainedOp {
+    /// Deletes a live node, saving its complete value image.
+    Delete {
+        /// The node written by the operation.
+        owner: Nid,
+        /// The new tombstone's reason.
+        reason: Option<String>,
+        /// The new tombstone's replacement.
+        replaced_by: Option<Nid>,
+        /// Values of the node at the written first parent.
+        before: RetainedImage,
+    },
+    /// Restores a tombstone with the values that land.
+    Undelete {
+        /// The node written by the operation.
+        owner: Nid,
+        /// The first parent's tombstone reason.
+        reason: Option<String>,
+        /// The first parent's tombstone replacement.
+        replaced_by: Option<Nid>,
+        /// Values of the node at the new commit.
+        image: RetainedImage,
+    },
+    /// Updates the status and resolution of a live file owner.
+    SetStatus {
+        /// The node written by the operation.
+        owner: Nid,
+        /// The explicit old (status, resolution) pair, including defaults.
+        old: (String, String),
+        /// The explicit new (status, resolution) pair.
+        new: (String, String),
+    },
+}
+
 /// The commit DAG and the refs of one store.
 #[derive(Debug, Default)]
 pub struct Dag {
@@ -330,6 +375,8 @@ pub struct Dag {
     pub refs: BTreeMap<u32, Ref>,
     /// The seq of each commit id, the first commit with that id ([F07 §3.1]: ids are unique in a store).
     by_id: BTreeMap<[u8; 32], u64>,
+    /// Nonempty ordinary operation records, by the sequence of the published commit.
+    retained: BTreeMap<u64, Rc<[RetainedOp]>>,
     cache: RefCell<Cache>,
     /// First-parent depth of each commit (a root is 0).
     fp_depth: BTreeMap<u64, u32>,
@@ -347,6 +394,7 @@ impl Clone for Dag {
             commits: self.commits.clone(),
             refs: self.refs.clone(),
             by_id: self.by_id.clone(),
+            retained: self.retained.clone(),
             cache: RefCell::new(self.cache.borrow().clone()),
             fp_depth: self.fp_depth.clone(),
             max_depth: self.max_depth,
@@ -390,7 +438,12 @@ impl Dag {
 
     /// Adds a commit and indexes it: its first-parent depth and jump pointers, and the nodes whose existence or status
     /// its changeset changes. Its parents must be in the DAG already.
-    pub fn insert(&mut self, mut c: Commit) {
+    pub fn insert(&mut self, c: Commit) {
+        self.insert_with_retained(c, Vec::new());
+    }
+
+    /// Indexes a commit and any operations retained by the local writer in the same insertion.
+    pub(crate) fn insert_with_retained(&mut self, mut c: Commit, ops: Vec<RetainedOp>) {
         let seq = c.seq;
         // gen = 1 + max gen of the actual parents, 1 for a root ([F12 §4.1]).
         c.generation = 1 + c
@@ -423,6 +476,34 @@ impl Dag {
         }
         self.by_id.entry(c.id).or_insert(seq);
         self.commits.insert(seq, c);
+        if !ops.is_empty() {
+            self.retained.insert(seq, Rc::from(ops));
+        }
+    }
+
+    /// The saved operations by internal sequence, including an origin retained by a live stage.
+    pub(crate) fn retained_at(&self, seq: u64) -> Option<&[RetainedOp]> {
+        self.retained.get(&seq).map(Rc::as_ref)
+    }
+
+    /// Drops publicly pruned payloads whose last stage no longer needs them.
+    pub(crate) fn sweep_retained(
+        &mut self,
+        pruned: &BTreeSet<u64>,
+        staged_origins: &BTreeSet<u64>,
+    ) {
+        self.retained
+            .retain(|seq, _| !pruned.contains(seq) || staged_origins.contains(seq));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn retained_at_mut(&mut self, seq: u64) -> Option<&mut [RetainedOp]> {
+        self.retained.get_mut(&seq).map(Rc::make_mut)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn clear_retained_ops(&mut self) {
+        self.retained.clear();
     }
 
     /// Whether `d` lies on the first-parent chain of `c` (`d = c` included).
@@ -656,10 +737,11 @@ impl Dag {
     }
 
     /// The bytes the commits and the DAG's indexes hold ([`crate::heap`]): every commit with its net changeset, the
-    /// first-parent depths and jump pointers, and the hold index.
+    /// retained operations, first-parent depths and jump pointers, and the hold index.
     pub fn commit_bytes(&self) -> usize {
         use crate::heap::Heap;
         self.commits.heap()
+            + self.retained.heap()
             + self.fp_depth.heap()
             + self.fp_jump.heap()
             + self.hold_ix.heap()

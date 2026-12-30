@@ -12,7 +12,9 @@ pub(crate) use image::ForeignBinding;
 pub use image::{ForeignAdmission, ForeignAdmissionError, ForeignNodeRemoval, ForeignOutcome};
 
 use crate::api::{Caller, Ctx, Data, MarkerOut, Outcome, Reply, Store};
-use crate::dag::{Commit, Dag, MoveReason, Ref, RefKind, RefMove, Stage};
+use crate::dag::{
+    Commit, Dag, MoveReason, Ref, RefKind, RefMove, RetainedImage, RetainedOp, Stage,
+};
 use crate::derived;
 use crate::err::{Kv, Refusal, Res};
 use crate::idem::{Cj, Recorded, ResultItem};
@@ -265,11 +267,115 @@ fn map_nids(st: &mut State, f: &dyn Fn(Nid) -> Nid) {
     }
 }
 
+impl RetainedImage {
+    fn capture(schema: &crate::schema::Schema, node: &Node) -> Self {
+        let mut values = crate::canon::node_image(schema, node);
+        values.remove(&Aspect::Body);
+        Self {
+            values,
+            body: node.body.as_ref().map(crate::canon::body_hash),
+        }
+    }
+
+    fn restore(&self, schema: &crate::schema::Schema, node: &mut Node) {
+        let projected = crate::canon::node_image(schema, node);
+        for key in projected.into_keys() {
+            if key != Aspect::Body && !self.values.contains_key(&key) {
+                node.put_value(schema, &key, None);
+            }
+        }
+        for (key, value) in &self.values {
+            node.put_value(schema, key, Some(value.clone()));
+        }
+        // Keep only the historical body for the recorded digest. The merge and reads
+        // still apply the Store's dropped-body rules to that digest.
+        if node.body.as_ref().map(crate::canon::body_hash) != self.body {
+            node.body = None;
+        }
+    }
+}
+
+/// Captures selected F06 operations from the actual written first parent and landed state.
+pub(crate) fn retained_local_operations(c: &Commit, p: &State, q: &State) -> Vec<RetainedOp> {
+    let resolved: BTreeSet<_> = c.resolves.iter().map(|(key, _)| key).collect();
+    let file_rm = c.stmt_origin == "file-verb" && c.stmt_sym.as_deref() == Some("rm");
+    c.changeset
+        .iter()
+        .filter_map(|(key, (old, new))| {
+            let Key::Node(owner, aspect) = key else {
+                return None;
+            };
+            if resolved.contains(key) {
+                return None;
+            }
+            match (aspect, old, new) {
+                (
+                    Aspect::Existence,
+                    KState::Plain(Some(KVal::Live(_))),
+                    KState::Plain(Some(KVal::Deleted {
+                        reason,
+                        replaced_by,
+                        ..
+                    })),
+                ) => Some(RetainedOp::Delete {
+                    owner: *owner,
+                    reason: reason.clone(),
+                    replaced_by: *replaced_by,
+                    before: RetainedImage::capture(&p.schema, &p.nodes[owner]),
+                }),
+                (
+                    Aspect::Existence,
+                    KState::Plain(Some(KVal::Deleted {
+                        reason,
+                        replaced_by,
+                        ..
+                    })),
+                    KState::Plain(Some(KVal::Live(_))),
+                ) => Some(RetainedOp::Undelete {
+                    owner: *owner,
+                    reason: reason.clone(),
+                    replaced_by: *replaced_by,
+                    image: RetainedImage::capture(&q.schema, &q.nodes[owner]),
+                }),
+                (Aspect::Status, KState::Plain(_), KState::Plain(_)) if file_rm => {
+                    let before = p.live(*owner)?;
+                    let after = q.live(*owner)?;
+                    (before.uid == after.uid).then(|| RetainedOp::SetStatus {
+                        owner: *owner,
+                        old: (before.status.clone(), before.resolution.clone()),
+                        new: (after.status.clone(), after.resolution.clone()),
+                    })
+                }
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+fn restore_tomb_facts(
+    state: &mut Rc<State>,
+    owner: Nid,
+    reason: &Option<String>,
+    replaced_by: Option<Nid>,
+) {
+    let tomb = state.nodes[&owner]
+        .tomb
+        .as_ref()
+        .expect("the retained operation has a tombstone side");
+    if tomb.reason != *reason || tomb.replaced_by != replaced_by {
+        Rc::make_mut(state).nodes.get_mut(&owner).unwrap().tomb = Some(Tomb {
+            reason: reason.clone(),
+            replaced_by,
+        });
+    }
+}
+
 /// The base and src states of a revert or cherry-pick of `c` (DM-003 to DM-005): the states of the commit's first parent
 /// and of the commit, swapped for a revert. A revert never makes a node `absent` (DM-017): on its src, a node c brought
 /// into being reads as the tombstone the inverse `Delete` writes (empty reason, no replacement; the keys [F07 §6.4]
 /// keeps, an artifact's title its last `path` text), or as c left it when c landed a tombstone from the absent state;
-/// its out-edges go, as c's `AddEdge` ops invert to removals. The cached src state is copied only for such nodes.
+/// its out-edges go, as c's `AddEdge` ops invert to removals. A retained existence operation supplies its inverse's
+/// value keys and tombstone facts. Other keys and the body at the recorded digest come from the historical states.
 // rule: DM-003, DM-004, DM-005, DM-017
 pub(crate) fn pick_states(
     dag: &Dag,
@@ -279,9 +385,36 @@ pub(crate) fn pick_states(
 ) -> (Rc<State>, Rc<State>) {
     let p1 = dag.commits[&c].parents.first().copied();
     let (base_at, src_at) = if revert { (Some(c), p1) } else { (p1, Some(c)) };
-    let b = dag.state_at(base_at, alloc);
+    let mut b = dag.state_at(base_at, alloc);
     let mut t = dag.state_at(src_at, alloc);
     if revert {
+        for op in dag.retained_at(c).into_iter().flatten() {
+            match op {
+                RetainedOp::Delete {
+                    owner,
+                    reason,
+                    replaced_by,
+                    before,
+                } => {
+                    restore_tomb_facts(&mut b, *owner, reason, *replaced_by);
+                    let source = Rc::make_mut(&mut t);
+                    let node = source
+                        .nodes
+                        .get_mut(owner)
+                        .expect("a retained Delete has a live first parent");
+                    before.restore(&source.schema, node);
+                }
+                RetainedOp::Undelete {
+                    owner,
+                    reason,
+                    replaced_by,
+                    ..
+                } => {
+                    restore_tomb_facts(&mut t, *owner, reason, *replaced_by);
+                }
+                RetainedOp::SetStatus { .. } => {}
+            }
+        }
         let born: Vec<Nid> = b
             .nodes
             .keys()
@@ -389,6 +522,20 @@ fn map_key(k: &Key, f: &dyn Fn(Nid) -> Nid) -> Key {
 }
 
 impl Store {
+    /// Borrows saved ordinary operations by exact full ID while that commit is available to History.
+    #[cfg_attr(
+        not(test),
+        allow(dead_code, reason = "used by in-process Model witnesses")
+    )]
+    pub(crate) fn retained_operations(&self, id: &[u8; 32]) -> Option<&[RetainedOp]> {
+        let seq = self.dag.seq_of(id)?;
+        let c = self.dag.commits.get(&seq)?;
+        if c.id != *id || self.pruned.contains(&seq) {
+            return None;
+        }
+        self.dag.retained_at(seq)
+    }
+
     /// The `#N` the store's `UIDX` gives a uid.
     fn uidx(&self, u: Uid) -> Option<Nid> {
         self.alloc.uidx.get(&u).copied()
@@ -891,6 +1038,13 @@ impl Store {
         idem: Option<([u8; 16], [u8; 16])>,
         restage: Option<&str>,
     ) -> Res<Landed> {
+        #[cfg(test)]
+        if plan.stage.as_ref().and_then(|stage| stage.base).is_some()
+            && let Some(seq) = data.sync.as_ref().and_then(|sync| sync.commit)
+            && let Some(reject) = AFTER_FORCED_SYNC.take()
+        {
+            return Err(reject(self, seq));
+        }
         let lm = self.landing_map(&plan.m.st, &plan.fresh)?;
         data.conflicts = self.conflicts_out(&plan.m.conflicts, &lm);
         data.violations = self.violations_out(&plan.m.violations, &lm);
@@ -2406,4 +2560,13 @@ fn conflicted_src(src: &str, keys: Vec<String>, sync: Option<&SyncOut>) -> Refus
         Kv::List(keys.into_iter().take(10).map(Kv::Str).collect()),
     )
     .key("sync", sync)
+}
+
+#[cfg(test)]
+type AfterForcedSync = Box<dyn FnOnce(&Store, u64) -> Refusal>;
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static AFTER_FORCED_SYNC: std::cell::RefCell<Option<AfterForcedSync>> =
+        const { std::cell::RefCell::new(None) };
 }
