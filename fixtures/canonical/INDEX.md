@@ -752,6 +752,22 @@ same adjacency as the historical commit and its own changed title. The historica
 retains its original adjacency and title. These are visible graph observations. The product
 CSR representation and its dedicated verification remain under the gates in F13 §3.2.
 
+## 22a. I-F3 anchor adjacency across two unlinks
+
+[`if3-anchor-adjacency-v1.cases`](if3-anchor-adjacency-v1.cases) is a standalone WP-21 semantic
+fixture for F18 §2.3, F08 §8.4.6 and F13 I-F3. The WP-94 test reads this exact path at run time.
+Probe at most 257 bytes and require EOF within 256 bytes. Require 11 nonempty LF-terminated
+printable ASCII records, up to 64 bytes before each LF, with one ASCII space between tokens. Reject
+CR, BOM, tabs, padding, blank lines, comments and surplus input. Read `if3-anchor-adjacency-v1`,
+`roles S D` and `link S at D a b`, then the initial observations, `unlink S at D a` and the partial
+observations, and `unlink S at D b` and the final observations. `S` is a live Task, `D` a distinct
+live file node, and `a` and `b` are distinct synthetic anchor labels. For each state, `keys` gives
+the complete pair's discriminator-to-owner rows as `S:at:D:<disc>=<owner>` in ascending
+discriminator order without duplicates, or `-` for none. `adjacency` gives the observed pair
+`S:at:D` or `-` for absence. Two keyed owners establish the initial adjacency, unlinking `a` leaves
+only `b` and the adjacency, and unlinking `b` leaves an empty key set and no adjacency. Compare key
+ownership and visible adjacency against their respective observations of the same view.
+
 ## 23. I4 parent-depth boundary on a Work ref and at an ordinary merge
 
 [`i4-parent-depth-v1.cases`](i4-parent-depth-v1.cases) is a standalone WP-21 semantic

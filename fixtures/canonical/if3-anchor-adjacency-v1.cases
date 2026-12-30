@@ -1,0 +1,11 @@
+if3-anchor-adjacency-v1
+roles S D
+link S at D a b
+initial keys S:at:D:a=a S:at:D:b=b
+initial adjacency S:at:D
+unlink S at D a
+partial keys S:at:D:b=b
+partial adjacency S:at:D
+unlink S at D b
+final keys -
+final adjacency -
