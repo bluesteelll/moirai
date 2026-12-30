@@ -776,13 +776,14 @@ at test time. F18 §2.12 and §§3.4–3.6, F13 §3.9 (I-F12), API §11.4 and th
 `docs/spec/COVERAGE.md` describe the designation rule and its coverage.
 
 Start with ordinary branches `main` and `topic`, an empty designation relation, and no effective
-`files.main-tree` designation. A and B label distinct synthetic git top-level trees with stable
-symbolic HEADs matching their captured expected refs. Bind A to `main`, refuse B for the already
-designated branch and reject A for `topic` because A is already designated for `main`. Each
-refusal preserves A's designation and names the existing tree or branch, respectively. Replace
-A with B for `main`, with A's `main` pair as the only displacement and B's `main` pair as the
-only remaining designation. Canonical identity, nested-tree exclusion and the same-group
-physical rewrite require dedicated evidence.
+`files.main-tree` designation. A and B label distinct synthetic top-level trees with no Git
+state. Bind A to `main`, refuse B for the already designated branch and reject A for `topic`
+because A is already designated for `main`. Each refusal preserves A's designation and names
+the existing tree or branch, respectively. Replace A with B for `main`, with A's `main` pair as
+the only displacement and B's `main` pair as the only remaining designation. A keeps its
+`main` target with the designation flag cleared. Both trees have absent captured refs and bases
+throughout. Canonical identity, nested-tree exclusion and the same-group physical rewrite
+require dedicated evidence.
 
 Probe at most 513 bytes before decoding and require EOF within 512 bytes. Require exactly nine
 nonempty LF-terminated printable ASCII records, up to 64 bytes before each LF, with one ASCII
