@@ -355,8 +355,8 @@ mextra       = <the extra the table below gives for the state>
    marker and no legend prints a command that accepts a guess ([41 M6], [40 §6.2]).
 5. **Limit**: every marker is at most 50 B ([AR §8.3] TOKENS row "Link marker"; pass 1, A1-29). With a path cut to 20 B,
    a score of 4 B, a `<c8>` of 9 B and a handle of at most 11 B (`#4294967295`), the forms above are at most 49 B, except
-   the qualified `ambiguous (normalization collision)`, which rule 1's fallback replaces by the bare state. The goldens
-   (GT12, WP-71a) check every marker against 50 B (open point 23).
+   the qualified `ambiguous (normalization collision)`. Its table row uses the bare state when the full qualified marker
+   exceeds 50 B. The goldens (GT12, WP-71a) check every marker against 50 B (open point 23).
 
 ### 4.7 The proposed marker and the proposed line
 
@@ -1312,7 +1312,7 @@ and [AR §13], not here. The display spelling inside LQ replacement texts is `HO
     withdrawn. The shapes are shortened instead, so that every marker meets [AR §8.3]'s ≤ 50 B at the widest handle: the
     `moved-needs-confirm` marker drops the candidate path (which the `verify` command prints; [40 §6.2]'s `moved? ->
     storage-v2.md` example is informative and has a 3-digit id), and an `ambiguous` marker whose qualified form would
-    exceed 50 B prints the bare state (only `ambiguous (normalization collision)` with a handle of 9 or more digits). No
+    exceed 50 B prints the bare state, as specified by the `ambiguous` row in §4.6. No
     owner decision is needed; if the owner prefers the richer shapes, [AR §8.3] must change at WP-81a.
 24. **Examples are illustrative** (reviews A-m3, S-08). The layouts of [40 §3.8], [AR §7.1]'s example I/O and [50 §2.9]
     are re-counted and re-spelled in the goldens from §4 and [LQ/envelope]; text commits are `c<8 hex>` and JSON commits `c`
