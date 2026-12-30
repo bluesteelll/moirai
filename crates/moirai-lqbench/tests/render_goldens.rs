@@ -20,22 +20,26 @@ use moirai_lqbench::input::{
     DiffAspect, DiffChange, DiffContent, DiffDropped, DiffMode, DiffOrigin, DiffRow, DiffSide,
     Dirty, DropReason, Files, Flag, Footer, GitCommit, Header, Input, LinksAction, LinksHandle,
     LinksPart, LinksRow, LinksSource, LinksState, NamedDisplayContext, NamedDisplayFacts,
-    NamedDisplayKind, NamedDisplayOccurrence, NodeRow, Recompute, ResolvedHead, Row, Shape,
-    ShortRef, Tombstone, TreeAccess, Value as LqValue, View, ViolationFacts,
+    NamedDisplayKind, NamedDisplayOccurrence, NodeRow, NormalizationCollisionMarker, Recompute,
+    ResolvedHead, Row, Shape, ShortRef, Tombstone, TreeAccess, Value as LqValue, View,
+    ViolationFacts,
 };
 use moirai_lqbench::render::{
     DetailUidDisplay, NodeExtraBodyDisplay, PageDisplay, ProjectedBody, TableBodyDisplay, render,
     render_compact_nodes, render_compact_nodes_with_budget_use,
     render_compact_nodes_with_extra_bodies, render_compact_nodes_with_extras, render_compact_tree,
-    render_compact_with_page_display, render_for_read, render_with_budget_use,
-    render_with_detail_uids, render_with_hints, render_with_node_extra_bodies,
-    render_with_page_display, render_with_search, render_with_table_bodies,
+    render_compact_with_page_display, render_for_read, render_normalization_collision_marker,
+    render_with_budget_use, render_with_detail_uids, render_with_hints,
+    render_with_node_extra_bodies, render_with_page_display, render_with_search,
+    render_with_table_bodies,
 };
 use moirai_lqbench::shape::{render_body, render_table};
 use serde_json::{Map, Value, json};
 
 const R16_LINKS_DETAIL_GOLDEN_ID: &str = "shape-links-r16-detail";
 const R16_LINKS_TRASH_GOLDEN_ID: &str = "shape-links-r16-trash";
+const R16_MARKER_QUALIFIED_GOLDEN_ID: &str = "r16-marker-qualified-at-limit";
+const R16_MARKER_BARE_GOLDEN_ID: &str = "r16-marker-bare-above-limit";
 
 fn render_dir() -> PathBuf {
     let root = env!("CARGO_MANIFEST_DIR");
@@ -219,7 +223,12 @@ fn every_case_has_a_golden_and_every_golden_a_case() {
     for id in all.keys() {
         case_ids.insert(id.clone());
     }
-    for id in [R16_LINKS_DETAIL_GOLDEN_ID, R16_LINKS_TRASH_GOLDEN_ID] {
+    for id in [
+        R16_LINKS_DETAIL_GOLDEN_ID,
+        R16_LINKS_TRASH_GOLDEN_ID,
+        R16_MARKER_QUALIFIED_GOLDEN_ID,
+        R16_MARKER_BARE_GOLDEN_ID,
+    ] {
         assert!(
             case_ids.insert(id.to_owned()),
             "duplicate golden case ID {id}"
@@ -3005,6 +3014,32 @@ fn links_r16_moved_needs_confirm_state_bytes() {
         "verify #N: moirai file where N --evidence\n",
     );
     assert_rendered_text("moved-needs-confirm Links state", &render(&witness), want);
+}
+
+#[test]
+fn r16_normalization_collision_marker_qualified_at_limit() {
+    let facts = NormalizationCollisionMarker::new(99).expect("#99 is an allocatable file ID");
+    let marker = render_normalization_collision_marker(facts);
+    let id = R16_MARKER_QUALIFIED_GOLDEN_ID;
+    assert_rendered_text(id, &format!("{marker}\n"), &golden_text(id));
+    assert_eq!(marker.len(), 50);
+}
+
+#[test]
+fn r16_normalization_collision_marker_bare_above_limit() {
+    let facts = NormalizationCollisionMarker::new(100).expect("#100 is an allocatable file ID");
+    let marker = render_normalization_collision_marker(facts);
+    let id = R16_MARKER_BARE_GOLDEN_ID;
+    assert_rendered_text(id, &format!("{marker}\n"), &golden_text(id));
+    assert_eq!(marker.len(), 25);
+}
+
+#[test]
+fn r16_normalization_collision_marker_file_id_domain() {
+    assert!(NormalizationCollisionMarker::new(0).is_none());
+    assert!(NormalizationCollisionMarker::new(1).is_some());
+    assert!(NormalizationCollisionMarker::new(u32::MAX - 1).is_some());
+    assert!(NormalizationCollisionMarker::new(u32::MAX).is_none());
 }
 
 #[test]
