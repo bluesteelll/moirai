@@ -264,8 +264,10 @@ pub struct SettleOut {
     pub pending: Vec<PendingRow>,
     /// `FILEOBS` rows written: (`#F`, tree) → row.
     pub fileobs: Vec<((u32, String), FileObs)>,
-    /// Rows dependent on a versioned proposal. True records a current stat at the chosen target in this tree.
-    pub(crate) conditional_fileobs: BTreeMap<u32, bool>,
+    /// Rows dependent on accepting the corresponding versioned proposal.
+    pub(crate) conditional_fileobs: BTreeSet<u32>,
+    /// Current observations of the resolved file path or a proposal's chosen target in this tree.
+    pub(crate) observed_fileobs: BTreeSet<u32>,
     /// `PREFIXEV` rows written: (tree, root, from/, to/) → the nodes re-bound so far.
     pub prefixev: Vec<(PrefixKey, BTreeSet<u32>)>,
     /// `FPRINT` rows: the fingerprint of every text content the settle read at a node's path, by `oid` ([40 §2.5],
@@ -560,7 +562,8 @@ fn early_fileobs(
         };
         content.apply(&mut row, &f.root, path, p, hlc);
         out.fileobs.push(((f.n, tree.to_string()), row));
-        out.conditional_fileobs.insert(f.n, true);
+        out.conditional_fileobs.insert(f.n);
+        out.observed_fileobs.insert(f.n);
     }
 }
 
@@ -594,7 +597,6 @@ fn row_after(
         State::MovedNeedsConfirm if r.guess.is_some() => r.at.clone(),
         _ => None,
     };
-    let present_at_own = r.state == State::Ok;
     let mut row = old;
     let observed = if let Some(q) = &at
         && let Some(content) = observe_content(fs, tree, &f.root, q, p)
@@ -605,10 +607,7 @@ fn row_after(
     } else {
         false
     };
-    if present_at_own {
-        row.verified_at = hlc;
-        row.missing_since = 0;
-    } else if r.state == State::Missing {
+    if r.state == State::Missing {
         if row.missing_since == 0 {
             row.missing_since = hlc;
         }
@@ -851,9 +850,16 @@ pub fn settle(
                 }
             }
         }
-        let (row, observed) = row_after(f, &r, fs, tree, rt, hlc, p, promotion_ok);
-        if out.rebinds.last().is_some_and(|rb| rb.n == f.n) {
-            out.conditional_fileobs.insert(f.n, observed);
+        let (mut row, observed) = row_after(f, &r, fs, tree, rt, hlc, p, promotion_ok);
+        let rebind = out.rebinds.last().is_some_and(|rb| rb.n == f.n);
+        if rebind {
+            out.conditional_fileobs.insert(f.n);
+        }
+        if observed && (rebind || r.state == State::Ok) {
+            out.observed_fileobs.insert(f.n);
+            if !rebind {
+                row.verified_at = hlc;
+            }
         }
         out.fileobs.push(((f.n, tree.to_string()), row));
         out.results.insert(f.n, r);

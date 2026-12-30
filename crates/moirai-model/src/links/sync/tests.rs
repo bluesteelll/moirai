@@ -755,12 +755,16 @@ fn assert_partial(s: &S, old_full: u64, excluded: &[(Nid, FileObs)]) {
 }
 
 fn two_files() -> (S, Nid, Nid, Nid, Nid) {
+    two_files_at("a.md")
+}
+
+fn two_files_at(a_path: &str) -> (S, Nid, Nid, Nid, Nid) {
     let (mut s, source, other) = init(&[
-        ("a.md", "First independently identified document.\n", 71),
+        (a_path, "First independently identified document.\n", 71),
         ("b.md", "Second independently identified document.\n", 72),
         ("c.md", "New independent project member.\n", 73),
     ]);
-    let a = link_file(&mut s, source, "a.md");
+    let a = link_file(&mut s, source, a_path);
     let b = link_file(&mut s, source, "b.md");
     s.ok(sync(None, true), ctx());
     assert!(full(&s) > 0);
@@ -800,7 +804,7 @@ fn explicit_all_changes(add_member: bool) {
     if !add_member {
         assert_eq!(prepared.out.results[&a.0].state, LState::Ok);
         assert!(prepared.out.fileobs.iter().any(|((n, _), _)| *n == a.0));
-        assert!(!prepared.out.conditional_fileobs.contains_key(&a.0));
+        assert!(!prepared.out.conditional_fileobs.contains(&a.0));
     }
     let b_move = exact(&s, &prepared, b, "b.md", "b-next.md");
     let excluded = if add_member {
@@ -902,25 +906,49 @@ fn duplicate_all(public: bool) {
     assert_partial(&s, old_full, &excluded);
 }
 
-fn explicit_all_requires_usable_observations(unavailable: bool) {
-    let (mut s, _, _, a, b) = two_files();
+fn explicit_all_requires_usable_observations(equivalent: bool, unavailable: bool) {
+    let (a_from, a_at) = if equivalent {
+        ("caf\u{e9}.md", "cafe\u{301}.md")
+    } else {
+        ("a.md", "a.md")
+    };
+    let (mut s, _, _, a, b) = two_files_at(a_from);
+    assert_eq!(
+        cold(&s, tip(&s)).nodes[&a].fields["path"],
+        Value::Path(path(a_from))
+    );
     let old_full = full(&s);
     let old = fileobs(&s, a).clone();
     clock(&mut s, 1000);
 
     let mut ops = vec![mv("b.md", "b-next.md")];
+    if equivalent {
+        ops.push(mv(a_from, a_at));
+    }
     if unavailable {
         ops.push(TreeOp::Deny {
-            path: "a.md".into(),
+            path: a_at.into(),
             on: true,
         });
     }
     tree(&mut s, ops);
+    let fs = &s.st.files.fs.trees[TREE];
+    if equivalent {
+        assert_eq!(fs.stat(a_from), StatOut::Absent);
+    }
+    if unavailable {
+        assert_eq!(fs.stat(a_at), StatOut::Denied);
+    } else {
+        let StatOut::Present(stat) = fs.stat(a_at) else {
+            panic!("readable chosen path must have current stat evidence");
+        };
+        assert!(old.file_id.as_ref().unwrap().same(&stat.id));
+    }
     git(
         &mut s,
         2,
         Some(1),
-        &[("a.md", 71), ("b-next.md", 72), ("c.md", 73)],
+        &[(a_from, 71), ("b-next.md", 72), ("c.md", 73)],
     );
     let parent = tip(&s);
     let (_, p) = prepare(&s, None, true);
@@ -929,14 +957,17 @@ fn explicit_all_requires_usable_observations(unavailable: bool) {
     for n in [a, b] {
         assert_eq!(revision(&s, parent, n), p.revisions[&n]);
     }
-    assert_eq!(
-        p.out.results[&a.0].state,
-        if unavailable {
-            LState::Unverified
-        } else {
-            LState::Ok
-        }
-    );
+    let classification = if unavailable && !equivalent {
+        LState::Unverified
+    } else {
+        LState::Ok
+    };
+    let result = &p.out.results[&a.0];
+    assert_eq!(result.state, classification);
+    if equivalent {
+        assert_eq!(result.at.as_deref(), Some(a_at));
+        assert!(result.details.iter().any(|detail| detail.code == 3));
+    }
     let projected = p
         .out
         .fileobs
@@ -945,13 +976,15 @@ fn explicit_all_requires_usable_observations(unavailable: bool) {
         .expect("settle carries A's diagnostic or verified row")
         .clone();
     if unavailable {
-        assert_eq!(projected.verified_at, old.verified_at);
         assert_eq!(projected.file_id, old.file_id);
         assert_eq!(projected.readback, old.readback);
-        assert!(matches!(
-            projected.recorded.as_ref(),
-            Some((LState::Unverified, _))
-        ));
+        assert_eq!(
+            projected.recorded.as_ref().map(|(state, _)| *state),
+            Some(classification)
+        );
+    } else {
+        assert_eq!(projected.readback.as_ref().unwrap().disk_path, a_at);
+        assert!(projected.verified_at > old.verified_at);
     }
     let b_move = exact(&s, &p, b, "b.md", "b-next.md");
     let reply = s.ok(sync(None, true), ctx());
@@ -964,6 +997,11 @@ fn explicit_all_requires_usable_observations(unavailable: bool) {
         "A's actual FILEOBS projection was retained"
     );
     if unavailable {
+        assert_eq!(
+            (fileobs(&s, a).verified_at, full(&s)),
+            (old.verified_at, old_full),
+            "unavailable file advanced FILEOBS or Full verification"
+        );
         assert_eq!(
             fileobs(&s, a).verified_at.max(full(&s)),
             old.verified_at.max(old_full),
@@ -984,8 +1022,10 @@ fn settle_full_epoch_excludes_new_unobserved_files() {
     explicit_all_changes(false);
     duplicate_all(false);
     duplicate_all(true);
-    explicit_all_requires_usable_observations(false);
-    explicit_all_requires_usable_observations(true);
+    for equivalent in [false, true] {
+        explicit_all_requires_usable_observations(equivalent, false);
+        explicit_all_requires_usable_observations(equivalent, true);
+    }
     let (mut s, _, _, a, b) = two_files();
     let old_full = full(&s);
     clock(&mut s, 1000);

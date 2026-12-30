@@ -340,13 +340,13 @@ impl Store {
         out.resolved.retain(|r| accepted.contains(&r.n));
         out.binds.retain(|b| accepted.contains(&b.n));
         let dependent_rejected =
-            |n: u32| out.conditional_fileobs.contains_key(&n) && !accepted.contains(&n);
+            |n: u32| out.conditional_fileobs.contains(&n) && !accepted.contains(&n);
         out.fileobs
             .retain(|((n, _), _)| current(*n) && !dependent_rejected(*n));
         let epoch = if epoch == EpochKind::Full
             && (out
                 .conditional_fileobs
-                .keys()
+                .iter()
                 .copied()
                 .any(dependent_rejected)
                 || ((explicit_all || tip != prepared_tip)
@@ -354,12 +354,7 @@ impl Store {
                         if f.tombstone || f.status == FileStatus::Removed || f.root != "project" {
                             return false;
                         }
-                        !current(f.n)
-                            || !out.results.get(&f.n).is_some_and(|result| {
-                                (result.state == LState::Ok && result.at.is_some())
-                                    || (accepted.contains(&f.n)
-                                        && out.conditional_fileobs.get(&f.n) == Some(&true))
-                            })
+                        !current(f.n) || !out.observed_fileobs.contains(&f.n)
                     }))) {
             EpochKind::Partial
         } else {
