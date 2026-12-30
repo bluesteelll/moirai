@@ -1,0 +1,10 @@
+if4-ordinary-mtime-v1
+move before.txt after.txt
+body ordinary-if4
+clock 1790000000000 1790000001000 1790000002000
+arm A rename 1790000000000000000
+arm B rename-rewrite 1790000001000000000
+first A ordinary 1 before.txt after.txt
+first B ordinary 1 before.txt after.txt
+typed-changesets equal
+canonical-inputs equal

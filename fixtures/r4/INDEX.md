@@ -119,6 +119,19 @@ Root ids in `lookup_tree` are opaque tokens: equal tokens are the same object ([
 | `fold_v1` ([F20 §3.1]) | `input-text <json>`, `input-cps` (code points), `input-utf8 <hex>`; the result as `output-cps` and `output-utf8 <hex>` |
 | `ceq` ([F20 §3.4]) | `input-text <json>`, `input2-text <json>`; `output true|false` |
 
+### 2.7 I-F8 ordinary stored paths and moves
+
+`if8-stored-path-moves-v1.cases` uses UTF-8 with LF and starts with `if8-stored-path-moves-v1`.
+Each case has `%% case <id>`, `%% root <name>`, `%% path <text>`, `%% origin-path <text>`,
+zero or more `%% alias <text>` lines, zero or more `%% move <from-root> <from-text> <to-root> <to-text>` lines,
+`%% expect valid|invalid`, and `%% end`, in that order. Root names are bare F08 root-name tokens.
+Texts are quoted, unescaped ASCII strings with payload characters from `[a-z0-9_./-]`, including the empty payload.
+Strip only the quotes and keep the directive order and payload bytes.
+
+The fixture exercises the ordinary I-F8 predicate for stored `path`, `origin_path`, aliases, and
+move prefixes. The specimen root is shared by the artifact and its separate root-node move list.
+Each move supplies both endpoint roots, and the `abs` control has an empty move list.
+
 ## 3. Coverage
 
 ### 3.1 The WP-21 `r4/` row
@@ -172,6 +185,8 @@ The fixture column of these rows can cite (R-SPEC fills the column):
 | X-F7 | `fixtures/r4/cases/paths.cases`, `fixtures/r4/cases/fold.cases` |
 | X-F9 | `fixtures/r4/cases/paths.cases` (`p11a-*`, `p11b-*`) |
 | R-12 (I-F2, I-F8) | `fixtures/r4/cases/predecessor.cases`, `fixtures/r4/cases/paths.cases` (`relpath-*`). The R4C-21 expected results for I-F8 are in `fixtures/r4/cases/paths.cases` (`abspath-01` … `abspath-19`, `lexical-01` … `lexical-07`, `cli-01` … `cli-17`, `p7-01` … `p7-03`, `p5-01` … `p5-22`, `representable-windows`, `representable-linux`, `representable-macos`) and `fixtures/r4/cases/fold.cases` (all 32 `fold_v1` cases and five `ceq` cases). |
+| R-12 (I-F8, R4C-23 ordinary stored paths and moves) | [`fixtures/r4/if8-stored-path-moves-v1.cases`](if8-stored-path-moves-v1.cases) (11 typed cases, F18 §2.8 and F08 §§5.4.1–5.4.2) |
+| R-12 (I-F9, R4C-24 ordinary anchor capture) | [Case corpus](#case-corpus) in `fixtures/r4/INDEX.md` (16 typed cases, F18 §2.9). Strict whole-child coverage awaits acceptance of the required observations and reader evidence. |
 
 ## 4. Findings and gaps
 
@@ -256,6 +271,279 @@ file's bytes and drives the real resolver.
 | Row | Fixture |
 |---|---|
 | 60-AU-R14-copy | `fixtures/r4/cases/r14-copy.cases` |
+
+## Ordinary anchor capture (R4C-24)
+
+The [Case corpus](#case-corpus) contains 16 synthetic WP-21 cases for
+[F18 §2.9], [F20 §§2.5, 2.7.2–2.7.3, 2.8, 6.1], [F21 §§2.4,
+2.6, 6.2, 6.4–6.5], [F07 §8.2] and [F19 §§10.2–10.3]. Each capture
+starts with file bytes and a typed request. A paired WP-64 test reads
+those bytes, exercises pure capture, and compares the same capture's
+selectors and F07 projection with the indexed expectations.
+
+| Cases, each with a `live-` and `pinned-` ID | Expected observation |
+|---|---|
+| `quote` | `span` skips the trivial boundaries, retains the doubled interior space after CRLF normalization and trimming, and yields a held quote and its digest, hint 3–3 and window (1, 2). |
+| `range` | A long ASCII span yields hint 2–2, window (1, 1), two nonempty, equal-width, distinct, disjoint ordered endpoints matching the source boundaries at their observed widths, and the digest of each corresponding held endpoint in the actual F07 projection. Both modes yield the same endpoint bytes and digests for the same source and span. |
+| `symbol` | Under lifted pure capture, the Rust request selects the named nested item, yields the normalized multiline header and its digest, the item scope and hint 3–7, and window (2, 2) around header lines 3–5. |
+| `heading` | Under lifted pure capture, the Markdown request uses the heading's unnumbered name, yields the full numbered header and its digest, the item scope and hint 3–6, and window (2, 5) around header line 3. |
+| `lines` | A wholly trivial span yields no quote or quote digest, hint 3–4 and window (2, 1). |
+| `lines-before-only`, `lines-after-only` | The same selected lines keep only one eligible side. The respective windows are (2, 0) and (0, 1), and both yield `lines` without a quote or quote digest. |
+| `no-window` | The same selected lines, with exclusively trivial neighbors, yield typed `anchor_spec`, exit 2, case `no-window`. |
+
+`%% capture-profile lifted` names the component path exercised here.
+F21 §1.4 and open point 1 and F20 §6.1 leave release-wide lifting to
+explicit F21 pass-2 acceptance. While the interim rule holds,
+`symbol` and `heading` authoring return `anchor_spec`, exit 2, case
+`no-scanner` ([F19 §§10.2–10.3]). Acceptance of these component
+fixtures supplies scoped lifted results. The release-wide pass-2
+disposition has its own acceptance. `pinned` chooses the pure
+component mode for the supplied bytes. The typed requests here are
+fixture input, with CLI spelling outside their scope.
+
+### Fixture grammar
+
+The fenced payload is ASCII (a UTF-8 subset), without a BOM, using LF and one final
+LF. Exact header lines are `r4c24-ordinary-anchor-capture-v1` and
+`%% capture-profile lifted`. A single blank line precedes each case
+and no blank line follows the last case. The order is `live-` then
+`pinned-`, with the eight suffixes in table order per mode. Each case
+contains these directives in order.
+
+| Directive | Value |
+|---|---|
+| `%% case` | Unique case ID. |
+| `%% path` | A single ASCII relative filename, including its extension. |
+| `%% bytes` | One JSON string whose decoded ASCII bytes are the input file, including encoded CR/LF, tabs and final line terminator. |
+| `%% request` | `<mode> span <first> <last>`, `<mode> symbol <name-path>` or `<mode> heading <name-path>`. Mode is `live` or `pinned`; both span indices are 1-based inclusive. |
+| `%% success` | `<mode> <kind> <hint-first> <hint-last> <n-before> <n-after>`; the last two fields are the counts, in that order, to read from the actual window. |
+| `%% quote`, `%% quote_h`, `%% end_quote`, `%% end_h` | Non-range success. Held text is one JSON string and a digest is 32 lowercase hex digits. A bare `-` means absent, distinct from an empty JSON string. |
+| `%% endpoints`, `%% digests` | Range success. Exact values `ordered-disjoint-ascii-prefix-suffix` and `blake3-128-of-held-endpoints`. These replace the literal quote, end and digest fields. |
+| `%% scope` | All successes. Scope uses the [F14 §5.6] spelling or `-` for absent. |
+| `%% refused` | Replaces the complete success group. Literal `anchor_spec 2 no-window`, the code, exit and typed case. |
+| `%% end` | Case terminator, with no value. |
+
+Directive names, separators and numeric fields use single ASCII spaces.
+Numbers are canonical decimal without leading zeroes, except for zero itself.
+The JSON strings use printable ASCII and only the JSON escapes for backslash,
+quote, tab, CR and LF. There are no trailing spaces on physical fixture lines.
+Readers reject unknown directives and malformed, missing, repeated or extra
+cases. Output mode comes from capture and is compared independently of request
+mode.
+
+### Range relations
+
+From the fixture's input, obtain the normalized span `S` under F20 §§2.5
+and 6.1. In both range cases it is the entire single ASCII line 2. Let
+`a` and `z` be the bytes held by the captured start `quote.exact` and
+`end.exact`, respectively. Require both texts to be available, nonempty
+and distinct, with equal byte lengths and `len(a) + len(z) <= len(S)`.
+Require `a = S[0..len(a)]` and `z = S[len(S)-len(z)..len(S)]`, each
+occurring exactly once in the normalized source. From these same two
+observed byte strings independently calculate the first sixteen bytes
+of default unkeyed BLAKE3 output, and compare them separately with the
+actual `quote_h` and `end_h` of the same capture's F07 selector
+projection. The two modes must agree on both held endpoints and both
+digest values for these inputs.
+
+The exact `range` kind, hint, window, text availability, endpoint and
+digest relations are invariant over the published F20 candidates.
+F01 §2.5 admits the width-dependent endpoint bytes and literal digest
+pins after the measured fill. The F17 test profile excludes R-14
+resolver constants. WP-76 measures the range cut width, WP-81a
+records the filled value, WP-20b pins the exact both-mode endpoints
+and digests, and WP-95b performs the E3 re-run. WP-94's tagged
+I-F9 predicate tests independently exercise selector validation in
+both modes.
+
+### Case corpus
+
+<!-- r4c24-ordinary-anchor-capture-v1:begin -->
+
+```text
+r4c24-ordinary-anchor-capture-v1
+%% capture-profile lifted
+
+%% case live-quote
+%% path harbor.txt
+%% bytes "north shore\r\n {\r\n\t  quiet  harbor \t\r\n ]);\r\nsouth shore\r\nlanterns lit\r\n"
+%% request live span 2 4
+%% success live quote 3 3 1 2
+%% quote "quiet  harbor"
+%% quote_h 2b13861989d1a8dab072eb2e10277f71
+%% end_quote -
+%% end_h -
+%% scope -
+%% end
+
+%% case live-range
+%% path reach.txt
+%% bytes "Range before\n^open range: ABCDEFGHIJKLMNOPQRSTUVWXYZ abcdefghijklmnopqrstuvwxyz 0123456789 first interior segment: a1b2c3d4e5f6g7h8i9j0 k1l2m3n4o5p6q7r8s9t0 second interior segment: x1y2z3 x4y5z6 left-to-right span with source words ZYXWVUTSRQPONMLKJIHGFEDCBA 9876543210 qwertyuiopasdfghjkl close range$\nRange after\n"
+%% request live span 2 2
+%% success live range 2 2 1 1
+%% endpoints ordered-disjoint-ascii-prefix-suffix
+%% digests blake3-128-of-held-endpoints
+%% scope -
+%% end
+
+%% case live-symbol
+%% path witness.rs
+%% bytes "// synthetic prelude\nmod witness {\n    pub fn frost(\n        tag: u8,\n    ) -> u8 {\n        tag\n    }\n}\n// synthetic tail\n"
+%% request live symbol witness/frost
+%% success live symbol 3 7 2 2
+%% quote "pub fn frost(\ntag: u8,\n) -> u8"
+%% quote_h c2c643e9b8131f2d09dd5bd5aaa14f59
+%% end_quote -
+%% end_h -
+%% scope rust:mod witness/fn frost
+%% end
+
+%% case live-heading
+%% path notebook.md
+%% bytes "# Notebook\nOpening note.\n## 2. Capture\nIndex the row.\n### Detail\nKeep the source.\n## 3. Other\nLater note.\n"
+%% request live heading Notebook/Capture
+%% success live heading 3 6 2 5
+%% quote "## 2. Capture"
+%% quote_h 79f3bce2fb6d82588461b0b5132527d1
+%% end_quote -
+%% end_h -
+%% scope markdown:h1 Notebook/h2 Capture[2.]
+%% end
+
+%% case live-lines
+%% path braces.txt
+%% bytes "left context\nolder context\n \t\n()[];,{}\nright context\n"
+%% request live span 3 4
+%% success live lines 3 4 2 1
+%% quote -
+%% quote_h -
+%% end_quote -
+%% end_h -
+%% scope -
+%% end
+
+%% case live-lines-before-only
+%% path braces.txt
+%% bytes "left context\nolder context\n \t\n()[];,{}\n]}\n"
+%% request live span 3 4
+%% success live lines 3 4 2 0
+%% quote -
+%% quote_h -
+%% end_quote -
+%% end_h -
+%% scope -
+%% end
+
+%% case live-lines-after-only
+%% path braces.txt
+%% bytes "{[\n;\n \t\n()[];,{}\nright context\n"
+%% request live span 3 4
+%% success live lines 3 4 0 1
+%% quote -
+%% quote_h -
+%% end_quote -
+%% end_h -
+%% scope -
+%% end
+
+%% case live-no-window
+%% path braces.txt
+%% bytes "{[\n;\n \t\n()[];,{}\n]}\n"
+%% request live span 3 4
+%% refused anchor_spec 2 no-window
+%% end
+
+%% case pinned-quote
+%% path harbor.txt
+%% bytes "north shore\r\n {\r\n\t  quiet  harbor \t\r\n ]);\r\nsouth shore\r\nlanterns lit\r\n"
+%% request pinned span 2 4
+%% success pinned quote 3 3 1 2
+%% quote "quiet  harbor"
+%% quote_h 2b13861989d1a8dab072eb2e10277f71
+%% end_quote -
+%% end_h -
+%% scope -
+%% end
+
+%% case pinned-range
+%% path reach.txt
+%% bytes "Range before\n^open range: ABCDEFGHIJKLMNOPQRSTUVWXYZ abcdefghijklmnopqrstuvwxyz 0123456789 first interior segment: a1b2c3d4e5f6g7h8i9j0 k1l2m3n4o5p6q7r8s9t0 second interior segment: x1y2z3 x4y5z6 left-to-right span with source words ZYXWVUTSRQPONMLKJIHGFEDCBA 9876543210 qwertyuiopasdfghjkl close range$\nRange after\n"
+%% request pinned span 2 2
+%% success pinned range 2 2 1 1
+%% endpoints ordered-disjoint-ascii-prefix-suffix
+%% digests blake3-128-of-held-endpoints
+%% scope -
+%% end
+
+%% case pinned-symbol
+%% path witness.rs
+%% bytes "// synthetic prelude\nmod witness {\n    pub fn frost(\n        tag: u8,\n    ) -> u8 {\n        tag\n    }\n}\n// synthetic tail\n"
+%% request pinned symbol witness/frost
+%% success pinned symbol 3 7 2 2
+%% quote "pub fn frost(\ntag: u8,\n) -> u8"
+%% quote_h c2c643e9b8131f2d09dd5bd5aaa14f59
+%% end_quote -
+%% end_h -
+%% scope rust:mod witness/fn frost
+%% end
+
+%% case pinned-heading
+%% path notebook.md
+%% bytes "# Notebook\nOpening note.\n## 2. Capture\nIndex the row.\n### Detail\nKeep the source.\n## 3. Other\nLater note.\n"
+%% request pinned heading Notebook/Capture
+%% success pinned heading 3 6 2 5
+%% quote "## 2. Capture"
+%% quote_h 79f3bce2fb6d82588461b0b5132527d1
+%% end_quote -
+%% end_h -
+%% scope markdown:h1 Notebook/h2 Capture[2.]
+%% end
+
+%% case pinned-lines
+%% path braces.txt
+%% bytes "left context\nolder context\n \t\n()[];,{}\nright context\n"
+%% request pinned span 3 4
+%% success pinned lines 3 4 2 1
+%% quote -
+%% quote_h -
+%% end_quote -
+%% end_h -
+%% scope -
+%% end
+
+%% case pinned-lines-before-only
+%% path braces.txt
+%% bytes "left context\nolder context\n \t\n()[];,{}\n]}\n"
+%% request pinned span 3 4
+%% success pinned lines 3 4 2 0
+%% quote -
+%% quote_h -
+%% end_quote -
+%% end_h -
+%% scope -
+%% end
+
+%% case pinned-lines-after-only
+%% path braces.txt
+%% bytes "{[\n;\n \t\n()[];,{}\nright context\n"
+%% request pinned span 3 4
+%% success pinned lines 3 4 0 1
+%% quote -
+%% quote_h -
+%% end_quote -
+%% end_h -
+%% scope -
+%% end
+
+%% case pinned-no-window
+%% path braces.txt
+%% bytes "{[\n;\n \t\n()[];,{}\n]}\n"
+%% request pinned span 3 4
+%% refused anchor_spec 2 no-window
+%% end
+```
+
+<!-- r4c24-ordinary-anchor-capture-v1:end -->
 
 ## R4C-11 ordinary settle revision guard
 

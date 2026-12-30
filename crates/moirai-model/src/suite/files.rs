@@ -11,7 +11,7 @@ use crate::links::{EnvGitCommit, EnvHead, IntentState};
 use crate::r4::strings::State as LinkState;
 use crate::r4::tree::{Stat, StatOut, TreeOp};
 use crate::r4::uid::FileStatus;
-use crate::schema::{Item, ItemKey, PolicyItem, Schema};
+use crate::schema::{Item, ItemKey, PolicyItem};
 use crate::state::{
     Aspect, Changeset, Conflict, EdgeKey, EdgeProps, KState, KVal, Key, OBSERVATION, Side, State,
 };
@@ -5818,82 +5818,6 @@ fn ordinary_artifact_automatic_deletion_stages_other_owners_dangling_edge() {
     }
 }
 
-/// The lanes of an RK re-key ([RULES/link-merge-rules] LC-003): `lane/x` and `lane/y` fork from `main`, which holds
-/// neither file; `lane/x` registers `docs/f.md` (#5) and `docs/g.md` (#6), links task #2 to `docs/f.md` (an `at` edge
-/// with its anchor) and lets task #3's body name #6 (a `mentions` edge); `lane/y` registers both files (the same uids,
-/// so the same `#N`s, I1), defines a named query that names #5, and deletes both nodes.
-fn rekey_lanes() -> S {
-    let mut s = bound();
-    s.ok(
-        env_tree(vec![w("docs/f.md", "eff\n"), w("docs/g.md", "gee\n")]),
-        Ctx::default(),
-    );
-    for l in ["x", "y"] {
-        s.ok(
-            Cmd::BranchCreate {
-                name: l.into(),
-                from: Some("main".into()),
-                kind: None,
-            },
-            orch(),
-        );
-    }
-    bind_lane(&mut s, "x", false);
-    assert_eq!(
-        add_on(&mut s, "x", &["docs/f.md", "docs/g.md"]),
-        vec![Nid(5), Nid(6)]
-    );
-    s.ok(
-        Cmd::LinkFile {
-            node: Target::Id(Nid(2)),
-            specs: vec!["docs/f.md".into()],
-            watch: None,
-            planned: false,
-            quote: None,
-            end: None,
-        },
-        on_lane("x"),
-    );
-    s.ok(
-        tx(vec![Stmt::Set {
-            target: Target::Id(Nid(3)),
-            fields: vec![],
-            incr: vec![],
-            body: Some(Some("see #6".into())),
-            guard: None,
-        }]),
-        orch_on("lane/x"),
-    );
-    bind_lane(&mut s, "y", true);
-    assert_eq!(
-        add_on(&mut s, "y", &["docs/g.md", "docs/f.md"]),
-        vec![Nid(6), Nid(5)]
-    );
-    s.ok(
-        Cmd::TxLq {
-            lq: "TX { DEFINE QUERY the_f() SHAPE node AS { MATCH (a:artifact) WHERE a = #5 RETURN a } }"
-                .into(),
-            params: crate::lq::ctx::Params::new(),
-            message: String::new(),
-            if_targets: None,
-        },
-        orch_on("lane/y"),
-    );
-    for n in [5, 6] {
-        s.ok(
-            tx(vec![Stmt::Delete {
-                target: Target::Id(Nid(n)),
-                policy: None,
-                replaced_by: None,
-                release: false,
-                reason: None,
-            }]),
-            orch_on("lane/y"),
-        );
-    }
-    s
-}
-
 /// An ordinary put can inherit only from a parent holding the same conflict at its final key ([F11 §10], [F12 §7.3]).
 /// A conflict carried across RK-005 is still a new put at the successor because neither actual parent holds that key.
 #[test]
@@ -6215,156 +6139,1311 @@ fn a_rekeyed_conflict_has_no_parent_match_at_its_landed_key() {
     );
 }
 
-/// A merge that re-keys file nodes lands, in either direction, the RK rows' result ([RULES/link-merge-rules] RK-001 to
-/// RK-010; [F12 §7.6]): a file uid U absent in the base, live on one side S and deleted on the other (LC-003) moves on
-/// S to uid′ = `uid_file(root, origin_path, U)` (RK-003; RK-009: the uid a registration after the removal derives),
-/// with `origin_pred` = U (RK-005) and every edge S added to U re-pointed to uid′, the `at` edge with its anchor
-/// unchanged and the `mentions` edge alike (RK-006); U keeps the other side's state, a tombstone, and is not live
-/// (RK-007, RK-010); each uid′ gets a new `#N`, in ascending uid order ([API §9.6] item 2), and U keeps its own
-/// (RK-008). The validators read the candidate while it holds the merge's provisional `#N`s for the uid′s, and V10
-/// binds `lane/y`'s named query, which names U, against it on the merge into `lane/x` (ADV-C-5: recording those `#N`s
-/// overflowed `next_id`). Both directions land equal states ([F12 §7.7]).
+/// UD-007: an ordinary graph Delete of a FileKey is inverted by a recorded Undelete at the same identity.
 #[test]
-fn a_merge_that_re_keys_file_nodes_lands_their_successors_in_either_direction() {
-    let mut states = Vec::new();
-    for (src, dst) in [("y", "x"), ("x", "y")] {
-        let mut s = rekey_lanes();
-        let before = state_of(&s, "lane/x");
-        let anchor = before.nodes[&Nid(2)]
-            .out
-            .iter()
-            .find(|(k, _)| k.kind == "at" && k.dst == Nid(5))
-            .map(|(_, p)| p.anchor.clone())
-            .expect("#2's anchor in docs/f.md");
-        let next = s.st.next_id;
-        let d = merge_lanes(&mut s, src, dst);
-        assert_eq!(d.outcome, "landed");
-        assert!(
-            d.conflicts.is_empty() && d.violations.is_empty(),
-            "{:?} {:?}",
-            d.conflicts,
-            d.violations
-        );
-        let st = state_of(&s, &format!("lane/{dst}"));
-        let succ = |n: u32, path: &str| {
-            let u = s.st.alloc.uids[&Nid(n)];
-            let u2 = crate::r4::uid::uid_file("project", path, Some(u));
-            (u2, s.st.alloc.uidx[&u2])
-        };
-        let (uf, nf) = succ(5, "docs/f.md");
-        let (ug, ng) = succ(6, "docs/g.md");
-        assert_eq!(s.st.next_id, next + 2, "RK-008: two new #Ns");
-        let mut fresh = [(uf, nf), (ug, ng)];
-        fresh.sort();
-        assert_eq!(
-            fresh.map(|(_, n)| n),
-            [Nid(next), Nid(next + 1)],
-            "[API §9.6] item 2: ascending uid order"
-        );
-        for (n, nn, p) in [(5, nf, "docs/f.md"), (6, ng, "docs/g.md")] {
-            let u = &st.nodes[&Nid(n)];
-            assert!(!u.live(), "RK-007, RK-010: #{n} keeps the deletion");
-            let x = &st.nodes[&nn];
-            assert!(x.live() && x.status == "present", "{x:?}");
-            assert_eq!(x.fields.get("origin_pred"), Some(&Value::Ref(Nid(n))));
-            assert_eq!(x.fields.get("origin_path"), path(p).as_ref());
-            assert_eq!(x.fields.get("path"), path(p).as_ref());
-            assert_eq!(
-                x.fields.get("oid"),
-                before.nodes[&Nid(n)].fields.get("oid"),
-                "RK-005: S's observation moves with the node"
-            );
-        }
-        let at: Vec<_> = st.nodes[&Nid(2)]
-            .out
-            .iter()
-            .filter(|(k, _)| k.kind == "at")
-            .map(|(k, p)| (k.dst, p.anchor.clone()))
-            .collect();
-        assert_eq!(at, vec![(nf, anchor)], "RK-006: the anchor follows");
-        assert!(
-            st.nodes[&Nid(3)]
-                .out
-                .keys()
-                .any(|k| k.kind == "mentions" && k.dst == ng)
-                && !st.nodes[&Nid(3)].out.keys().any(|k| k.dst == Nid(6)),
-            "RK-006: a non-anchor edge follows"
-        );
-        assert!(st.schema.query("the_f").is_some());
-        states.push((st.nodes.clone(), uf, ug));
-    }
-    assert_eq!(states[0], states[1], "RK-009; [F12 §7.7]");
+fn r4c13_revert_engine_deletion_of_a_derived_file() {
+    r4c13::revert_deleted();
 }
 
-/// RK-004: a uid′ that names a node of the merge's states is derived again over it. `lane/y` removes `docs/f.md` and
-/// registers the re-created file, whose uid is `uid_file(root, path, U)` (#6); the merge into `lane/x`, which holds U
-/// live, moves U to `uid_file(root, path, #6's uid)` with `origin_pred` = #6, the predecessor of the last derivation
-/// (RK-005), and a new `#N` (RK-008); U keeps `lane/y`'s `removed` state (RK-007) and claims no path (PC-005), while
-/// the two live files at `docs/f.md` each hold a `PathClaim` conflict value (PC-001, PC-002), which lands (PC-004).
+/// XB-007: an absent-base Merge re-keys both artifacts, retaining tombstones and rewriting referrers in both directions.
+#[test]
+fn a_merge_that_re_keys_file_nodes_lands_their_successors_in_either_direction() {
+    r4c13::merge_deleted();
+}
+
+/// XB-007: an absent-base Merge skips the occupied first successor and preserves both landed PathClaim values.
 #[test]
 fn a_re_key_derives_again_past_a_successor_the_other_side_registered() {
-    let mut s = bound();
-    s.ok(env_tree(vec![w("docs/f.md", "eff\n")]), Ctx::default());
-    for l in ["x", "y"] {
-        s.ok(
-            Cmd::BranchCreate {
-                name: l.into(),
-                from: Some("main".into()),
-                kind: None,
+    r4c13::merge_removed();
+}
+
+mod r4c13 {
+    use super::*;
+    use crate::api::{MarkerOut, RuntimeSnap, SnapNode, Snapshot};
+    use crate::dag::Commit;
+    use crate::history::MergeData;
+    use crate::state::{Node, Tomb};
+    use crate::value::hex;
+    use std::collections::{BTreeSet, VecDeque};
+
+    const INPUT: &str = "../../fixtures/canonical/r4c13-derived-restore-rekey-v1.cases";
+    const UD: &str = "ud-007-derived-file-revert";
+    const ENGINE: &str = "xb-007-engine-deleted";
+    const STATUS: &str = "xb-007-status-removed";
+
+    fn read_input() -> String {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(INPUT);
+        std::fs::read_to_string(&path).unwrap_or_else(|err| {
+            if err.kind() == std::io::ErrorKind::NotFound {
+                panic!("R4C13_INPUT_ABSENT: {}", path.display());
+            }
+            panic!("R4C13_INPUT_READ: {}: {err}", path.display())
+        })
+    }
+
+    type Record<'a> = Vec<&'a str>;
+
+    fn fields<'a, const N: usize>(record: &[&'a str], prefix: &[&str]) -> [&'a str; N] {
+        assert!(
+            record.starts_with(prefix),
+            "R4C13 input: expected {prefix:?}, got {record:?}"
+        );
+        record[prefix.len()..]
+            .try_into()
+            .unwrap_or_else(|_| panic!("R4C13 input: wrong field count in {record:?}"))
+    }
+
+    fn next<'a, const N: usize>(lines: &mut VecDeque<Record<'a>>, prefix: &[&str]) -> [&'a str; N] {
+        let record = lines
+            .pop_front()
+            .unwrap_or_else(|| panic!("R4C13 input: missing {prefix:?}"));
+        fields(&record, prefix)
+    }
+
+    fn section<'a>(lines: &mut VecDeque<Record<'a>>, end: &str) -> VecDeque<Record<'a>> {
+        let mut records = VecDeque::new();
+        loop {
+            let line = lines
+                .pop_front()
+                .unwrap_or_else(|| panic!("R4C13 input: missing {end}"));
+            if line == [end] {
+                return records;
+            }
+            assert!(
+                !line.is_empty() && !records.contains(&line),
+                "R4C13 input: empty or duplicate record {line:?}"
+            );
+            records.push_back(line);
+        }
+    }
+
+    fn number(text: &str) -> Nid {
+        Nid(text.parse().expect("R4C13 input: node number"))
+    }
+
+    fn count(text: &str) -> usize {
+        text.parse().expect("R4C13 input: count")
+    }
+
+    fn optional(text: &str) -> Option<&str> {
+        (text != "-").then_some(text)
+    }
+
+    fn bytes(text: &str) -> Vec<u8> {
+        assert!(
+            text.bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+            "R4C13 input: expected lower-case hexadecimal",
+        );
+        let (pairs, remainder) = text.as_bytes().as_chunks::<2>();
+        assert!(remainder.is_empty(), "R4C13 input: odd hex length");
+        pairs
+            .iter()
+            .map(|pair| {
+                let digits = std::str::from_utf8(pair).expect("R4C13 input: ASCII hex");
+                u8::from_str_radix(digits, 16).expect("R4C13 input: hex byte")
+            })
+            .collect()
+    }
+
+    fn uid(text: &str) -> Uid {
+        Uid(bytes(text).try_into().expect("R4C13 input: 16-byte UID"))
+    }
+
+    #[derive(Clone)]
+    struct Case<'a> {
+        input: VecDeque<Record<'a>>,
+        expect: VecDeque<Record<'a>>,
+    }
+
+    impl<'a> Case<'a> {
+        fn input<const N: usize>(&mut self, tag: &str) -> [&'a str; N] {
+            next(&mut self.input, &[tag])
+        }
+
+        fn has_input(&self, tag: &str) -> bool {
+            self.input.front().is_some_and(|r| r[0] == tag)
+        }
+
+        fn expect<const N: usize>(&mut self, prefix: &[&str]) -> [&'a str; N] {
+            let at = self
+                .expect
+                .iter()
+                .position(|r| r.starts_with(prefix))
+                .unwrap_or_else(|| panic!("R4C13 input: missing observation {prefix:?}"));
+            fields(&self.expect.remove(at).unwrap(), prefix)
+        }
+
+        fn has_expect(&self, prefix: &[&str]) -> bool {
+            self.expect.iter().any(|r| r.starts_with(prefix))
+        }
+
+        fn finish(&self) {
+            assert!(
+                self.input.is_empty() && self.expect.is_empty(),
+                "R4C13 input: unconsumed input {:?} or observations {:?}",
+                self.input,
+                self.expect,
+            );
+        }
+    }
+
+    struct Common<'a> {
+        root: &'a str,
+        tasks: [&'a str; 3],
+        task_ids: [Nid; 3],
+        root_row: [&'a str; 5],
+    }
+
+    fn parse<'a>(source: &'a str, case: &str) -> (Common<'a>, Case<'a>) {
+        let mut lines: VecDeque<Record<'_>> = source
+            .lines()
+            .map(|line| line.split_ascii_whitespace().collect())
+            .collect();
+        next::<0>(&mut lines, &["r4c13-derived-restore-rekey-v1"]);
+        next::<0>(&mut lines, &["common-input"]);
+        let [root] = next(&mut lines, &["root"]);
+        let tasks = next(&mut lines, &["tasks"]);
+        next::<0>(&mut lines, &["common-expect"]);
+        let task_ids = next(&mut lines, &["tasks"]).map(number);
+        let root_row = next(&mut lines, &["root"]);
+        let mut selected = None;
+        for name in [UD, ENGINE, STATUS] {
+            next::<0>(&mut lines, &["case", name]);
+            next::<0>(&mut lines, &["input"]);
+            let input = section(&mut lines, "expect");
+            let expect = section(&mut lines, "end");
+            if name == case {
+                selected = Some(Case { input, expect });
+            }
+        }
+        assert!(lines.is_empty(), "R4C13 input: trailing records");
+        (
+            Common {
+                root,
+                tasks,
+                task_ids,
+                root_row,
+            },
+            selected.expect("R4C13 case"),
+        )
+    }
+
+    struct Replay<'a> {
+        store: S,
+        case: Case<'a>,
+        root: &'a str,
+        paths: BTreeMap<&'a str, &'a str>,
+        trees: BTreeMap<&'a str, String>,
+        files: BTreeMap<(&'a str, &'a str), Nid>,
+        base: Snapshot,
+    }
+
+    impl<'a> Replay<'a> {
+        fn new(common: &Common<'a>, mut case: Case<'a>) -> Self {
+            let mut store = S::base();
+            store.ok(tx(common.tasks.map(|role| task(role, role)).into()), orch());
+            let base = state(&mut store, Some("main"), None);
+            assert_eq!(base.nodes.len(), common.task_ids.len());
+            for (id, role) in common.task_ids.into_iter().zip(common.tasks) {
+                let task = snapshot_node(&base, id, "seeded tasks");
+                assert!(task.node.tomb.is_none() && task.derived.is_some());
+                assert_eq!(
+                    (task.node.kind.as_str(), task.node.text("title")),
+                    ("task", Some(role))
+                );
+            }
+            while case.has_input("fork") {
+                let [branch, from] = case.input("fork");
+                assert_eq!(Some(from), base.ref_.as_deref());
+                let reply = store.ok(
+                    Cmd::BranchCreate {
+                        name: branch.into(),
+                        from: Some(from.into()),
+                        kind: None,
+                    },
+                    orch(),
+                );
+                let Data::BranchCreate(name, _, _, fork) = reply.data else {
+                    panic!("R4C13 fork data: {:?}", reply.data);
+                };
+                assert_eq!((name.as_str(), fork), (branch, base.commit));
+            }
+
+            let mut trees = BTreeMap::new();
+            let mut tree_roles = BTreeSet::new();
+            while case.has_input("tree") {
+                let [branch, alias] = case.input("tree");
+                assert!(
+                    tree_roles.insert(alias),
+                    "R4C13 input: duplicate tree alias {alias}"
+                );
+                assert!(
+                    trees
+                        .insert(branch, format!("C:/work/r4c13-{alias}"))
+                        .is_none(),
+                    "R4C13 input: duplicate tree branch {branch}"
+                );
+            }
+            let mut paths = BTreeMap::new();
+            let mut dirs = BTreeSet::new();
+            while case.has_input("file") {
+                let [alias, path] = case.input::<2>("file");
+                assert!(
+                    paths.insert(alias, path).is_none(),
+                    "R4C13 input: duplicate file alias {alias}"
+                );
+                let mut rest = path;
+                while let Some((parent, _)) = rest.rsplit_once('/') {
+                    dirs.insert(parent);
+                    rest = parent;
+                }
+            }
+            for (branch, tree) in &trees {
+                assert!(
+                    matches!(store.ok(Cmd::EnvTree {
+                    tree: tree.clone(), volume: Some("C".into()), caps: None,
+                    ops: dirs.iter().map(|dir| mkdir(dir)).collect(),
+                }, Ctx::default()).data, Data::Tree(d) if d.tree == *tree),
+                    "R4C13 tree {tree}"
+                );
+                let Cmd::EnvGit {
+                    repo,
+                    algo,
+                    commits,
+                    refs,
+                    ..
+                } = env_git(HEAD, &[], &[])
+                else {
+                    unreachable!();
+                };
+                assert_eq!(
+                    store
+                        .ok(
+                            Cmd::EnvGit {
+                                repo,
+                                algo,
+                                commits,
+                                refs,
+                                heads: vec![(tree.clone(), EnvHead::Ref("refs/heads/main".into()))],
+                            },
+                            Ctx::default()
+                        )
+                        .data,
+                    Data::Git("moirai".into(), 1)
+                );
+                let reply = store.ok(
+                    Cmd::WorktreeBind {
+                        dir: tree.clone(),
+                        ref_: (*branch).into(),
+                        replace: false,
+                    },
+                    orch(),
+                );
+                let Data::Bind(binding) = reply.data else {
+                    panic!("R4C13 bind {tree} to {branch}: {:?}", reply.data);
+                };
+                assert_eq!(
+                    (
+                        binding.dir.as_str(),
+                        binding.ref_.as_deref(),
+                        binding.designated
+                    ),
+                    (tree.as_str(), Some(*branch), true),
+                    "R4C13 designated tree {tree}",
+                );
+            }
+            Self {
+                store,
+                case,
+                root: common.root,
+                paths,
+                trees,
+                files: BTreeMap::new(),
+                base,
+            }
+        }
+
+        fn tree_ctx(&self, branch: &str) -> Ctx {
+            Ctx {
+                tree: Some(self.trees[branch].clone()),
+                no_dedupe: true,
+                ..orch_on(branch)
+            }
+        }
+
+        fn add(&mut self) -> (Nid, u64, Vec<u8>) {
+            let [branch, file, content] = self.case.input("add");
+            let path = self.paths[file];
+            let bytes = bytes(content);
+            let ctx = self.tree_ctx(branch);
+            self.store.ok(
+                Cmd::EnvTree {
+                    tree: self.trees[branch].clone(),
+                    volume: Some("C".into()),
+                    caps: None,
+                    ops: vec![TreeOp::Write {
+                        path: path.into(),
+                        bytes: bytes.clone(),
+                        btime_ns: None,
+                    }],
+                },
+                Ctx::default(),
+            );
+            let reply = self.store.ok(
+                Cmd::FileAdd {
+                    paths: vec![path.into()],
+                    kind: None,
+                    root: Some(self.root.into()),
+                },
+                ctx,
+            );
+            let seq = written(&reply, branch);
+            let Data::FileAdd(rows) = reply.data else {
+                panic!("R4C13 FileAdd data: {:?}", reply.data);
+            };
+            let [expected_id, created] = self.case.expect(&["add-result", branch, file]);
+            let expected = [(
+                path_value(self.root, path),
+                number(expected_id),
+                created.parse::<bool>().expect("R4C13 input: created flag"),
+            )];
+            assert_eq!(rows, expected, "R4C13 add-result {branch} {file}");
+            let id = rows[0].1;
+            self.files.insert((branch, file), id);
+            (id, seq, bytes)
+        }
+
+        fn anchor(&mut self) -> &'a str {
+            let [branch, source, file, selector] = self.case.input("anchor");
+            assert_eq!(selector, "file", "R4C13 input: whole-file selector");
+            let ctx = self.tree_ctx(branch);
+            let reply = self.store.ok(
+                Cmd::LinkFile {
+                    node: Target::Id(number(source)),
+                    specs: vec![self.paths[file].into()],
+                    watch: None,
+                    planned: false,
+                    quote: None,
+                    end: None,
+                },
+                ctx,
+            );
+            written(&reply, branch);
+            selector
+        }
+
+        fn mention(&mut self) -> u64 {
+            let [branch, source, file] = self.case.input("mention");
+            let dst = self.files[&(branch, file)];
+            let reply = self.store.ok(
+                tx(vec![Stmt::Set {
+                    target: Target::Id(number(source)),
+                    fields: vec![],
+                    incr: vec![],
+                    body: Some(Some(format!("see {dst}"))),
+                    guard: None,
+                }]),
+                orch_on(branch),
+            );
+            written(&reply, branch)
+        }
+
+        fn delete(&mut self) -> Deletion {
+            let [branch, file, reason, replacement] = self.case.input("delete");
+            let id = self.files[&(branch, file)];
+            let reason = optional(reason).map(str::to_string);
+            let replacement = optional(replacement).map(number);
+            let reply = self.store.ok(
+                tx(vec![Stmt::Delete {
+                    target: Target::Id(id),
+                    policy: None,
+                    replaced_by: replacement.map(Target::Id),
+                    release: false,
+                    reason: reason.clone(),
+                }]),
+                orch_on(branch),
+            );
+            let seq = written(&reply, branch);
+            Deletion {
+                alias: format!("delete-{file}"),
+                id,
+                seq,
+                reply,
+                dead: KVal::Deleted {
+                    kind: "artifact".into(),
+                    reason,
+                    replaced_by: replacement,
+                },
+            }
+        }
+
+        fn view(&mut self, branch: &str, scope: &str, seq: Option<u64>) -> Snapshot {
+            let snap = state(&mut self.store, Some(branch), None);
+            assert_eq!(snap.commit, seq, "R4C13 {scope} revision");
+            check_view(&mut self.case, scope, &snap);
+            snap
+        }
+
+        fn merge(&mut self, input: [&str; 3], dest_parent: &Snapshot) -> (MergeData, u64) {
+            let [arm, into, src] = input;
+            assert_eq!(dest_parent.ref_.as_deref(), Some(into));
+            let reply = self.store.ok(
+                Cmd::Merge {
+                    src: src.into(),
+                    into: Some(into.into()),
+                    policy: None,
+                    strict: None,
+                    base: None,
+                    message: String::new(),
+                },
+                orch(),
+            );
+            let seq = written(&reply, into);
+            assert_eq!(reply.rev, dest_parent.commit, "R4C13 Merge {arm} parent");
+            let Data::Merge(data) = reply.data else {
+                panic!("R4C13 Merge {arm} data: {:?}", reply.data);
+            };
+            assert_eq!(
+                data.lca,
+                [self.base.commit.unwrap()],
+                "R4C13 Merge {arm} LCA"
+            );
+            assert!(!data.virtual_base, "R4C13 Merge {arm} virtual base");
+            (*data, seq)
+        }
+    }
+
+    fn check_landing(case: &mut Case<'_>, arm: &str, data: &MergeData) {
+        let [dst, source, outcome, conflicts, violations, staging] = case.expect(&["landing", arm]);
+        assert_eq!(
+            (
+                data.into.as_str(),
+                data.src.as_str(),
+                data.outcome,
+                data.conflicts.len(),
+                data.violations.len(),
+                data.staging_ref.as_deref()
+            ),
+            (
+                dst,
+                source,
+                outcome,
+                count(conflicts),
+                count(violations),
+                optional(staging)
+            ),
+            "R4C13 landing {arm}",
+        );
+    }
+
+    struct Deletion {
+        alias: String,
+        id: Nid,
+        seq: u64,
+        reply: Reply,
+        dead: KVal,
+    }
+
+    fn written(reply: &Reply, branch: &str) -> u64 {
+        assert_eq!(
+            (reply.outcome, reply.exit, reply.branch.as_deref()),
+            (Outcome::Ok, 0, Some(branch)),
+            "{reply:?}"
+        );
+        let seq = reply.commit.expect("R4C13 successful write commit");
+        assert_eq!(reply.rev_new, Some(seq), "R4C13 successful write must land");
+        assert!(seq > reply.rev.expect("R4C13 write parent revision"));
+        seq
+    }
+
+    fn state(store: &mut S, branch: Option<&str>, at: Option<u64>) -> Snapshot {
+        let reply = store.ok(
+            Cmd::State {
+                ref_: branch.map(str::to_string),
+                at,
+                parts: None,
             },
             orch(),
         );
+        let Data::State(snap) = reply.data else {
+            panic!("R4C13 State data: {:?}", reply.data);
+        };
+        assert_eq!((snap.ref_.as_deref(), snap.parts), (branch, [true; 3]));
+        assert_eq!(reply.rev, Some(snap.commit.unwrap_or(0)));
+        if let Some(at) = at {
+            assert_eq!(snap.commit, Some(at));
+        }
+        *snap
     }
-    bind_lane(&mut s, "x", false);
-    assert_eq!(add_on(&mut s, "x", &["docs/f.md"]), vec![Nid(5)]);
-    bind_lane(&mut s, "y", true);
-    assert_eq!(add_on(&mut s, "y", &["docs/f.md"]), vec![Nid(5)]);
-    s.ok(
-        Cmd::FileRm {
-            paths: vec!["docs/f.md".into()],
-            reason: None,
-            replaced_by: None,
-            trash: false,
-            recursive: false,
-            yes: true,
-        },
-        on_lane("y"),
-    );
-    s.ok(env_tree(vec![w("docs/f.md", "new eff\n")]), Ctx::default());
-    assert_eq!(add_on(&mut s, "y", &["docs/f.md"]), vec![Nid(6)]);
-    let u = s.st.alloc.uids[&Nid(5)];
-    let u1 = crate::r4::uid::uid_file("project", "docs/f.md", Some(u));
-    assert_eq!(
-        s.st.alloc.uids[&Nid(6)],
-        u1,
-        "F08 §11.2: the registration after the removal"
-    );
-    let d = merge_lanes(&mut s, "y", "x");
-    assert_eq!(d.outcome, "landed");
-    let classes: Vec<&str> = d.conflicts.iter().map(|(_, c)| c.as_str()).collect();
-    assert_eq!(classes, vec!["PathClaim", "PathClaim"], "{:?}", d.conflicts);
-    let u2 = crate::r4::uid::uid_file("project", "docs/f.md", Some(u1));
-    let n2 = s.st.alloc.uidx[&u2];
-    assert_eq!(n2, Nid(7), "RK-008");
-    let st = state_of(&s, "lane/x");
-    let x = &st.nodes[&n2];
-    assert!(x.live() && x.status == "present");
-    assert_eq!(x.fields.get("origin_pred"), Some(&Value::Ref(Nid(6))));
-    let old = &st.nodes[&Nid(5)];
-    assert!(
-        old.live() && old.status == "removed",
-        "RK-007: lane/y's state"
-    );
-    assert!(!old.conflicts.contains_key(&Aspect::Observation), "PC-005");
-    for n in [Nid(6), n2] {
-        assert_eq!(
-            st.nodes[&n]
-                .conflicts
-                .get(&Aspect::Observation)
-                .map(|c| c.class.as_str()),
-            Some("PathClaim"),
-            "PC-002: {n}"
+
+    fn history(store: &mut S, branch: &str, since_seq: u64) -> Vec<Commit> {
+        let reply = store.ok(
+            Cmd::History {
+                ref_: Some(branch.into()),
+                since_seq,
+            },
+            orch(),
         );
+        let Data::History(commits, _) = reply.data else {
+            panic!("R4C13 History data: {:?}", reply.data);
+        };
+        commits
+    }
+
+    fn snapshot_node<'s>(snap: &'s Snapshot, id: Nid, scope: &str) -> &'s SnapNode {
+        snap.nodes
+            .iter()
+            .find(|row| row.id == id)
+            .unwrap_or_else(|| panic!("R4C13 State {scope}: missing {id}"))
+    }
+
+    fn path_value(root: &str, path: &str) -> PathVal {
+        PathVal {
+            root: root.into(),
+            text: path.into(),
+        }
+    }
+
+    fn check_root(common: &Common<'_>, snap: &Snapshot) {
+        let [id, literal_uid, kind, root, title] = common.root_row;
+        let row = snapshot_node(snap, number(id), "implicit root");
+        assert!(row.node.tomb.is_none() && row.derived.is_some());
+        assert_eq!(
+            (
+                row.node.uid,
+                row.node.kind.as_str(),
+                row.node.text("root"),
+                row.node.text("title")
+            ),
+            (uid(literal_uid), kind, Some(root), Some(title)),
+            "R4C13 implicit root",
+        );
+        assert_eq!(row.node.text("root"), Some(common.root));
+    }
+
+    fn check_view(case: &mut Case<'_>, scope: &str, snap: &Snapshot) {
+        let [live, dead] = case.expect(&["inventory", scope]).map(count);
+        let mut ids = BTreeSet::new();
+        for _ in 0..live {
+            let [id, literal_uid, kind, status, root, origin, pred, observed] =
+                case.expect(&["row", scope]);
+            let id = number(id);
+            assert!(ids.insert(id), "R4C13 input: repeated row {scope} {id}");
+            let row = snapshot_node(snap, id, scope);
+            assert!(
+                row.node.tomb.is_none() && row.derived.is_some(),
+                "R4C13 State {scope}: {id} must be tombstone-free with a derived row",
+            );
+            assert_eq!(
+                (
+                    row.node.uid,
+                    row.node.kind.as_str(),
+                    row.node.status.as_str(),
+                    row.node.text("root")
+                ),
+                (uid(literal_uid), kind, status, Some(root)),
+                "R4C13 State {scope} {id} identity/status",
+            );
+            assert_eq!(
+                row.node.fields.get("origin_path"),
+                Some(&Value::Path(path_value(root, origin))),
+                "R4C13 State {scope} {id} origin"
+            );
+            assert_eq!(
+                row.node.fields.get("origin_pred").cloned(),
+                optional(pred).map(|p| Value::Ref(number(p))),
+                "R4C13 State {scope} {id} predecessor"
+            );
+            assert_eq!(
+                row.node.fields.get("path"),
+                Some(&Value::Path(path_value(root, observed))),
+                "R4C13 State {scope} {id} observation"
+            );
+        }
+        for _ in 0..dead {
+            let [id, literal_uid, kind, title, reason, replacement] = case.expect(&["tomb", scope]);
+            let id = number(id);
+            assert!(ids.insert(id), "R4C13 input: repeated row {scope} {id}");
+            let row = snapshot_node(snap, id, scope);
+            assert!(
+                row.derived.is_none(),
+                "R4C13 State {scope}: {id} has a live derived row"
+            );
+            assert_eq!(
+                (
+                    row.node.uid,
+                    row.node.kind.as_str(),
+                    row.node.text("title"),
+                    &row.node.tomb
+                ),
+                (
+                    uid(literal_uid),
+                    kind,
+                    Some(title),
+                    &Some(Tomb {
+                        reason: optional(reason).map(str::to_string),
+                        replaced_by: optional(replacement).map(number),
+                    })
+                ),
+                "R4C13 State {scope} {id} tombstone",
+            );
+            assert!(
+                ["root", "origin_path", "origin_pred"]
+                    .into_iter()
+                    .chain(OBSERVATION)
+                    .all(|field| !row.node.fields.contains_key(field)),
+                "R4C13 State {scope}: {id} retains live fields",
+            );
+        }
+        let actual: BTreeSet<_> = snap
+            .nodes
+            .iter()
+            .filter(|row| row.node.kind == "artifact")
+            .map(|row| row.id)
+            .collect();
+        assert_eq!(actual, ids, "R4C13 State {scope} inventory {live} {dead}");
+    }
+
+    fn existence(
+        case: &mut Case<'_>,
+        alias: &str,
+        commit: &Commit,
+        deletion: &Deletion,
+    ) -> (KState, KState) {
+        let [id, op, from, to] = case.expect(&["existence", alias]);
+        let id = number(id);
+        assert_eq!(id, deletion.id);
+        let value = |side| {
+            KState::Plain(Some(match side {
+                "live" => KVal::Live("artifact".into()),
+                "deleted" => deletion.dead.clone(),
+                _ => panic!("R4C13 input: unknown existence side {side}"),
+            }))
+        };
+        let pairs: Vec<_> = commit
+            .changeset
+            .iter()
+            .filter(|(key, _)| matches!(key, Key::Node(_, Aspect::Existence)))
+            .collect();
+        let [pair] = pairs.as_slice() else {
+            panic!(
+                "R4C13 History {alias} {id}: expected one recorded existence pair, got {pairs:?}"
+            );
+        };
+        let (key, actual) = *pair;
+        assert_eq!(
+            key,
+            &Key::Node(id, Aspect::Existence),
+            "R4C13 History {alias} existence key"
+        );
+        assert_eq!(
+            actual,
+            &(value(from), value(to)),
+            "R4C13 History {alias} {id} recorded existence pair"
+        );
+        let operation = match actual {
+            (KState::Plain(Some(KVal::Live(_))), KState::Plain(Some(KVal::Deleted { .. }))) => {
+                "Delete"
+            }
+            (KState::Plain(Some(KVal::Deleted { .. })), KState::Plain(Some(KVal::Live(_)))) => {
+                "Undelete"
+            }
+            _ => panic!("R4C13 History {alias} {id}: invalid recorded existence pair {actual:?}"),
+        };
+        assert_eq!(operation, op, "R4C13 History {alias} {id} operation");
+        actual.clone()
+    }
+
+    fn marker(
+        case: &mut Case<'_>,
+        role: &str,
+        aliases: &BTreeMap<&str, u64>,
+        actual: &[MarkerOut],
+    ) {
+        let [kind, id, branch, origin, cause, outcome] = case.expect(&["marker", role]);
+        let [marker] = actual else {
+            panic!("R4C13 {role} markers: {actual:?}")
+        };
+        assert_eq!(
+            (
+                marker.kind.name(),
+                marker.id,
+                marker.ref_.as_str(),
+                marker.commit,
+                marker.cause.name(),
+                marker.outcome.as_deref()
+            ),
+            (
+                kind,
+                number(id),
+                branch,
+                aliases[origin],
+                cause,
+                optional(outcome)
+            ),
+            "R4C13 {role} marker",
+        );
+    }
+
+    fn file_bytes(replay: &Replay<'_>, branch: &str, file: &str) -> Vec<u8> {
+        let tree = &replay.store.st.files.fs.trees[&replay.trees[branch]];
+        let path = replay.paths[file];
+        let StatOut::Present(stat) = tree.stat(path) else {
+            panic!("R4C13 modeled tree {branch}: missing {path}");
+        };
+        assert_eq!(stat.disk_path, path);
+        tree.read(&stat.disk_path)
+            .expect("R4C13 modeled tree bytes")
+            .to_vec()
+    }
+
+    pub(super) fn revert_deleted() {
+        let source = read_input();
+        let (common, case) = parse(&source, UD);
+        let mut replay = Replay::new(&common, case);
+        let base = replay.base.commit;
+        replay.view("main", "before", base);
+        let (id, registered, supplied) = replay.add();
+        let before = replay.view("main", "registered", Some(registered));
+        check_root(&common, &before);
+        let original = &snapshot_node(&before, id, "registered").node;
+        let [tree_branch, file, tree_outcome] = replay.case.expect(&["tree-result"]);
+        assert_eq!(tree_outcome, "same-bytes");
+        assert_eq!(replay.files[&(tree_branch, file)], id);
+        let before_bytes = file_bytes(&replay, tree_branch, file);
+        assert_eq!(before_bytes, supplied, "R4C13 modeled tree before Delete");
+
+        let deletion = replay.delete();
+        assert_eq!(deletion.id, id);
+        assert_eq!(deletion.reply.rev, Some(registered));
+        let dead = replay.view("main", "deleted", Some(deletion.seq));
+        let deleted_node = &snapshot_node(&dead, id, "deleted").node;
+        assert_eq!(deleted_node.uid, original.uid);
+        let after_delete = history(&mut replay.store, "main", registered);
+        let [d] = after_delete.as_slice() else {
+            panic!("R4C13 History after Delete: {after_delete:?}");
+        };
+        assert_eq!(
+            (d.seq, d.parents.as_slice()),
+            (deletion.seq, &[registered][..])
+        );
+        let forward = existence(&mut replay.case, &deletion.alias, d, &deletion);
+
+        let [onto, origin_role] = replay.case.input("revert");
+        let mut aliases = BTreeMap::from([(deletion.alias.as_str(), d.seq)]);
+        let origin = aliases[origin_role];
+        let reply = replay.store.ok(
+            Cmd::Revert {
+                commit: format!("s{origin}"),
+                onto: Some(onto.into()),
+                mainline: None,
+                message: String::new(),
+            },
+            orch(),
+        );
+        let restored = written(&reply, onto);
+        assert_eq!(reply.rev, Some(origin));
+        let Data::Merge(data) = &reply.data else {
+            panic!("R4C13 Revert data: {:?}", reply.data)
+        };
+        let after_revert = history(&mut replay.store, onto, registered);
+        let [old, r] = after_revert.as_slice() else {
+            panic!("R4C13 History after Revert: {after_revert:?}");
+        };
+        assert_eq!(old, d);
+        assert_eq!(
+            (r.seq, r.kind, r.origin, r.parents.as_slice()),
+            (restored, "revert", Some(origin), &[origin][..])
+        );
+        assert_eq!(
+            (r.stmt_origin, r.stmt_sym.as_deref()),
+            ("verb", Some("revert"))
+        );
+        let reverse = existence(&mut replay.case, "revert-N", r, &deletion);
+        assert_eq!(
+            reverse,
+            (forward.1, forward.0),
+            "R4C13 Revert recorded inverse"
+        );
+        aliases.insert("revert-N", r.seq);
+
+        let after = replay.view(onto, "restored", Some(restored));
+        let revived = &snapshot_node(&after, id, "restored").node;
+        assert_eq!(
+            revived.uid, original.uid,
+            "R4C13 Revert restores the original identity"
+        );
+        for field in OBSERVATION {
+            assert_eq!(
+                revived.fields.get(field),
+                original.fields.get(field),
+                "R4C13 Revert restores observation field {field}"
+            );
+        }
+        let still_dead = state(&mut replay.store, None, Some(origin));
+        assert_eq!(
+            snapshot_node(&still_dead, id, "historical Delete").node,
+            *deleted_node
+        );
+        assert_eq!(
+            file_bytes(&replay, tree_branch, file),
+            before_bytes,
+            "R4C13 modeled tree after Revert"
+        );
+
+        let [
+            branch,
+            origin,
+            outcome,
+            conflicts,
+            violations,
+            staging,
+            affected,
+        ] = replay.case.expect(&["reverted"]);
+        assert_eq!(
+            (
+                data.into.as_str(),
+                data.origin,
+                data.outcome,
+                data.conflicts.len(),
+                data.violations.len(),
+                data.staging_ref.as_deref()
+            ),
+            (
+                branch,
+                Some(aliases[origin]),
+                outcome,
+                count(conflicts),
+                count(violations),
+                optional(staging)
+            ),
+            "R4C13 Revert result",
+        );
+        assert_eq!(data.src, format!("c{}", hex(&d.id)));
+        assert_eq!(data.affected, [number(affected)], "R4C13 Revert affected");
+        assert_eq!(reply.markers, data.markers, "R4C13 Revert marker agreement");
+        marker(
+            &mut replay.case,
+            &deletion.alias,
+            &aliases,
+            &deletion.reply.markers,
+        );
+        marker(&mut replay.case, "revert-N", &aliases, &reply.markers);
+        assert!(
+            !reply
+                .warnings
+                .iter()
+                .any(|warning| warning == "graph_only_revert")
+        );
+        replay.case.finish();
+    }
+
+    fn file_edges(snap: &Snapshot) -> impl Iterator<Item = (Nid, &EdgeKey, &EdgeProps)> {
+        snap.nodes.iter().flat_map(|row| {
+            row.node.out.iter().filter_map(move |(key, block)| {
+                matches!(key.kind.as_str(), "at" | "mentions").then_some((row.id, key, block))
+            })
+        })
+    }
+
+    fn check_edge_count(case: &mut Case<'_>, scope: &str, snap: &Snapshot) {
+        let [expected] = case.expect(&["edge-count", scope]).map(count);
+        assert_eq!(
+            file_edges(snap).count(),
+            expected,
+            "R4C13 edges {scope} count"
+        );
+    }
+
+    fn check_edges(
+        case: &mut Case<'_>,
+        scope: &str,
+        snap: &Snapshot,
+        selector: Option<&str>,
+        previous: Option<&Snapshot>,
+    ) {
+        let actual: Vec<_> = file_edges(snap).collect();
+        let mut keys = BTreeSet::new();
+        while case.has_expect(&["edge", scope]) {
+            let [src, kind, dst, property] = case.expect(&["edge", scope]);
+            let (src, dst) = (number(src), number(dst));
+            assert!(
+                keys.insert((src, kind, dst)),
+                "R4C13 input: repeated edge {scope} {src} {kind} {dst}"
+            );
+            let matches: Vec<_> = actual
+                .iter()
+                .filter(|(n, key, _)| *n == src && key.kind == kind && key.dst == dst)
+                .collect();
+            let [edge] = matches.as_slice() else {
+                panic!("R4C13 edges {scope}: expected {src} {kind} {dst}; observed {actual:?}");
+            };
+            let (_, key, block) = **edge;
+            match property {
+                "empty" => {
+                    assert_eq!(
+                        (key.disc, block),
+                        (None, &EdgeProps::default()),
+                        "R4C13 edges {scope} {src} {kind} {dst}"
+                    );
+                }
+                "captured-file" => {
+                    assert!(
+                        key.disc.is_some() && block.anchor.is_some(),
+                        "R4C13 {scope} captured anchor"
+                    );
+                    assert_eq!(block.anchor.as_ref().map(|a| a.kind.as_str()), selector);
+                }
+                "same-anchor-block" => {
+                    let before = previous.expect("R4C13 pre-merge anchor");
+                    let (_, old_key, old_block) = file_edges(before)
+                        .find(|(n, key, _)| *n == src && key.kind == kind)
+                        .expect("R4C13 observed pre-merge anchor");
+                    assert_eq!(
+                        (key.disc, block),
+                        (old_key.disc, old_block),
+                        "R4C13 {scope} preserves the whole anchor edge"
+                    );
+                }
+                _ => panic!("R4C13 input: unknown edge property {property}"),
+            }
+        }
+        assert_eq!(actual.len(), keys.len(), "R4C13 edges {scope} membership");
+        if let Some(before) = previous {
+            for (src, old, _) in file_edges(before) {
+                assert!(
+                    !actual.iter().any(|(n, key, _)| *n == src && *key == old),
+                    "R4C13 edges {scope}: old pointer {src} {old:?} survived"
+                );
+            }
+        }
+    }
+
+    fn runtime(store: &mut S) -> RuntimeSnap {
+        let reply = store.ok(Cmd::Runtime, orch());
+        let Data::Runtime(runtime) = reply.data else {
+            panic!("R4C13 Runtime data: {:?}", reply.data);
+        };
+        *runtime
+    }
+
+    pub(super) fn merge_deleted() {
+        let source = read_input();
+        let (common, mut case) = parse(&source, ENGINE);
+        // Keep the two arms' merge inputs and landing observations separate. Their common
+        // setup and readbacks are instantiated against a fresh store for each arm.
+        let mut merges = Vec::new();
+        let mut setup = VecDeque::new();
+        while let Some(record) = case.input.pop_front() {
+            if record[0] != "merge" {
+                assert!(merges.is_empty(), "R4C13 input: setup after merge");
+                setup.push_back(record);
+            } else {
+                let [arm, _, _] = fields(&record, &["merge"]);
+                let landing: [&str; 6] = case.expect(&["landing", arm]);
+                let mut expected = vec!["landing", arm];
+                expected.extend(landing);
+                merges.push((record, expected));
+            }
+        }
+        let [(first, _), (second, _)] = merges.as_slice() else {
+            panic!("R4C13 input: expected the two engine merge orientations");
+        };
+        let [first_into, first_src]: [&str; 2] = fields(first, &["merge", "A"]);
+        let [second_into, second_src]: [&str; 2] = fields(second, &["merge", "B"]);
+        assert_eq!(
+            (first_into, first_src),
+            (second_src, second_into),
+            "R4C13 opposite engine orientations"
+        );
+        let mut landed_nodes = Vec::new();
+        for (merge, expected) in merges {
+            let mut arm = case.clone();
+            arm.input.clone_from(&setup);
+            arm.input.push_back(merge);
+            arm.expect.push_back(expected);
+            landed_nodes.push(merge_deleted_arm(&common, arm));
+        }
+        assert_eq!(
+            landed_nodes[0], landed_nodes[1],
+            "R4C13 engine states in both directions"
+        );
+    }
+
+    fn merge_deleted_arm(common: &Common<'_>, case: Case<'_>) -> Vec<(Nid, Node)> {
+        let mut replay = Replay::new(common, case);
+        check_view(&mut replay.case, "lca", &replay.base);
+        replay.add();
+        replay.add();
+        let selector = replay.anchor();
+        let x_seq = replay.mention();
+        let x = replay.view("lane/x", "x-parent", Some(x_seq));
+        check_root(common, &x);
+        check_edges(&mut replay.case, "x-parent", &x, Some(selector), None);
+        replay.add();
+        let (_, y_seq, _) = replay.add();
+        let y_before = replay.view("lane/y", "y-before-deletes", Some(y_seq));
+        check_root(common, &y_before);
+        let query = replay.store.ok(Cmd::TxLq {
+            lq: "TX { DEFINE QUERY the_f() SHAPE node AS { MATCH (a:artifact) WHERE a = #5 RETURN a } }".into(),
+            params: crate::lq::ctx::Params::new(), message: String::new(), if_targets: None,
+        }, orch_on("lane/y"));
+        let query_seq = written(&query, "lane/y");
+        assert_eq!(query.rev, Some(y_seq));
+        let f = replay.delete();
+        let g = replay.delete();
+        let y = replay.view("lane/y", "y-parent", Some(g.seq));
+        check_edge_count(&mut replay.case, "y-parent", &y);
+        let commits = history(&mut replay.store, "lane/y", query_seq);
+        let [d_f, d_g] = commits.as_slice() else {
+            panic!("R4C13 y Delete history: {commits:?}")
+        };
+        assert_eq!((d_f.seq, d_g.seq), (f.seq, g.seq));
+        assert_eq!(
+            (d_f.parents.as_slice(), d_g.parents.as_slice()),
+            (&[query_seq][..], &[f.seq][..])
+        );
+        existence(&mut replay.case, &f.alias, d_f, &f);
+        existence(&mut replay.case, &g.alias, d_g, &g);
+
+        let input = replay.case.input::<3>("merge");
+        let [_, into, src] = input;
+        let dst = [&x, &y]
+            .into_iter()
+            .find(|snap| snap.ref_.as_deref() == Some(into))
+            .unwrap();
+        let src_parent = [&x, &y]
+            .into_iter()
+            .find(|snap| snap.ref_.as_deref() == Some(src))
+            .unwrap();
+        assert_ne!(dst.ref_, src_parent.ref_, "R4C13 distinct merge parents");
+        let next = runtime(&mut replay.store).counters.1;
+        let (merge, seq) = replay.merge(input, dst);
+        assert_eq!(
+            state(&mut replay.store, Some(src), None),
+            *src_parent,
+            "R4C13 source parent after Merge"
+        );
+        let landed = replay.view(into, "landed", Some(seq));
+        check_edges(&mut replay.case, "landed", &landed, None, Some(&x));
+        let (source, old, _) = file_edges(&x)
+            .find(|(_, key, _)| key.kind == "mentions")
+            .expect("R4C13 observed x-parent mentions");
+        let landed_task = snapshot_node(&landed, source, "landed original referrer");
+        assert!(
+            landed_task.node.out.keys().all(|key| key.dst != old.dst),
+            "R4C13 landed task {source} still points to old destination {}",
+            old.dst,
+        );
+        check_landing(&mut replay.case, input[0], &merge);
+        let mut successors: Vec<_> = landed
+            .nodes
+            .iter()
+            .filter_map(|row| {
+                if let Some(Value::Ref(pred)) = row.node.fields.get("origin_pred") {
+                    let old = snapshot_node(&x, *pred, "x-parent file observation");
+                    let oid = old.node.fields.get("oid").expect("R4C13 source file OID");
+                    assert_eq!(
+                        row.node.fields.get("oid"),
+                        Some(oid),
+                        "R4C13 successor preserves the source OID"
+                    );
+                    Some((row.node.uid, row.id))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        successors.sort_unstable();
+        assert_eq!(
+            successors.into_iter().map(|(_, id)| id).collect::<Vec<_>>(),
+            [Nid(next), Nid(next + 1)],
+            "R4C13 successors allocated in ascending UID order",
+        );
+        assert_eq!(
+            runtime(&mut replay.store).counters.1,
+            next + 2,
+            "R4C13 two allocator advances"
+        );
+        assert!(
+            landed
+                .schema
+                .iter()
+                .any(|(key, _)| matches!(key, ItemKey::Query(name) if name == "the_f"))
+        );
+        replay.case.finish();
+        landed
+            .nodes
+            .into_iter()
+            .map(|row| (row.id, row.node))
+            .collect()
+    }
+
+    pub(super) fn merge_removed() {
+        let source = read_input();
+        let (common, case) = parse(&source, STATUS);
+        let mut replay = Replay::new(&common, case);
+        check_view(&mut replay.case, "lca", &replay.base);
+        replay.add();
+        let x_seq = replay.mention();
+        let x = replay.view("lane/x", "x-parent", Some(x_seq));
+        check_root(&common, &x);
+        check_edges(&mut replay.case, "x-parent", &x, None, None);
+        let (_, y_seq, _) = replay.add();
+        let y_before = replay.view("lane/y", "y-before-rm", Some(y_seq));
+        check_root(&common, &y_before);
+
+        let [branch, file, reason, replacement, confirmed, trash] = replay.case.input("file-rm");
+        assert_eq!(
+            (confirmed, trash),
+            ("yes", "no-trash"),
+            "R4C13 input: confirmed no-trash removal"
+        );
+        let path = replay.paths[file];
+        let original = replay.files[&(branch, file)];
+        let ctx = replay.tree_ctx(branch);
+        let reply = replay.store.ok(
+            Cmd::FileRm {
+                paths: vec![path.into()],
+                reason: optional(reason).map(str::to_string),
+                replaced_by: optional(replacement).map(str::to_string),
+                trash: false,
+                recursive: false,
+                yes: true,
+            },
+            ctx,
+        );
+        let removed = written(&reply, branch);
+        assert_eq!(reply.rev, Some(y_seq));
+        let Data::Intent(intent) = reply.data else {
+            panic!("R4C13 FileRm intent: {:?}", reply.data)
+        };
+        let [item] = intent.items.as_slice() else {
+            panic!("R4C13 FileRm items: {:?}", intent.items)
+        };
+        let [outcome] = replay.case.expect(&["rm-result", branch, file]);
+        assert_eq!(
+            (&item.src, &item.dst, item.outcome),
+            (&path_value(replay.root, path), &None, outcome)
+        );
+        let intent_id = intent
+            .intent
+            .as_deref()
+            .and_then(|id| id.strip_prefix("i-"))
+            .and_then(|id| id.parse::<u64>().ok())
+            .expect("R4C13 FileRm intent id");
+        let runtime = runtime(&mut replay.store);
+        let record = runtime
+            .intents
+            .iter()
+            .find(|row| row.id == intent_id)
+            .expect("R4C13 FileRm runtime intent");
+        assert_eq!(
+            (
+                record.branch.as_str(),
+                record.tree.as_str(),
+                record.commit,
+                record.state.name()
+            ),
+            (
+                branch,
+                replay.trees[branch].as_str(),
+                Some(removed),
+                outcome
+            ),
+            "R4C13 FileRm recorded intent"
+        );
+        let [tree_result] = replay.case.expect(&["tree-result", branch, file]);
+        assert_eq!(tree_result, "absent-after-rm");
+        let tree = &replay.store.st.files.fs.trees[&replay.trees[branch]];
+        assert!(
+            matches!(tree.stat(path), StatOut::Absent),
+            "R4C13 modeled tree after FileRm"
+        );
+
+        let y_removed = replay.view(branch, "y-after-rm", Some(removed));
+        let commits = history(&mut replay.store, branch, y_seq);
+        let [rm] = commits.as_slice() else {
+            panic!("R4C13 FileRm History: {commits:?}")
+        };
+        assert_eq!((rm.seq, rm.parents.as_slice()), (removed, &[y_seq][..]));
+        let op_role = format!("file-rm-{file}");
+        let [id, from, to] = replay.case.expect(&["status", &op_role]);
+        let id = number(id);
+        assert_eq!(id, original);
+        let before = snapshot_node(&y_before, id, "y-before-rm");
+        let after = snapshot_node(&y_removed, id, "y-after-rm");
+        assert_eq!(
+            (before.node.status.as_str(), after.node.status.as_str()),
+            (from, to)
+        );
+        assert_eq!(
+            rm.changeset.get(&Key::Node(id, Aspect::Status)),
+            Some(&(
+                KState::ABSENT,
+                KState::Plain(Some(KVal::Status {
+                    status: to.into(),
+                    resolution: "none".into()
+                }))
+            )),
+            "R4C13 History {op_role} {id} recorded status pair",
+        );
+        assert!(
+            !rm.changeset.contains_key(&Key::Node(id, Aspect::Existence)),
+            "R4C13 FileRm preserves existence"
+        );
+
+        let (_, replaced, _) = replay.add();
+        let y = replay.view(branch, "y-parent", Some(replaced));
+        check_edge_count(&mut replay.case, "y-parent", &y);
+        let input = replay.case.input::<3>("merge");
+        assert_eq!(y.ref_.as_deref(), Some(input[2]));
+        let (merge, seq) = replay.merge(input, &x);
+        let landed = replay.view(input[1], "landed", Some(seq));
+        check_edges(&mut replay.case, "landed", &landed, None, Some(&x));
+        check_landing(&mut replay.case, input[0], &merge);
+
+        let mut expected = BTreeSet::new();
+        while replay.case.has_expect(&["conflict"]) {
+            let [class, key] = replay.case.expect(&["conflict"]);
+            let id = key
+                .strip_prefix('#')
+                .and_then(|s| s.strip_suffix(".observation"))
+                .map(number)
+                .expect("R4C13 input: observation key");
+            assert!(
+                expected.insert((key.to_string(), class.to_string())),
+                "R4C13 input: repeated conflict {key}"
+            );
+            assert_eq!(
+                snapshot_node(&landed, id, "landed PathClaim")
+                    .node
+                    .conflicts
+                    .get(&Aspect::Observation)
+                    .map(|c| c.class.as_str()),
+                Some(class),
+                "R4C13 landed observation conflict {key}",
+            );
+        }
+        assert_eq!(
+            merge.conflicts.len(),
+            expected.len(),
+            "R4C13 reply conflict count"
+        );
+        assert_eq!(
+            merge.conflicts.into_iter().collect::<BTreeSet<_>>(),
+            expected,
+            "R4C13 reply conflicts"
+        );
+        assert!(
+            !snapshot_node(&landed, original, "landed removed original")
+                .node
+                .conflicts
+                .contains_key(&Aspect::Observation),
+            "R4C13 removed row does not claim a path"
+        );
+        replay.case.finish();
     }
 }
 
@@ -7680,37 +8759,340 @@ fn i14_case_named_root_file_verb_oid() {
     s.ok(i14_green(run, None), ctx);
 }
 
-struct I14SettleEvidence {
+const IF4_ORDINARY_FIXTURE: &str = "../../fixtures/canonical/if4-ordinary-mtime-v1.cases";
+const IF4_ORDINARY_FIXTURE_CAP: usize = 384;
+
+#[derive(Clone, Copy)]
+enum If4Action {
+    Rename,
+    RenameRewrite,
+}
+
+struct If4Arm<'a> {
+    name: &'static str,
+    action: If4Action,
+    mtime_ns: i64,
+    kind: &'a str,
+    rebound_count: usize,
+    rebound_from: &'a str,
+    rebound_to: &'a str,
+}
+
+struct If4Fixture<'a> {
+    from: &'a str,
+    to: &'a str,
+    body: String,
+    seed_ms: i64,
+    move_ms: i64,
+    settle_ms: i64,
+    arms: [If4Arm<'a>; 2],
+    typed_changesets: &'a str,
+    canonical_inputs: &'a str,
+}
+
+fn if4_read_fixture() -> Vec<u8> {
+    use std::fs::File;
+    use std::io::{ErrorKind, Read};
+    use std::path::Path;
+
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(IF4_ORDINARY_FIXTURE);
+    let file = File::open(&path).unwrap_or_else(|error| {
+        let reason = if error.kind() == ErrorKind::NotFound {
+            "IF4_ORDINARY_FIXTURE_OPEN_ABSENT"
+        } else {
+            "IF4_ORDINARY_FIXTURE_OPEN"
+        };
+        panic!(
+            "{reason}: File::open {}: {:?}: {error}",
+            path.display(),
+            error.kind()
+        );
+    });
+    let mut bytes = Vec::new();
+    file.take((IF4_ORDINARY_FIXTURE_CAP + 1) as u64)
+        .read_to_end(&mut bytes)
+        .unwrap_or_else(|error| panic!("IF4_ORDINARY_FIXTURE_READ: {}: {error}", path.display()));
+    bytes
+}
+
+fn if4_decimal(token: &str, width: usize) -> Option<i64> {
+    if token.len() != width || token.starts_with('0') || !token.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    token.parse().ok()
+}
+
+fn if4_basename(token: &str) -> bool {
+    (1..=32).contains(&token.len())
+        && !matches!(token, "." | "..")
+        && token.bytes().all(|b| {
+            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-')
+        })
+}
+
+impl<'a> If4Fixture<'a> {
+    fn parse(bytes: &'a [u8]) -> Result<Self, String> {
+        if bytes.len() > IF4_ORDINARY_FIXTURE_CAP {
+            return Err("input exceeds 384 bytes".into());
+        }
+        let bytes = bytes.strip_suffix(b"\n").ok_or("missing final LF")?;
+        let lines: Vec<_> = bytes.split(|&b| b == b'\n').collect();
+        let [
+            version,
+            movement,
+            body,
+            clock,
+            arm_a,
+            arm_b,
+            first_a,
+            first_b,
+            typed,
+            canonical,
+        ] = lines.as_slice()
+        else {
+            return Err(format!("expected 10 records, got {}", lines.len()));
+        };
+        for (index, line) in lines.iter().enumerate() {
+            if line.is_empty()
+                || line.len() > 64
+                || !line.iter().all(|b| (b' '..=b'~').contains(b))
+                || line.starts_with(b" ")
+                || line.ends_with(b" ")
+                || line.windows(2).any(|pair| pair == b"  ")
+            {
+                return Err(format!("record {}: invalid framing", index + 1));
+            }
+        }
+        let tokens = |line: &'a [u8]| {
+            std::str::from_utf8(line)
+                .expect("checked printable ASCII")
+                .split(' ')
+                .collect::<Vec<_>>()
+        };
+        if *version != b"if4-ordinary-mtime-v1" {
+            return Err("record 1: expected if4-ordinary-mtime-v1".into());
+        }
+        let movement = tokens(movement);
+        let ["move", from, to] = movement.as_slice() else {
+            return Err("record 2: expected move with two basenames".into());
+        };
+        if from == to || !if4_basename(from) || !if4_basename(to) {
+            return Err("record 2: invalid or repeated basename".into());
+        }
+        let body = tokens(body);
+        let ["body", body] = body.as_slice() else {
+            return Err("record 3: expected body with one token".into());
+        };
+        if !(1..=32).contains(&body.len())
+            || !body
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))
+        {
+            return Err("record 3: invalid body token".into());
+        }
+        let clock = tokens(clock);
+        let ["clock", seed, movement, settle] = clock.as_slice() else {
+            return Err("record 4: expected clock with three samples".into());
+        };
+        let wall = |token| {
+            if4_decimal(token, 13)
+                .filter(|&ms| ms <= (u64::MAX >> 16) as i64 && ms.checked_mul(1_000_000).is_some())
+        };
+        let [Some(seed_ms), Some(move_ms), Some(settle_ms)] =
+            [wall(seed), wall(movement), wall(settle)]
+        else {
+            return Err("record 4: invalid clock sample".into());
+        };
+        if !(seed_ms < move_ms && move_ms < settle_ms) {
+            return Err("record 4: clock samples must increase strictly".into());
+        }
+
+        let arm = |name, index, line: &'a [u8], first: &'a [u8]| {
+            let arm_record = tokens(line);
+            let (action, mtime) = match (name, arm_record.as_slice()) {
+                ("A", ["arm", "A", "rename", mtime]) => (If4Action::Rename, *mtime),
+                ("B", ["arm", "B", "rename-rewrite", mtime]) => (If4Action::RenameRewrite, *mtime),
+                _ => return Err(format!("record {index}: invalid arm {name}")),
+            };
+            let mtime_ns = if4_decimal(mtime, 19)
+                .ok_or_else(|| format!("record {index}: invalid arm {name} mtime"))?;
+            let first_record = tokens(first);
+            let [
+                "first",
+                first_arm,
+                kind @ "ordinary",
+                count,
+                rebound_from,
+                rebound_to,
+            ] = first_record.as_slice()
+            else {
+                return Err(format!(
+                    "record {}: invalid first settle for arm {name}",
+                    index + 2
+                ));
+            };
+            if *first_arm != name || !if4_basename(rebound_from) || !if4_basename(rebound_to) {
+                return Err(format!(
+                    "record {}: invalid first settle arm or path for {name}",
+                    index + 2
+                ));
+            }
+            let rebound_count = match *count {
+                "0" => 0,
+                "1" => 1,
+                _ => {
+                    return Err(format!(
+                        "record {}: invalid first settle count for arm {name}",
+                        index + 2
+                    ));
+                }
+            };
+            Ok(If4Arm {
+                name,
+                action,
+                mtime_ns,
+                kind,
+                rebound_count,
+                rebound_from,
+                rebound_to,
+            })
+        };
+        let relation = |line: &'a [u8], record, index| {
+            let fields = tokens(line);
+            match fields.as_slice() {
+                [key, relation @ ("equal" | "different")] if *key == record => Ok(*relation),
+                _ => Err(format!("record {index}: invalid {record} relation")),
+            }
+        };
+        Ok(Self {
+            from,
+            to,
+            body: format!("{body}\n"),
+            seed_ms,
+            move_ms,
+            settle_ms,
+            arms: [arm("A", 5, arm_a, first_a)?, arm("B", 6, arm_b, first_b)?],
+            typed_changesets: relation(typed, "typed-changesets", 9)?,
+            canonical_inputs: relation(canonical, "canonical-inputs", 10)?,
+        })
+    }
+}
+
+struct If4PreparedArm {
+    store: S,
+    ctx: Ctx,
     artifact: Nid,
     artifact_uid: Uid,
+    run: Nid,
+    parent: u64,
     stat: Stat,
-    schema: Schema,
+    observed_oid: crate::value::Oid,
+    bootstrap: crate::clock::Hlc,
+}
+
+struct I14SettleEvidence {
+    pre_hlc: crate::clock::Hlc,
     header: Header,
     changeset: Changeset,
     canonical_input: Vec<u8>,
 }
 
-fn i14_case_named_root_settle_oid(advance_mtime: bool) -> I14SettleEvidence {
-    let moved = "moved.txt";
-    let mut s = i14_fixture();
+fn if4_set_wall(s: &mut S, wall_ms: i64) {
+    let hlc = s.st.hlc;
+    let reply = s.ok(
+        Cmd::EnvClock(crate::clock::EnvClock {
+            set_wall_ms: Some(wall_ms),
+            ..Default::default()
+        }),
+        Ctx::default(),
+    );
+    let Data::Clock(applied_ms, ..) = reply.data else {
+        panic!("EnvClock omitted its measured wall: {:?}", reply.data);
+    };
+    assert_eq!(applied_ms, wall_ms);
+    assert_eq!(s.st.env.wall_ms, wall_ms);
+    assert_eq!(s.st.hlc, hlc, "EnvClock changed HLC counters");
+}
+
+fn if4_prepare_arm(fixture: &If4Fixture<'_>, arm: &If4Arm<'_>) -> If4PreparedArm {
+    let mut s = S::base();
+    let bootstrap_wall = s.st.env.wall_ms;
+    let bootstrap = s.st.hlc;
+    assert!(bootstrap.seq >= (bootstrap_wall as u64) << 16);
+    let ctx = i14_ctx();
+    i14_tree(&mut s, &ctx, None, vec![]);
+    let tree = &s.st.files.fs.trees[TREE];
+    assert_eq!(tree.stat(fixture.from), StatOut::Absent);
+    assert_eq!(tree.stat(fixture.to), StatOut::Absent);
+
+    if4_set_wall(&mut s, fixture.seed_ms);
+    i14_tree(&mut s, &ctx, None, vec![w(fixture.from, &fixture.body)]);
+    let tree = &s.st.files.fs.trees[TREE];
+    let StatOut::Present(seed) = tree.stat(fixture.from) else {
+        panic!("arm {}: seed file missing", arm.name);
+    };
+    assert_eq!(seed.disk_path, fixture.from);
+    assert_eq!(tree.read(&seed.disk_path), Ok(fixture.body.as_bytes()));
+    assert_eq!(seed.mtime_ns, fixture.seed_ms * 1_000_000);
+    assert_eq!(seed.btime_ns, fixture.seed_ms * 1_000_000);
+    assert_eq!(tree.stat(fixture.to), StatOut::Absent);
+
+    bind(&mut s);
     i14_named(&mut s);
     let ctx = i14_lane(&mut s, "readback", true);
-    let (artifact, _) = i14_add(&mut s, &ctx, I14_PATH, Some("readback"));
-    let (run, _) = i14_open(&mut s, &ctx, moved);
+    let lane = ctx.branch.as_deref().unwrap();
+    let before_add = s.st.dag.live(lane).unwrap().tip;
+    assert_eq!(s.st.env.wall_ms, fixture.seed_ms);
+    let added = s.ok(
+        Cmd::FileAdd {
+            paths: vec![fixture.from.into()],
+            kind: None,
+            root: Some("readback".into()),
+        },
+        ctx.clone(),
+    );
+    assert_eq!(added.outcome, Outcome::Ok);
+    let Data::FileAdd(files) = added.data else {
+        panic!("arm {}: FileAdd omitted its result", arm.name);
+    };
+    let [(path, artifact, true)] = files.as_slice() else {
+        panic!(
+            "arm {}: expected one created artifact, got {files:?}",
+            arm.name
+        );
+    };
+    let artifact = *artifact;
+    assert_eq!(
+        (path.root.as_str(), path.text.as_str()),
+        ("readback", fixture.from)
+    );
+    let added_tip = added.rev_new.expect("FileAdd did not land");
+    assert_ne!(Some(added_tip), before_add);
+    assert_eq!(added.rev, before_add);
+    assert_eq!(added.commit, Some(added_tip));
+    assert_eq!(s.st.dag.live(lane).unwrap().tip, Some(added_tip));
+    let registered = s.st.dag.state_at(Some(added_tip), &s.st.alloc);
+    let artifact_node = registered.live(artifact).expect("registered artifact");
+    let artifact_uid = artifact_node.uid;
+    let (run, _) = i14_open(&mut s, &ctx, fixture.to);
     i14_produced(&mut s, &ctx, run, artifact);
-    i14_clock(&mut s, 1000);
 
+    if4_set_wall(&mut s, fixture.move_ms);
     let before = i14_runtime(&s, &ctx, artifact).mtime_ns;
-    let mut ops = vec![mv(I14_PATH, moved)];
-    if advance_mtime {
-        ops.push(w(moved, I14_BODY));
+    let mut ops = vec![mv(fixture.from, fixture.to)];
+    if matches!(arm.action, If4Action::RenameRewrite) {
+        ops.push(w(fixture.to, &fixture.body));
     }
     i14_tree(&mut s, &ctx, None, ops);
     let tree = &s.st.files.fs.trees[TREE];
-    let StatOut::Present(stat) = tree.stat(moved) else {
-        panic!("renamed file missing");
+    assert_eq!(tree.stat(fixture.from), StatOut::Absent);
+    let StatOut::Present(stat) = tree.stat(fixture.to) else {
+        panic!("arm {}: renamed file missing", arm.name);
     };
-    assert_eq!(tree.read(&stat.disk_path), Ok(I14_BODY.as_bytes()));
+    assert_eq!(stat.disk_path, fixture.to);
+    let observed = tree.read(&stat.disk_path).expect("read destination bytes");
+    assert_eq!(observed, fixture.body.as_bytes());
     assert!(
         i14_runtime(&s, &ctx, artifact)
             .file_id
@@ -7718,24 +9100,187 @@ fn i14_case_named_root_settle_oid(advance_mtime: bool) -> I14SettleEvidence {
             .unwrap()
             .same(&stat.id)
     );
-    if advance_mtime {
-        assert_ne!(before, stat.mtime_ns);
-    } else {
-        assert_eq!(before, stat.mtime_ns);
+    assert_eq!(
+        stat.mtime_ns, arm.mtime_ns,
+        "IF4_ORDINARY_DESTINATION_MTIME: arm {}",
+        arm.name
+    );
+    match arm.action {
+        If4Action::Rename => assert_eq!(before, stat.mtime_ns),
+        If4Action::RenameRewrite => assert!(stat.mtime_ns > before),
     }
-
-    let lane = ctx.branch.as_deref().unwrap();
+    let observed_oid = crate::r4::text::oid(Algo::Sha1, observed);
+    assert_eq!(
+        artifact_node.fields["oid"],
+        Value::Oid(observed_oid.clone())
+    );
+    assert_eq!(
+        artifact_node.fields["bytes"],
+        Value::Int(observed.len() as i64)
+    );
     let parent = s.st.dag.live(lane).unwrap().tip.expect("lane parent");
+    If4PreparedArm {
+        store: s,
+        ctx,
+        artifact,
+        artifact_uid,
+        run,
+        parent,
+        stat: *stat,
+        observed_oid,
+        bootstrap,
+    }
+}
+
+/// Split the members of a canonical JSON array or object without losing nested or quoted commas.
+fn if4_json_members(text: &str, open: char, close: char) -> Option<Vec<&str>> {
+    let inner = text.strip_prefix(open)?.strip_suffix(close)?;
+    if inner.is_empty() {
+        return Some(Vec::new());
+    }
+    let mut members = Vec::new();
+    let mut ends = Vec::new();
+    let (mut quoted, mut escaped) = (false, false);
+    let mut start = 0;
+    for (index, byte) in inner.bytes().enumerate() {
+        if quoted {
+            if escaped {
+                escaped = false;
+            } else {
+                match byte {
+                    b'\\' => escaped = true,
+                    b'"' => quoted = false,
+                    _ => (),
+                }
+            }
+            continue;
+        }
+        match byte {
+            b'"' => quoted = true,
+            b'[' => ends.push(b']'),
+            b'{' => ends.push(b'}'),
+            b']' | b'}' if ends.pop() != Some(byte) => return None,
+            b',' if ends.is_empty() => {
+                let member = inner[start..index].trim();
+                if member.is_empty() {
+                    return None;
+                }
+                members.push(member);
+                start = index + 1;
+            }
+            _ => (),
+        }
+    }
+    let last = inner[start..].trim();
+    if quoted || !ends.is_empty() || last.is_empty() {
+        return None;
+    }
+    members.push(last);
+    Some(members)
+}
+
+fn if4_json_string(text: &str) -> bool {
+    let Some(inner) = text.strip_prefix('"').and_then(|s| s.strip_suffix('"')) else {
+        return false;
+    };
+    let mut bytes = inner.bytes();
+    while let Some(byte) = bytes.next() {
+        match byte {
+            0..=31 | b'"' => return false,
+            b'\\' => match bytes.next() {
+                Some(b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't') => (),
+                Some(b'u')
+                    if (0..4).all(|_| bytes.next().is_some_and(|b| b.is_ascii_hexdigit())) => {}
+                _ => return false,
+            },
+            _ => (),
+        }
+    }
+    true
+}
+
+fn if4_check_rebound(reply: &Reply, arm: &If4Arm<'_>, artifact: Nid) {
+    let [yield_] = reply.yields.as_slice() else {
+        panic!("arm {}: expected the sole tx.links_sync yield", arm.name);
+    };
+    assert_eq!(yield_.proc, "tx.links_sync");
+    assert_eq!(yield_.rows.len(), 1);
+    let rows = if4_json_members(row(reply, "rebound"), '[', ']')
+        .unwrap_or_else(|| panic!("arm {}: invalid rebound array", arm.name));
+    assert_eq!(
+        rows.len(),
+        arm.rebound_count,
+        "IF4_ORDINARY_REBOUND_COUNT: arm {} expected {} actual {}",
+        arm.name,
+        arm.rebound_count,
+        rows.len(),
+    );
+    let [rebound] = rows.as_slice() else {
+        panic!("arm {}: expected exactly one rebound", arm.name);
+    };
+    let members = if4_json_members(rebound, '{', '}').expect("invalid rebound object");
+    let mut fields = BTreeMap::new();
+    for member in members {
+        let (key, value) = member.split_once(':').expect("invalid rebound member");
+        assert!(
+            if4_json_string(value),
+            "invalid rebound member value: {member}"
+        );
+        assert!(
+            fields.insert(key, value).is_none(),
+            "duplicate rebound member: {key}"
+        );
+    }
+    assert_eq!(fields.len(), 4);
+    assert_eq!(fields["\"file\""], format!("\"{artifact}\""));
+    assert_eq!(
+        fields["\"from\""],
+        format!("\"readback:{}\"", arm.rebound_from)
+    );
+    assert_eq!(fields["\"to\""], format!("\"readback:{}\"", arm.rebound_to));
+    assert!(fields.contains_key("\"evidence\""));
+}
+
+fn if4_first_settle(
+    prepared: If4PreparedArm,
+    fixture: &If4Fixture<'_>,
+    arm: &If4Arm<'_>,
+) -> I14SettleEvidence {
+    let If4PreparedArm {
+        store: mut s,
+        ctx,
+        artifact,
+        artifact_uid,
+        run,
+        parent,
+        stat,
+        observed_oid,
+        bootstrap,
+    } = prepared;
+    let lane = ctx.branch.as_deref().unwrap();
+    let commit_count = s.st.dag.commits.len();
+    assert_eq!(s.st.dag.live(lane).unwrap().tip, Some(parent));
+    assert!(ctx.key.is_none());
+    if4_set_wall(&mut s, fixture.settle_ms);
+    assert_eq!(s.st.env.wall_ms, fixture.settle_ms);
+    let pre_hlc = s.st.hlc;
+    assert!(pre_hlc.seq >= bootstrap.seq);
     let reply = s.ok(i14_sync(), ctx.clone());
-    let seq = reply
-        .rev_new
-        .unwrap_or_else(|| panic!("named settle did not rebind: {:?}", reply.yields));
+    assert_eq!(s.st.env.wall_ms, fixture.settle_ms);
+    assert_eq!(reply.outcome, Outcome::Ok);
+    if4_check_rebound(&reply, arm, artifact);
+
+    let seq = reply.rev_new.expect("named settle did not land");
     assert_ne!(seq, parent);
+    assert_eq!(s.st.dag.commits.len(), commit_count + 1);
     assert_eq!(s.st.dag.live(lane).unwrap().tip, Some(seq));
+    assert_eq!(reply.rev, Some(parent));
+    assert_eq!(reply.commit, Some(seq));
+    assert_eq!(row(&reply, "commit"), format!("s{seq}"));
     let commit = &s.st.dag.commits[&seq];
     assert_eq!(commit.parents, [parent]);
     assert_eq!(commit.provenance, Provenance::Local);
-    assert_eq!(commit.kind, "ordinary");
+    assert_eq!(commit.kind, arm.kind);
     assert_eq!(commit.stmt_sym.as_deref(), Some("tx.links_sync"));
     assert!(
         commit
@@ -7744,32 +9289,42 @@ fn i14_case_named_root_settle_oid(advance_mtime: bool) -> I14SettleEvidence {
         "settle landed an artifact observation"
     );
 
-    let st = s.st.dag.state_at(Some(seq), &s.st.alloc);
-    let file = st.live(artifact).unwrap();
+    let state = s.st.dag.state_at(Some(seq), &s.st.alloc);
+    let file = state.live(artifact).expect("landed artifact");
+    assert_eq!(file.uid, artifact_uid);
     assert!(
-        matches!(&file.fields["path"], Value::Path(path) if path.root == "readback" && path.text == moved)
+        matches!(&file.fields["path"], Value::Path(path) if path.root == "readback" && path.text == fixture.to)
     );
-    let expected = i14_oid(Algo::Sha1);
+    let expected = crate::r4::text::oid(Algo::Sha1, fixture.body.as_bytes());
+    assert_eq!(observed_oid, expected);
     assert_eq!(
         file.fields["oid"],
         Value::Oid(expected.clone()),
         "named settle typed OID"
     );
+    assert_eq!(stat.size, fixture.body.len() as u64);
+    assert_eq!(file.fields["bytes"], Value::Int(stat.size as i64));
 
+    // CK-4 uses the sampled wall or one tick beyond both preceding durable maxima.
+    let previous_max = pre_hlc.seq.max(pre_hlc.commit);
+    let expected_hlc = ((fixture.settle_ms as u64) << 16).max(previous_max.checked_add(1).unwrap());
+    assert_eq!(commit.hlc, expected_hlc);
+    assert_eq!(commit.append_hlc, expected_hlc);
+    assert!(commit.hlc > previous_max);
+    assert_eq!(s.st.hlc.commit, expected_hlc);
     let header = s.st.dag.header(commit);
+    assert_eq!(header.hlc, expected_hlc);
     assert!(header.git.is_some(), "named settle Git provenance");
     assert_eq!(canon::commit_id(&header, &commit.digest), commit.id);
+    assert!(!commit.changeset.is_empty());
     let evidence = I14SettleEvidence {
-        artifact,
-        artifact_uid: file.uid,
-        stat: *stat,
-        schema: s.st.dag.state_at(Some(parent), &s.st.alloc).schema.clone(),
+        pre_hlc,
         canonical_input: canon::commit_input(&header, &commit.digest),
         header,
         changeset: commit.changeset.clone(),
     };
 
-    i14_clock(&mut s, 2000);
+    if4_set_wall(&mut s, fixture.settle_ms + 1_000);
     s.ok(i14_sync(), ctx.clone());
     assert_eq!(i14_runtime(&s, &ctx, artifact).last_oid, Some(expected));
     s.ok(i14_green(run, None), ctx);
@@ -8369,37 +9924,37 @@ fn i14_case_epoch_and_empty() {
 /// I14 requires matching byte-read evidence from the candidate artifact's selected tree and path, after the run start.
 #[test]
 fn i14_requires_fresh_matching_artifact_readback() {
+    let bytes = if4_read_fixture();
+    let fixture = If4Fixture::parse(&bytes)
+        .unwrap_or_else(|error| panic!("IF4_ORDINARY_FIXTURE_GRAMMAR: {error}"));
     i14_case_fresh_matching_bytes();
     i14_case_recent_metadata_without_readback();
     i14_case_preopen_same_second_readback();
     i14_case_eligible_reader_readback();
     i14_case_named_root_file_verb_oid();
-    let baseline = i14_case_named_root_settle_oid(false);
-    let advanced = i14_case_named_root_settle_oid(true);
+    let [arm_a, arm_b] = &fixture.arms;
+    let baseline = if4_prepare_arm(&fixture, arm_a);
+    let advanced = if4_prepare_arm(&fixture, arm_b);
     assert_ne!(baseline.stat.mtime_ns, advanced.stat.mtime_ns);
-    let mut same_stat = advanced.stat;
+    let mut same_stat = advanced.stat.clone();
     same_stat.mtime_ns = baseline.stat.mtime_ns;
     assert_eq!(baseline.stat, same_stat, "stat inputs except mtime");
     assert_eq!(baseline.artifact, advanced.artifact);
     assert_eq!(baseline.artifact_uid, advanced.artifact_uid);
-    assert_eq!(baseline.header.parents, advanced.header.parents);
-    assert_eq!(baseline.schema, advanced.schema);
+    let a = &baseline.store.st;
+    let b = &advanced.store.st;
     assert_eq!(
-        baseline.header.schema_version,
-        advanced.header.schema_version
-    );
-    assert_eq!(baseline.header.git, advanced.header.git);
-    assert_eq!(baseline.header.hlc, advanced.header.hlc);
-
-    // spec: [F18 §2.4] I-F4
-    assert_eq!(
-        baseline.changeset, advanced.changeset,
-        "I-F4 landed versioned changeset"
+        a.dag.commits[&baseline.parent].id,
+        b.dag.commits[&advanced.parent].id
     );
     assert_eq!(
-        baseline.canonical_input, advanced.canonical_input,
-        "I-F4 landed canonical input C"
+        a.dag.state_at(Some(baseline.parent), &a.alloc),
+        b.dag.state_at(Some(advanced.parent), &b.alloc)
     );
+    let baseline = if4_first_settle(baseline, &fixture, arm_a);
+    let advanced = if4_first_settle(advanced, &fixture, arm_b);
+    assert_eq!(baseline.pre_hlc, advanced.pre_hlc);
+    assert_eq!(baseline.header, advanced.header);
     i14_case_named_fingerprint_matches_runtime_read();
     i14_case_named_cross_tree_pending_digest();
     i14_case_abs_settle_observed_path();
@@ -8416,6 +9971,24 @@ fn i14_requires_fresh_matching_artifact_readback() {
     i14_case_planned_bind_readback();
     i14_case_conflict_settle_readback();
     i14_case_planned_bind_suppressed();
+
+    // spec: [F18 §2.4] I-F4
+    let typed_equal = baseline.changeset == advanced.changeset;
+    let canonical_equal = baseline.canonical_input == advanced.canonical_input;
+    let relations = format_args!(
+        "typed_equal={typed_equal} canonical_equal={canonical_equal} typed_expected={} canonical_expected={}",
+        fixture.typed_changesets, fixture.canonical_inputs,
+    );
+    assert_eq!(
+        typed_equal,
+        fixture.typed_changesets == "equal",
+        "IF4_ORDINARY_TYPED_CHANGESETS: {relations}"
+    );
+    assert_eq!(
+        canonical_equal,
+        fixture.canonical_inputs == "equal",
+        "IF4_ORDINARY_CANONICAL_INPUTS: {relations}"
+    );
 }
 
 const R14_E3D_CAP: usize = 2048;
