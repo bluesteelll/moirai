@@ -428,6 +428,9 @@ Conventions. **Scope** is the component at its final specification. **Not built 
 
 **Gates.** GT1 over the fault model — every record kind and every boundary incl. between the two appends of a flushed group, bounded subsets of unflushed writes, torn sectors, failed-flush sequences, disk-full; ≥ 1e5 crash states; zero lost acknowledged commits, zero corrupt opens — mandatory from here. GT3 ≥ 1e6 steps with crash, fsync-error, lock-release-delay, sharing-violation, delete-pending, pause, disk-full, clock-step and mixed-sector-read injection, with pins, promotion, GC and long-lived readers, sweeping the store parameters over the test profile and the production values — mandatory, nightly afterwards. GT4 through the storage driver in its three variants of profile L (`TerminateProcess`, `NtSuspendProcess`, ±1 h clock steps; disk-full is covered by GT1's and GT3's disk-full injection and the owner-run RG7 drill, §3.13) — mandatory. GT15 — deferred to after the release (§3.13). GT5 fuzzers for records, `HEAD` and segments, 24 h each clean. GT2 at storage level: ≥ 1e6 physical ops against the model's storage view, commit ids included. GT16 on the storage crates (reported; the seeded bugs gate). GT11 rows of §5.4 marked M1. GT20 (a), (b) and (d) — the spawn lint, the dependency lint and the OS-layer lint — mandatory from here.
 
+Apply the [P08 production deadline](#p08-production-deadline-and-evidence) to the applicable production-value GT2 and
+GT3 legs and to the P08 dependencies of the open, checkpoint and full-tail recovery criteria above.
+
 **Size basis.** Engine core 25 units [22 §7.1] + the physical parts of its VCS layer ≈ 5 + promotion ≈ 2 → 28–34; the registry and generic producers 2–3; the protocol decisions 1; store parameters 0.5–1 → build 32–39 (if M0 requires the leader, + 3–4). Test share 14–18: multi-process simulator ≈ 6, kill-loop harness, driver and variants 3–4, GT15 harness and runs 2–3 (deferred with the rig; kept in the figures as contingency until the M0 re-issue), fuzzers 1–2, storage differential 1–2, seeded bugs and mutation 1. Deltas since the pre-audit baseline (§7.1, in the calendar): audits + 7–11; cross-platform + 2.5–5 ([80 §5.4]; the cross-target type check moved to M0 by owner decision #44); [90] + 0.5–1 (the pure-Rust codec).
 
 ### 3.3 M2 — Graph core (31.5–41.5 units; 4–8.5 weeks)
@@ -636,6 +639,7 @@ Rule (P2): a decision is due before the first milestone whose format, protocol, 
 | `format-v1` tag and M1 exit | T1 layout (R-50) | At the tag record the owner’s Option A with item 1a, provisional through M1 exit. At M1 exit decide on the format-v2 fallback to Option B using the product trigger (§5.2 item 14, [AR §2.1]). |
 | Before M1 builds segments, overlay, checkpoints, `hist` and `blobs` | M0·B, R-47 | V5 and the loaded T1 night. |
 | M1 certification and first M1 consumers | M0·B, boot identity and checkpoint threshold | Measurement 22 (boot identity or Unknown-boot) at M1’s `Vfs` certification. Measurement 12 before M1’s GT3/GT4 runs. R-40’s separate later measurement 10 selects final P06 and WP-81a fills it before M1’s open gate. Before M1’s open gate, complete the targeted ordinary loaded measurement 10 record-byte full-tail case (WP-53d) and fill P07, compatible with final P06. Use final P06/P07 at the open gate and F17’s bracket for P09 if P09 is pending. Apply §3.2 and the warm full-tail budgets of [F17 §5.5], including the R-50 conditions for the 1e4 case. The P07 record-byte case excludes bodies and `K_RT` records from `rec_bytes(T)`. |
+| Before the earliest P08 production consumer or the recorded M1-exit verdict | M0·B, `F17-ckpt-body` | If open at `format-v1`, complete the qualifying observations from measurements 6 and 10, the WP-81a fill and owner review, the applicable WP-20b fixtures and the WP-95b post-fill E3 re-run by the [F17 owning deadline](../../spec/format/17-store-parameters.md#holes). Apply the three events and the evidence rules in [P08 production deadline and evidence](#p08-production-deadline-and-evidence). |
 | First M1 Windows `Vfs` certification or first in-scope M1 `Store` acceptance | M0·B, `OS-share-retry-ms` | Complete both deciding observations and the accepted fill before the earlier of first M1 Windows `Vfs` certification and first real M1 Windows `Store` acceptance exercising a store `config` rename or full `init`/`restore` probe cleanup. After their published prerequisites, measurement 8 (WP-54) supplies the targeted loaded file-hold evidence for the loose-object create/rename workload and measurement 15 (WP-55) for the one-file and 1,000-file-directory rename workloads. The [OS/fs Holes row](../../spec/os/fs.md#holes) requires the measured loaded p99 of the relevant file hold and compatibility with the image-export budget. By the same deadline, complete the measured WP-81a fill and owner review, the applicable WP-20b fixtures and the WP-95b post-fill E3 re-run. WP-33 development and functional checks can use the existing shared draft pending the fill. The first M1 checkpoint, the M1 backup → restore → storage verification gate and subsequent covered consumers use the filled bound. The ordinary measurement dates below and E8 idle and loaded obligations still apply. |
 | Before or at M1 exit as specified | M0·B, product and loaded measurements | Product measurements 3 and 5 before M1 exit. Measurements 11 and 13 at M1 exit. Complete loaded 1, 2, the codec half of 6, the remaining ordinary loaded 10 cases, 12 and 14 before M1 exit, with loaded T1 earlier at the M1 build gate above. **Final normal (R-1057).** At M1 exit, select and fill P09 using the ordinary loaded measurement 10 normal-overlay allocator count (WP-53d) and measurement 11 heap-only high-water (WP-52). Measurement 11 evidence is due at M1 exit, and its associated CLI private-bytes baseline informs selection. Before accepting final P09 and confirming quiet pair eligibility, establish the product open criteria (§3.2 and [F17 §5.5]) with the final P06/P07/P09 full tail, including P07’s record-byte case with the F17 exclusions. Keep the P06 full-tail overlay charge within final P09. Show that the CLI read on `main` meets the §3.2 private-memory criterion with the tail at final P09. Earlier product open and CLI observations qualify when their configuration, workload, test kind and effective limiting cap establish the relevant threshold and at-cap obligation for the selected normal configuration. Run the applicable product check for any outstanding normal case before M1 exit. **Final quiet (R-1057).** After final normal acceptance and once final P09 establishes the [F17 §3] C-2 floor (`P09 ≤ P10`), use ordinary loaded measurement 10 quiet evidence (WP-53d) to select a supported P10/P11 pair. With final P06/P07, apply the C1 thresholds including the body-byte clause and the effective first binding condition ([F17 §5.3], `m = 1`, `q = P11`, P10 in place of P09). Candidate observations may contribute together when they establish the workload and effective cap of that same pair. Fill P10 before P11 within the selected pair at M1 exit. Before M1 exit, establish the product open criteria (§3.2 and [F17 §5.5]) for the selected policy’s first-binding full tail and show that the CLI read on `main` meets the §3.2 private-memory criterion with the tail at selected P10. For either quiet criterion, earlier product observations qualify when their configuration, workload, test kind and effective limiting cap establish the selected policy’s obligation. Run the applicable product check for any outstanding quiet case before M1 exit. |
 | Before M2 | M0·B, query, FL-1 and other nightly evidence | GT13 on LQ-3, query-surface freeze and subsequent review and owner sign-off. WP-75–77, E7 fuzzing and FL-1 GT16. E10’s other jobs in agreed nightly windows, including the per-case model footprint and GT18 long. R4 constants and writer fill follow the same R-23/R-45 first-consumer deadlines in F20. |
@@ -653,6 +657,68 @@ Rule (P2): a decision is due before the first milestone whose format, protocol, 
 | later: macOS port | #21 (d) macOS document ids | default recorded: no |
 
 The former rows that are now configuration or policy — #4, #6, #7, #9's policy half, #10, #12, #13, #14's retention half, #19, the spawn half of #3, the definer half of #25, [40 §9.2] #1, #2, #4, #5, #6, #7, #8, #14, #15, #16 and [50] D2, D3, D6, D12 — are specified, not decided: their keys, types, defaults, scopes and reload classes are in [AR §13], and the reference model implements every allowed value from M0. [40] #10 and #11, #9's lease rule (I32′) and #12's acknowledged-means-flushed contract are design rules.
+
+#### P08 production deadline and evidence
+
+The [F17 Holes row](../../spec/format/17-store-parameters.md#holes) sets the deadline if P08 remains open at `format-v1`.
+Complete the P08 follow-through before the earliest of these events.
+
+1. **Start of a required M1 run at final production settings.** This includes the applicable production-value legs of
+   GT2 and GT3 even if the body clause is never reached or the logical comparisons agree under a candidate. It also
+   includes any existing checkpoint, recovery, long-maintenance or other test that requires execution at final P08.
+   Use accepted final P08 from run start. The existing F17 §12 whole profiles and applicable sweeps, coverage and dates
+   govern each leg. Candidate measurements, the design bracket and the test-profile legs serve their existing purposes.
+2. **Recording another M1 production acceptance that depends on P08.** Complete the fill before recording acceptance
+   that requires final P08, a P08-bound tail or a required cap, tail or outcome that unresolved P08 can change. Apply
+   this to the relevant normal or quiet full-tail open, CLI memory, recovery and long-maintenance or yield-checkpoint
+   cases. Establish each selected policy's effective cap. Apply the P06/P07 independence check below where eligible.
+3. **Recording the M1-exit verdict.** If the first two events do not occur earlier, complete the P08 work before this
+   verdict. At-exit work may proceed during the exit cycle in its established order. The ordinary loaded rows stay due
+   before exit, measurements 11 and 13 stay at exit, and the final normal P09, quiet P10/P11 and T1 product revisit
+   retain their existing prerequisites and order.
+
+**Deciding and accepting.** Record the candidate settings and the qualifying WP-54 and WP-53d observations before
+selecting the fill. Apply the F17 owning-row delta-seal budget at the candidate body cap with the chosen seal codec.
+Record the tail placement, stored body charge, applicable settings and mode, actual limiting cap and any authorized
+concurrent overrun, vehicle, workload, load condition and receipt identity by scale. The distinct M1 product checkpoint
+criterion in §3.2 keeps its specified workload, populated sections and execution outside the writer byte.
+
+Where an existing obligation permits reuse, an earlier observation can establish that obligation under the selected
+configuration when the applicable settings, required vehicle and test kind, workload, actual at-cap counters and effective
+limiting condition agree. The observation can also inform selection if it meets the deciding evidence rules. R-1057's
+normal and quiet product open and CLI reuse rules and its same-pair quiet evidence rule remain in force. Execute any
+outstanding prescribed product check under its existing rule and settings by its gate. Derivations can establish a cap
+from recorded counters. Timing and private memory require an actual qualifying observation of the required tail. Reuse
+satisfies only the obligations that admit it. A leg that requires production-value GT2 or GT3 uses final P08 from run
+start under event 1. Keep the final P06/P07/P09 normal checks and P09 floor. Establish the quiet pair's effective first cap
+before accepting that policy, using final P08 when the case depends on it. Use F17 §5.3 and fill P10 before P11 in the pair.
+
+**Independence of the prescribed P06/P07 open case.** Keep final P06/P07, the pending P09 bracket where eligible, the
+F17 record-byte exclusions, the warm store budgets and R-50's 1e4 condition. The comparison set is the complete published
+P08 production candidate set in the F17 owning row. If an authorized decision changes the set, any finding relied on
+must establish the obligation for the revised set. Use the existing charge record or a valid derivation from that record
+and admitted evidence. At each relevant decision on the common history of the prescribed case, let `B` be the stored body
+payload charge and `N` the disjunction of the other applicable C1 clauses. Compare `C1(p) = N OR (B > m*q*p)` across the
+candidate values `p`, using the actual F17 §5.2 or §5.3 multipliers, including the long-job rule. Establish the same
+relevant C1 decisions and resulting actions, including whether C2 can run, and the same prescribed tail and required
+outcome. From common input, account for the relevant state transitions, including the seal and publication at the start of
+the observed tail. At a shared state with fixed positive multipliers, equal results at the least and greatest candidates
+cover the intermediate ones. Evidence of one history alone is insufficient if the transitions cannot be shown to be common.
+
+A prescribed case with no body charge at the relevant decisions is one sufficient control. At `m = q = 1`, a final P07
+tail with exactly 8 MiB of stored bodies does not cross the body clause for the published candidates. A common earlier
+body-driven seal also qualifies if the evidence establishes the same relevant decisions, seal, publication, subsequent
+prescribed full tail and outcome for every candidate. For example, `B > 32 MiB` at a shared normal MCP decision makes the
+body clause true for all three candidates. A candidate-specific strict crossing that can change the relevant decisions,
+tail or outcome invokes event 2, or event 1 where execution at final P08 is required. A required body-cap seal remains a
+P08 obligation. Use the existing evidence and the prescribed workload. This proof requires no separate candidate sweep
+or repeat of otherwise qualifying work.
+
+**Retained dates.** Record idle measurement 6 (the codec half), idle measurement 10 and the other retained pre-tag records
+by `format-v1` under E8. Only the deciding P08 slices of ordinary loaded 6 and 10 can come forward under this deadline. Keep
+the remaining ordinary loaded rows, measurement 6's token half, R-40's P06 run, R-1057's targeted P07 case, the R-47 V5 and
+loaded T1 build gate, and R-50's product revisit at their published dates. The document-only disposition preserves the
+codec decision and the review and E3 obligations at the tag.
 
 ### 3.15 Owner hours and machine time
 
