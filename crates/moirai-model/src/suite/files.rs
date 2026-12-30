@@ -7,7 +7,9 @@ use crate::api::{Data, Door};
 use crate::dag::Stage;
 use crate::err::{Kv, Refusal};
 use crate::links::{EnvGitCommit, EnvHead, IntentState};
+use crate::r4::strings::State as LinkState;
 use crate::r4::tree::TreeOp;
+use crate::r4::uid::FileStatus;
 use crate::schema::{Item, ItemKey, PolicyItem};
 use crate::state::{
     Aspect, Conflict, EdgeKey, EdgeProps, KState, KVal, Key, OBSERVATION, Side, State,
@@ -1295,6 +1297,309 @@ fn if14_ordinary_registration_after_removal() {
         roles,
         "final files",
     );
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum If7TreeObservation {
+    File,
+    Absent,
+}
+
+struct If7Expectations {
+    written_tree: If7TreeObservation,
+    before: FileStatus,
+    omitted_tree: If7TreeObservation,
+    settled: LinkState,
+    count: u64,
+    after: FileStatus,
+}
+
+fn if7_expectations(bytes: &[u8]) -> Result<If7Expectations, String> {
+    if bytes.len() > 384 {
+        return Err("input exceeds 384 bytes".into());
+    }
+    let invalid = |number| format!("invalid record {number}");
+    let records = bytes
+        .split_inclusive(|&byte| byte == b'\n')
+        .enumerate()
+        .map(|(index, record)| {
+            let line = record
+                .strip_suffix(b"\n")
+                .ok_or_else(|| invalid(index + 1))?;
+            if line.is_empty() || line.len() > 64 || !line.iter().all(|b| (b' '..=b'~').contains(b))
+            {
+                return Err(invalid(index + 1));
+            }
+            Ok(std::str::from_utf8(line).expect("printable ASCII"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    if records.len() != 11 {
+        return Err(invalid((records.len() + 1).min(12)));
+    }
+    for (number, literal) in [
+        (1, "if7-explicit-absence-v1"),
+        (2, "key R notes.txt"),
+        (3, "write sample"),
+        (5, "add A"),
+        (7, "omit-path"),
+        (9, "links-sync"),
+    ] {
+        if records[number - 1] != literal {
+            return Err(invalid(number));
+        }
+    }
+    let tree = |number: usize| match records[number - 1] {
+        "tree file" => Ok(If7TreeObservation::File),
+        "tree absent" => Ok(If7TreeObservation::Absent),
+        _ => Err(invalid(number)),
+    };
+    let status = |number: usize, prefix| match records[number - 1].strip_prefix(prefix) {
+        Some("present") => Ok(FileStatus::Present),
+        Some("removed") => Ok(FileStatus::Removed),
+        _ => Err(invalid(number)),
+    };
+    let (settled, count) = {
+        let fields: Vec<_> = records[9].split(' ').collect();
+        let ["settled", state, count] = fields.as_slice() else {
+            return Err(invalid(10));
+        };
+        let state = match *state {
+            "missing" => LinkState::Missing,
+            "ok" => LinkState::Ok,
+            _ => return Err(invalid(10)),
+        };
+        let count = match *count {
+            "0" => 0,
+            "1" => 1,
+            _ => return Err(invalid(10)),
+        };
+        (state, count)
+    };
+    Ok(If7Expectations {
+        written_tree: tree(4)?,
+        before: status(6, "before A ")?,
+        omitted_tree: tree(8)?,
+        settled,
+        count,
+        after: status(11, "after A ")?,
+    })
+}
+
+/// Ordinary absence records a missing observation and retains the versioned artifact ([F18 §2.7], I-F7).
+#[test]
+fn if7_explicit_absence_keeps_artifact_present() {
+    use crate::api::Snapshot;
+    use crate::r4::tree::StatOut;
+    use crate::registry::{Proc, Source};
+    use std::fs::File;
+    use std::io::{ErrorKind, Read};
+    use std::path::Path;
+
+    const FILE_PATH: &str = "notes.txt";
+    const ROOT: &str = "project";
+    const PAYLOAD: &str = "ordinary-absence\n";
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/canonical/if7-explicit-absence-v1.cases");
+    let file = File::open(&path).unwrap_or_else(|error| {
+        if error.kind() == ErrorKind::NotFound {
+            panic!(
+                "IF7_FIXTURE_OPEN_ABSENT: File::open {}: {error}",
+                path.display()
+            );
+        }
+        panic!("IF7_FIXTURE_OPEN: File::open {}: {error}", path.display());
+    });
+    let mut bytes = Vec::new();
+    file.take(385)
+        .read_to_end(&mut bytes)
+        .unwrap_or_else(|error| panic!("IF7_FIXTURE_READ: {}: {error}", path.display()));
+    let expected = if7_expectations(&bytes)
+        .unwrap_or_else(|error| panic!("IF7_FIXTURE_GRAMMAR: {}: {error}", path.display()));
+
+    let observe_tree = |s: &S| {
+        let tree = &s.st.files.fs.trees[TREE];
+        if tree.files.contains_key(FILE_PATH) {
+            assert_eq!(tree.read(FILE_PATH), Ok(PAYLOAD.as_bytes()));
+            If7TreeObservation::File
+        } else {
+            assert_eq!(tree.stat(FILE_PATH), StatOut::Absent);
+            If7TreeObservation::Absent
+        }
+    };
+    let ctx = in_tree();
+    let assert_writer = |s: &S| {
+        let caller = s.st.resolve(&ctx, false).expect("resolve writer caller");
+        let tree = s.st.tree_ctx(&caller, &ctx).expect("writer tree");
+        assert_eq!((caller.branch.as_str(), tree.root.as_str()), ("main", TREE));
+        assert_eq!(tree.writer_tree.as_deref(), Some(TREE));
+        assert!(tree.eligible && tree.writer);
+    };
+    let read_state = |s: &mut S| {
+        let reply = s.run(
+            Cmd::State {
+                ref_: Some("main".into()),
+                at: None,
+                parts: None,
+            },
+            orch(),
+        );
+        assert_eq!((reply.outcome, reply.exit), (Outcome::Ok, 0), "State reply");
+        assert_eq!(reply.branch.as_deref(), Some("main"), "State branch");
+        let Data::State(snapshot) = reply.data else {
+            panic!("expected State snapshot, got {:?}", reply.data);
+        };
+        assert_eq!(snapshot.ref_.as_deref(), Some("main"), "snapshot ref");
+        assert_eq!(snapshot.commit, reply.rev, "snapshot revision");
+        snapshot
+    };
+    let artifact = |snapshot: &Snapshot, id| {
+        let node = &snapshot
+            .nodes
+            .iter()
+            .find(|row| row.id == id)
+            .expect("artifact A")
+            .node;
+        assert_eq!(node.kind, "artifact");
+        assert!(node.tomb.is_none());
+        assert_eq!(node.text("root"), Some(ROOT));
+        let Some(Value::Path(path)) = node.fields.get("path") else {
+            panic!("artifact A path");
+        };
+        assert_eq!((path.root.as_str(), path.text.as_str()), (ROOT, FILE_PATH));
+        (
+            node.uid,
+            FileStatus::from_name(&node.status).expect("artifact A status"),
+        )
+    };
+
+    let mut s = S::base();
+    s.ok(env_tree(vec![w(FILE_PATH, PAYLOAD)]), Ctx::default());
+    assert_eq!(observe_tree(&s), expected.written_tree, "written tree key");
+    let Data::Bind(binding) = bind(&mut s).data else {
+        panic!("expected WorktreeBind data");
+    };
+    assert_eq!(
+        (binding.dir.as_str(), binding.ref_.as_deref()),
+        (TREE, Some("main"))
+    );
+    assert!(binding.designated);
+    assert!(binding.expected_ref.is_none() && binding.base.is_none());
+    assert_writer(&s);
+    assert_eq!(
+        s.st.conf.effective("files.deletion-inference", Proc::Cli),
+        Some(("explicit".into(), Source::Default))
+    );
+    assert!(ctx.key.is_none() && !ctx.dry);
+
+    let added = s.run(
+        Cmd::FileAdd {
+            paths: vec![FILE_PATH.into()],
+            kind: None,
+            root: None,
+        },
+        ctx.clone(),
+    );
+    assert_eq!(
+        (added.outcome, added.exit),
+        (Outcome::Ok, 0),
+        "FileAdd reply"
+    );
+    assert_eq!(added.branch.as_deref(), Some("main"), "FileAdd branch");
+    let added_tip = added.rev_new.expect("FileAdd made a commit");
+    assert_eq!(added.commit, Some(added_tip));
+    assert_ne!(added.rev, Some(added_tip));
+    let Data::FileAdd(rows) = added.data else {
+        panic!("expected FileAdd data, got {:?}", added.data);
+    };
+    let [(path, id, true)] = rows.as_slice() else {
+        panic!("expected one new FileAdd row, got {rows:?}");
+    };
+    let id = *id;
+    assert_eq!((path.root.as_str(), path.text.as_str()), (ROOT, FILE_PATH));
+    let before = read_state(&mut s);
+    assert_eq!(before.commit, Some(added_tip));
+    let (uid, before_status) = artifact(&before, id);
+    assert_eq!(before_status, expected.before, "IF7_BEFORE_STATUS");
+    let live_artifacts: Vec<_> = before
+        .nodes
+        .iter()
+        .filter(|row| row.node.live() && row.node.kind == "artifact")
+        .map(|row| row.id)
+        .collect();
+    assert_eq!(live_artifacts, [id]);
+
+    s.ok(
+        env_tree(vec![TreeOp::Rm {
+            path: FILE_PATH.into(),
+        }]),
+        Ctx::default(),
+    );
+    assert_eq!(observe_tree(&s), expected.omitted_tree, "omitted tree key");
+    let key = (id.0, TREE.to_string());
+    assert!(s.st.files.rt.fileobs[&key].recorded.is_none());
+    assert_writer(&s);
+    let sync = s.run(
+        Cmd::LinksSync {
+            scope: None,
+            budget_ms: None,
+            since: None,
+            deep: false,
+            all: true,
+            force: false,
+        },
+        ctx,
+    );
+    assert_eq!(
+        (sync.outcome, sync.exit),
+        (Outcome::Ok, 0),
+        "LinksSync reply"
+    );
+    assert_eq!(sync.branch.as_deref(), Some("main"), "LinksSync branch");
+    let [yielded] = sync.yields.as_slice() else {
+        panic!("expected one LinksSync yield, got {:?}", sync.yields);
+    };
+    assert_eq!(yielded.proc, "tx.links_sync");
+    assert_eq!(yielded.rows.len(), 1);
+    let (recorded, _) = s.st.files.rt.fileobs[&key]
+        .recorded
+        .as_ref()
+        .expect("settled FILEOBS for A");
+    assert_eq!(*recorded, expected.settled, "IF7_SETTLED_STATE");
+    let states = row(&sync, "states");
+    let prefix = format!("{{\"{}\":", recorded.name());
+    let count_text = states
+        .strip_prefix(&prefix)
+        .and_then(|member| member.strip_suffix('}'))
+        .unwrap_or_else(|| {
+            panic!(
+                "IF7_SETTLED_HISTOGRAM: expected only {}, got {states}",
+                recorded.name()
+            )
+        });
+    let count: u64 = count_text
+        .parse()
+        .unwrap_or_else(|_| panic!("IF7_SETTLED_HISTOGRAM: invalid count in {states}"));
+    assert_eq!(count_text, count.to_string(), "IF7_SETTLED_HISTOGRAM");
+    assert_eq!(
+        count, expected.count,
+        "IF7_SETTLED_COUNT: expected {}, actual {count}",
+        expected.count
+    );
+
+    let after = read_state(&mut s);
+    let (after_uid, after_status) = artifact(&after, id);
+    assert_eq!(after_uid, uid, "artifact A uid");
+    assert_eq!(
+        after_status,
+        expected.after,
+        "IF7_AFTER_STATUS: expected {}, actual {}",
+        expected.after.name(),
+        after_status.name()
+    );
+    assert_eq!(after.commit, Some(added_tip));
+    assert_eq!(sync.rev_new, None);
+    assert_eq!(row(&sync, "commit"), "null");
+    assert!(sync.diff.is_empty());
 }
 
 /// A settle records reused-path ambiguity for the next live read without rebinding the artifact ([F20 §5.4.2]).

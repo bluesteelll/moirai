@@ -907,6 +907,53 @@ child row for `review`, both with the shared captured metadata. The parent still
 `topic`, the child still reads `topic`, and the child writes `review`. The fixture covers
 ordinary designation for independently identified nested trees under explicit ref contexts.
 
+## 22f. I-F7 ordinary simulated path absence
+
+[`if7-explicit-absence-v1.cases`](if7-explicit-absence-v1.cases) is a standalone WP-21 semantic
+fixture for F18 §2.7, F13 §3.9 (I-F7), and API §§6.5, 7.1, 12.2 and 12.6. A paired WP-94
+consumer opens `fixtures/canonical/if7-explicit-absence-v1.cases` at run time.
+
+Probe up to 385 bytes and require EOF within 384 bytes. Require exactly 11 nonempty
+LF-terminated printable ASCII records, up to 64 bytes before each LF, with one ASCII space
+between tokens. Reject CR, BOM, tabs, leading or trailing padding, blank lines, comments,
+unknown tokens and reordered, missing or surplus records. Validate the entire file before
+replay. Read the records in this order.
+
+```text
+if7-explicit-absence-v1
+key R notes.txt
+write sample
+tree <file|absent>
+add A
+before A <present|removed>
+omit-path
+tree <file|absent>
+links-sync
+settled <missing|ok> <0|1>
+after A <present|removed>
+```
+
+Bind `R` to the configured project root on a fresh ordinary writable branch with an
+isolated simulated writer tree and the effective default `files.deletion-inference = explicit`.
+Use the literal raw path `notes.txt` and the ASCII sample `ordinary-absence` followed by LF.
+Keep Git observations fixed and scope the scenario to one plain artifact with no alternate
+candidate, move or competing claimant.
+
+Apply the simulated write and independently observe the exact tree key. Execute an ordinary
+single-path `FileAdd` and require one created reply for that path. Read committed branch State,
+bind `A` to the observed node number and UID, and compare the artifact kind, root, raw path
+and versioned status to the setup and `before` expectation. Apply the `EnvTree` path-absence
+operation for `omit-path` and independently observe the exact key again. This operation
+changes the simulated tree. Physical file deletion belongs to a separate test scope.
+
+Run one fresh ordinary `LinksSync` without an idempotency key and with a scope that visits
+the sole artifact while its path is absent. Compare `settled` to the typed state and count
+returned by that settle. Then read committed branch State by the saved identity, including
+all versioned statuses. Require the same node number, UID, kind, root and raw path and compare
+its versioned status to `after`. The canonical case expects `file` then `absent` from the
+tree, one typed `missing` observation from settle, and the same artifact versioned `present`
+before and after the settle.
+
 ## 23. I4 parent-depth boundary on a Work ref and at an ordinary merge
 
 [`i4-parent-depth-v1.cases`](i4-parent-depth-v1.cases) is a standalone WP-21 semantic
