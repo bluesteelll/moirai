@@ -1,0 +1,14 @@
+if12-nested-writer-designation-v1
+tree parent /project shared-head shared-base
+tree child /project/nested shared-head shared-base
+bind parent topic
+row parent topic true shared-head shared-base
+row child -
+writer parent topic true
+writer child topic false
+bind child review
+row parent topic true shared-head shared-base
+row child review true shared-head shared-base
+writer parent topic true
+writer child topic false
+writer child review true

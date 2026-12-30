@@ -862,6 +862,51 @@ stays `removed`. The fixture covers the ordinary registration of one plain file 
 on a single branch. The role labels refer to opaque observed identities. See F18 §2.14 for the
 engine-deletion, merge and restoration cases.
 
+## 22e. I-F12 ordinary nested worktree writer designation
+
+[`if12-nested-writer-designation-v1.cases`](if12-nested-writer-designation-v1.cases) is a WP-21
+fixture for exact tree designation under F18 §2.12 and §§3.4–3.6, F13 §3.9 (I-F12) and
+API §11.4. The paired WP-94 test `ordinary_if12_nested_worktree_writer_designation_from_fixture`
+opens `fixtures/canonical/if12-nested-writer-designation-v1.cases` from the repository root at
+runtime.
+
+Read at most 513 bytes before decoding and require EOF within 512 bytes. Require exactly 14
+nonempty LF-terminated printable ASCII records, up to 64 bytes before each LF, with one ASCII
+space between tokens. Reject CR, BOM, tabs, leading or trailing padding, blank lines, comments,
+unknown tokens, surplus records and a missing final LF. Read the literal
+`if12-nested-writer-designation-v1`, two `tree` records, then `bind row row writer writer` and
+`bind row row writer writer writer` in order.
+
+```text
+tree <tree> <absolute-root> <head> <base>
+bind <tree> <ref>
+row <tree> -
+row <tree> <ref> <true|false> <head> <base>
+writer <tree> <ref> <true|false>
+```
+
+`parent` and `child` identify independently registered synthetic Git top-level trees. The child
+root is a strict, component-wise descendant of the parent root. Root tokens are absolute,
+slash-separated paths whose nonempty lowercase ASCII segments may contain internal hyphens.
+Both trees have the same git-present symbolic HEAD bytes `ref: refs/heads/shared-head` and the
+same resolved head commit, represented by `shared-base`. Keep that simulated Git state fixed
+throughout. The ref tokens `topic` and `review` resolve to the ordinary Work refs `lane/topic`
+and `lane/review`. Start with those refs and `main`, empty exact binding rows for both roots,
+and no effective `files.main-tree`.
+
+Use a successful typed `WorktreeBind` with `replace=false` for each `bind`. Each `row` reads
+an exact directory key. `-` means the row is absent. A present row checks the target ref,
+designated flag, captured short Git ref and captured base commit. Each `writer` independently
+checks the effective writer predicate using the named top-level tree's own identity and
+symbolic state and the explicit ordinary Work ref supplied by the record.
+
+After binding `parent` to `topic`, expect its exact designated row and an absent child row.
+The parent is a writer for explicit `topic` and the child is a reader for that same ref.
+After binding `child` to `review`, expect the original parent row and a distinct designated
+child row for `review`, both with the shared captured metadata. The parent still writes
+`topic`, the child still reads `topic`, and the child writes `review`. The fixture covers
+ordinary designation for independently identified nested trees under explicit ref contexts.
+
 ## 23. I4 parent-depth boundary on a Work ref and at an ordinary merge
 
 [`i4-parent-depth-v1.cases`](i4-parent-depth-v1.cases) is a standalone WP-21 semantic
