@@ -2,8 +2,8 @@
 # Binaries only: it holds src/bin/*.rs wiring and nothing else. Allowed dependencies: moirai-probes, moirai-os,
 # moirai-toylog, moirai-harness-stub. Excluded from the GT20 (e) cross-target set and checked with
 # `cargo check -p moirai-probes-bin --locked --target x86_64-pc-windows-msvc`. No checked crate may depend on it.
-# Written by R-HARN: WP-50 adds `guard` and `aggregate`, WP-51 `loadgen` and `noise`, WP-52 `m1` and `m2`, WP-53d
-# `m10`, WP-53e `m14`, WP-54 `m6`; the other binaries (`peak`, `probe-p7`, the other measurement drivers) arrive
+# Written by R-HARN: WP-50 adds `guard` and `aggregate`, WP-51 `loadgen` and `noise`, WP-52 `m1`, `m2` and `peak`, WP-53d
+# `m10`, WP-53e `m14`, WP-54 `m6`; the other binaries (`probe-p7`, the other measurement drivers) arrive
 # with the work packages that need them.
 [package]
 name = "moirai-probes-bin"
@@ -22,6 +22,13 @@ description = "Windows-only composition root wiring the measurement probes to th
 [[bin]]
 name = "empty"
 path = "src/bin/empty.rs"
+test = false
+bench = false
+
+# Measurement 11's Windows child private-peak probe (docs/spec/measurement-protocol.md §4.6).
+[[bin]]
+name = "peak"
+path = "src/bin/peak.rs"
 test = false
 bench = false
 
