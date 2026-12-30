@@ -846,6 +846,457 @@ fn file_add_reuses_exact_key_in_committed_view() {
     assert_live("after second", &second_ids, case.second_live, bound);
 }
 
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum If14Role {
+    A,
+    B,
+}
+
+impl If14Role {
+    fn parse(token: &str) -> Option<Self> {
+        match token {
+            "A" => Some(Self::A),
+            "B" => Some(Self::B),
+            _ => None,
+        }
+    }
+}
+
+struct If14ExpectedRow<'a> {
+    role: If14Role,
+    kind: &'a str,
+    status: &'a str,
+}
+
+struct If14ExpectedAdd {
+    role: If14Role,
+    created: bool,
+}
+
+struct If14Expectations<'a> {
+    before: Vec<If14ExpectedRow<'a>>,
+    initial_result: If14ExpectedAdd,
+    initial: Vec<If14ExpectedRow<'a>>,
+    removed: Vec<If14ExpectedRow<'a>>,
+    final_result: If14ExpectedAdd,
+    final_files: Vec<If14ExpectedRow<'a>>,
+}
+
+fn if14_payload<'a>(line: &'a str, record: &str) -> Result<&'a str, String> {
+    line.strip_prefix(record)
+        .and_then(|suffix| suffix.strip_prefix(' '))
+        .ok_or_else(|| format!("{record} / record prefix"))
+}
+
+fn if14_expected_add(line: &str, record: &str) -> Result<If14ExpectedAdd, String> {
+    let payload = if14_payload(line, record)?;
+    let (role, created) = payload
+        .split_once(' ')
+        .ok_or_else(|| format!("{record} / result grammar"))?;
+    let role = If14Role::parse(role).ok_or_else(|| format!("{record} / invalid role"))?;
+    let created = match created {
+        "true" => true,
+        "false" => false,
+        _ => return Err(format!("{record} / invalid created flag")),
+    };
+    Ok(If14ExpectedAdd { role, created })
+}
+
+fn if14_expected_rows<'a>(line: &'a str, record: &str) -> Result<Vec<If14ExpectedRow<'a>>, String> {
+    let payload = if14_payload(line, record)?;
+    let mut rows: Vec<If14ExpectedRow<'a>> = Vec::new();
+    if payload == "-" {
+        return Ok(rows);
+    }
+    for token in payload.split(' ') {
+        let mut fields = token.split(':');
+        let (Some(role), Some(kind @ "artifact"), Some(status @ ("present" | "removed")), None) =
+            (fields.next(), fields.next(), fields.next(), fields.next())
+        else {
+            return Err(format!("{record} / row grammar"));
+        };
+        let role = If14Role::parse(role).ok_or_else(|| format!("{record} / invalid role"))?;
+        if rows.last().is_some_and(|previous| previous.role >= role) {
+            return Err(format!("{record} / duplicate or unordered role"));
+        }
+        rows.push(If14ExpectedRow { role, kind, status });
+    }
+    Ok(rows)
+}
+
+fn if14_expectations(bytes: &[u8]) -> Result<If14Expectations<'_>, String> {
+    let body = bytes
+        .strip_suffix(b"\n")
+        .ok_or("missing final LF terminator")?;
+    let records: Vec<_> = body.split(|&byte| byte == b'\n').collect();
+    if records.len() != 14 {
+        return Err(format!("record count: expected 14, got {}", records.len()));
+    }
+    let mut lines = [""; 14];
+    for (index, record) in records.into_iter().enumerate() {
+        let number = index + 1;
+        if record.is_empty() || record.len() > 64 {
+            return Err(format!("record {number} / expected 1 to 64 bytes"));
+        }
+        if !record.iter().all(|byte| (0x20..=0x7e).contains(byte)) {
+            return Err(format!("record {number} / non-printable record byte"));
+        }
+        let line = std::str::from_utf8(record).expect("printable ASCII");
+        if line.starts_with(' ') || line.ends_with(' ') || line.contains("  ") {
+            return Err(format!(
+                "record {number} / expected single-space token separators"
+            ));
+        }
+        lines[index] = line;
+    }
+    for (index, literal) in [
+        (0, "if14-registration-v1"),
+        (1, "roles A B"),
+        (2, "key R notes.txt"),
+        (3, "write sample"),
+        (5, "add first"),
+        (8, "rm confirmed non-trash"),
+        (10, "write sample"),
+        (11, "add second"),
+    ] {
+        if lines[index] != literal {
+            return Err(format!("record {} / expected {literal:?}", index + 1));
+        }
+    }
+    Ok(If14Expectations {
+        before: if14_expected_rows(lines[4], "before files")?,
+        initial_result: if14_expected_add(lines[6], "initial result")?,
+        initial: if14_expected_rows(lines[7], "initial files")?,
+        removed: if14_expected_rows(lines[9], "removed files")?,
+        final_result: if14_expected_add(lines[12], "final result")?,
+        final_files: if14_expected_rows(lines[13], "final files")?,
+    })
+}
+
+type If14Pair = (Nid, crate::value::Uid);
+
+struct If14ObservedRow {
+    pair: If14Pair,
+    kind: String,
+    status: String,
+}
+
+struct If14Observation {
+    revision: u64,
+    rows: Vec<If14ObservedRow>,
+}
+
+fn if14_state(s: &mut S, key: &PathVal, record: &str) -> If14Observation {
+    let reply = s.run(
+        Cmd::State {
+            ref_: Some("main".into()),
+            at: None,
+            parts: Some(vec!["content".into()]),
+        },
+        orch(),
+    );
+    assert_eq!(reply.outcome, Outcome::Ok, "{record} / State outcome");
+    assert_eq!(
+        reply.branch.as_deref(),
+        Some("main"),
+        "{record} / State branch"
+    );
+    let Data::State(snapshot) = reply.data else {
+        panic!("{record} / State data");
+    };
+    assert_eq!(
+        snapshot.ref_.as_deref(),
+        Some("main"),
+        "{record} / snapshot ref"
+    );
+    let revision = snapshot
+        .commit
+        .unwrap_or_else(|| panic!("{record} / expected committed State"));
+    assert_eq!(reply.rev, Some(revision), "{record} / State revision");
+    let rows = snapshot
+        .nodes
+        .into_iter()
+        .filter_map(|row| {
+            let node = row.node;
+            let (Some(Value::Text(root)), Some(Value::Path(path))) =
+                (node.fields.get("root"), node.fields.get("path"))
+            else {
+                return None;
+            };
+            if root.as_bytes() != key.root.as_bytes() || path.text.as_bytes() != key.text.as_bytes()
+            {
+                return None;
+            }
+            assert_eq!(
+                path.root.as_bytes(),
+                key.root.as_bytes(),
+                "{record} / stored path root"
+            );
+            Some(If14ObservedRow {
+                pair: (row.id, node.uid),
+                kind: node.kind,
+                status: node.status,
+            })
+        })
+        .collect();
+    If14Observation { revision, rows }
+}
+
+fn if14_revision(observed: &If14Observation, reply: &Reply, earlier: &[u64], record: &str) {
+    assert_eq!(
+        reply.rev_new,
+        Some(observed.revision),
+        "{record} / committed revision"
+    );
+    assert!(
+        !earlier.contains(&observed.revision),
+        "{record} / repeated revision"
+    );
+}
+
+fn if14_add(s: &mut S, ctx: &Ctx, key: &PathVal, request: &str, record: &str) -> Reply {
+    let reply = s.run(
+        Cmd::FileAdd {
+            paths: vec![key.text.clone()],
+            kind: Some("doc".into()),
+            root: Some(key.root.clone()),
+        },
+        Ctx {
+            key: Some(request.into()),
+            ..ctx.clone()
+        },
+    );
+    assert_eq!(
+        reply.outcome,
+        Outcome::Ok,
+        "{record} / fresh FileAdd outcome"
+    );
+    reply
+}
+
+fn if14_add_row(reply: &Reply, key: &PathVal, record: &str) -> (Nid, bool) {
+    let Data::FileAdd(rows) = &reply.data else {
+        panic!("{record} / FileAdd data");
+    };
+    let [(path, id, created)] = rows.as_slice() else {
+        panic!(
+            "{record} / FileAdd row count: expected 1, got {}",
+            rows.len()
+        );
+    };
+    assert_eq!(
+        path.root.as_bytes(),
+        key.root.as_bytes(),
+        "{record} / reply root"
+    );
+    assert_eq!(
+        path.text.as_bytes(),
+        key.text.as_bytes(),
+        "{record} / reply path"
+    );
+    (*id, *created)
+}
+
+fn if14_bind_roles(initial: &[If14ObservedRow], final_rows: &[If14ObservedRow]) -> [If14Pair; 2] {
+    let [first] = initial else {
+        panic!(
+            "initial files / row count: expected 1 for binding A, got {}",
+            initial.len()
+        );
+    };
+    let [left, right] = final_rows else {
+        panic!(
+            "final files / row count: expected 2 for binding A and B, got {}",
+            final_rows.len()
+        );
+    };
+    let a = first.pair;
+    let b = match (left.pair == a, right.pair == a) {
+        (true, false) => right.pair,
+        (false, true) => left.pair,
+        (false, false) => panic!("final files / A / identity: missing saved pair"),
+        (true, true) => panic!("final files / A / identity: duplicate saved pair"),
+    };
+    assert_ne!(a.0, b.0, "final files / B / node number distinctness");
+    assert_ne!(a.1, b.1, "final files / B / UID distinctness");
+    [a, b]
+}
+
+fn if14_compare_add(
+    actual: (Nid, bool),
+    expected: &If14ExpectedAdd,
+    [a, b]: [If14Pair; 2],
+    record: &str,
+) {
+    let expected_id = match expected.role {
+        If14Role::A => a.0,
+        If14Role::B => b.0,
+    };
+    assert_eq!(actual.0, expected_id, "{record} / role {:?}", expected.role);
+    assert_eq!(actual.1, expected.created, "{record} / created flag");
+}
+
+fn if14_compare_rows(
+    actual: &[If14ObservedRow],
+    expected: &[If14ExpectedRow<'_>],
+    [a, b]: [If14Pair; 2],
+    record: &str,
+) {
+    assert_eq!(actual.len(), expected.len(), "{record} / row count");
+    let mut rows: Vec<_> = actual
+        .iter()
+        .map(|row| {
+            let role = if row.pair == a {
+                If14Role::A
+            } else if row.pair == b {
+                If14Role::B
+            } else {
+                panic!("{record} / role: unknown identity {:?}", row.pair);
+            };
+            (role, row)
+        })
+        .collect();
+    // State orders by UID. Compare the observed rows in the fixture's role order.
+    rows.sort_by_key(|(role, _)| *role);
+    for ((role, row), expected) in rows.into_iter().zip(expected) {
+        assert_eq!(role, expected.role, "{record} / role");
+        assert_eq!(row.kind, expected.kind, "{record} / {role:?} / kind");
+        assert_eq!(row.status, expected.status, "{record} / {role:?} / status");
+    }
+}
+
+/// Ordinary re-registration keeps the removed row and assigns the successor a distinct identity ([F18 §2.14]).
+#[test]
+fn if14_ordinary_registration_after_removal() {
+    use crate::links::verbs::Found;
+    use std::fs::File;
+    use std::io::Read;
+    use std::path::Path;
+
+    const FIXTURE: &str = "fixtures/canonical/if14-registration-v1.cases";
+    const PROBE_LIMIT: u64 = 385;
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .expect("repository containing the Model crate");
+    let fixture = repo.join(FIXTURE);
+    let file = File::open(&fixture).unwrap_or_else(|error| {
+        panic!(
+            "I-F14 fixture open / File::open {} / {:?}: {error}",
+            fixture.display(),
+            error.kind()
+        )
+    });
+    let mut bytes = Vec::new();
+    file.take(PROBE_LIMIT)
+        .read_to_end(&mut bytes)
+        .unwrap_or_else(|error| panic!("I-F14 fixture read / {}: {error}", fixture.display()));
+    assert!(
+        bytes.len() < PROBE_LIMIT as usize,
+        "I-F14 fixture parse / {} / size exceeds 384 bytes",
+        fixture.display()
+    );
+    let expected = if14_expectations(&bytes)
+        .unwrap_or_else(|error| panic!("I-F14 fixture parse / {} / {error}", fixture.display()));
+
+    // The literal key declaration binds R to the adapter's ordinary project root.
+    let key = PathVal {
+        root: "project".into(),
+        text: "notes.txt".into(),
+    };
+    let mut s = bound();
+    bind(&mut s);
+    let ctx = in_tree();
+    let caller = s.st.resolve(&ctx, false).expect("I-F14 writer caller");
+    let tree = s.st.tree_ctx(&caller, &ctx).expect("I-F14 writer tree");
+    assert_eq!(caller.branch, "main", "I-F14 caller branch");
+    assert_eq!(tree.root, TREE, "I-F14 tree root");
+    assert_eq!(tree.cwd, TREE, "I-F14 working directory");
+    assert!(
+        tree.eligible && tree.writer,
+        "I-F14 eligible designated writer"
+    );
+
+    let write = |s: &mut S, phase: &str| {
+        let reply = s.run(env_tree(vec![w(&key.text, "sample\n")]), Ctx::default());
+        assert_eq!(reply.outcome, Outcome::Ok, "{phase} / sample write");
+    };
+    write(&mut s, "before files");
+    let before = if14_state(&mut s, &key, "before files");
+    let first = if14_add(&mut s, &ctx, &key, "if14-first", "initial result");
+    let initial = if14_state(&mut s, &key, "initial files");
+    if14_revision(&initial, &first, &[before.revision], "initial files");
+
+    let removal = s.run(
+        Cmd::FileRm {
+            paths: vec![key.text.clone()],
+            reason: Some("retire synthetic sample".into()),
+            replaced_by: None,
+            trash: false,
+            recursive: false,
+            yes: true,
+        },
+        Ctx {
+            key: Some("if14-remove".into()),
+            ..ctx.clone()
+        },
+    );
+    assert_eq!(
+        removal.outcome,
+        Outcome::Ok,
+        "removed files / FileRm outcome"
+    );
+    let removed = if14_state(&mut s, &key, "removed files");
+    if14_revision(
+        &removed,
+        &removal,
+        &[before.revision, initial.revision],
+        "removed files",
+    );
+    let Data::Intent(intent) = removal.data else {
+        panic!("removed files / FileRm intent data");
+    };
+    let [item] = intent.items.as_slice() else {
+        panic!(
+            "removed files / FileRm item count: expected 1, got {}",
+            intent.items.len()
+        );
+    };
+    assert_eq!(item.outcome, "done", "removed files / FileRm item outcome");
+    assert_eq!(
+        s.st.find_path(&tree, &key.text, false)
+            .expect("removed files / exact path lookup"),
+        Found::Missing {
+            rel: key.text.clone()
+        },
+        "removed files / path must be absent before recreation",
+    );
+
+    write(&mut s, "final files");
+    let second = if14_add(&mut s, &ctx, &key, "if14-second", "final result");
+    let final_state = if14_state(&mut s, &key, "final files");
+    if14_revision(
+        &final_state,
+        &second,
+        &[before.revision, initial.revision, removed.revision],
+        "final files",
+    );
+    let roles = if14_bind_roles(&initial.rows, &final_state.rows);
+    let first_row = if14_add_row(&first, &key, "initial result");
+    let second_row = if14_add_row(&second, &key, "final result");
+    if14_compare_rows(&before.rows, &expected.before, roles, "before files");
+    if14_compare_add(first_row, &expected.initial_result, roles, "initial result");
+    if14_compare_rows(&initial.rows, &expected.initial, roles, "initial files");
+    if14_compare_rows(&removed.rows, &expected.removed, roles, "removed files");
+    if14_compare_add(second_row, &expected.final_result, roles, "final result");
+    if14_compare_rows(
+        &final_state.rows,
+        &expected.final_files,
+        roles,
+        "final files",
+    );
+}
+
 /// A settle records reused-path ambiguity for the next live read without rebinding the artifact ([F20 §5.4.2]).
 #[test]
 fn links_sync_records_reused_path_for_live_reads() {

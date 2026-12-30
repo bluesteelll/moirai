@@ -1,0 +1,14 @@
+if14-registration-v1
+roles A B
+key R notes.txt
+write sample
+before files -
+add first
+initial result A true
+initial files A:artifact:present
+rm confirmed non-trash
+removed files A:artifact:removed
+write sample
+add second
+final result B true
+final files A:artifact:removed B:artifact:present
