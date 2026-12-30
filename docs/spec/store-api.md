@@ -32,7 +32,8 @@ The logical `Store` API is the interface of [60 §3.1] item 2. It has four parts
 - **The engine**, from M1: through the storage driver and `moirai-testkit` ([PLAN §2.3]), each command group from the
   milestone §2.2 names.
 - **No shared Rust type** ([PLAN §6.2] R4). The two implementations meet only in the JSON of this chapter. GT2 runs one
-  stream of commands on both and compares them by §16 ([60 §4.4]).
+  stream of commands on both and compares them by §16 ([60 §4.4]). The local typed reference-model replay of §6.6.1 is
+  a separate model input.
 
 ### 1.3 What this chapter owns and what it cites
 
@@ -82,6 +83,9 @@ The logical `Store` API is the interface of [60 §3.1] item 2. It has four parts
 
 - A stream is a sequence of command envelopes (§3.1). One executor runs them in order, and each command sees every effect
   of every earlier one. Environment commands (§6) may appear anywhere; the first store command is `Init` (§8.1).
+- A local typed reference-model replay (§6.6.1) orders ordinary typed command invocations, attempted Git blob admissions
+  and typed raw-read requests in one sequential transcript. The two typed environment operations take no command envelope
+  or command number `n`.
 - The API specifies the logical outcome of each command run alone. Concurrency, crashes and multi-process behaviour are the
   subject of GT1, GT3 and GT4, which check the engine against the model's acknowledged-commit semantics ([60 §4.1],
   [60 §4.4] items 3 and 4); `EnvCrash` (§6.7) is the one crash event a stream carries.
@@ -129,18 +133,25 @@ none, and the one exception of §11.7: a sync-first merge whose sync lands confl
 | refs | names, ids, kinds, tips, `ref_seq_next`, absorbed vectors, deleted flags, reflog ([F11 §3]) | commits and `RefUpdate` records |
 | runtime | `LEASES`, `MARKERS`, `IDEM`, `HEADS` (checkouts and bindings), `ALLOC`/`UIDX`; the counters `commit_seq`, `next_id`, `next_anchor`, `fence`, `next_ref_id`; R4's runtime tables; the quiet flag; the dropped set of [F06 §8.1] (`DROPPED`); from M9–M10, the harvest table of §8.8 (`HARVEST`) ([F11]) | records of the kinds of [F05 §7] |
 | configuration | the effective value of every key ([CFG]) | `Init`, `ConfigSet`, `ConfigUnset` |
-| environment | §6 | environment commands |
+| environment | §6 | environment commands and the local typed Git blob admission of §6.6.1 |
 
 Engine-internal, and never part of a result, a snapshot or a comparison: lsns, epochs, file numbers, segments, overlays,
 pins' file sets, promotion state, `hist` frames, `gitmap` pages, `seq_ring`, `config_gen`, `ProcId`s ([60 §4.3]).
 
 ### 2.5 Determinism
 
-- **DT-1.** Every value of every result, every commit id and every digest of §15 is a function of the stream (its environment
-  commands included) and of the effective values of the class-V configuration keys ([CFG §9.4]).
+- **DT-1.** For a stream, every value of every result, every commit id and every digest of §15 is a function of the stream
+  (its environment commands included) and of the effective values of the class-V configuration keys ([CFG §9.4]). The local
+  typed replay of §6.6.1 starts with a fresh store and the specified initial environment with no supplied Git blob bodies.
+  Its determinants are that initial environment, the effective class-V configuration and the complete ordered transcript
+  of ordinary typed calls, attempted admissions and typed raw-read requests, including their arguments and positions.
+  Admission arguments include the supplied bytes. Raw-read arguments include the repository and typed Git blob id. An
+  unsuccessful attempt is an input. Its refusal is an outcome. Equal replay inputs yield equal typed outcomes, ordinary
+  results, commit ids and digests, under the existing resource and crash rules (§6.7, §16.4). §13.1 separately governs
+  typed native-history admission.
 - **DT-2.** Class-I store parameters and keys change none of them ([F17 §1.5] SP-1).
 - **DT-3.** Every source of variation is injected (§6). An implementation never reads the OS clock, the OS random source, the
-  process environment or a real file system while it executes a stream.
+  process environment or a real file system while executing a stream or the local typed replay of §6.6.1.
 - **DT-4.** Allocation is in command order, and inside a command in the order §9.6 fixes: `seq` and `ref_seq`, `#N`, `aN`,
   lease ids and fencing tokens, ref ids, symbol ids, schema ids.
 - **DT-5.** Resource-class refusals (Rs) are outside DT-1 (§16.4).
@@ -476,7 +487,9 @@ of §6.2). It is tip-only runtime data and never stored ([F13 §6.3]).
 
 ### 6.1 What is injected
 
-Every source of variation an implementation would otherwise take from the machine is part of the stream (DT-3):
+For a stream, every source of variation an implementation would otherwise take from the machine is part of the stream
+(DT-3). The table lists those inputs. The local typed reference-model replay of §6.6.1 also takes explicit Git blob
+admissions and read requests in transcript order (DT-1).
 
 | Source | State | Command | § |
 |---|---|---|---|
@@ -630,6 +643,58 @@ tree gate of [40 §5.2].
 
 **Result** (family X): `data` = `{"repo":<name>,"commits":<count>}`.
 
+#### 6.6.1 Local typed Git blob supply in the reference model (R-1080)
+
+The local typed reference-model driver may call `Store::admit_env_git_blobs(repo, rows)` and the read-only
+`Store::env_git_blob(repo, id)` between ordinary commands (§2.1, DT-1). The operations take neither `ctx` nor an
+idempotency key and produce typed results without a JSON envelope. The JSON `api=1` profile has no such operations or
+body argument. `EnvGit` retains its existing arguments, typed command, identifier-only semantics and family X result.
+All admitted bodies come from the supplied data. `EnvTree`, host files, object readers and prior observations supply no
+bodies to this subset.
+
+**Admission arguments.** `repo` names a repository already held by `EnvGit`. `rows` is a nonempty ordered sequence of
+pairs of a typed Git blob id and the decoded raw payload bytes. The typed id is either `sha1` with 20 digest octets or
+`sha256` with 32 digest octets. Its format must match the repository's `algo`, and its id must name a blob in a tree of
+at least one held commit in that repository. This includes retained historical or unreachable held commits. A commit
+id alone or a tree in another repository supplies no membership. Use the same repository-local id interpretation as
+`EnvGit`. Admission does not revalidate the earlier identifier-only input.
+
+For a new body, compute the raw Git blob id with the repository's algorithm over ASCII `blob `, the decimal count of
+raw octets ([F01 §6.5]), one NUL octet and the supplied octets. The row contains the payload alone. Use the raw octets
+both for verification and for storage. [F20 §2.3]'s normalised Moirai `oid` is a separate value. An explicit verified
+zero-length body is present. A body with no admitted row is absent.
+
+**Admission result and order.** A successful call returns `Ok(())`. A refusal returns the typed fields `reason` and
+`row`, without payload bytes. The row is absent for a whole-call refusal. First check whether the repository is held
+(`unknown_repo`), then whether the slice is empty (`empty_batch`). Next visit the rows in caller order and report the
+first failing row with its zero-based index. For that row check in this order.
+
+1. `wrong_algorithm` when the typed id's format differs from the repository's.
+2. `blob_not_named` when no held commit tree in the repository names the blob id.
+3. `different_body` when the repository already holds a body for the id or an earlier row staged one, and its octets
+   differ. An identical body succeeds without changing the existing or staged value.
+4. `raw_id_mismatch` when this is a new body and its raw Git blob id differs from the typed id.
+
+Stage new bodies until every row passes, then publish the whole staged subset to that repository. A refusal publishes no
+staged row and preserves every earlier admitted body. The result carries no ref, commit occurrence, author, path or
+relink provenance. The only possible change from either typed operation is a successful admission's extension of the
+selected repository's body subset. Neither operation appends to the store or changes records, allocation, configuration,
+worktree bytes, Git commit/ref/HEAD metadata, runtime rows or R4 policy.
+
+**Raw-read result.** For a held repository and matching id format, return the exact immutable octets from the same
+repository-local body lookup used by consumers, or `None` when no body was supplied for that key. The absence result
+is distinct from a present zero-length body. Check `unknown_repo` before `wrong_algorithm`, using the same typed refusal
+shape with no row index. The read observes the stored value at its transcript position.
+
+**Lifetime.** Both operations apply to a held repository before or after `Init`. A consumer may already
+have observed that a body's bytes were absent. A successful admission makes those bytes available to subsequent calls.
+Prior observations and output-neutral caches ([F20 §1.3]) do not freeze that absence. Existing resolver evidence and
+write guards still govern each command. A new named repository and a fresh store have no supplied bodies. `Init`, later
+identifier-only `EnvGit` updates including Git ref moves or deletions and HEAD changes, and simulated `EnvCrash between`
+preserve supplied bodies in the same store. These in-memory inputs carry no persistence across a fresh executor. Neither
+operation triggers recovery or consumes or disarms `EnvCrash in-next`, including on a refusal. The same next ordinary
+write uses the armed crash.
+
 ### 6.7 Crashes: `EnvCrash`
 
 **Arguments.** `at`: `"between"` or `"in-next"`.
@@ -656,6 +721,8 @@ tree gate of [40 §5.2].
   ([CFG §10.3]; spec sync 2b).
 
 **Result** (family X): `data` = `{"at":<value>}`.
+
+§6.6.1 specifies body retention and the effects of the local typed operations on recovery and an armed `in-next`.
 
 ## 7. Idempotency
 
@@ -2283,7 +2350,10 @@ tables included"):
    items of [60 §4.4] item 5;
 7. after every `EnvCrash`, the runtime snapshot, markers and leases included ([72 M1]).
 
-The model's results reach the comparison through the testkit's converter (§1.2).
+The model's results reach the comparison through the testkit's converter (§1.2). Ordinary GT2 runs the JSON `api=1`
+stream with no additional §6.6.1 input. The stream and class-V configuration are its determinants under DT-1, and
+§16.5 applies. A local typed transcript has the separate replay contract in §6.6.1. Its ordinary command projection
+alone does not carry its Git blob input or typed outcomes.
 
 ### 16.2 What the engine may not add
 

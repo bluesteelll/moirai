@@ -1,4 +1,4 @@
-//! WP-61 and WP-62: conformance with the golden fixtures of R4's pure functions, `fixtures/r4/` (format:
+//! WP-61, WP-62 and WP-64: conformance with the golden fixtures of R4's pure functions, `fixtures/r4/` (format:
 //! `fixtures/r4/INDEX.md` §2), and with the derived uids in use in `fixtures/canonical/` (`anchors.cases`,
 //! `checkpoint.cases`; format: `fixtures/canonical/INDEX.md` §3).
 //!
@@ -12,6 +12,7 @@
 //! | `paths.cases` P5 | [`portable_issues`], [`representable`] | [OS/path §8.1], §8.2 |
 //! | `paths.cases` P8 | [`blob_oid`] over the target text | [F20 §2.3], [OS/path §3] P8 |
 //! | `paths.cases` P11 (b) | [`is_device_name`]: the RN-4 decision of every case that reaches RN-4 | [F12 §2.4], [OS/path §3] P11 (b) |
+//! | R4C-24 ordinary anchor capture (all 16) | `Anchors::capture` with explicit lifted scanners in both modes | F18 §2.9, F20 §6.1, F21 §6 |
 //! | `canonical/` | the file, root and anchor uids and the `captured` digests of the states | [F08 §11.2]–§11.5 |
 //!
 //! The parts of a registration that read a view — step 1 (the node that already holds the path), the candidate set of
@@ -1196,4 +1197,616 @@ fn canonical_derived_uids() {
         "{seen:?}"
     );
     r.finish();
+}
+
+mod ordinary_capture {
+    use std::fmt::{Debug, Write};
+
+    use moirai_files::anchor::{
+        Anchors, CaptureError, CaptureInput, Form, LineSpan, ReadParams, Refusal, ScannerRule,
+        SliceSource, Unlimited,
+    };
+    use moirai_files::oid::Algo;
+    use moirai_files::scan::Scope;
+
+    use super::{Anchor, AnchorKind, Case, Mode, ObjectFormat, Oid, Report, Texts, Uid, Window};
+    use super::{b3_128, b16, json, kind, parse};
+
+    const INDEX_PATH: &str = "fixtures/r4/INDEX.md";
+    const CASE_BODY_LOCATION: &str =
+        "fixtures/r4/INDEX.md (R4C-24 fenced payload after the two header lines)";
+    const INDEX: &str = include_str!("../../../fixtures/r4/INDEX.md");
+    const BEGIN: &str = "<!-- r4c24-ordinary-anchor-capture-v1:begin -->";
+    const END: &str = "<!-- r4c24-ordinary-anchor-capture-v1:end -->";
+    const HEADER: &str = "r4c24-ordinary-anchor-capture-v1\n%% capture-profile lifted\n";
+    const SUFFIXES: [&str; 8] = [
+        "quote",
+        "range",
+        "symbol",
+        "heading",
+        "lines",
+        "lines-before-only",
+        "lines-after-only",
+        "no-window",
+    ];
+
+    fn corpus() -> &'static str {
+        match (INDEX.matches(BEGIN).count(), INDEX.matches(END).count()) {
+            (0, 0) => panic!("{INDEX_PATH}: missing R4C-24 ordinary anchor capture corpus"),
+            (1, 1) => {}
+            _ => panic!("{INDEX_PATH}: malformed R4C-24 corpus sentinel count"),
+        }
+        let (before, tail) = INDEX.split_once(BEGIN).unwrap();
+        let (enclosed, after) = tail
+            .split_once(END)
+            .unwrap_or_else(|| panic!("{INDEX_PATH}: malformed R4C-24 corpus sentinel order"));
+        assert!(
+            (before.is_empty() || before.ends_with('\n')) && after.starts_with('\n'),
+            "{INDEX_PATH}: malformed R4C-24 corpus sentinel line boundary"
+        );
+        let payload = enclosed
+            .strip_prefix("\n\n```text\n")
+            .unwrap_or_else(|| panic!("{INDEX_PATH}: malformed R4C-24 corpus opening fence"));
+        let payload = payload
+            .strip_suffix("```\n\n")
+            .unwrap_or_else(|| panic!("{INDEX_PATH}: malformed R4C-24 corpus closing fence"));
+        assert!(
+            payload.ends_with('\n')
+                && !payload.lines().any(|line| line.starts_with("```"))
+                && payload.bytes().all(|b| matches!(b, b'\n' | b' '..=b'~')),
+            "{INDEX_PATH}: malformed R4C-24 corpus payload framing"
+        );
+        payload
+    }
+
+    fn load_cases() -> Vec<CaptureCase> {
+        let body = corpus()
+            .strip_prefix(HEADER)
+            .unwrap_or_else(|| panic!("{INDEX_PATH}: malformed R4C-24 corpus version or profile"));
+        let cases = parse(CASE_BODY_LOCATION, body);
+        let roster = ["live", "pinned"]
+            .into_iter()
+            .flat_map(|mode| SUFFIXES.map(|suffix| format!("{mode}-{suffix}")))
+            .collect::<Vec<_>>();
+        let ids = cases.iter().map(|case| case.id).collect::<Vec<_>>();
+        assert_eq!(
+            ids, roster,
+            "{INDEX_PATH}: R4C-24 ordinary anchor capture case roster"
+        );
+
+        // The general R4 parser permits comments, blocks and extra blank lines.
+        let mut reconstructed = String::new();
+        for case in &cases {
+            assert!(
+                case.blocks.is_empty(),
+                "{}: unexpected directive block",
+                case.at()
+            );
+            writeln!(reconstructed, "\n%% case {}", case.id).unwrap();
+            for (name, value) in &case.lines {
+                assert!(
+                    !value.is_empty() && *value == value.trim(),
+                    "{}: malformed {name} spacing",
+                    case.at()
+                );
+                writeln!(reconstructed, "%% {name} {value}").unwrap();
+            }
+            writeln!(reconstructed, "%% end").unwrap();
+        }
+        assert_eq!(
+            reconstructed, body,
+            "{INDEX_PATH}: malformed R4C-24 corpus case framing"
+        );
+
+        cases.into_iter().map(CaptureCase::parse).collect()
+    }
+
+    fn mode(case: &Case, field: &str, value: &str) -> Mode {
+        match value {
+            "live" => Mode::Live,
+            "pinned" => Mode::Pinned,
+            _ => panic!("{}: invalid {field} mode {value:?}", case.at()),
+        }
+    }
+
+    fn decimal(case: &Case, field: &str, value: &str) -> u32 {
+        assert!(
+            !value.is_empty()
+                && value.bytes().all(|byte| byte.is_ascii_digit())
+                && (value.len() == 1 || !value.starts_with('0')),
+            "{}: invalid {field} decimal {value:?}",
+            case.at()
+        );
+        value
+            .parse()
+            .unwrap_or_else(|_| panic!("{}: out-of-range {field} decimal {value:?}", case.at()))
+    }
+
+    fn span(case: &Case, field: &str, first: &str, last: &str) -> LineSpan {
+        let span = LineSpan {
+            first: decimal(case, field, first),
+            last: decimal(case, field, last),
+        };
+        assert!(
+            span.is_valid(),
+            "{}: invalid {field} span {span:?}",
+            case.at()
+        );
+        span
+    }
+
+    fn ascii_json(case: &Case, field: &str, value: &str) -> Vec<u8> {
+        let mut bytes = value
+            .strip_prefix('"')
+            .and_then(|inner| inner.strip_suffix('"'))
+            .unwrap_or_else(|| panic!("{}: {field} must be a JSON string", case.at()))
+            .bytes();
+        while let Some(byte) = bytes.next() {
+            let valid = match byte {
+                b'\\' => matches!(bytes.next(), Some(b'\\' | b'"' | b't' | b'r' | b'n')),
+                b'"' => false,
+                b' '..=b'~' => true,
+                _ => false,
+            };
+            assert!(valid, "{}: invalid {field} JSON byte or escape", case.at());
+        }
+        json(value).into_bytes()
+    }
+
+    fn digest(case: &Case, field: &str) -> Option<[u8; 16]> {
+        let value = case.one(field);
+        if value == "-" {
+            return None;
+        }
+        assert!(
+            value.len() == 32
+                && value
+                    .bytes()
+                    .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')),
+            "{}: invalid {field} digest {value:?}",
+            case.at()
+        );
+        Some(b16(value))
+    }
+
+    struct HeldFields {
+        quote: Option<Vec<u8>>,
+        end: Option<Vec<u8>>,
+        quote_h: Option<[u8; 16]>,
+        end_h: Option<[u8; 16]>,
+    }
+
+    enum TextExpectation {
+        Literal(HeldFields),
+        Range,
+    }
+
+    struct Success {
+        mode: Mode,
+        kind: AnchorKind,
+        hint: LineSpan,
+        before: usize,
+        after: usize,
+        scope: Option<&'static str>,
+        texts: TextExpectation,
+    }
+
+    enum Expected {
+        Success(Success),
+        Refused(&'static str),
+    }
+
+    struct CaptureCase {
+        case: Case,
+        path: &'static str,
+        bytes: Vec<u8>,
+        request_mode: Mode,
+        form: Form<'static>,
+        expected: Expected,
+    }
+
+    impl CaptureCase {
+        fn parse(case: Case) -> Self {
+            let at = case.at();
+            let directives = case.lines.iter().map(|(name, _)| *name).collect::<Vec<_>>();
+            let expected = match directives.as_slice() {
+                ["path", "bytes", "request", "refused"] => {
+                    let refused = case.one("refused").strip_prefix("anchor_spec 2 ");
+                    assert_eq!(refused, Some("no-window"), "{at}: invalid refusal row");
+                    Expected::Refused(refused.unwrap())
+                }
+                ["path", "bytes", "request", "success", rest @ ..] => {
+                    let success = case.one("success").split(' ').collect::<Vec<_>>();
+                    let [output_mode, kind_name, first, last, before, after] = success.as_slice()
+                    else {
+                        panic!("{at}: malformed success row");
+                    };
+                    let texts = match (*kind_name, rest) {
+                        ("range", ["endpoints", "digests", "scope"]) => {
+                            assert_eq!(
+                                case.one("endpoints"),
+                                "ordered-disjoint-ascii-prefix-suffix",
+                                "{at}: invalid endpoints relation"
+                            );
+                            assert_eq!(
+                                case.one("digests"),
+                                "blake3-128-of-held-endpoints",
+                                "{at}: invalid digests relation"
+                            );
+                            TextExpectation::Range
+                        }
+                        (
+                            "quote" | "symbol" | "heading" | "lines",
+                            ["quote", "quote_h", "end_quote", "end_h", "scope"],
+                        ) => {
+                            let text = |field| {
+                                let value = case.one(field);
+                                (value != "-").then(|| ascii_json(&case, field, value))
+                            };
+                            TextExpectation::Literal(HeldFields {
+                                quote: text("quote"),
+                                end: text("end_quote"),
+                                quote_h: digest(&case, "quote_h"),
+                                end_h: digest(&case, "end_h"),
+                            })
+                        }
+                        _ => panic!("{at}: unexpected directives for {kind_name}: {rest:?}"),
+                    };
+                    Expected::Success(Success {
+                        mode: mode(&case, "success", output_mode),
+                        kind: kind(kind_name),
+                        hint: span(&case, "hint", first, last),
+                        before: decimal(&case, "n-before", before) as usize,
+                        after: decimal(&case, "n-after", after) as usize,
+                        scope: case.opt("scope").filter(|value| *value != "-"),
+                        texts,
+                    })
+                }
+                _ => panic!("{at}: unexpected directives: {directives:?}"),
+            };
+
+            let path = case.one("path");
+            assert!(
+                path.rsplit_once('.')
+                    .is_some_and(|(stem, ext)| !stem.is_empty() && !ext.is_empty())
+                    && path
+                        .bytes()
+                        .all(|b| b.is_ascii_graphic() && !matches!(b, b'/' | b'\\' | b':')),
+                "{at}: expected one ASCII filename with an extension"
+            );
+            let bytes = ascii_json(&case, "bytes", case.one("bytes"));
+            let request = case.one("request").split(' ').collect::<Vec<_>>();
+            let (request_mode, form) = match request.as_slice() {
+                [request_mode, "span", first, last] => (
+                    *request_mode,
+                    Form::Lines(span(&case, "request", first, last)),
+                ),
+                [request_mode, "symbol", name] if !name.is_empty() => {
+                    (*request_mode, Form::Symbol(name))
+                }
+                [request_mode, "heading", name] if !name.is_empty() => {
+                    (*request_mode, Form::Heading(name))
+                }
+                _ => panic!("{at}: malformed request row"),
+            };
+            let request_mode = mode(&case, "request", request_mode);
+            assert_eq!(
+                request_mode,
+                mode(&case, "case group", case.id.split_once('-').unwrap().0),
+                "{at}: request mode differs from case group"
+            );
+            Self {
+                case,
+                path,
+                bytes,
+                request_mode,
+                form,
+                expected,
+            }
+        }
+
+        fn capture(&self) -> Result<Anchor, CaptureError> {
+            let input = CaptureInput {
+                path: self.path.as_bytes(),
+                form: self.form,
+                mode: self.request_mode,
+                watch: None,
+                file_uid: &Uid([7; 16]),
+                git: (self.request_mode == Mode::Pinned)
+                    .then(|| Oid::new(Algo::Sha1, &[1; 20]).expect("synthetic commit oid")),
+                read: ReadParams {
+                    format: ObjectFormat::Sha1,
+                    max_read_bytes: 1 << 24,
+                    max_line_hashes: 1 << 16,
+                },
+                scanners: ScannerRule::Lifted,
+            };
+            Anchors::new()
+                .capture(&mut SliceSource::new(&self.bytes), &input, &mut Unlimited)
+                .map(|captured| captured.anchor)
+        }
+
+        fn compare<T: Debug + PartialEq>(
+            &self,
+            report: &mut Report,
+            field: &str,
+            actual: T,
+            expected: T,
+        ) {
+            report.check(&self.case, actual == expected, || {
+                format!("{field} mismatch: got {actual:?}, expected {expected:?}")
+            });
+        }
+
+        fn validate(&self, report: &mut Report) -> Option<RangeObservation> {
+            match (&self.expected, self.capture()) {
+                (Expected::Success(expected), Ok(anchor)) => {
+                    self.validate_success(report, expected, anchor)
+                }
+                (
+                    Expected::Refused(expected),
+                    Err(CaptureError::Refused(refusal @ Refusal::NoWindow)),
+                ) => {
+                    self.compare(report, "refusal case", refusal.case(), *expected);
+                    None
+                }
+                (Expected::Success(_), Err(error)) => {
+                    report.check(&self.case, false, || {
+                        format!("expected capture success, got {error:?}")
+                    });
+                    None
+                }
+                (Expected::Refused(expected), Err(error)) => {
+                    report.check(&self.case, false, || {
+                        format!("expected {expected} refusal, got {error:?}")
+                    });
+                    None
+                }
+                (Expected::Refused(expected), Ok(anchor)) => {
+                    report.check(&self.case, false, || {
+                        let counts = anchor.window.as_ref().map(|w| (w.before().len(), w.after().len()));
+                        format!("expected {expected} refusal, got unexpected {:?} success with window {counts:?}", anchor.kind)
+                    });
+                    None
+                }
+            }
+        }
+
+        fn validate_success(
+            &self,
+            report: &mut Report,
+            expected: &Success,
+            anchor: Anchor,
+        ) -> Option<RangeObservation> {
+            self.compare(report, "mode", anchor.mode, expected.mode);
+            self.compare(report, "kind", anchor.kind, expected.kind);
+            self.compare(report, "hint", anchor.hint, Some(expected.hint));
+
+            let scope = anchor.scope.as_deref().map(|bytes| {
+                Scope::from_bytes(bytes)
+                    .unwrap_or_else(|error| {
+                        panic!("{}: invalid captured scope: {error:?}", self.case.at())
+                    })
+                    .to_string()
+            });
+            self.compare(report, "scope", scope.as_deref(), expected.scope);
+
+            let window = anchor.window.as_ref().map(|window| {
+                Window::from_bytes(&window.to_bytes()).unwrap_or_else(|error| {
+                    panic!("{}: invalid captured window: {error:?}", self.case.at())
+                })
+            });
+            report.check(&self.case, window.is_some(), || {
+                "expected a window".to_owned()
+            });
+            if let Some(window) = &window {
+                self.compare(
+                    report,
+                    "window before count",
+                    window.before().len(),
+                    expected.before,
+                );
+                self.compare(
+                    report,
+                    "window after count",
+                    window.after().len(),
+                    expected.after,
+                );
+                if expected.kind == AnchorKind::Lines {
+                    report.check(&self.case, !window.is_empty(), || {
+                        "expected a positive Lines window".to_owned()
+                    });
+                }
+            }
+
+            // Read the digest fields from this capture's held texts (F08 §10.3, F07 §8.2).
+            let actual = match anchor.texts {
+                None if expected.kind == AnchorKind::Lines => HeldFields {
+                    quote: None,
+                    end: None,
+                    quote_h: None,
+                    end_h: None,
+                },
+                Some(texts @ Texts::Held { .. }) if expected.kind != AnchorKind::Lines => {
+                    let (quote_h, _, _, end_h) = texts.digests();
+                    let Texts::Held { quote, end, .. } = texts else {
+                        unreachable!()
+                    };
+                    report.check(&self.case, !quote.is_empty(), || {
+                        "expected a nonempty held quote".to_owned()
+                    });
+                    HeldFields {
+                        quote: Some(quote),
+                        end,
+                        quote_h: Some(quote_h),
+                        end_h,
+                    }
+                }
+                texts => {
+                    let wanted = if expected.kind == AnchorKind::Lines {
+                        "absent texts"
+                    } else {
+                        "held texts"
+                    };
+                    report.check(&self.case, false, || {
+                        format!("expected {wanted}, got {texts:?}")
+                    });
+                    return None;
+                }
+            };
+
+            match &expected.texts {
+                TextExpectation::Literal(fields) => {
+                    self.compare(
+                        report,
+                        "quote",
+                        actual.quote.as_deref(),
+                        fields.quote.as_deref(),
+                    );
+                    self.compare(
+                        report,
+                        "end quote",
+                        actual.end.as_deref(),
+                        fields.end.as_deref(),
+                    );
+                    self.compare(report, "quote digest", actual.quote_h, fields.quote_h);
+                    self.compare(report, "end digest", actual.end_h, fields.end_h);
+                    None
+                }
+                TextExpectation::Range => self.validate_range(report, actual),
+            }
+        }
+
+        fn validate_range(
+            &self,
+            report: &mut Report,
+            fields: HeldFields,
+        ) -> Option<RangeObservation> {
+            let (Some(start), Some(end)) = (fields.quote, fields.end) else {
+                report.check(&self.case, false, || {
+                    "expected two held range endpoints".to_owned()
+                });
+                return None;
+            };
+            let Form::Lines(request) = self.form else {
+                panic!("{}: range case must request a span", self.case.at());
+            };
+            assert_eq!(
+                request.first,
+                request.last,
+                "{}: range case must request one line",
+                self.case.at()
+            );
+            let source = str::from_utf8(&self.bytes).expect("decoded ASCII range source");
+            assert!(
+                source.is_ascii() && !source.contains('\r'),
+                "{}: expected ASCII/LF range source",
+                self.case.at()
+            );
+            let lines = source
+                .strip_suffix('\n')
+                .unwrap_or_else(|| panic!("{}: range source must end in LF", self.case.at()))
+                .split('\n')
+                .map(|line| line.trim_matches([' ', '\t']))
+                .collect::<Vec<_>>();
+            let selected = lines
+                .get((request.first - 1) as usize)
+                .unwrap_or_else(|| {
+                    panic!("{}: requested range line outside source", self.case.at())
+                })
+                .as_bytes();
+            let normalized = lines.join("\n");
+
+            report.check(&self.case, !start.is_empty() && !end.is_empty(), || {
+                "expected nonempty range endpoints".to_owned()
+            });
+            self.compare(report, "range endpoint width", start.len(), end.len());
+            report.check(&self.case, start != end, || {
+                "expected distinct range endpoints".to_owned()
+            });
+            report.check(
+                &self.case,
+                start.len() + end.len() <= selected.len(),
+                || "range endpoints overlap in the selected span".to_owned(),
+            );
+            report.check(&self.case, selected.starts_with(&start), || {
+                "range start does not match the selected span prefix".to_owned()
+            });
+            report.check(&self.case, selected.ends_with(&end), || {
+                "range end does not match the selected span suffix".to_owned()
+            });
+
+            for (field, endpoint) in [("range start count", &start), ("range end count", &end)] {
+                if !endpoint.is_empty() {
+                    let occurrences = normalized
+                        .as_bytes()
+                        .windows(endpoint.len())
+                        .filter(|window| *window == endpoint)
+                        .count();
+                    self.compare(report, field, occurrences, 1);
+                }
+            }
+            self.compare(
+                report,
+                "range start digest",
+                fields.quote_h,
+                Some(b3_128(&start)),
+            );
+            self.compare(report, "range end digest", fields.end_h, Some(b3_128(&end)));
+
+            Some(RangeObservation {
+                start,
+                end,
+                start_h: fields.quote_h,
+                end_h: fields.end_h,
+            })
+        }
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    struct RangeObservation {
+        start: Vec<u8>,
+        end: Vec<u8>,
+        start_h: Option<[u8; 16]>,
+        end_h: Option<[u8; 16]>,
+    }
+
+    fn check_mode(mode: Mode) {
+        let cases = load_cases();
+        let mut report = Report::new();
+        for case in cases.iter().filter(|case| case.request_mode == mode) {
+            case.validate(&mut report);
+        }
+        report.finish();
+    }
+
+    #[test]
+    fn ordinary_capture_live() {
+        check_mode(Mode::Live);
+    }
+
+    #[test]
+    fn ordinary_capture_pinned() {
+        check_mode(Mode::Pinned);
+    }
+
+    #[test]
+    fn ordinary_capture_range_modes_agree() {
+        let cases = load_cases();
+        let [live, pinned] = ["live-range", "pinned-range"]
+            .map(|id| cases.iter().find(|case| case.case.id == id).unwrap());
+        assert_eq!(live.path, pinned.path, "range case input paths");
+        assert_eq!(live.bytes, pinned.bytes, "range case input bytes");
+        assert_eq!(live.form, pinned.form, "range case span requests");
+
+        let mut report = Report::new();
+        let live_observation = live.validate(&mut report);
+        let pinned_observation = pinned.validate(&mut report);
+        report.finish();
+        assert_eq!(
+            live_observation.expect("live-range observation"),
+            pinned_observation.expect("pinned-range observation"),
+            "range start, end and their digests agree across modes"
+        );
+    }
 }
