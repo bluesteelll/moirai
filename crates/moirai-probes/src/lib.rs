@@ -59,6 +59,12 @@
 //! | [`overlay`] | the compact tail overlay: the node index, the ± lists, `ALLOC` and `UIDX`, the runtime index, the tail's symbols, and its charge `ovl(T)`; the offsets mode, which builds each node's offset and length in its newest record during the replay (design-A's A2, no 255-frame cap); T1's op-locating reads ([`overlay::op`]): the frame walk, the offset read, and the read through item 1a (one read per hop at each record's locator, validated, the frame walk where it is refused) | [AR §4.5] step 1, [F09 §4.6], [F11 §9], [F05 §10.4]; [F06 §7.1], [F06 §7.9]; `design-A.md:135-144` |
 //! | [`tail`] | the F05/F06 codec of a log tail of commits and settles: records, groups, placement, the `Commit` payload with item 1a's locator in the form a tail chooses (none, the night's; or design-A's A1, `prev_at` and `prev_len` in each owner's first frame, written by the generator from its state), the runtime records, the streaming scan; the `Checkpoint` record and its one-record group ([`tail::ckpt`]); the `HEAD` slot, its selection and its publish ([`tail::head`]) | [F04], [F05], [F06], [F11 §12.4]–§12.5; `design-A.md:104-129` (R-47, R-50) |
 //!
+//! # Measurement 11 (WP-52)
+//!
+//! | Module | What it holds | Specification |
+//! |---|---|---|
+//! | [`peak`] | The private-peak receipt for one Windows child process (`moirai-probes-bin peak`) | [MP §4.6], [OS/proc §9] |
+//!
 //! # Measurement 14 (WP-53e)
 //!
 //! | Module | What it holds | Specification |
@@ -87,6 +93,7 @@ pub mod m6;
 pub mod m6_body;
 pub mod noise;
 pub mod overlay;
+pub mod peak;
 pub mod record;
 pub mod run;
 pub mod seg;
