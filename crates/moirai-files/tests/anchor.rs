@@ -1902,6 +1902,111 @@ fn lifted_cap(b: &[u8], path: &[u8], form: Form<'_>) -> Result<Anchor, CaptureEr
 }
 
 #[test]
+fn pinned_span_capture_requires_structured_selectors() {
+    fn pinned_capture(
+        bytes: &[u8],
+        form: Form<'_>,
+        path: &[u8],
+        rule: ScannerRule,
+    ) -> Result<Anchor, CaptureError> {
+        let mut request = input(form, path, rule);
+        request.mode = Mode::Pinned;
+        Anchors::new()
+            .capture(&mut SliceSource::new(bytes), &request, &mut Unlimited)
+            .map(|capture| capture.anchor)
+    }
+
+    let exact = b"The writer byte is taken with LockFileEx.";
+    let quote_anchor = pinned_capture(
+        DOC,
+        Form::Quote {
+            text: exact,
+            within: None,
+        },
+        b"a.txt",
+        ScannerRule::CURRENT,
+    )
+    .expect("pinned quote capture with the current scanner rule");
+    assert_eq!(quote_anchor.mode, Mode::Pinned);
+    assert_eq!(quote_anchor.kind, AnchorKind::Quote);
+    let Some(Texts::Held {
+        quote,
+        prefix,
+        suffix,
+        end,
+    }) = &quote_anchor.texts
+    else {
+        panic!("the pinned quote anchor must hold its selector text");
+    };
+    assert_eq!(quote, exact);
+    assert_eq!(prefix, b"# Lock\n\n");
+    assert_eq!(suffix, b"\nA holder that dies leaves the b");
+    assert!(end.is_none());
+
+    let range = pinned_capture(DOC, Form::Lines(span(3, 8)), b"a.txt", ScannerRule::CURRENT)
+        .expect("pinned range capture with the current scanner rule");
+    assert_eq!(range.mode, Mode::Pinned);
+    assert_eq!(range.kind, AnchorKind::Range);
+    let Some(Texts::Held { quote, end, .. }) = &range.texts else {
+        panic!("the pinned range anchor must hold its selector text");
+    };
+    assert_eq!(
+        quote,
+        b"The writer byte is taken with LockFileEx.\nA holder that dies lea"
+    );
+    assert_eq!(
+        end.as_deref(),
+        Some(b" the OS.\n\n## Timeouts\n\nWaiters retry every 5 ms for at most 2 s.".as_slice())
+    );
+
+    let symbol = pinned_capture(
+        RUST,
+        Form::Symbol("LockFile/acquire"),
+        b"src/lock.rs",
+        ScannerRule::Lifted,
+    )
+    .expect("pinned symbol capture with the lifted scanner rule");
+    assert_eq!(symbol.mode, Mode::Pinned);
+    assert_eq!(symbol.kind, AnchorKind::Symbol);
+    let Some(Texts::Held { quote, .. }) = &symbol.texts else {
+        panic!("the pinned symbol anchor must hold its selector text");
+    };
+    assert_eq!(quote, b"pub fn acquire(&self) -> u32");
+
+    let heading = pinned_capture(
+        b"# Design\n\n## 3.2 Recovery\n\nText.\n",
+        Form::Heading("Recovery"),
+        b"docs/a.md",
+        ScannerRule::Lifted,
+    )
+    .expect("pinned heading capture with the lifted scanner rule");
+    assert_eq!(heading.mode, Mode::Pinned);
+    assert_eq!(heading.kind, AnchorKind::Heading);
+    let Some(Texts::Held { quote, .. }) = &heading.texts else {
+        panic!("the pinned heading anchor must hold its selector text");
+    };
+    assert_eq!(quote, b"## 3.2 Recovery");
+
+    let lines = pinned_capture(DOC, Form::Lines(span(5, 5)), b"a.txt", ScannerRule::CURRENT)
+        .expect("pinned lines capture with the current scanner rule");
+    assert_eq!(lines.mode, Mode::Pinned);
+    assert_eq!(lines.kind, AnchorKind::Lines);
+    assert!(lines.window.is_some_and(|window| !window.is_empty()));
+    assert!(lines.texts.is_none());
+
+    assert_eq!(
+        pinned_capture(
+            b"{\n}\n",
+            Form::Lines(span(1, 2)),
+            b"a.txt",
+            ScannerRule::CURRENT,
+        )
+        .unwrap_err(),
+        CaptureError::Refused(Refusal::NoWindow)
+    );
+}
+
+#[test]
 fn lifted_symbol_form() {
     let a = lifted_cap(RUST, b"src/lock.rs", Form::Symbol("LockFile/acquire")).unwrap();
     assert_eq!(a.kind, AnchorKind::Symbol);
