@@ -835,6 +835,11 @@ Read: `pread` `HEAD` (10–170 µs; a `boot_id` different from the current boot 
 
 Open = floor (2 × 4 KiB `HEAD` reads + ≤ 8 maps at 0.22 ms each) + discovery and provenance (walk-up probes, `.git`/`commondir`, git `HEAD` and its loose ref, with `packed-refs` only when the loose ref is absent) + one `pread` of the folded tables + tail replay of at most `store.checkpoint.ops` operations. At the `format-v1` tag, the provisional full-tail threshold for the open gate is `store.checkpoint.ops` = 2,048 (R-40, [M0 plan §7 E8](m0/PLAN.md#7-definition-of-done-for-m0)). The full-tail warm budgets for the store are ≤ 1 ms at 1e4, ≤ 1.5 ms at 1e5 and ≤ 3 ms at 1e6, plus ≤ 0.5 ms of discovery and provenance through the binary ([60 §5.2] item 10). R-40's later measurement 10 run sets the final threshold before M1's open gate ([M0 plan §5](m0/PLAN.md#5-what-agents-can-do-alone-and-what-waits-on-the-owner)). If R-50's smaller-tail runs miss at 1e4, [F17]'s 1e4 open clause goes to M1's open gate. The file opens per command are counted by the `Vfs` (≤ 10 on a `main` read, ≤ 14 on a lane, ≤ 18 with the tree gate, [70 S10]). No step is O(history) or O(nodes).
 
+At M1's open gate, the prescribed P06/P07 full-tail cases can precede the P08 fill when their relevant C1 decisions,
+required tail and result are established independently of the P08 selection. A P08-dependent acceptance follows the
+[F17 owning deadline](spec/format/17-store-parameters.md#holes) and the
+[roadmap evidence rules](research/design/60-roadmap.md#p08-production-deadline-and-evidence).
+
 ### 4.8 Indexes
 
 | Index | Structure | Where |
@@ -2264,7 +2269,7 @@ Trade-off column: **S** speed, **R** RAM, **C** correctness, **T** agent tokens.
 
 | Key | Type | Default | Scope | Reload | Trade-off |
 |---|---|---|---|---|---|
-| `store.checkpoint.ops`, `.bytes`, `.body-bytes` | int, size, size | Ops open ([F17 §3] P06, estimate 4,096). The provisional open gate at the tag uses 2,048 ops (§4.7). The byte values are open ([F17 §3] P07–P08). Estimates are 4 MiB for `.bytes` and 32 MiB for `.body-bytes`. Measurement 10 determines `.bytes` and measurements 6 and 10 determine `.body-bytes`. | store | hot | S: a larger tail slows every open; R: bounds the replayed overlay; S: a smaller one checkpoints more often |
+| `store.checkpoint.ops`, `.bytes`, `.body-bytes` | int, size, size | Ops open ([F17 §3] P06, estimate 4,096). The provisional open gate at the tag uses 2,048 ops (§4.7). The byte values are open ([F17 §3] P07–P08). Estimates are 4 MiB for `.bytes` and 32 MiB for `.body-bytes`. Measurement 10 determines `.bytes` and measurements 6 and 10 determine `.body-bytes`, due by the [F17 P08 owning deadline](spec/format/17-store-parameters.md#holes) if open at `format-v1`. | store | hot | S: a larger tail slows every open; R: bounds the replayed overlay; S: a smaller one checkpoints more often |
 | `store.tail.max-overlay-bytes`, `.max-overlay-bytes.quiet` | size | 1 MiB, 2 MiB | store | hot | R: caps every process's compact tail overlay; S: a lower cap checkpoints more often |
 | `store.tail.runtime-bytes` | size | 2 MiB | store | hot | R/S: triggers the runtime-only fold of lazy R4 records |
 | `store.fold-width` | int | 3 | store | hot | S: fewer delta files to probe vs more fold work |
