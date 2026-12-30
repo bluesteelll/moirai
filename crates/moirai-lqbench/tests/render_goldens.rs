@@ -2960,6 +2960,34 @@ fn links_typed_no_tree_check_text() {
 }
 
 #[test]
+fn links_supplied_r16_unverified_guess_composition_bytes() {
+    let row = supplied_link(
+        LinksHandle::Anchor(710),
+        LinksState::Unverified,
+        "notes/r16/unverified-guess.md",
+        None,
+        &[
+            (58, "size"),
+            (67, "text-unavailable"),
+            (68, "accepted guess c89abcdef"),
+            (69, "confirm: moirai links fix 711 --confirm"),
+        ],
+        None,
+    );
+    let witness = typed_links(1463, LinksSource::NamedBroken, vec![row]);
+    let want = concat!(
+        "branch: lane/links | rev 1463 | 1 row\n",
+        "a710  unverified            notes/r16/unverified-guess.md  size | text-unavailable",
+        " | accepted guess c89abcdef | confirm: moirai links fix 711 --confirm\n",
+    );
+    assert_rendered_text(
+        "supplied unverified Links guess composition",
+        &render(&witness),
+        want,
+    );
+}
+
+#[test]
 fn links_supplied_r16_detail_bytes() {
     let rows = vec![
         supplied_link(
