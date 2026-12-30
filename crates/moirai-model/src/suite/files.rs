@@ -11,7 +11,7 @@ use crate::links::{EnvGitCommit, EnvHead, IntentState};
 use crate::r4::strings::State as LinkState;
 use crate::r4::tree::{Stat, StatOut, TreeOp};
 use crate::r4::uid::FileStatus;
-use crate::schema::{Item, ItemKey, PolicyItem, Schema};
+use crate::schema::{Item, ItemKey, PolicyItem};
 use crate::state::{
     Aspect, Changeset, Conflict, EdgeKey, EdgeProps, KState, KVal, Key, OBSERVATION, Side, State,
 };
@@ -7680,37 +7680,340 @@ fn i14_case_named_root_file_verb_oid() {
     s.ok(i14_green(run, None), ctx);
 }
 
-struct I14SettleEvidence {
+const IF4_ORDINARY_FIXTURE: &str = "../../fixtures/canonical/if4-ordinary-mtime-v1.cases";
+const IF4_ORDINARY_FIXTURE_CAP: usize = 384;
+
+#[derive(Clone, Copy)]
+enum If4Action {
+    Rename,
+    RenameRewrite,
+}
+
+struct If4Arm<'a> {
+    name: &'static str,
+    action: If4Action,
+    mtime_ns: i64,
+    kind: &'a str,
+    rebound_count: usize,
+    rebound_from: &'a str,
+    rebound_to: &'a str,
+}
+
+struct If4Fixture<'a> {
+    from: &'a str,
+    to: &'a str,
+    body: String,
+    seed_ms: i64,
+    move_ms: i64,
+    settle_ms: i64,
+    arms: [If4Arm<'a>; 2],
+    typed_changesets: &'a str,
+    canonical_inputs: &'a str,
+}
+
+fn if4_read_fixture() -> Vec<u8> {
+    use std::fs::File;
+    use std::io::{ErrorKind, Read};
+    use std::path::Path;
+
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(IF4_ORDINARY_FIXTURE);
+    let file = File::open(&path).unwrap_or_else(|error| {
+        let reason = if error.kind() == ErrorKind::NotFound {
+            "IF4_ORDINARY_FIXTURE_OPEN_ABSENT"
+        } else {
+            "IF4_ORDINARY_FIXTURE_OPEN"
+        };
+        panic!(
+            "{reason}: File::open {}: {:?}: {error}",
+            path.display(),
+            error.kind()
+        );
+    });
+    let mut bytes = Vec::new();
+    file.take((IF4_ORDINARY_FIXTURE_CAP + 1) as u64)
+        .read_to_end(&mut bytes)
+        .unwrap_or_else(|error| panic!("IF4_ORDINARY_FIXTURE_READ: {}: {error}", path.display()));
+    bytes
+}
+
+fn if4_decimal(token: &str, width: usize) -> Option<i64> {
+    if token.len() != width || token.starts_with('0') || !token.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    token.parse().ok()
+}
+
+fn if4_basename(token: &str) -> bool {
+    (1..=32).contains(&token.len())
+        && !matches!(token, "." | "..")
+        && token.bytes().all(|b| {
+            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-')
+        })
+}
+
+impl<'a> If4Fixture<'a> {
+    fn parse(bytes: &'a [u8]) -> Result<Self, String> {
+        if bytes.len() > IF4_ORDINARY_FIXTURE_CAP {
+            return Err("input exceeds 384 bytes".into());
+        }
+        let bytes = bytes.strip_suffix(b"\n").ok_or("missing final LF")?;
+        let lines: Vec<_> = bytes.split(|&b| b == b'\n').collect();
+        let [
+            version,
+            movement,
+            body,
+            clock,
+            arm_a,
+            arm_b,
+            first_a,
+            first_b,
+            typed,
+            canonical,
+        ] = lines.as_slice()
+        else {
+            return Err(format!("expected 10 records, got {}", lines.len()));
+        };
+        for (index, line) in lines.iter().enumerate() {
+            if line.is_empty()
+                || line.len() > 64
+                || !line.iter().all(|b| (b' '..=b'~').contains(b))
+                || line.starts_with(b" ")
+                || line.ends_with(b" ")
+                || line.windows(2).any(|pair| pair == b"  ")
+            {
+                return Err(format!("record {}: invalid framing", index + 1));
+            }
+        }
+        let tokens = |line: &'a [u8]| {
+            std::str::from_utf8(line)
+                .expect("checked printable ASCII")
+                .split(' ')
+                .collect::<Vec<_>>()
+        };
+        if *version != b"if4-ordinary-mtime-v1" {
+            return Err("record 1: expected if4-ordinary-mtime-v1".into());
+        }
+        let movement = tokens(movement);
+        let ["move", from, to] = movement.as_slice() else {
+            return Err("record 2: expected move with two basenames".into());
+        };
+        if from == to || !if4_basename(from) || !if4_basename(to) {
+            return Err("record 2: invalid or repeated basename".into());
+        }
+        let body = tokens(body);
+        let ["body", body] = body.as_slice() else {
+            return Err("record 3: expected body with one token".into());
+        };
+        if !(1..=32).contains(&body.len())
+            || !body
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))
+        {
+            return Err("record 3: invalid body token".into());
+        }
+        let clock = tokens(clock);
+        let ["clock", seed, movement, settle] = clock.as_slice() else {
+            return Err("record 4: expected clock with three samples".into());
+        };
+        let wall = |token| {
+            if4_decimal(token, 13)
+                .filter(|&ms| ms <= (u64::MAX >> 16) as i64 && ms.checked_mul(1_000_000).is_some())
+        };
+        let [Some(seed_ms), Some(move_ms), Some(settle_ms)] =
+            [wall(seed), wall(movement), wall(settle)]
+        else {
+            return Err("record 4: invalid clock sample".into());
+        };
+        if !(seed_ms < move_ms && move_ms < settle_ms) {
+            return Err("record 4: clock samples must increase strictly".into());
+        }
+
+        let arm = |name, index, line: &'a [u8], first: &'a [u8]| {
+            let arm_record = tokens(line);
+            let (action, mtime) = match (name, arm_record.as_slice()) {
+                ("A", ["arm", "A", "rename", mtime]) => (If4Action::Rename, *mtime),
+                ("B", ["arm", "B", "rename-rewrite", mtime]) => (If4Action::RenameRewrite, *mtime),
+                _ => return Err(format!("record {index}: invalid arm {name}")),
+            };
+            let mtime_ns = if4_decimal(mtime, 19)
+                .ok_or_else(|| format!("record {index}: invalid arm {name} mtime"))?;
+            let first_record = tokens(first);
+            let [
+                "first",
+                first_arm,
+                kind @ "ordinary",
+                count,
+                rebound_from,
+                rebound_to,
+            ] = first_record.as_slice()
+            else {
+                return Err(format!(
+                    "record {}: invalid first settle for arm {name}",
+                    index + 2
+                ));
+            };
+            if *first_arm != name || !if4_basename(rebound_from) || !if4_basename(rebound_to) {
+                return Err(format!(
+                    "record {}: invalid first settle arm or path for {name}",
+                    index + 2
+                ));
+            }
+            let rebound_count = match *count {
+                "0" => 0,
+                "1" => 1,
+                _ => {
+                    return Err(format!(
+                        "record {}: invalid first settle count for arm {name}",
+                        index + 2
+                    ));
+                }
+            };
+            Ok(If4Arm {
+                name,
+                action,
+                mtime_ns,
+                kind,
+                rebound_count,
+                rebound_from,
+                rebound_to,
+            })
+        };
+        let relation = |line: &'a [u8], record, index| {
+            let fields = tokens(line);
+            match fields.as_slice() {
+                [key, relation @ ("equal" | "different")] if *key == record => Ok(*relation),
+                _ => Err(format!("record {index}: invalid {record} relation")),
+            }
+        };
+        Ok(Self {
+            from,
+            to,
+            body: format!("{body}\n"),
+            seed_ms,
+            move_ms,
+            settle_ms,
+            arms: [arm("A", 5, arm_a, first_a)?, arm("B", 6, arm_b, first_b)?],
+            typed_changesets: relation(typed, "typed-changesets", 9)?,
+            canonical_inputs: relation(canonical, "canonical-inputs", 10)?,
+        })
+    }
+}
+
+struct If4PreparedArm {
+    store: S,
+    ctx: Ctx,
     artifact: Nid,
     artifact_uid: Uid,
+    run: Nid,
+    parent: u64,
     stat: Stat,
-    schema: Schema,
+    observed_oid: crate::value::Oid,
+    bootstrap: crate::clock::Hlc,
+}
+
+struct I14SettleEvidence {
+    pre_hlc: crate::clock::Hlc,
     header: Header,
     changeset: Changeset,
     canonical_input: Vec<u8>,
 }
 
-fn i14_case_named_root_settle_oid(advance_mtime: bool) -> I14SettleEvidence {
-    let moved = "moved.txt";
-    let mut s = i14_fixture();
+fn if4_set_wall(s: &mut S, wall_ms: i64) {
+    let hlc = s.st.hlc;
+    let reply = s.ok(
+        Cmd::EnvClock(crate::clock::EnvClock {
+            set_wall_ms: Some(wall_ms),
+            ..Default::default()
+        }),
+        Ctx::default(),
+    );
+    let Data::Clock(applied_ms, ..) = reply.data else {
+        panic!("EnvClock omitted its measured wall: {:?}", reply.data);
+    };
+    assert_eq!(applied_ms, wall_ms);
+    assert_eq!(s.st.env.wall_ms, wall_ms);
+    assert_eq!(s.st.hlc, hlc, "EnvClock changed HLC counters");
+}
+
+fn if4_prepare_arm(fixture: &If4Fixture<'_>, arm: &If4Arm<'_>) -> If4PreparedArm {
+    let mut s = S::base();
+    let bootstrap_wall = s.st.env.wall_ms;
+    let bootstrap = s.st.hlc;
+    assert!(bootstrap.seq >= (bootstrap_wall as u64) << 16);
+    let ctx = i14_ctx();
+    i14_tree(&mut s, &ctx, None, vec![]);
+    let tree = &s.st.files.fs.trees[TREE];
+    assert_eq!(tree.stat(fixture.from), StatOut::Absent);
+    assert_eq!(tree.stat(fixture.to), StatOut::Absent);
+
+    if4_set_wall(&mut s, fixture.seed_ms);
+    i14_tree(&mut s, &ctx, None, vec![w(fixture.from, &fixture.body)]);
+    let tree = &s.st.files.fs.trees[TREE];
+    let StatOut::Present(seed) = tree.stat(fixture.from) else {
+        panic!("arm {}: seed file missing", arm.name);
+    };
+    assert_eq!(seed.disk_path, fixture.from);
+    assert_eq!(tree.read(&seed.disk_path), Ok(fixture.body.as_bytes()));
+    assert_eq!(seed.mtime_ns, fixture.seed_ms * 1_000_000);
+    assert_eq!(seed.btime_ns, fixture.seed_ms * 1_000_000);
+    assert_eq!(tree.stat(fixture.to), StatOut::Absent);
+
+    bind(&mut s);
     i14_named(&mut s);
     let ctx = i14_lane(&mut s, "readback", true);
-    let (artifact, _) = i14_add(&mut s, &ctx, I14_PATH, Some("readback"));
-    let (run, _) = i14_open(&mut s, &ctx, moved);
+    let lane = ctx.branch.as_deref().unwrap();
+    let before_add = s.st.dag.live(lane).unwrap().tip;
+    assert_eq!(s.st.env.wall_ms, fixture.seed_ms);
+    let added = s.ok(
+        Cmd::FileAdd {
+            paths: vec![fixture.from.into()],
+            kind: None,
+            root: Some("readback".into()),
+        },
+        ctx.clone(),
+    );
+    assert_eq!(added.outcome, Outcome::Ok);
+    let Data::FileAdd(files) = added.data else {
+        panic!("arm {}: FileAdd omitted its result", arm.name);
+    };
+    let [(path, artifact, true)] = files.as_slice() else {
+        panic!(
+            "arm {}: expected one created artifact, got {files:?}",
+            arm.name
+        );
+    };
+    let artifact = *artifact;
+    assert_eq!(
+        (path.root.as_str(), path.text.as_str()),
+        ("readback", fixture.from)
+    );
+    let added_tip = added.rev_new.expect("FileAdd did not land");
+    assert_ne!(Some(added_tip), before_add);
+    assert_eq!(added.rev, before_add);
+    assert_eq!(added.commit, Some(added_tip));
+    assert_eq!(s.st.dag.live(lane).unwrap().tip, Some(added_tip));
+    let registered = s.st.dag.state_at(Some(added_tip), &s.st.alloc);
+    let artifact_node = registered.live(artifact).expect("registered artifact");
+    let artifact_uid = artifact_node.uid;
+    let (run, _) = i14_open(&mut s, &ctx, fixture.to);
     i14_produced(&mut s, &ctx, run, artifact);
-    i14_clock(&mut s, 1000);
 
+    if4_set_wall(&mut s, fixture.move_ms);
     let before = i14_runtime(&s, &ctx, artifact).mtime_ns;
-    let mut ops = vec![mv(I14_PATH, moved)];
-    if advance_mtime {
-        ops.push(w(moved, I14_BODY));
+    let mut ops = vec![mv(fixture.from, fixture.to)];
+    if matches!(arm.action, If4Action::RenameRewrite) {
+        ops.push(w(fixture.to, &fixture.body));
     }
     i14_tree(&mut s, &ctx, None, ops);
     let tree = &s.st.files.fs.trees[TREE];
-    let StatOut::Present(stat) = tree.stat(moved) else {
-        panic!("renamed file missing");
+    assert_eq!(tree.stat(fixture.from), StatOut::Absent);
+    let StatOut::Present(stat) = tree.stat(fixture.to) else {
+        panic!("arm {}: renamed file missing", arm.name);
     };
-    assert_eq!(tree.read(&stat.disk_path), Ok(I14_BODY.as_bytes()));
+    assert_eq!(stat.disk_path, fixture.to);
+    let observed = tree.read(&stat.disk_path).expect("read destination bytes");
+    assert_eq!(observed, fixture.body.as_bytes());
     assert!(
         i14_runtime(&s, &ctx, artifact)
             .file_id
@@ -7718,24 +8021,187 @@ fn i14_case_named_root_settle_oid(advance_mtime: bool) -> I14SettleEvidence {
             .unwrap()
             .same(&stat.id)
     );
-    if advance_mtime {
-        assert_ne!(before, stat.mtime_ns);
-    } else {
-        assert_eq!(before, stat.mtime_ns);
+    assert_eq!(
+        stat.mtime_ns, arm.mtime_ns,
+        "IF4_ORDINARY_DESTINATION_MTIME: arm {}",
+        arm.name
+    );
+    match arm.action {
+        If4Action::Rename => assert_eq!(before, stat.mtime_ns),
+        If4Action::RenameRewrite => assert!(stat.mtime_ns > before),
     }
-
-    let lane = ctx.branch.as_deref().unwrap();
+    let observed_oid = crate::r4::text::oid(Algo::Sha1, observed);
+    assert_eq!(
+        artifact_node.fields["oid"],
+        Value::Oid(observed_oid.clone())
+    );
+    assert_eq!(
+        artifact_node.fields["bytes"],
+        Value::Int(observed.len() as i64)
+    );
     let parent = s.st.dag.live(lane).unwrap().tip.expect("lane parent");
+    If4PreparedArm {
+        store: s,
+        ctx,
+        artifact,
+        artifact_uid,
+        run,
+        parent,
+        stat: *stat,
+        observed_oid,
+        bootstrap,
+    }
+}
+
+/// Split the members of a canonical JSON array or object without losing nested or quoted commas.
+fn if4_json_members(text: &str, open: char, close: char) -> Option<Vec<&str>> {
+    let inner = text.strip_prefix(open)?.strip_suffix(close)?;
+    if inner.is_empty() {
+        return Some(Vec::new());
+    }
+    let mut members = Vec::new();
+    let mut ends = Vec::new();
+    let (mut quoted, mut escaped) = (false, false);
+    let mut start = 0;
+    for (index, byte) in inner.bytes().enumerate() {
+        if quoted {
+            if escaped {
+                escaped = false;
+            } else {
+                match byte {
+                    b'\\' => escaped = true,
+                    b'"' => quoted = false,
+                    _ => (),
+                }
+            }
+            continue;
+        }
+        match byte {
+            b'"' => quoted = true,
+            b'[' => ends.push(b']'),
+            b'{' => ends.push(b'}'),
+            b']' | b'}' if ends.pop() != Some(byte) => return None,
+            b',' if ends.is_empty() => {
+                let member = inner[start..index].trim();
+                if member.is_empty() {
+                    return None;
+                }
+                members.push(member);
+                start = index + 1;
+            }
+            _ => (),
+        }
+    }
+    let last = inner[start..].trim();
+    if quoted || !ends.is_empty() || last.is_empty() {
+        return None;
+    }
+    members.push(last);
+    Some(members)
+}
+
+fn if4_json_string(text: &str) -> bool {
+    let Some(inner) = text.strip_prefix('"').and_then(|s| s.strip_suffix('"')) else {
+        return false;
+    };
+    let mut bytes = inner.bytes();
+    while let Some(byte) = bytes.next() {
+        match byte {
+            0..=31 | b'"' => return false,
+            b'\\' => match bytes.next() {
+                Some(b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't') => (),
+                Some(b'u')
+                    if (0..4).all(|_| bytes.next().is_some_and(|b| b.is_ascii_hexdigit())) => {}
+                _ => return false,
+            },
+            _ => (),
+        }
+    }
+    true
+}
+
+fn if4_check_rebound(reply: &Reply, arm: &If4Arm<'_>, artifact: Nid) {
+    let [yield_] = reply.yields.as_slice() else {
+        panic!("arm {}: expected the sole tx.links_sync yield", arm.name);
+    };
+    assert_eq!(yield_.proc, "tx.links_sync");
+    assert_eq!(yield_.rows.len(), 1);
+    let rows = if4_json_members(row(reply, "rebound"), '[', ']')
+        .unwrap_or_else(|| panic!("arm {}: invalid rebound array", arm.name));
+    assert_eq!(
+        rows.len(),
+        arm.rebound_count,
+        "IF4_ORDINARY_REBOUND_COUNT: arm {} expected {} actual {}",
+        arm.name,
+        arm.rebound_count,
+        rows.len(),
+    );
+    let [rebound] = rows.as_slice() else {
+        panic!("arm {}: expected exactly one rebound", arm.name);
+    };
+    let members = if4_json_members(rebound, '{', '}').expect("invalid rebound object");
+    let mut fields = BTreeMap::new();
+    for member in members {
+        let (key, value) = member.split_once(':').expect("invalid rebound member");
+        assert!(
+            if4_json_string(value),
+            "invalid rebound member value: {member}"
+        );
+        assert!(
+            fields.insert(key, value).is_none(),
+            "duplicate rebound member: {key}"
+        );
+    }
+    assert_eq!(fields.len(), 4);
+    assert_eq!(fields["\"file\""], format!("\"{artifact}\""));
+    assert_eq!(
+        fields["\"from\""],
+        format!("\"readback:{}\"", arm.rebound_from)
+    );
+    assert_eq!(fields["\"to\""], format!("\"readback:{}\"", arm.rebound_to));
+    assert!(fields.contains_key("\"evidence\""));
+}
+
+fn if4_first_settle(
+    prepared: If4PreparedArm,
+    fixture: &If4Fixture<'_>,
+    arm: &If4Arm<'_>,
+) -> I14SettleEvidence {
+    let If4PreparedArm {
+        store: mut s,
+        ctx,
+        artifact,
+        artifact_uid,
+        run,
+        parent,
+        stat,
+        observed_oid,
+        bootstrap,
+    } = prepared;
+    let lane = ctx.branch.as_deref().unwrap();
+    let commit_count = s.st.dag.commits.len();
+    assert_eq!(s.st.dag.live(lane).unwrap().tip, Some(parent));
+    assert!(ctx.key.is_none());
+    if4_set_wall(&mut s, fixture.settle_ms);
+    assert_eq!(s.st.env.wall_ms, fixture.settle_ms);
+    let pre_hlc = s.st.hlc;
+    assert!(pre_hlc.seq >= bootstrap.seq);
     let reply = s.ok(i14_sync(), ctx.clone());
-    let seq = reply
-        .rev_new
-        .unwrap_or_else(|| panic!("named settle did not rebind: {:?}", reply.yields));
+    assert_eq!(s.st.env.wall_ms, fixture.settle_ms);
+    assert_eq!(reply.outcome, Outcome::Ok);
+    if4_check_rebound(&reply, arm, artifact);
+
+    let seq = reply.rev_new.expect("named settle did not land");
     assert_ne!(seq, parent);
+    assert_eq!(s.st.dag.commits.len(), commit_count + 1);
     assert_eq!(s.st.dag.live(lane).unwrap().tip, Some(seq));
+    assert_eq!(reply.rev, Some(parent));
+    assert_eq!(reply.commit, Some(seq));
+    assert_eq!(row(&reply, "commit"), format!("s{seq}"));
     let commit = &s.st.dag.commits[&seq];
     assert_eq!(commit.parents, [parent]);
     assert_eq!(commit.provenance, Provenance::Local);
-    assert_eq!(commit.kind, "ordinary");
+    assert_eq!(commit.kind, arm.kind);
     assert_eq!(commit.stmt_sym.as_deref(), Some("tx.links_sync"));
     assert!(
         commit
@@ -7744,32 +8210,42 @@ fn i14_case_named_root_settle_oid(advance_mtime: bool) -> I14SettleEvidence {
         "settle landed an artifact observation"
     );
 
-    let st = s.st.dag.state_at(Some(seq), &s.st.alloc);
-    let file = st.live(artifact).unwrap();
+    let state = s.st.dag.state_at(Some(seq), &s.st.alloc);
+    let file = state.live(artifact).expect("landed artifact");
+    assert_eq!(file.uid, artifact_uid);
     assert!(
-        matches!(&file.fields["path"], Value::Path(path) if path.root == "readback" && path.text == moved)
+        matches!(&file.fields["path"], Value::Path(path) if path.root == "readback" && path.text == fixture.to)
     );
-    let expected = i14_oid(Algo::Sha1);
+    let expected = crate::r4::text::oid(Algo::Sha1, fixture.body.as_bytes());
+    assert_eq!(observed_oid, expected);
     assert_eq!(
         file.fields["oid"],
         Value::Oid(expected.clone()),
         "named settle typed OID"
     );
+    assert_eq!(stat.size, fixture.body.len() as u64);
+    assert_eq!(file.fields["bytes"], Value::Int(stat.size as i64));
 
+    // CK-4 uses the sampled wall or one tick beyond both preceding durable maxima.
+    let previous_max = pre_hlc.seq.max(pre_hlc.commit);
+    let expected_hlc = ((fixture.settle_ms as u64) << 16).max(previous_max.checked_add(1).unwrap());
+    assert_eq!(commit.hlc, expected_hlc);
+    assert_eq!(commit.append_hlc, expected_hlc);
+    assert!(commit.hlc > previous_max);
+    assert_eq!(s.st.hlc.commit, expected_hlc);
     let header = s.st.dag.header(commit);
+    assert_eq!(header.hlc, expected_hlc);
     assert!(header.git.is_some(), "named settle Git provenance");
     assert_eq!(canon::commit_id(&header, &commit.digest), commit.id);
+    assert!(!commit.changeset.is_empty());
     let evidence = I14SettleEvidence {
-        artifact,
-        artifact_uid: file.uid,
-        stat: *stat,
-        schema: s.st.dag.state_at(Some(parent), &s.st.alloc).schema.clone(),
+        pre_hlc,
         canonical_input: canon::commit_input(&header, &commit.digest),
         header,
         changeset: commit.changeset.clone(),
     };
 
-    i14_clock(&mut s, 2000);
+    if4_set_wall(&mut s, fixture.settle_ms + 1_000);
     s.ok(i14_sync(), ctx.clone());
     assert_eq!(i14_runtime(&s, &ctx, artifact).last_oid, Some(expected));
     s.ok(i14_green(run, None), ctx);
@@ -8369,37 +8845,37 @@ fn i14_case_epoch_and_empty() {
 /// I14 requires matching byte-read evidence from the candidate artifact's selected tree and path, after the run start.
 #[test]
 fn i14_requires_fresh_matching_artifact_readback() {
+    let bytes = if4_read_fixture();
+    let fixture = If4Fixture::parse(&bytes)
+        .unwrap_or_else(|error| panic!("IF4_ORDINARY_FIXTURE_GRAMMAR: {error}"));
     i14_case_fresh_matching_bytes();
     i14_case_recent_metadata_without_readback();
     i14_case_preopen_same_second_readback();
     i14_case_eligible_reader_readback();
     i14_case_named_root_file_verb_oid();
-    let baseline = i14_case_named_root_settle_oid(false);
-    let advanced = i14_case_named_root_settle_oid(true);
+    let [arm_a, arm_b] = &fixture.arms;
+    let baseline = if4_prepare_arm(&fixture, arm_a);
+    let advanced = if4_prepare_arm(&fixture, arm_b);
     assert_ne!(baseline.stat.mtime_ns, advanced.stat.mtime_ns);
-    let mut same_stat = advanced.stat;
+    let mut same_stat = advanced.stat.clone();
     same_stat.mtime_ns = baseline.stat.mtime_ns;
     assert_eq!(baseline.stat, same_stat, "stat inputs except mtime");
     assert_eq!(baseline.artifact, advanced.artifact);
     assert_eq!(baseline.artifact_uid, advanced.artifact_uid);
-    assert_eq!(baseline.header.parents, advanced.header.parents);
-    assert_eq!(baseline.schema, advanced.schema);
+    let a = &baseline.store.st;
+    let b = &advanced.store.st;
     assert_eq!(
-        baseline.header.schema_version,
-        advanced.header.schema_version
-    );
-    assert_eq!(baseline.header.git, advanced.header.git);
-    assert_eq!(baseline.header.hlc, advanced.header.hlc);
-
-    // spec: [F18 §2.4] I-F4
-    assert_eq!(
-        baseline.changeset, advanced.changeset,
-        "I-F4 landed versioned changeset"
+        a.dag.commits[&baseline.parent].id,
+        b.dag.commits[&advanced.parent].id
     );
     assert_eq!(
-        baseline.canonical_input, advanced.canonical_input,
-        "I-F4 landed canonical input C"
+        a.dag.state_at(Some(baseline.parent), &a.alloc),
+        b.dag.state_at(Some(advanced.parent), &b.alloc)
     );
+    let baseline = if4_first_settle(baseline, &fixture, arm_a);
+    let advanced = if4_first_settle(advanced, &fixture, arm_b);
+    assert_eq!(baseline.pre_hlc, advanced.pre_hlc);
+    assert_eq!(baseline.header, advanced.header);
     i14_case_named_fingerprint_matches_runtime_read();
     i14_case_named_cross_tree_pending_digest();
     i14_case_abs_settle_observed_path();
@@ -8416,6 +8892,24 @@ fn i14_requires_fresh_matching_artifact_readback() {
     i14_case_planned_bind_readback();
     i14_case_conflict_settle_readback();
     i14_case_planned_bind_suppressed();
+
+    // spec: [F18 §2.4] I-F4
+    let typed_equal = baseline.changeset == advanced.changeset;
+    let canonical_equal = baseline.canonical_input == advanced.canonical_input;
+    let relations = format_args!(
+        "typed_equal={typed_equal} canonical_equal={canonical_equal} typed_expected={} canonical_expected={}",
+        fixture.typed_changesets, fixture.canonical_inputs,
+    );
+    assert_eq!(
+        typed_equal,
+        fixture.typed_changesets == "equal",
+        "IF4_ORDINARY_TYPED_CHANGESETS: {relations}"
+    );
+    assert_eq!(
+        canonical_equal,
+        fixture.canonical_inputs == "equal",
+        "IF4_ORDINARY_CANONICAL_INPUTS: {relations}"
+    );
 }
 
 const R14_E3D_CAP: usize = 2048;

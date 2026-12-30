@@ -955,6 +955,71 @@ its versioned status to `after`. The canonical case expects `file` then `absent`
 tree, one typed `missing` observation from settle, and the same artifact versioned `present`
 before and after the settle.
 
+## 22g. I-F4 ordinary mtime exclusion
+
+[`if4-ordinary-mtime-v1.cases`](if4-ordinary-mtime-v1.cases) is a standalone WP-21 semantic
+fixture for F18 §2.4 and F13 §3.9 (I-F4). A paired WP-94 consumer opens
+`fixtures/canonical/if4-ordinary-mtime-v1.cases` at run time.
+
+Probe up to 385 bytes and require EOF within 384 bytes. Require exactly ten ordered
+nonempty printable ASCII records, a final LF, at most 64 bytes before each LF, and one
+ASCII space between tokens. Reject CR, BOM, tabs, leading or trailing padding, blank lines,
+comments, unknown record names, wrong arity, and duplicate, missing, reordered or surplus
+records. Validate the entire input before constructing either Store. Read the records in
+this order.
+
+```text
+if4-ordinary-mtime-v1
+move <from> <to>
+body <token>
+clock <seed-ms> <move-ms> <settle-ms>
+arm A rename <mtime-ns>
+arm B rename-rewrite <mtime-ns>
+first A ordinary <count> <from> <to>
+first B ordinary <count> <from> <to>
+typed-changesets <equal|different>
+canonical-inputs <equal|different>
+```
+
+Use distinct exact root-relative basenames for `move`, each 1–32 bytes from `[a-z0-9._-]`,
+excluding `.` and `..`. Paths in `first` use the same basename grammar. The body is a
+1–32-byte token from `[a-z0-9_-]` followed by one LF in the bytes written. The clock operands
+are strictly ascending, positive, unpadded 13-digit wall milliseconds in range for the
+simulated nanoseconds and commit clock. Each `arm` mtime is a positive, unpadded 19-digit
+decimal in range for the simulated nanoseconds. Each `first` count accepts `0` or `1`.
+Compare counts and relations as parsed expectations.
+
+Prepare two independent fresh ordinary Stores with matching simulated writer-tree setups,
+one configured root and a writable Work ref, with both paths absent. Set and confirm the
+parsed seed clock in each Store, write the decoded body to the source with the birth-time
+override absent, then observe an absent destination and the source bytes and timestamps.
+Both source timestamps equal the seed milliseconds multiplied by 1,000,000. At the same
+sample, use ordinary single-path `FileAdd` to register the source as a plain artifact.
+Require creation, a landed seed in each Store, matching observed file identities, and
+matching versioned parent inputs before settling.
+
+Set and confirm the parsed move clock in each Store. Both arms rename the source to the
+destination. B immediately overwrites the destination with the same decoded bytes at that
+sample. Independently observe source absence and equal destination paths, bytes, size, file
+identity, birth time and other stat fields apart from mtime. Keep the tree and Git context
+fixed. Compare the two distinct observed mtimes with their respective `arm` values.
+
+Set and confirm the parsed settle clock in each Store and run the first fresh ordinary
+`LinksSync` with a scope visiting the artifact and no idempotency key. Compare the full
+unfiltered `rebound` array length with the `first` count before requiring a single rebind.
+Check its registered identity and both paths. Require each reply's commit to be the new
+branch tip, ordinary and with the preceding tip as its only parent. Verify that the landed
+file is present with the same identity and body at the expected destination and that the
+versioned header inputs, including the hashed clock and parent identities, agree across arms.
+
+Read each landed commit from its own Store. Require nonempty full typed first-parent
+changesets and compare the entire values, including their stored before/after values,
+against `typed-changesets`. Separately compare the complete F07 §3.1 commit-input byte
+sequences C against `canonical-inputs`. The checked-in case expects one rebind from
+`before.txt` to `after.txt` in each ordinary landing and equality in both comparisons.
+These observations exercise I-F4 for the varied mtime in those two representations on the
+ordinary settle path.
+
 ## 23. I4 parent-depth boundary on a Work ref and at an ordinary merge
 
 [`i4-parent-depth-v1.cases`](i4-parent-depth-v1.cases) is a standalone WP-21 semantic
