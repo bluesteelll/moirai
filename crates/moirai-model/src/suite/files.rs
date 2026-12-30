@@ -4,18 +4,19 @@
 
 use super::*;
 use crate::api::{Data, Door};
-use crate::dag::Stage;
+use crate::canon::{self, Header};
+use crate::dag::{Provenance, Stage};
 use crate::err::{Kv, Refusal};
 use crate::links::{EnvGitCommit, EnvHead, IntentState};
 use crate::r4::strings::State as LinkState;
-use crate::r4::tree::TreeOp;
+use crate::r4::tree::{Stat, StatOut, TreeOp};
 use crate::r4::uid::FileStatus;
-use crate::schema::{Item, ItemKey, PolicyItem};
+use crate::schema::{Item, ItemKey, PolicyItem, Schema};
 use crate::state::{
-    Aspect, Conflict, EdgeKey, EdgeProps, KState, KVal, Key, OBSERVATION, Side, State,
+    Aspect, Changeset, Conflict, EdgeKey, EdgeProps, KState, KVal, Key, OBSERVATION, Side, State,
 };
 use crate::tx::Take;
-use crate::value::{Algo, MoveClass, PathVal, Value};
+use crate::value::{Algo, MoveClass, PathVal, Uid, Value};
 use std::collections::BTreeMap;
 
 const TREE: &str = "C:/work/moirai";
@@ -7679,25 +7680,37 @@ fn i14_case_named_root_file_verb_oid() {
     s.ok(i14_green(run, None), ctx);
 }
 
-fn i14_case_named_root_settle_oid(advance_mtime: bool) {
+struct I14SettleEvidence {
+    artifact: Nid,
+    artifact_uid: Uid,
+    stat: Stat,
+    schema: Schema,
+    header: Header,
+    changeset: Changeset,
+    canonical_input: Vec<u8>,
+}
+
+fn i14_case_named_root_settle_oid(advance_mtime: bool) -> I14SettleEvidence {
+    let moved = "moved.txt";
     let mut s = i14_fixture();
     i14_named(&mut s);
     let ctx = i14_lane(&mut s, "readback", true);
     let (artifact, _) = i14_add(&mut s, &ctx, I14_PATH, Some("readback"));
-    let (run, _) = i14_open(&mut s, &ctx, "moved.txt");
+    let (run, _) = i14_open(&mut s, &ctx, moved);
     i14_produced(&mut s, &ctx, run, artifact);
     i14_clock(&mut s, 1000);
 
     let before = i14_runtime(&s, &ctx, artifact).mtime_ns;
-    let mut ops = vec![mv(I14_PATH, "moved.txt")];
+    let mut ops = vec![mv(I14_PATH, moved)];
     if advance_mtime {
-        ops.push(w("moved.txt", I14_BODY));
+        ops.push(w(moved, I14_BODY));
     }
     i14_tree(&mut s, &ctx, None, ops);
-    let crate::r4::tree::StatOut::Present(stat) = s.st.files.fs.trees[TREE].stat("moved.txt")
-    else {
+    let tree = &s.st.files.fs.trees[TREE];
+    let StatOut::Present(stat) = tree.stat(moved) else {
         panic!("renamed file missing");
     };
+    assert_eq!(tree.read(&stat.disk_path), Ok(I14_BODY.as_bytes()));
     assert!(
         i14_runtime(&s, &ctx, artifact)
             .file_id
@@ -7707,26 +7720,60 @@ fn i14_case_named_root_settle_oid(advance_mtime: bool) {
     );
     if advance_mtime {
         assert_ne!(before, stat.mtime_ns);
+    } else {
+        assert_eq!(before, stat.mtime_ns);
     }
+
+    let lane = ctx.branch.as_deref().unwrap();
+    let parent = s.st.dag.live(lane).unwrap().tip.expect("lane parent");
     let reply = s.ok(i14_sync(), ctx.clone());
+    let seq = reply
+        .rev_new
+        .unwrap_or_else(|| panic!("named settle did not rebind: {:?}", reply.yields));
+    assert_ne!(seq, parent);
+    assert_eq!(s.st.dag.live(lane).unwrap().tip, Some(seq));
+    let commit = &s.st.dag.commits[&seq];
+    assert_eq!(commit.parents, [parent]);
+    assert_eq!(commit.provenance, Provenance::Local);
+    assert_eq!(commit.kind, "ordinary");
+    assert_eq!(commit.stmt_sym.as_deref(), Some("tx.links_sync"));
     assert!(
-        reply.rev_new.is_some(),
-        "named settle did not rebind: {:?}",
-        reply.yields
+        commit
+            .changeset
+            .contains_key(&Key::Node(artifact, Aspect::Observation)),
+        "settle landed an artifact observation"
     );
-    let st = state_of(&s, "lane/readback");
+
+    let st = s.st.dag.state_at(Some(seq), &s.st.alloc);
     let file = st.live(artifact).unwrap();
-    assert!(matches!(&file.fields["path"], Value::Path(path) if path.text == "moved.txt"));
+    assert!(
+        matches!(&file.fields["path"], Value::Path(path) if path.root == "readback" && path.text == moved)
+    );
     let expected = i14_oid(Algo::Sha1);
     assert_eq!(
         file.fields["oid"],
         Value::Oid(expected.clone()),
         "named settle typed OID"
     );
+
+    let header = s.st.dag.header(commit);
+    assert!(header.git.is_some(), "named settle Git provenance");
+    assert_eq!(canon::commit_id(&header, &commit.digest), commit.id);
+    let evidence = I14SettleEvidence {
+        artifact,
+        artifact_uid: file.uid,
+        stat: *stat,
+        schema: s.st.dag.state_at(Some(parent), &s.st.alloc).schema.clone(),
+        canonical_input: canon::commit_input(&header, &commit.digest),
+        header,
+        changeset: commit.changeset.clone(),
+    };
+
     i14_clock(&mut s, 2000);
     s.ok(i14_sync(), ctx.clone());
     assert_eq!(i14_runtime(&s, &ctx, artifact).last_oid, Some(expected));
     s.ok(i14_green(run, None), ctx);
+    evidence
 }
 
 fn i14_case_abs_settle_observed_path() {
@@ -8327,8 +8374,32 @@ fn i14_requires_fresh_matching_artifact_readback() {
     i14_case_preopen_same_second_readback();
     i14_case_eligible_reader_readback();
     i14_case_named_root_file_verb_oid();
-    i14_case_named_root_settle_oid(false);
-    i14_case_named_root_settle_oid(true);
+    let baseline = i14_case_named_root_settle_oid(false);
+    let advanced = i14_case_named_root_settle_oid(true);
+    assert_ne!(baseline.stat.mtime_ns, advanced.stat.mtime_ns);
+    let mut same_stat = advanced.stat;
+    same_stat.mtime_ns = baseline.stat.mtime_ns;
+    assert_eq!(baseline.stat, same_stat, "stat inputs except mtime");
+    assert_eq!(baseline.artifact, advanced.artifact);
+    assert_eq!(baseline.artifact_uid, advanced.artifact_uid);
+    assert_eq!(baseline.header.parents, advanced.header.parents);
+    assert_eq!(baseline.schema, advanced.schema);
+    assert_eq!(
+        baseline.header.schema_version,
+        advanced.header.schema_version
+    );
+    assert_eq!(baseline.header.git, advanced.header.git);
+    assert_eq!(baseline.header.hlc, advanced.header.hlc);
+
+    // spec: [F18 §2.4] I-F4
+    assert_eq!(
+        baseline.changeset, advanced.changeset,
+        "I-F4 landed versioned changeset"
+    );
+    assert_eq!(
+        baseline.canonical_input, advanced.canonical_input,
+        "I-F4 landed canonical input C"
+    );
     i14_case_named_fingerprint_matches_runtime_read();
     i14_case_named_cross_tree_pending_digest();
     i14_case_abs_settle_observed_path();
