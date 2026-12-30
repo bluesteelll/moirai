@@ -145,10 +145,11 @@ fn table() -> Vec<(&'static str, Expect)> {
                 },
             ),
         ),
-        // The historical cases (.2 and .7) are not single-value controls.
-        ("codec/blobs.2.bin", ReservedCodec(Kind::Blobs, &[2, 4])),
+        // Each historical multi-payload file has one reserved codec value across its dictionary
+        // bodies (hex index §3.10).
+        ("codec/blobs.2.bin", ReservedCodec(Kind::Blobs, &[2])),
         ("codec/blobs.5.bin", File(Kind::Blobs)),
-        ("codec/blobs.7.bin", ReservedCodec(Kind::Blobs, &[2, 4])),
+        ("codec/blobs.7.bin", ReservedCodec(Kind::Blobs, &[4])),
         ("codec/blobs.8.bin", File(Kind::Blobs)),
         ("codec/blobs.9.bin", ReservedCodec(Kind::Blobs, &[2])),
         ("codec/blobs.10.bin", ReservedCodec(Kind::Blobs, &[4])),
