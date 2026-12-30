@@ -264,8 +264,8 @@ pub struct SettleOut {
     pub pending: Vec<PendingRow>,
     /// `FILEOBS` rows written: (`#F`, tree) → row.
     pub fileobs: Vec<((u32, String), FileObs)>,
-    /// Rows whose observations depend on accepting the corresponding versioned proposal.
-    pub(crate) conditional_fileobs: BTreeSet<u32>,
+    /// Rows dependent on a versioned proposal. True records a current stat at the chosen target in this tree.
+    pub(crate) conditional_fileobs: BTreeMap<u32, bool>,
     /// `PREFIXEV` rows written: (tree, root, from/, to/) → the nodes re-bound so far.
     pub prefixev: Vec<(PrefixKey, BTreeSet<u32>)>,
     /// `FPRINT` rows: the fingerprint of every text content the settle read at a node's path, by `oid` ([40 §2.5],
@@ -560,7 +560,7 @@ fn early_fileobs(
         };
         content.apply(&mut row, &f.root, path, p, hlc);
         out.fileobs.push(((f.n, tree.to_string()), row));
-        out.conditional_fileobs.insert(f.n);
+        out.conditional_fileobs.insert(f.n, true);
     }
 }
 
@@ -570,7 +570,8 @@ fn early_fileobs(
 /// evidence stays independent of the other observation (else E3 would compare the file with its own copied tuple and
 /// find it exact). The row's `creation` is absent on a volume without creation times (`VolumeCaps.btime = absent`,
 /// [F20 §5.18]), which leaves the copy rule's lines 2 and 3 nothing to compare; its `last_oid` is absent for content
-/// beyond `files.max-read-bytes` ([F20 §2.4]).
+/// beyond `files.max-read-bytes` ([F20 §2.4]). The boolean records whether this pass observed a stat at the chosen
+/// path in the command tree.
 #[allow(clippy::too_many_arguments)]
 fn row_after(
     f: &FileNode,
@@ -581,7 +582,7 @@ fn row_after(
     hlc: u64,
     p: &Params,
     follow: bool,
-) -> FileObs {
+) -> (FileObs, bool) {
     let old = rt
         .fileobs
         .get(&(f.n, tree.to_string()))
@@ -595,12 +596,15 @@ fn row_after(
     };
     let present_at_own = r.state == State::Ok;
     let mut row = old;
-    if let Some(q) = &at
+    let observed = if let Some(q) = &at
         && let Some(content) = observe_content(fs, tree, &f.root, q, p)
         && content.tree.root == tree
     {
         content.apply(&mut row, &f.root, &f.path, p, hlc);
-    }
+        true
+    } else {
+        false
+    };
     if present_at_own {
         row.verified_at = hlc;
         row.missing_since = 0;
@@ -612,7 +616,7 @@ fn row_after(
         row.missing_since = 0;
     }
     row.recorded = r.state.recordable().then(|| (r.state, r.details.clone()));
-    row
+    (row, observed)
 }
 
 /// `tge(a, b)` at granularity G ([F20 §5.1]).
@@ -806,7 +810,6 @@ pub fn settle(
             let content = observe_content(fs, tree, &f.root, q, p);
             out.rebinds
                 .push(rebind_of(f, q, relink, content.as_ref(), hist, head));
-            out.conditional_fileobs.insert(f.n);
         } else if p.settle && !p.writer {
             // A reader tree keeps its observations as `PENDING` rows with their class and token ([F11 §12.6]).
             let seen = match (r.state, &r.at, r.evidence) {
@@ -848,10 +851,11 @@ pub fn settle(
                 }
             }
         }
-        out.fileobs.push((
-            (f.n, tree.to_string()),
-            row_after(f, &r, fs, tree, rt, hlc, p, promotion_ok),
-        ));
+        let (row, observed) = row_after(f, &r, fs, tree, rt, hlc, p, promotion_ok);
+        if out.rebinds.last().is_some_and(|rb| rb.n == f.n) {
+            out.conditional_fileobs.insert(f.n, observed);
+        }
+        out.fileobs.push(((f.n, tree.to_string()), row));
         out.results.insert(f.n, r);
     }
     // LV-005: every (root, exact path) claimed by exactly two nodes of the scope.
