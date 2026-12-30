@@ -1275,8 +1275,13 @@ The cascade runs on the current content b′, with t′ = `atext(b′)` and N′
       of `suffix` and `N′[z .. z + len(suffix))`, divided by `len(suffix)`; an empty `prefix` or `suffix` gives 1.
       `ctx = (pa + sa) / 2`. A unique best with a margin ≥ `CONTEXT_MARGIN` = HOLE(F20-context-margin) (draft 1/10) over
       the next decides.
-   2. **Window score** (§6.3). A unique best with a margin ≥ `WINDOW_MARGIN` = HOLE(F20-window-margin) (draft 15/100)
-      decides. When the window step is Unavailable (§2.4), it decides nothing.
+   2. **Window score** (§6.3). If both sides of the stored window are absent or empty, continue to occurrence.
+      Otherwise, if the current content has more lines than `files.max-line-hashes`, this step is
+      `Unavailable(size)` (§2.4). In ordinary live resolution, that step outcome ends resolution of this anchor with
+      `unverified`, reason `size` ([F18 §4.6], detail 58). In the capture uniqueness check of §6.1, the unavailable
+      window decides nothing and the exact step continues to occurrence. When the window score is evaluated, a
+      unique best with a margin ≥ `WINDOW_MARGIN` = HOLE(F20-window-margin) (draft 15/100) decides. If the evaluated
+      score does not decide, continue to occurrence.
    3. **Occurrence**, if recorded: the hit whose 1-based index in offset order within the search region equals it.
    4. Otherwise `ambiguous`.
 7. Nearest-to-hint is never a tie-break ([40 §4.5]).
