@@ -826,6 +826,42 @@ and `planned` file nodes matching the exact root and path bytes. Compare the nod
 deduplication and compare the identities separately. The canonical case observes zero nodes
 before the first call, creation with one live node `A`, then reuse with that same live node.
 
+## 22d. I-F14 ordinary file re-registration
+
+[`if14-registration-v1.cases`](if14-registration-v1.cases) is a WP-21 fixture for the ordinary
+registration clause of F18 §2.14 and F13 §3.9 (I-F14), using API §§12.2 and 12.4. The paired WP-94
+acceptance test `suite::files::if14_ordinary_registration_after_removal` opens the exact path
+`fixtures/canonical/if14-registration-v1.cases` from the repository root with `File::open` at
+runtime. An absent file fails at that open with the relative path and `NotFound`. An opened
+malformed file fails validation before any command runs.
+
+Read at most 385 bytes and require EOF within 384 bytes. Require exactly 14 nonempty LF-terminated
+printable ASCII records of at most 64 bytes before each LF, with one ASCII space between tokens.
+Reject CR, BOM, tabs, leading or trailing padding, blank lines, comments and surplus input. After
+`if14-registration-v1`, `roles A B` and `key R notes.txt`, the records in order are `write sample`,
+`before files`, `add first`, `initial result`, `initial files`, `rm confirmed non-trash`,
+`removed files`, `write sample`, `add second`, `final result` and `final files`. A `result` supplies
+a role (`A` or `B`) and a creation flag (`true` or `false`). A `files` record supplies the complete
+expected exact-key projection as `-` or one or two `<role>:artifact:<status>` rows in role order
+without duplicates. The allowed statuses are `present` and `removed`.
+
+Bind `R` once to the configured project root in an isolated synthetic writer tree. Both writes use
+the same sample and the literal path bytes `notes.txt`. Use two distinct ordinary single-path
+`FileAdd` requests and one `FileRm` for the same key with `yes=true`, `trash=false`, `recursive=false`,
+a synthetic reason and no replacement. Compare the returned path, node number and creation flag
+from each add. Independently read committed State before the first add and after each command.
+Require the branch revision to advance at each command. Match the root name and raw path bytewise
+and include status-`removed` rows. Bind `A` to the first observed node number and UID and retain
+that pair through removal. After the second add, require the saved pair and bind `B` from the other
+actual row. Require both of its identity components to differ from `A`. Compare the six parsed
+observations in trace order after binding the identities.
+
+The canonical trace starts with an empty exact-key projection. The first add creates `A`, removal
+retains `A` with status `removed`, and the second add creates `B` with status `present` while `A`
+stays `removed`. The fixture covers the ordinary registration of one plain file at the same path
+on a single branch. The role labels refer to opaque observed identities. See F18 §2.14 for the
+engine-deletion, merge and restoration cases.
+
 ## 23. I4 parent-depth boundary on a Work ref and at an ordinary merge
 
 [`i4-parent-depth-v1.cases`](i4-parent-depth-v1.cases) is a standalone WP-21 semantic
