@@ -119,6 +119,19 @@ Root ids in `lookup_tree` are opaque tokens: equal tokens are the same object ([
 | `fold_v1` ([F20 §3.1]) | `input-text <json>`, `input-cps` (code points), `input-utf8 <hex>`; the result as `output-cps` and `output-utf8 <hex>` |
 | `ceq` ([F20 §3.4]) | `input-text <json>`, `input2-text <json>`; `output true|false` |
 
+### 2.7 I-F8 ordinary stored paths and moves
+
+`if8-stored-path-moves-v1.cases` uses UTF-8 with LF and starts with `if8-stored-path-moves-v1`.
+Each case has `%% case <id>`, `%% root <name>`, `%% path <text>`, `%% origin-path <text>`,
+zero or more `%% alias <text>` lines, zero or more `%% move <from-root> <from-text> <to-root> <to-text>` lines,
+`%% expect valid|invalid`, and `%% end`, in that order. Root names are bare F08 root-name tokens.
+Texts are quoted, unescaped ASCII strings with payload characters from `[a-z0-9_./-]`, including the empty payload.
+Strip only the quotes and keep the directive order and payload bytes.
+
+The fixture exercises the ordinary I-F8 predicate for stored `path`, `origin_path`, aliases, and
+move prefixes. The specimen root is shared by the artifact and its separate root-node move list.
+Each move supplies both endpoint roots, and the `abs` control has an empty move list.
+
 ## 3. Coverage
 
 ### 3.1 The WP-21 `r4/` row
@@ -172,6 +185,7 @@ The fixture column of these rows can cite (R-SPEC fills the column):
 | X-F7 | `fixtures/r4/cases/paths.cases`, `fixtures/r4/cases/fold.cases` |
 | X-F9 | `fixtures/r4/cases/paths.cases` (`p11a-*`, `p11b-*`) |
 | R-12 (I-F2, I-F8) | `fixtures/r4/cases/predecessor.cases`, `fixtures/r4/cases/paths.cases` (`relpath-*`). The R4C-21 expected results for I-F8 are in `fixtures/r4/cases/paths.cases` (`abspath-01` … `abspath-19`, `lexical-01` … `lexical-07`, `cli-01` … `cli-17`, `p7-01` … `p7-03`, `p5-01` … `p5-22`, `representable-windows`, `representable-linux`, `representable-macos`) and `fixtures/r4/cases/fold.cases` (all 32 `fold_v1` cases and five `ceq` cases). |
+| R-12 (I-F8, R4C-23 ordinary stored paths and moves) | [`fixtures/r4/if8-stored-path-moves-v1.cases`](if8-stored-path-moves-v1.cases) (11 typed cases, F18 §2.8 and F08 §§5.4.1–5.4.2) |
 
 ## 4. Findings and gaps
 
