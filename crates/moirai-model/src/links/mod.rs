@@ -1287,6 +1287,7 @@ impl Store {
             l.key.map(|(k, _)| (k, l.payload)),
             affected,
             complete,
+            Vec::new(),
         );
         self.rows.insert(seq, child_rows);
         self.prune_rows();

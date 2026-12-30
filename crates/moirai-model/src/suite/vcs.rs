@@ -6,7 +6,7 @@
 use super::*;
 use crate::api::{Data, Outcome};
 use crate::history::MergeData;
-use crate::state::{Aspect, Conflict, KState, KVal, Key};
+use crate::state::{Alloc, Aspect, Conflict, KState, KVal, Key};
 use crate::tx::Take;
 use crate::value::Value;
 
@@ -17598,4 +17598,1163 @@ fn i25p_mr042_ordinary_task_status_policies() {
 #[test]
 fn i25p_mr042_ordinary_task_counter_policies() {
     mr042_ordinary::check_nonfield(mr042_ordinary::Nonfield::Counter);
+}
+
+fn retained_delete(n: u32, replacement: Option<Nid>) -> Cmd {
+    tx(vec![Stmt::Delete {
+        target: Target::Id(Nid(n)),
+        policy: None,
+        replaced_by: replacement.map(Target::Id),
+        release: false,
+        reason: Some("superseded".into()),
+    }])
+}
+
+fn retained_revert(id: &[u8; 32], dst: &str) -> Cmd {
+    Cmd::Revert {
+        commit: format!("c{}", crate::value::hex(id)),
+        onto: Some(dst.into()),
+        mainline: None,
+        message: String::new(),
+    }
+}
+
+fn retained_body(n: u32, text: &str) -> Stmt {
+    Stmt::Set {
+        target: Target::Id(Nid(n)),
+        fields: Vec::new(),
+        incr: Vec::new(),
+        body: Some(Some(text.into())),
+        guard: None,
+    }
+}
+
+pub(super) fn retained_history_commit(s: &mut S, seq: u64) -> crate::dag::Commit {
+    let reply = s.ok(
+        Cmd::History {
+            ref_: None,
+            since_seq: seq - 1,
+        },
+        Ctx::default(),
+    );
+    let Data::History(commits, _) = reply.data else {
+        panic!("{reply:?}")
+    };
+    let written = commits.into_iter().find(|c| c.seq == seq).unwrap();
+    assert_eq!(s.st.dag.seq_of(&written.id), Some(seq));
+    written
+}
+
+pub(super) fn record_retained_history_form(s: &S, c: &crate::dag::Commit, case: &str) {
+    use crate::value::hex;
+    use crate::{canon, state};
+
+    let alloc = &s.st.alloc;
+    let before =
+        s.st.dag
+            .state_from_scratch(c.parents.first().copied(), alloc);
+    let after = s.st.dag.state_from_scratch(Some(c.seq), alloc);
+    assert_eq!(c.changeset, state::diff(&before, &after));
+    let uid = |n| alloc.uid(n);
+    let p = canon::canonical_state(&before, &uid);
+    let q = canon::canonical_state(&after, &uid);
+    let entries = canon::entries(&p, &q);
+    let header = s.st.dag.header(c);
+    assert_eq!(canon::digest_of(&entries), c.digest);
+    assert_eq!(canon::commit_id(&header, &c.digest), c.id);
+    let form = entries.iter().map(|e| hex(e)).collect::<Vec<_>>();
+    println!(
+        "WP91_FORM {case} {:?} {header:?} {form:?} {} {} {}",
+        c.changeset,
+        hex(&canon::commit_input(&header, &c.digest)),
+        hex(&c.digest),
+        hex(&c.id)
+    );
+}
+
+fn retained_value_fixture() -> (S, u64, u64) {
+    let mut s = two_tasks();
+    let before = s
+        .ok(
+            tx(vec![
+                retained_body(1, "The original body.\n"),
+                set(1, &[("priority", P::Int(1)), ("estimate", P::Int(23))]),
+            ]),
+            fresh_on("main"),
+        )
+        .commit
+        .unwrap();
+    let deleted = s
+        .ok(retained_delete(1, Some(Nid(2))), fresh_on("main"))
+        .commit
+        .unwrap();
+    (s, before, deleted)
+}
+
+fn expected_retained_image() -> crate::dag::RetainedImage {
+    crate::dag::RetainedImage {
+        values: [
+            (
+                Aspect::Field("title".into()),
+                KVal::Value(Value::Text("task a".into())),
+            ),
+            (
+                Aspect::Field("priority".into()),
+                KVal::Value(Value::Enum("P1".into())),
+            ),
+            (
+                Aspect::Field("estimate".into()),
+                KVal::Value(Value::Int(23)),
+            ),
+        ]
+        .into(),
+        body: Some(crate::canon::body_hash(&crate::state::Body::Text(
+            "The original body.\n".into(),
+        ))),
+    }
+}
+
+#[test]
+fn retained_delete_uses_the_first_parent_value_image() {
+    use crate::dag::RetainedOp;
+
+    let (mut s, before, deleted) = retained_value_fixture();
+    let written = retained_history_commit(&mut s, deleted);
+    let n = Nid(1);
+    let exist = Key::Node(n, Aspect::Existence);
+    assert_eq!(written.parents, [before]);
+    assert!(matches!(written.changeset[&exist], (
+        KState::Plain(Some(KVal::Live(_))),
+        KState::Plain(Some(KVal::Deleted { ref reason, replaced_by: Some(Nid(2)), .. })),
+    ) if reason.as_deref() == Some("superseded")));
+    let d = s.st.dag.state_from_scratch(Some(deleted), &s.st.alloc);
+    assert!(d.live(n).is_none());
+    assert_eq!(
+        d.nodes[&n].fields.keys().collect::<Vec<_>>(),
+        ["priority", "title"]
+    );
+    assert!(d.nodes[&n].body.is_none());
+    record_retained_history_form(&s, &written, "delete");
+    assert_eq!(
+        s.st.retained_operations(&written.id)
+            .expect("RETAINED_DELETE_MISSING"),
+        [RetainedOp::Delete {
+            owner: n,
+            reason: Some("superseded".into()),
+            replaced_by: Some(Nid(2)),
+            before: expected_retained_image(),
+        }],
+    );
+    assert!(
+        s.st.retained_operations(&s.st.dag.commits[&before].id)
+            .is_none()
+    );
+    let mut wrong = written.id;
+    wrong[31] ^= 1;
+    assert!(s.st.retained_operations(&wrong).is_none());
+}
+
+#[test]
+fn retained_delete_revert_restores_saved_value_image() {
+    use crate::dag::RetainedOp;
+
+    let (mut s, before, deleted) = retained_value_fixture();
+    let origin = retained_history_commit(&mut s, deleted);
+    let mut changed = S { st: s.st.clone() };
+    let cmd = retained_revert(&origin.id, "main");
+    let reply = s.ok(cmd.clone(), fresh_on("main"));
+    let written = retained_history_commit(&mut s, reply.commit.unwrap());
+    let n = Nid(1);
+    let exist = Key::Node(n, Aspect::Existence);
+    assert_eq!(written.kind, "revert");
+    assert_eq!(written.origin, Some(deleted));
+    assert_eq!(written.parents, [deleted]);
+    assert!(matches!(
+        written.changeset[&exist],
+        (
+            KState::Plain(Some(KVal::Deleted { .. })),
+            KState::Plain(Some(KVal::Live(_))),
+        )
+    ));
+    let p = s.st.dag.state_from_scratch(Some(before), &s.st.alloc);
+    let q = s.st.dag.state_from_scratch(Some(written.seq), &s.st.alloc);
+    assert_eq!(p.live(n), q.live(n));
+    record_retained_history_form(&s, &written, "direct-undelete");
+    let ops =
+        s.st.retained_operations(&written.id)
+            .expect("RETAINED_UNDELETE_MISSING");
+    assert_eq!(
+        ops,
+        [RetainedOp::Undelete {
+            owner: n,
+            reason: Some("superseded".into()),
+            replaced_by: Some(Nid(2)),
+            image: expected_retained_image(),
+        }]
+    );
+    let [RetainedOp::Delete { before: saved, .. }] = s.st.retained_operations(&origin.id).unwrap()
+    else {
+        panic!("one origin Delete");
+    };
+    let [RetainedOp::Undelete { image, .. }] = ops else {
+        panic!("one inverse Undelete")
+    };
+    assert_eq!(saved, image);
+    retained_change_saved_field(
+        &mut changed,
+        deleted,
+        "estimate",
+        23,
+        24,
+        "RETAINED_UNDELETE_SOURCE_MISSING",
+    );
+    assert_eq!(changed.st.dag.commits[&deleted], origin);
+    assert_eq!(
+        changed
+            .st
+            .dag
+            .state_from_scratch(Some(before), &changed.st.alloc)
+            .live(n),
+        p.live(n)
+    );
+    let reply = changed.ok(cmd, fresh_on("main"));
+    assert_eq!(
+        field(&changed, "main", 1, "estimate"),
+        KState::Plain(Some(KVal::Value(Value::Int(24))))
+    );
+    let actual = retained_history_commit(&mut changed, reply.commit.unwrap());
+    let [RetainedOp::Undelete { image, .. }] = changed.st.retained_operations(&actual.id).unwrap()
+    else {
+        panic!("one inverse Undelete after changing its input");
+    };
+    assert_eq!(
+        image.values[&Aspect::Field("estimate".into())],
+        KVal::Value(Value::Int(24))
+    );
+
+    // An inverse of that Undelete must restore its saved tombstone metadata.
+    let reply = s.ok(retained_revert(&written.id, "main"), fresh_on("main"));
+    let again = retained_history_commit(&mut s, reply.commit.unwrap());
+    let [
+        RetainedOp::Delete {
+            reason,
+            replaced_by,
+            before,
+            ..
+        },
+    ] = s.st.retained_operations(&again.id).unwrap()
+    else {
+        panic!("one inverse Delete");
+    };
+    assert_eq!(
+        (reason.as_deref(), *replaced_by, before),
+        (Some("superseded"), Some(Nid(2)), &expected_retained_image())
+    );
+}
+
+fn retained_change_saved_field(
+    s: &mut S,
+    origin: u64,
+    name: &str,
+    old: i64,
+    new: i64,
+    missing: &str,
+) {
+    use crate::dag::RetainedOp;
+    let [RetainedOp::Delete { before, .. }] = s.st.dag.retained_at_mut(origin).expect(missing)
+    else {
+        panic!("one saved Delete");
+    };
+    let value = before.values.get_mut(&Aspect::Field(name.into())).unwrap();
+    assert_eq!(*value, KVal::Value(Value::Int(old)));
+    *value = KVal::Value(Value::Int(new));
+}
+
+fn retained_field_range(s: &mut S, dst: &str, max: i64) -> u64 {
+    use crate::schema::{FieldPatch, ItemEdit, Patch};
+    s.ok(
+        Cmd::Migrate {
+            items: vec![ItemEdit::Field(
+                "task".into(),
+                "restore_score".into(),
+                Patch::Edit(FieldPatch {
+                    range_min: Some(Some(0)),
+                    range_max: Some(Some(max)),
+                    ..Default::default()
+                }),
+            )],
+            stmts: Vec::new(),
+            message: String::new(),
+        },
+        fresh_on(dst),
+    )
+    .commit
+    .unwrap()
+}
+
+fn retained_stage_fixture() -> (S, u64, u64, crate::api::Reply) {
+    use crate::schema::{FieldItem, Item, Shape, Storage, Ty};
+
+    let mut s = S::base();
+    s.ok(
+        Cmd::Schema {
+            items: vec![Item::Field(FieldItem {
+                kind: Some("task".into()),
+                name: "restore_score".into(),
+                ty: Ty::Int,
+                class: "scalar",
+                storage: Storage::Field,
+                decl: 0,
+                optional: true,
+                default: None,
+                range: Some((0, 100)),
+                one_line: false,
+                ascii: false,
+                shape: Shape::Plain,
+                index: "none",
+                coerce: "none",
+                retired: false,
+            })],
+            message: String::new(),
+        },
+        fresh_on("main"),
+    );
+    s.ok(
+        tx(vec![
+            task("a", "task a"),
+            task("b", "task b"),
+            Stmt::Set {
+                target: Target::Var("a".into()),
+                fields: vec![("restore_score".into(), P::Int(8))],
+                incr: Vec::new(),
+                body: None,
+                guard: None,
+            },
+        ]),
+        fresh_on("main"),
+    );
+    for b in ["src", "dst", "last"] {
+        s.ok(branch(b, "main"), orch());
+    }
+    let origin = s
+        .ok(retained_delete(1, None), fresh_on("lane/src"))
+        .commit
+        .unwrap();
+    s.ok(retained_delete(1, None), fresh_on("lane/dst"));
+    let d0 = retained_field_range(&mut s, "lane/dst", 4);
+    let id = s.st.dag.commits[&origin].id;
+    let staged = s.run(retained_revert(&id, "lane/dst"), fresh_on("lane/dst"));
+    assert_eq!(staged.outcome, Outcome::Staged, "{staged:?}");
+    assert_eq!(
+        violations(data(&staged)),
+        [("#1.restore_score", "SchemaConflict")]
+    );
+    let g = data(&staged).staging_ref.as_deref().unwrap();
+    assert_eq!(
+        field(&s, g, 1, "restore_score"),
+        KState::Plain(Some(KVal::Value(Value::Int(8))))
+    );
+    assert_eq!(s.st.dag.commits[&tip(&s, g).unwrap()].parents, [d0]);
+    (s, origin, d0, staged)
+}
+
+fn retained_stage_image(s: &mut S, seq: u64, score: i64, missing: &str) {
+    use crate::dag::{RetainedImage, RetainedOp};
+    use crate::{canon, state};
+
+    let written = retained_history_commit(s, seq);
+    let alloc = &s.st.alloc;
+    let parent =
+        s.st.dag
+            .state_from_scratch(written.parents.first().copied(), alloc);
+    let landed = s.st.dag.state_from_scratch(Some(written.seq), alloc);
+    let owner = Nid(1);
+    let original_uid = alloc.uid(owner);
+    let uid = |n| alloc.uid(n);
+    let existence = Key::Node(owner, Aspect::Existence);
+    let reason = Some("superseded".into());
+    let deleted = KState::Plain(Some(KVal::Deleted {
+        kind: "task".into(),
+        reason: reason.clone(),
+        replaced_by: None,
+    }));
+    let live = KState::Plain(Some(KVal::Live("task".into())));
+    assert_eq!(parent.kstate(&existence), deleted);
+    assert_eq!(landed.kstate(&existence), live);
+    assert_eq!(parent.nodes[&owner].uid, original_uid);
+    let node = landed.live(owner).unwrap();
+    assert_eq!(node.uid, original_uid);
+
+    let fields = [
+        ("title".into(), Value::Text("task a".into())),
+        ("restore_score".into(), Value::Int(score)),
+    ];
+    assert_eq!(
+        node.fields,
+        std::collections::BTreeMap::from(fields.clone())
+    );
+    assert_eq!(
+        Some(node.status.as_str()),
+        landed.schema.initial_status("task").as_deref()
+    );
+    assert_eq!(node.resolution, "none");
+    assert!(node.body.is_none());
+
+    let key = canon::CKey::Node {
+        uid: original_uid,
+        class: 1,
+        name: String::new(),
+        dst: None,
+        disc: None,
+    };
+    let p_value = canon::kstate_cval(&Aspect::Existence, &deleted, &uid).unwrap();
+    let q_value = canon::kstate_cval(&Aspect::Existence, &live, &uid).unwrap();
+    let expected_entry = canon::entry(&key, Some(&p_value), Some(&q_value));
+    let p = canon::canonical_state(&parent, &uid);
+    let q = canon::canonical_state(&landed, &uid);
+    assert_eq!(p.get(&key), Some(&p_value), "CONTINUE_CANONICAL_PARENT");
+    assert_eq!(q.get(&key), Some(&q_value), "CONTINUE_CANONICAL_LANDING");
+    let entries = canon::entries(&p, &q);
+    assert!(
+        entries.contains(&expected_entry),
+        "CONTINUE_CANONICAL_EXISTENCE"
+    );
+    assert_eq!(written.changeset, state::diff(&parent, &landed));
+    assert_eq!(written.digest, canon::digest_of(&entries));
+    assert_eq!(
+        written.id,
+        canon::commit_id(&s.st.dag.header(&written), &written.digest)
+    );
+
+    let ops = s.st.retained_operations(&written.id).expect(missing);
+    assert_eq!(
+        ops,
+        [RetainedOp::Undelete {
+            owner,
+            reason,
+            replaced_by: None,
+            image: RetainedImage {
+                values: fields
+                    .map(|(name, value)| (Aspect::Field(name), KVal::Value(value)))
+                    .into(),
+                body: None,
+            },
+        }],
+        "CONTINUE_STALE_RETAINED_IMAGE"
+    );
+}
+
+#[test]
+fn a_plain_staged_resolve_does_not_store_an_undelete() {
+    let mut s = two_tasks();
+    let origin = s
+        .ok(retained_delete(1, None), fresh_on("lane/x"))
+        .commit
+        .unwrap();
+    s.ok(retained_delete(1, None), fresh_on("main"));
+    let r = s.run(
+        Cmd::CherryPick {
+            commit: format!("c{}", crate::value::hex(&s.st.dag.commits[&origin].id)),
+            onto: Some("main".into()),
+            message: String::new(),
+        },
+        fresh_on("main"),
+    );
+    assert_eq!(r.outcome, Outcome::Staged, "{r:?}");
+    assert_eq!(violations(data(&r)), [("#1.existence", "NotFound")]);
+    let g = data(&r).staging_ref.as_deref().unwrap();
+    let old = tip(&s, g).unwrap();
+    let key = Key::Node(Nid(1), Aspect::Existence);
+    assert!(matches!(
+        state(&s, g).kstate(&key),
+        KState::Plain(Some(KVal::Deleted { .. }))
+    ));
+    let r = s.ok(resolve("#1.existence", Take::Base), fresh_on(g));
+    let written = retained_history_commit(&mut s, r.commit.unwrap());
+    assert_eq!(written.parents, [old]);
+    assert_eq!(written.resolves, [(key.clone(), 2)]);
+    assert!(matches!(
+        written.changeset[&key],
+        (
+            KState::Plain(Some(KVal::Deleted { .. })),
+            KState::Plain(Some(KVal::Live(_))),
+        )
+    ));
+    record_retained_history_form(&s, &written, "plain-resolve");
+    assert!(
+        s.st.retained_operations(&written.id).is_none(),
+        "RETAINED_RESOLVE_MISTAGGED"
+    );
+}
+
+fn retained_expire(s: &mut S) -> Reply {
+    s.ok(
+        Cmd::EnvClock(crate::clock::EnvClock {
+            advance_ms: Some(3_600_000),
+            ..Default::default()
+        }),
+        Ctx::default(),
+    );
+    retained_gc(s)
+}
+
+fn retained_gc(s: &mut S) -> Reply {
+    s.ok(
+        Cmd::Gc {
+            reflog_expire_ms: Some(60_000),
+            cruft_delay_ms: Some(60_000),
+            force: true,
+        },
+        Ctx::default(),
+    )
+}
+
+#[test]
+fn a_live_staged_revert_reads_a_privately_retained_pruned_origin() {
+    let (mut s, origin, d0, staged) = retained_stage_fixture();
+    let id = retained_history_commit(&mut s, origin).id;
+    let g = data(&staged).staging_ref.as_deref().unwrap();
+    let first = tip(&s, g).unwrap();
+    assert_eq!(s.st.dag.commits[&first].origin, Some(origin));
+    assert_eq!(s.st.dag.commits[&first].parents, [d0]);
+    record_retained_history_form(&s, &s.st.dag.commits[&first], "stage-for-gc");
+
+    let mut multi = S { st: s.st.clone() };
+    multi.ok(retained_delete(1, None), fresh_on("lane/last"));
+    retained_field_range(&mut multi, "lane/last", 4);
+    let second_stage = multi.run(retained_revert(&id, "lane/last"), fresh_on("lane/last"));
+    assert_eq!(second_stage.outcome, Outcome::Staged, "{second_stage:?}");
+    let other = data(&second_stage).staging_ref.as_deref().unwrap();
+
+    for run in [&mut s, &mut multi] {
+        run.ok(
+            Cmd::BranchDelete {
+                name: "lane/src".into(),
+                force: true,
+            },
+            orch(),
+        );
+        assert!(
+            run.st
+                .dag
+                .live_refs()
+                .all(|r| !run.st.dag.ancestors(r.tip).contains(&origin))
+        );
+        let gc = retained_expire(run);
+        assert!(matches!(gc.data, Data::Gc(_, pruned) if pruned > 0));
+        assert!(run.st.pruned.contains(&origin));
+        run.refused(
+            Cmd::State {
+                ref_: None,
+                at: Some(origin),
+                parts: None,
+            },
+            Ctx::default(),
+            "E301",
+        );
+        assert!(run.st.retained_operations(&id).is_none());
+        let reply = run.ok(
+            Cmd::History {
+                ref_: None,
+                since_seq: origin - 1,
+            },
+            Ctx::default(),
+        );
+        let Data::History(commits, _) = reply.data else {
+            panic!("{reply:?}")
+        };
+        assert!(!commits.iter().any(|c| c.seq == origin || c.id == id));
+        run.refused(
+            retained_revert(&id, "lane/dst"),
+            fresh_on("lane/dst"),
+            "commit_pruned",
+        );
+        assert_eq!(tip(run, g), Some(first));
+    }
+    let mut resolved = S { st: s.st.clone() };
+    retained_change_saved_field(
+        &mut resolved,
+        origin,
+        "restore_score",
+        8,
+        3,
+        "STAGED_ORIGIN_PAYLOAD_MISSING",
+    );
+    retained_stage_image(&mut s, first, 8, "STAGED_ORIGIN_PAYLOAD_MISSING");
+    let resolve_key = "wp91-pruned-origin-resolve";
+    let before = tip(&resolved, g).unwrap();
+    let watermark = resolved.st.commit_seq;
+    let reply = resolved.ok(
+        resolve("#1.restore_score", Take::Theirs),
+        Ctx {
+            key: Some(resolve_key.into()),
+            ..orch_on(g)
+        },
+    );
+    let seq = reply.commit.unwrap();
+    assert_eq!(reply.outcome, Outcome::Ok);
+    assert_eq!(reply.branch.as_deref(), Some(g));
+    assert_eq!(reply.rev, Some(before));
+    assert_eq!(reply.rev_new, Some(seq));
+    assert!(seq > watermark);
+    assert_eq!(tip(&resolved, g), Some(seq));
+    let written = retained_history_commit(&mut resolved, seq);
+    assert_eq!(written.parents, [before]);
+    assert_eq!(
+        written.idem.map(|(key, _)| key),
+        Some(crate::idem::explicit_key(resolve_key)),
+        "STAGED_RESOLVE_KEY_MISSING"
+    );
+    assert_eq!(reply.key.as_deref(), Some(resolve_key));
+    let key = Key::Node(Nid(1), Aspect::Field("restore_score".into()));
+    assert_eq!(written.resolves, [(key.clone(), 1)]);
+    assert_eq!(
+        written.changeset[&key].1,
+        KState::Plain(Some(KVal::Value(Value::Int(3))))
+    );
+    assert_eq!(s.st.dag.commits[&origin], resolved.st.dag.commits[&origin]);
+
+    let abort = |dst: &str| Cmd::MergeAbort {
+        src: None,
+        into: Some(dst.into()),
+    };
+    s.ok(abort("lane/dst"), fresh_on("lane/dst"));
+    assert!(s.st.dag.live(g).is_none());
+    retained_gc(&mut s);
+    assert!(s.st.dag.retained_at(origin).is_none());
+    multi.ok(abort("lane/dst"), fresh_on("lane/dst"));
+    retained_gc(&mut multi);
+    assert!(multi.st.dag.retained_at(origin).is_some());
+    assert!(multi.st.dag.live(other).is_some());
+    multi.ok(abort("lane/last"), fresh_on("lane/last"));
+    retained_gc(&mut multi);
+    assert!(multi.st.dag.retained_at(origin).is_none());
+}
+
+fn retained_continue_run(s: &mut S, origin: u64, d0: u64, g: &str, alter: bool) -> (u64, u64) {
+    let initial = tip(s, g).unwrap();
+    let d1 = s
+        .ok(
+            tx(vec![set(2, &[("title", t("changed on the destination"))])]),
+            fresh_on("lane/dst"),
+        )
+        .commit
+        .unwrap();
+    assert_ne!(d1, initial);
+    assert_ne!(d1, d0);
+    if alter {
+        retained_change_saved_field(
+            s,
+            origin,
+            "restore_score",
+            8,
+            9,
+            "CONTINUE_RETAINED_SOURCE_MISSING",
+        );
+    }
+    let call = || Cmd::MergeContinue {
+        src: None,
+        into: Some("lane/dst".into()),
+    };
+    let r = s.run(call(), fresh_on("lane/dst"));
+    assert_eq!(r.outcome, Outcome::Staged, "{r:?}");
+    assert_eq!(
+        violations(data(&r)),
+        [("#1.restore_score", "SchemaConflict")]
+    );
+    let restaged = tip(s, g).unwrap();
+    assert_ne!(restaged, initial);
+    let c = &s.st.dag.commits[&restaged];
+    assert_eq!((c.parents.as_slice(), c.origin), (&[d1][..], Some(origin)));
+    assert_eq!(
+        s.st.dag.live(g).unwrap().moves.last().unwrap().old,
+        Some(initial)
+    );
+    let score = if alter { 9 } else { 8 };
+    assert_eq!(
+        field(s, g, 1, "restore_score"),
+        KState::Plain(Some(KVal::Value(Value::Int(score)))),
+        "CONTINUE_STALE_RETAINED_IMAGE"
+    );
+    if !alter {
+        record_retained_history_form(s, c, "continue-restaged");
+    }
+    let d2 = retained_field_range(s, "lane/dst", 100);
+    assert_ne!(d2, restaged);
+    if alter {
+        retained_change_saved_field(
+            s,
+            origin,
+            "restore_score",
+            9,
+            3,
+            "CONTINUE_RETAINED_SOURCE_MISSING",
+        );
+    }
+    let r = s.ok(call(), fresh_on("lane/dst"));
+    let landed = r.commit.unwrap();
+    let c = &s.st.dag.commits[&landed];
+    assert_eq!((c.parents.as_slice(), c.origin), (&[d2][..], Some(origin)));
+    assert_eq!(tip(s, "lane/dst"), Some(landed));
+    assert!(s.st.dag.live(g).is_none());
+    let score = if alter { 3 } else { 8 };
+    assert_eq!(
+        field(s, "lane/dst", 1, "restore_score"),
+        KState::Plain(Some(KVal::Value(Value::Int(score)))),
+        "CONTINUE_STALE_RETAINED_IMAGE"
+    );
+    if !alter {
+        record_retained_history_form(s, c, "continue-landed");
+    }
+    (restaged, landed)
+}
+
+#[test]
+fn continue_recomputes_retained_restore_at_the_written_first_parent() {
+    let (mut plain, origin, d0, staged) = retained_stage_fixture();
+    let g = data(&staged).staging_ref.as_deref().unwrap();
+    let initial = tip(&plain, g).unwrap();
+    let mut controlled = S {
+        st: plain.st.clone(),
+    };
+    let (plain_stage, plain_landed) = retained_continue_run(&mut plain, origin, d0, g, false);
+    let (changed_stage, changed_landed) =
+        retained_continue_run(&mut controlled, origin, d0, g, true);
+    retained_stage_image(
+        &mut plain,
+        plain_stage,
+        8,
+        "CONTINUE_RETAINED_SOURCE_MISSING",
+    );
+    retained_stage_image(
+        &mut controlled,
+        initial,
+        8,
+        "CONTINUE_RETAINED_SOURCE_MISSING",
+    );
+    retained_stage_image(
+        &mut controlled,
+        changed_stage,
+        9,
+        "CONTINUE_RETAINED_SOURCE_MISSING",
+    );
+    retained_stage_image(
+        &mut plain,
+        plain_landed,
+        8,
+        "CONTINUE_RETAINED_SOURCE_MISSING",
+    );
+    retained_stage_image(
+        &mut controlled,
+        changed_landed,
+        3,
+        "CONTINUE_RETAINED_SOURCE_MISSING",
+    );
+}
+
+fn retained_payload_bytes(dag: &crate::dag::Dag) -> usize {
+    let mut no_payload = dag.clone();
+    let with_payload = no_payload.commit_bytes();
+    no_payload.clear_retained_ops();
+    with_payload - no_payload.commit_bytes()
+}
+
+fn retained_compound_sync() {
+    use crate::dag::RetainedOp;
+
+    let mut s = two_tasks();
+    s.ok(
+        tx(vec![set(2, &[("priority", P::Int(3))])]),
+        fresh_on("lane/x"),
+    );
+    let base = tip(&s, "lane/x").unwrap();
+    s.ok(retained_delete(1, None), fresh_on("main"));
+    let old_seq = s.st.commit_seq;
+    let mut probe = S { st: s.st.clone() };
+    let reply = probe.ok(
+        Cmd::Sync {
+            lane: Some("lane/x".into()),
+            check: false,
+        },
+        fresh_on("lane/x"),
+    );
+    let sync = retained_history_commit(&mut probe, reply.commit.unwrap());
+    assert_eq!(sync.kind, "sync");
+    assert_eq!(sync.seq, old_seq + 1);
+    let [RetainedOp::Delete { owner: Nid(1), .. }] =
+        probe.st.retained_operations(&sync.id).unwrap()
+    else {
+        panic!("step-0 sync must write a retained Delete");
+    };
+    let payload = probe.st.retained_operations(&sync.id).unwrap().to_vec();
+    let mut forced = merge("lane/x", "main");
+    let Cmd::Merge { base: at, .. } = &mut forced else {
+        unreachable!()
+    };
+    *at = Some(format!("s{base}"));
+    let old_refs = s.st.dag.refs.clone();
+    let old_hlc = (s.st.hlc.seq, s.st.hlc.commit);
+    let old_retained_bytes = retained_payload_bytes(&s.st.dag);
+    let published_id = sync.id;
+    crate::history::AFTER_FORCED_SYNC.with(|hook| {
+        assert!(
+            hook.replace(Some(Box::new(move |store, landed| {
+                assert_eq!(landed, sync.seq);
+                assert_eq!(store.dag.commits[&landed].id, published_id);
+                assert_eq!(
+                    store.retained_operations(&published_id),
+                    Some(payload.as_slice())
+                );
+                crate::err::Refusal::new(
+                    "test_merge_refusal",
+                    6,
+                    "refuse the merge after its clean sync",
+                )
+            })))
+            .is_none()
+        );
+    });
+    let r = s.run(forced, fresh_on("main"));
+    assert_eq!(
+        r.error.as_ref().map(|e| e.code.as_str()),
+        Some("test_merge_refusal"),
+        "{r:?}"
+    );
+    assert_eq!(s.st.commit_seq, old_seq);
+    assert!(!s.st.dag.commits.contains_key(&(old_seq + 1)));
+    assert!(s.st.dag.seq_of(&published_id).is_none());
+    assert!(s.st.dag.retained_at(old_seq + 1).is_none());
+    assert_eq!(s.st.dag.refs, old_refs);
+    assert_eq!((s.st.hlc.seq, s.st.hlc.commit), old_hlc);
+    assert_eq!(retained_payload_bytes(&s.st.dag), old_retained_bytes);
+
+    s.ok(
+        tx(vec![set(2, &[("priority", P::Int(1))])]),
+        fresh_on("main"),
+    );
+    let main = tip(&s, "main");
+    s.refused(merge("lane/x", "main"), fresh_on("main"), "conflicted_src");
+    let seq = tip(&s, "lane/x").unwrap();
+    let sync = retained_history_commit(&mut s, seq);
+    assert_eq!(tip(&s, "main"), main);
+    assert_eq!(sync.kind, "sync");
+    let key = Key::Node(Nid(2), Aspect::Field("priority".into()));
+    assert!(matches!(sync.changeset[&key].1, KState::Conflict(_)));
+    assert!(matches!(
+        s.st.retained_operations(&sync.id),
+        Some([RetainedOp::Delete { owner: Nid(1), .. }])
+    ));
+}
+
+#[test]
+fn retained_operations_follow_commit_history_lifecycle() {
+    use crate::dag::{MoveReason, Ref, RefKind, RefMove, RetainedOp};
+
+    let (mut s, _, deleted) = retained_value_fixture();
+    let origin = retained_history_commit(&mut s, deleted);
+    let held =
+        s.st.retained_operations(&origin.id)
+            .expect("RETAINED_LIFECYCLE_MISSING")
+            .to_vec();
+    assert!(matches!(
+        held.as_slice(),
+        [RetainedOp::Delete { owner: Nid(1), .. }]
+    ));
+    let cold = s.st.dag.state_from_scratch(Some(deleted), &s.st.alloc);
+    assert_eq!(cold.nodes[&Nid(1)].uid, s.st.alloc.uid(Nid(1)));
+    assert!(cold.live(Nid(1)).is_none());
+    let mut cloned = S { st: s.st.clone() };
+    assert!(std::ptr::eq(
+        s.st.retained_operations(&origin.id).unwrap(),
+        cloned.st.retained_operations(&origin.id).unwrap(),
+    ));
+
+    let revert = retained_revert(&origin.id, "main");
+    let dry = Ctx {
+        dry: true,
+        ..fresh_on("main")
+    };
+    assert_eq!(s.ok(revert.clone(), dry).outcome, Outcome::Dry);
+    assert_eq!(s.st.commit_seq, deleted);
+    assert!(s.st.dag.retained_at(deleted + 1).is_none());
+    assert_eq!(s.st.retained_operations(&origin.id), Some(held.as_slice()));
+
+    cloned.ok(Cmd::EnvCrash { in_next: true }, Ctx::default());
+    cloned.refused(revert.clone(), fresh_on("main"), "outcome_unknown");
+    let crash_seq = tip(&cloned, "main").unwrap();
+    let crash_write = retained_history_commit(&mut cloned, crash_seq);
+    assert!(matches!(
+        cloned.st.retained_operations(&crash_write.id),
+        Some([RetainedOp::Undelete { owner: Nid(1), .. }])
+    ));
+    assert!(s.st.retained_operations(&crash_write.id).is_none());
+    cloned.st.adopt_without();
+    assert_eq!(tip(&cloned, "main"), Some(deleted));
+    assert!(cloned.st.retained_operations(&crash_write.id).is_none());
+    assert!(cloned.st.dag.retained_at(crash_seq).is_none());
+    assert_eq!(
+        cloned.st.retained_operations(&origin.id),
+        Some(held.as_slice())
+    );
+
+    let ctx = Ctx {
+        key: Some("retained-revert".into()),
+        ..orch()
+    };
+    let inverse = s.ok(revert.clone(), ctx.clone()).commit.unwrap();
+    let inverse = retained_history_commit(&mut s, inverse);
+    let replay = s.ok(revert, ctx);
+    assert_eq!(replay.outcome, Outcome::Replayed);
+    assert_eq!(replay.rev_new, Some(inverse.seq));
+    assert_eq!(s.st.commit_seq, inverse.seq);
+    assert!(matches!(
+        s.st.retained_operations(&inverse.id),
+        Some([RetainedOp::Undelete { owner: Nid(1), .. }])
+    ));
+    s.ok(
+        Cmd::Undo {
+            ref_: None,
+            n: None,
+            expect: None,
+        },
+        orch(),
+    );
+    assert_eq!(tip(&s, "main"), Some(deleted));
+    assert!(s.st.retained_operations(&inverse.id).is_some());
+    s.ok(Cmd::OpRestore { seq: inverse.seq }, orch());
+    assert_eq!(tip(&s, "main"), Some(inverse.seq));
+    assert_eq!(s.st.commit_seq, inverse.seq);
+
+    s.ok(branch("drop", "main"), orch());
+    let drop = s
+        .ok(retained_delete(1, None), fresh_on("lane/drop"))
+        .commit
+        .unwrap();
+    let drop = retained_history_commit(&mut s, drop);
+    assert!(s.st.retained_operations(&drop.id).is_some());
+    s.ok(branch("held", "main"), orch());
+    let kept = s
+        .ok(retained_delete(1, None), fresh_on("lane/held"))
+        .commit
+        .unwrap();
+    let kept = retained_history_commit(&mut s, kept);
+    // Use the fixture tag row also used by the merge-tag witness.
+    let tag = s.st.next_ref_id;
+    s.st.next_ref_id += 1;
+    s.st.dag.refs.insert(
+        tag,
+        Ref {
+            id: tag,
+            name: "tags/retained".into(),
+            kind: RefKind::Tag,
+            tip: Some(kept.seq),
+            ref_seq_next: 1,
+            fork: Some(kept.seq),
+            deleted: false,
+            message: None,
+            pinned: false,
+            moves: vec![RefMove {
+                old: None,
+                new: Some(kept.seq),
+                reason: MoveReason::Create,
+                actor: "orchestrator".into(),
+                hlc: 0,
+            }],
+        },
+    );
+    for name in ["lane/drop", "lane/held"] {
+        s.ok(
+            Cmd::BranchDelete {
+                name: name.into(),
+                force: true,
+            },
+            orch(),
+        );
+    }
+    assert_eq!(tip(&s, "tags/retained"), Some(kept.seq));
+    assert_eq!(tip(&s, "main"), Some(inverse.seq));
+
+    let allocated = retained_payload_bytes(&s.st.dag);
+    let cloned = s.st.clone();
+    let history_copy = drop.clone();
+    assert!(matches!(retained_expire(&mut s).data, Data::Gc(_, pruned) if pruned > 0));
+    assert!(s.st.pruned.contains(&drop.seq));
+    assert!(s.st.retained_operations(&history_copy.id).is_none());
+    assert!(s.st.dag.retained_at(drop.seq).is_none());
+    assert!(retained_payload_bytes(&s.st.dag) < allocated);
+    assert!(cloned.retained_operations(&drop.id).is_some());
+    assert!(s.st.retained_operations(&kept.id).is_some());
+    assert_eq!(s.st.retained_operations(&origin.id), Some(held.as_slice()));
+    assert!(s.st.retained_operations(&inverse.id).is_some());
+
+    retained_compound_sync();
+}
+
+fn retained_budget_entry_bytes(ops: &[crate::dag::RetainedOp], n: Nid, inverse: bool) -> usize {
+    use crate::dag::RetainedOp;
+    use crate::heap::{BTREE_ENTRY_EXTRA, BTREE_SLOT_DEN, BTREE_SLOT_NUM};
+    use std::{alloc::Layout, mem::size_of, rc::Rc};
+
+    let (owner, reason, replacement, image) = match ops {
+        [
+            RetainedOp::Delete {
+                owner,
+                reason,
+                replaced_by,
+                before,
+            },
+        ] if !inverse => (owner, reason, replaced_by, before),
+        [
+            RetainedOp::Undelete {
+                owner,
+                reason,
+                replaced_by,
+                image,
+            },
+        ] if inverse => (owner, reason, replaced_by, image),
+        _ => panic!(
+            "one {} for {n:?}",
+            if inverse { "Undelete" } else { "Delete" }
+        ),
+    };
+    assert_eq!(*owner, n);
+    assert_eq!(*replacement, None);
+    let reason = reason.as_ref().unwrap();
+    assert_eq!(reason, "superseded");
+    assert!(image.body.is_some());
+    assert_eq!(image.values.len(), 3);
+
+    let expected_title = format!("retained task {}", n.0);
+    let mut field_buffers = 0;
+    let mut value_buffers = 0;
+    for (aspect, value) in &image.values {
+        let Aspect::Field(name) = aspect else {
+            panic!("the budget fixture stores only ordinary fields");
+        };
+        field_buffers += name.capacity();
+        match (name.as_str(), value) {
+            ("title", KVal::Value(Value::Text(text))) => {
+                assert_eq!(*text, expected_title);
+                value_buffers += text.capacity();
+            }
+            ("priority", KVal::Value(Value::Enum(priority))) => {
+                assert_eq!(priority, "P1");
+                value_buffers += priority.capacity();
+            }
+            ("estimate", KVal::Value(Value::Int(estimate))) => {
+                assert_eq!(*estimate, i64::from(n.0));
+            }
+            _ => panic!("unexpected field in the budget fixture: {name} = {value:?}"),
+        }
+    }
+    assert!(reason.capacity() > 0 && field_buffers > 0 && value_buffers > 0);
+
+    let btree_slot = |key_and_value_size| {
+        key_and_value_size * BTREE_SLOT_NUM / BTREE_SLOT_DEN + BTREE_ENTRY_EXTRA
+    };
+    let index_slot = btree_slot(size_of::<u64>() + size_of::<Rc<[RetainedOp]>>());
+    let (slice_allocation, _) = Layout::new::<[usize; 2]>()
+        .extend(Layout::new::<RetainedOp>())
+        .unwrap();
+    let image_slots = image.values.len() * btree_slot(size_of::<Aspect>() + size_of::<KVal>());
+    // The body digest is inline in the operation. Only the image map and its owned buffers add heap bytes.
+    index_slot
+        + slice_allocation.pad_to_align().size()
+        + reason.capacity()
+        + image_slots
+        + field_buffers
+        + value_buffers
+}
+
+#[test]
+fn retained_value_images_count_toward_the_model_budget() {
+    use crate::dag::RetainedOp;
+    use std::{mem::size_of, rc::Rc};
+
+    const NODES: u32 = 32;
+    let mut s = S::base();
+    let text = "A page of ordinary synthetic body text.\n".repeat(100);
+    let mut deletes = Vec::new();
+    for n in 1..=NODES {
+        s.ok(
+            tx(vec![task("new_task", &format!("retained task {n}"))]),
+            fresh_on("main"),
+        );
+        s.ok(
+            tx(vec![
+                retained_body(n, &format!("{n}\n{text}")),
+                set(
+                    n,
+                    &[("estimate", P::Int(i64::from(n))), ("priority", P::Int(1))],
+                ),
+            ]),
+            fresh_on("main"),
+        );
+    }
+    for n in 1..=NODES {
+        deletes.push(
+            s.ok(retained_delete(n, None), fresh_on("main"))
+                .commit
+                .unwrap(),
+        );
+    }
+    let origin = *deletes.last().unwrap();
+    let first_parent = s.st.dag.commits[&origin].parents[0];
+    let warm_source = s.st.dag.state_at(Some(first_parent), &s.st.alloc);
+    let cold_source = s.st.dag.state_from_scratch(Some(first_parent), &s.st.alloc);
+    assert_eq!(warm_source.live(Nid(NODES)), cold_source.live(Nid(NODES)));
+    let mut live_clone = S { st: s.st.clone() };
+    let id = s.st.dag.commits[&origin].id;
+    let reply = s.ok(retained_revert(&id, "main"), fresh_on("main"));
+    let inverse = reply.commit.unwrap();
+    let warm_landing = s.st.dag.state_at(Some(inverse), &s.st.alloc);
+    let cold_landing = s.st.dag.state_from_scratch(Some(inverse), &s.st.alloc);
+    assert_eq!(warm_landing.live(Nid(NODES)), cold_landing.live(Nid(NODES)));
+    assert_eq!(warm_landing.live(Nid(NODES)), warm_source.live(Nid(NODES)));
+    assert!(state(&live_clone, "main").live(Nid(NODES)).is_none());
+    assert!(s.st.dag.cache_bytes() + s.st.dag.commit_bytes() <= 512 * 1024 * 1024);
+
+    let count = deletes
+        .iter()
+        .filter(|&&seq| s.st.dag.retained_at(seq).is_some())
+        .count();
+    let shared = live_clone
+        .st
+        .dag
+        .retained_at(origin)
+        .zip(s.st.dag.retained_at(origin));
+    let shares_allocation = shared.is_some_and(|(a, b)| std::ptr::eq(a, b));
+    let without_before = live_clone.st.dag.commit_bytes();
+    live_clone.st.dag.clear_retained_ops();
+    let without_after = live_clone.st.dag.commit_bytes();
+    let mut no_payload = s.st.dag.clone();
+    let with_payload = no_payload.commit_bytes();
+    no_payload.clear_retained_ops();
+    let delta = with_payload - no_payload.commit_bytes();
+    println!(
+        "WP91_MEMORY count={count} retained_bytes={delta} clone_index_and_payload_bytes={} seq_inline={} handle_inline={} operation_inline={} image_inline={} counter_inline={}",
+        without_before - without_after,
+        size_of::<u64>(),
+        size_of::<Rc<[RetainedOp]>>(),
+        size_of::<RetainedOp>(),
+        size_of::<crate::dag::RetainedImage>(),
+        size_of::<usize>(),
+    );
+    // Baseline must finish the same transient workload before asserting the absent payload.
+    assert_eq!(count, NODES as usize, "RETAINED_MEMORY_MISSING");
+    assert!(shares_allocation);
+    let delete_bytes = (1..=NODES)
+        .zip(deletes)
+        .map(|(n, seq)| {
+            retained_budget_entry_bytes(s.st.dag.retained_at(seq).unwrap(), Nid(n), false)
+        })
+        .sum::<usize>();
+    let inverse_bytes =
+        retained_budget_entry_bytes(s.st.dag.retained_at(inverse).unwrap(), Nid(NODES), true);
+    assert_eq!(delta, delete_bytes + inverse_bytes, "RETAINED_NESTED_BYTES");
+    assert_eq!(
+        without_before - without_after,
+        delete_bytes,
+        "RETAINED_CLONE_NESTED_BYTES"
+    );
 }

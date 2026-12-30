@@ -14735,3 +14735,103 @@ fn r14_copy_independent_fixture() {
         failures.join("\n")
     );
 }
+
+#[test]
+fn file_rm_retains_the_explicit_default_status_pair() {
+    use crate::dag::RetainedOp;
+    use crate::state::{Aspect, KState, Key};
+
+    let mut s = bound();
+    bind(&mut s);
+    link(&mut s, 2, "docs/api.md:3");
+    let before = tip_state(&s);
+    let owner = before
+        .nodes
+        .iter()
+        .find_map(|(&n, node)| {
+            (node.kind == "artifact" && crate::links::file_node(n, node, 0).path == "docs/api.md")
+                .then_some(n)
+        })
+        .unwrap();
+    let status_key = Key::Node(owner, Aspect::Status);
+    assert_eq!(before.kstate(&status_key), KState::ABSENT);
+    assert_eq!(
+        (
+            &*before.nodes[&owner].status,
+            &*before.nodes[&owner].resolution
+        ),
+        ("present", "none")
+    );
+
+    let rm = |yes| Cmd::FileRm {
+        paths: vec!["docs/api.md".into()],
+        reason: None,
+        replaced_by: None,
+        trash: false,
+        recursive: false,
+        yes,
+    };
+    let old_seq = s.st.commit_seq;
+    assert_eq!(s.ok(rm(false), in_tree()).outcome, Outcome::Dry);
+    assert_eq!(s.st.commit_seq, old_seq);
+    assert!(s.st.files.intents.is_empty());
+
+    let ctx = Ctx {
+        key: Some("retained-rm".into()),
+        ..in_tree()
+    };
+    let reply = s.ok(rm(true), ctx.clone());
+    let Data::Intent(intent) = &reply.data else {
+        panic!("{reply:?}")
+    };
+    assert_eq!(intent.items.len(), 1);
+    assert_eq!(intent.items[0].outcome, "done");
+    assert!(!s.st.files.fs.trees[TREE].files.contains_key("docs/api.md"));
+    let seq = reply.rev_new.unwrap();
+    let after = tip_state(&s);
+    assert_eq!(
+        after.live(owner).unwrap().uid,
+        before.live(owner).unwrap().uid
+    );
+    assert_eq!(
+        (
+            &*after.nodes[&owner].status,
+            &*after.nodes[&owner].resolution
+        ),
+        ("removed", "none")
+    );
+
+    let written = super::vcs::retained_history_commit(&mut s, seq);
+    assert_eq!(written.changeset[&status_key].0, KState::ABSENT);
+    super::vcs::record_retained_history_form(&s, &written, "file-rm");
+    assert!(
+        s.st.retained_operations(&s.st.dag.commits[&old_seq].id)
+            .is_none()
+    );
+    let replay = s.ok(rm(true), ctx);
+    assert_eq!(replay.outcome, Outcome::Replayed);
+    assert_eq!(replay.rev_new, Some(seq));
+    assert_eq!(s.st.commit_seq, seq);
+    assert_eq!(
+        s.st.retained_operations(&written.id)
+            .expect("RETAINED_FILE_RM_STATUS_MISSING"),
+        [RetainedOp::SetStatus {
+            owner,
+            old: ("present".into(), "none".into()),
+            new: ("removed".into(), "none".into()),
+        }],
+    );
+
+    let restored = s.ok(
+        Cmd::Revert {
+            commit: format!("c{}", crate::value::hex(&written.id)),
+            onto: Some("main".into()),
+            mainline: None,
+            message: String::new(),
+        },
+        orch(),
+    );
+    assert!(restored.warnings.iter().any(|w| w == "graph_only_revert"));
+    assert_eq!(tip_state(&s).nodes[&owner].status, "present");
+    assert!(!s.st.files.fs.trees[TREE].files.contains_key("docs/api.md"));
+}
