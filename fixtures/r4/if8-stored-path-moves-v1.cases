@@ -1,0 +1,115 @@
+if8-stored-path-moves-v1
+
+%% case relative-with-moves
+%% root project
+%% path "live/item.txt"
+%% origin-path "origin/item.txt"
+%% alias "prior/a.txt"
+%% alias "prior/z.txt"
+%% move project "alpha-old/" project "alpha-new/"
+%% move project "before/" project "after/"
+%% expect valid
+%% end
+
+%% case absolute-without-moves
+%% root abs
+%% path "/if8-specimen/item.txt"
+%% origin-path "/if8-specimen/item.txt"
+%% expect valid
+%% end
+
+%% case from-root-mismatch
+%% root project
+%% path "live/item.txt"
+%% origin-path "origin/item.txt"
+%% alias "prior/a.txt"
+%% alias "prior/z.txt"
+%% move project "alpha-old/" project "alpha-new/"
+%% move archive "before/" project "after/"
+%% expect invalid
+%% end
+
+%% case to-root-mismatch
+%% root project
+%% path "live/item.txt"
+%% origin-path "origin/item.txt"
+%% alias "prior/a.txt"
+%% alias "prior/z.txt"
+%% move project "alpha-old/" project "alpha-new/"
+%% move project "before/" archive "after/"
+%% expect invalid
+%% end
+
+%% case both-endpoints-off-root
+%% root project
+%% path "live/item.txt"
+%% origin-path "origin/item.txt"
+%% alias "prior/a.txt"
+%% alias "prior/z.txt"
+%% move project "alpha-old/" project "alpha-new/"
+%% move archive "before/" archive "after/"
+%% expect invalid
+%% end
+
+%% case invalid-from-prefix
+%% root project
+%% path "live/item.txt"
+%% origin-path "origin/item.txt"
+%% alias "prior/a.txt"
+%% alias "prior/z.txt"
+%% move project "alpha-old/" project "alpha-new/"
+%% move project "before" project "after/"
+%% expect invalid
+%% end
+
+%% case invalid-to-prefix
+%% root project
+%% path "live/item.txt"
+%% origin-path "origin/item.txt"
+%% alias "prior/a.txt"
+%% alias "prior/z.txt"
+%% move project "alpha-old/" project "alpha-new/"
+%% move project "before/" project "after//"
+%% expect invalid
+%% end
+
+%% case invalid-path
+%% root project
+%% path ""
+%% origin-path "origin/item.txt"
+%% alias "prior/a.txt"
+%% alias "prior/z.txt"
+%% move project "alpha-old/" project "alpha-new/"
+%% move project "before/" project "after/"
+%% expect invalid
+%% end
+
+%% case invalid-origin-path
+%% root project
+%% path "live/item.txt"
+%% origin-path "origin/./item.txt"
+%% alias "prior/a.txt"
+%% alias "prior/z.txt"
+%% move project "alpha-old/" project "alpha-new/"
+%% move project "before/" project "after/"
+%% expect invalid
+%% end
+
+%% case invalid-alias
+%% root project
+%% path "live/item.txt"
+%% origin-path "origin/item.txt"
+%% alias "prior/a.txt"
+%% alias "prior/z/../item.txt"
+%% move project "alpha-old/" project "alpha-new/"
+%% move project "before/" project "after/"
+%% expect invalid
+%% end
+
+%% case move-on-absolute-root
+%% root abs
+%% path "/if8-specimen/item.txt"
+%% origin-path "/if8-specimen/item.txt"
+%% move abs "before/" abs "after/"
+%% expect invalid
+%% end
