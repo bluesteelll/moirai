@@ -2315,6 +2315,397 @@ fn binding_conflicts_and_replace() {
     assert!(r.warnings.contains(&"not_a_tree".to_string()));
 }
 
+/// Check ordinary designation and both conflict orientations against the public I-F12 fixture ([F18 §3.5]).
+#[test]
+fn if12_writer_designation_v1_fixture() {
+    use crate::heads::{HeadKind, Target as HeadTarget};
+    use std::fs::File;
+    use std::io::{ErrorKind, Read};
+    use std::path::Path;
+
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/canonical/if12-writer-designation-v1.cases");
+    let file = File::open(&path).unwrap_or_else(|error| {
+        if error.kind() == ErrorKind::NotFound {
+            panic!(
+                "IF12_FIXTURE_INPUT_ABSENT: File::open {}: {error}",
+                path.display()
+            );
+        }
+        panic!("open {}: {error}", path.display());
+    });
+    let mut bytes = Vec::new();
+    file.take((IF12_FIXTURE_CAP + 1) as u64)
+        .read_to_end(&mut bytes)
+        .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+    let steps = if12_fixture_steps(&bytes);
+
+    let mut s = S::base();
+    let reply = s.run(
+        tx(vec![node(
+            "if12",
+            "task",
+            &[("title", t("I-F12 fork point")), ("priority", t("P1"))],
+        )]),
+        orch(),
+    );
+    assert_eq!(reply.outcome, Outcome::Ok, "I-F12 fork point: {reply:?}");
+    assert_eq!(reply.branch.as_deref(), Some("main"));
+    let fork = reply.commit.expect("I-F12 setup must commit on main");
+    let reply = s.run(
+        Cmd::BranchCreate {
+            name: "topic".into(),
+            from: Some("main".into()),
+            kind: None,
+        },
+        orch(),
+    );
+    assert_eq!(reply.outcome, Outcome::Ok, "I-F12 topic ref: {reply:?}");
+    let Data::BranchCreate(branch, _, kind, commit) = reply.data else {
+        panic!("I-F12 setup expected BranchCreate data: {:?}", reply.data);
+    };
+    assert_eq!(
+        (branch.as_str(), kind, commit),
+        ("lane/topic", crate::dag::RefKind::Work, Some(fork))
+    );
+    for tree in [TREE, IF12_OTHER_TREE] {
+        let reply = s.run(
+            Cmd::EnvTree {
+                tree: tree.into(),
+                volume: None,
+                caps: None,
+                ops: Vec::new(),
+            },
+            Ctx::default(),
+        );
+        assert_eq!(
+            reply.outcome,
+            Outcome::Ok,
+            "I-F12 register {tree}: {reply:?}"
+        );
+        let Data::Tree(data) = reply.data else {
+            panic!(
+                "I-F12 setup expected EnvTree data for {tree}: {:?}",
+                reply.data
+            );
+        };
+        assert_eq!(data.tree, tree);
+    }
+
+    let readback = |s: &mut S| {
+        let designation = s.st.designation();
+        let reply = s.run(Cmd::Runtime, Ctx::default());
+        assert_eq!(reply.outcome, Outcome::Ok, "I-F12 readback: {reply:?}");
+        let Data::Runtime(snapshot) = reply.data else {
+            panic!("I-F12 expected Runtime data: {:?}", reply.data);
+        };
+        let directories = snapshot
+            .heads
+            .into_iter()
+            .filter(|head| head.kind == HeadKind::Directory)
+            .collect::<Vec<_>>();
+        (designation, directories)
+    };
+    let (mut previous_designation, mut previous_directories) = readback(&mut s);
+    assert!(previous_designation.is_empty(), "I-F12 initial designation");
+    assert!(
+        previous_directories.is_empty(),
+        "I-F12 initial directory heads"
+    );
+
+    for (index, case) in steps.into_iter().enumerate() {
+        let step = index + 1;
+        let (tree, branch) = case.binding;
+        let reply = s.run(
+            Cmd::WorktreeBind {
+                dir: tree.into(),
+                ref_: branch.into(),
+                replace: case.replace,
+            },
+            orch(),
+        );
+        let (designation, directories) = readback(&mut s);
+        let replacement = match case.expected {
+            If12Expected::Ok {
+                designated,
+                displaced,
+            } => {
+                assert_eq!(
+                    (reply.outcome, reply.exit),
+                    (Outcome::Ok, 0),
+                    "I-F12 step {step}: bind outcome: {:?}",
+                    reply.error
+                );
+                let Data::Bind(data) = reply.data else {
+                    panic!("I-F12 step {step}: expected Bind data: {:?}", reply.data);
+                };
+                assert_eq!(
+                    (data.dir.as_str(), data.ref_.as_deref(), data.designated),
+                    (tree, Some(branch), designated),
+                    "I-F12 step {step}: bind directory, ref and designation"
+                );
+                assert_eq!(
+                    (data.expected_ref.as_deref(), data.base.as_deref()),
+                    (None, None),
+                    "I-F12 step {step}: bind extension"
+                );
+                let replaced = data
+                    .replaced
+                    .iter()
+                    .map(|(dir, ref_)| (dir.as_str(), ref_.as_str()))
+                    .collect::<Vec<_>>();
+                assert_eq!(
+                    replaced.as_slice(),
+                    displaced.as_slice(),
+                    "I-F12 step {step}: displaced pairs"
+                );
+                case.replace.then_some(data)
+            }
+            If12Expected::Refused {
+                code,
+                exit,
+                witness,
+            } => {
+                assert_eq!(
+                    (reply.outcome, reply.exit),
+                    (Outcome::Refused, exit),
+                    "I-F12 step {step}: bind outcome"
+                );
+                let error = reply.error.expect("I-F12 refusal requires error data");
+                assert_eq!(error.code, code, "I-F12 step {step}: refusal code");
+                // The attempted pair selects the actual witness orientation.
+                let actual = match (tree, branch) {
+                    (IF12_OTHER_TREE, "main") => {
+                        error.get_str("writer_tree").map(If12Witness::Tree)
+                    }
+                    (TREE, "lane/topic") => error.get_str("ref").map(If12Witness::Branch),
+                    _ => panic!("I-F12 step {step}: unexpected refusal for {tree} and {branch}"),
+                };
+                assert_eq!(actual, Some(witness), "I-F12 step {step}: refusal witness");
+                assert_eq!(
+                    designation, previous_designation,
+                    "I-F12 step {step}: designation after refusal"
+                );
+                assert_eq!(
+                    directories, previous_directories,
+                    "I-F12 step {step}: directory heads after refusal"
+                );
+                None
+            }
+        };
+
+        let pairs = designation
+            .iter()
+            .map(|row| (row.tree.as_str(), row.branch.as_str()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            pairs,
+            [case.survivor],
+            "I-F12 step {step}: designation relation"
+        );
+        let raw_pairs = directories
+            .iter()
+            .filter(|head| head.designated)
+            .map(|head| {
+                let HeadTarget::Ref(ref_) = &head.target else {
+                    panic!(
+                        "I-F12 step {step}: designated directory {} does not target a ref",
+                        head.key
+                    );
+                };
+                (head.key.as_str(), ref_.as_str())
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            raw_pairs,
+            [case.survivor],
+            "I-F12 step {step}: raw designated directory heads"
+        );
+
+        if let Some(data) = replacement {
+            let [(displaced_tree, displaced_branch)] = data.replaced.as_slice() else {
+                panic!("I-F12 step {step}: replacement must displace one pair");
+            };
+            assert_eq!(
+                directories.len(),
+                2,
+                "I-F12 step {step}: replacement directory heads"
+            );
+            for (dir, branch, designated) in [
+                (tree, branch, true),
+                (displaced_tree.as_str(), displaced_branch.as_str(), false),
+            ] {
+                let head = directories
+                    .iter()
+                    .find(|head| head.key == dir)
+                    .unwrap_or_else(|| {
+                        panic!("I-F12 step {step}: missing directory head for {dir}")
+                    });
+                assert_eq!(
+                    (
+                        &head.target,
+                        head.designated,
+                        head.expected_ref.as_deref(),
+                        head.base.as_deref()
+                    ),
+                    (&HeadTarget::Ref(branch.into()), designated, None, None),
+                    "I-F12 step {step}: directory head for {dir}"
+                );
+            }
+        }
+        previous_designation = designation;
+        previous_directories = directories;
+    }
+}
+
+const IF12_OTHER_TREE: &str = "C:/work/other";
+const IF12_FIXTURE_CAP: usize = 512;
+type If12Pair = (&'static str, &'static str);
+
+#[derive(Debug, PartialEq, Eq)]
+enum If12Witness<'a> {
+    Tree(&'a str),
+    Branch(&'a str),
+}
+
+enum If12Expected<'a> {
+    Ok {
+        designated: bool,
+        displaced: Option<If12Pair>,
+    },
+    Refused {
+        code: &'a str,
+        exit: u8,
+        witness: If12Witness<'static>,
+    },
+}
+
+struct If12Step<'a> {
+    binding: If12Pair,
+    replace: bool,
+    expected: If12Expected<'a>,
+    survivor: If12Pair,
+}
+
+fn if12_fixture_steps(bytes: &[u8]) -> Vec<If12Step<'_>> {
+    assert!(
+        bytes.len() <= IF12_FIXTURE_CAP,
+        "IF12_FIXTURE_GRAMMAR: input exceeds {IF12_FIXTURE_CAP} bytes"
+    );
+    let body = bytes
+        .strip_suffix(b"\n")
+        .expect("IF12_FIXTURE_GRAMMAR: missing terminal LF");
+    let records = body
+        .split(|&byte| byte == b'\n')
+        .enumerate()
+        .map(|(index, record)| {
+            let line = index + 1;
+            assert!(
+                !record.contains(&b'\r'),
+                "IF12_FIXTURE_GRAMMAR: CR on line {line}"
+            );
+            assert!(
+                (1..=64).contains(&record.len())
+                    && record.iter().all(|byte| (b' '..=b'~').contains(byte)),
+                "IF12_FIXTURE_GRAMMAR: expected 1 to 64 printable ASCII bytes on line {line}"
+            );
+            std::str::from_utf8(record).expect("validated ASCII")
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(records.len(), 9, "IF12_FIXTURE_GRAMMAR: record count");
+    assert_eq!(
+        records[0], "if12-writer-designation-v1",
+        "IF12_FIXTURE_GRAMMAR: version on line 1"
+    );
+    let inputs = [
+        ((TREE, "main"), false),
+        ((IF12_OTHER_TREE, "main"), false),
+        ((TREE, "lane/topic"), false),
+        ((IF12_OTHER_TREE, "main"), true),
+    ];
+    records[1..]
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .zip(inputs)
+        .enumerate()
+        .map(|(index, (records, input))| {
+            let line = 2 * index + 2;
+            let fields = records[0].split(' ').collect::<Vec<_>>();
+            let (binding, replace, expected) = if12_parse_bind(&fields)
+                .unwrap_or_else(|| panic!("IF12_FIXTURE_GRAMMAR: invalid bind on line {line}"));
+            assert_eq!(
+                (binding, replace),
+                input,
+                "IF12_FIXTURE_GRAMMAR: bind input on line {line}"
+            );
+
+            let fields = records[1].split(' ').collect::<Vec<_>>();
+            let survivor = match fields.as_slice() {
+                ["designations", tree, branch] => if12_tree(tree).zip(if12_branch(branch)),
+                _ => None,
+            }
+            .unwrap_or_else(|| {
+                panic!(
+                    "IF12_FIXTURE_GRAMMAR: invalid designations on line {}",
+                    line + 1
+                )
+            });
+            If12Step {
+                binding,
+                replace,
+                expected,
+                survivor,
+            }
+        })
+        .collect()
+}
+
+fn if12_parse_bind<'a>(fields: &[&'a str]) -> Option<(If12Pair, bool, If12Expected<'a>)> {
+    let ["bind", tree, branch, replace, result @ ..] = fields else {
+        return None;
+    };
+    let binding = (if12_tree(tree)?, if12_branch(branch)?);
+    let replace = replace.parse().ok()?;
+    let expected = match result {
+        ["ok", designated, displacement @ ..] => If12Expected::Ok {
+            designated: designated.parse().ok()?,
+            displaced: match displacement {
+                ["-"] => None,
+                [tree, branch] => Some((if12_tree(tree)?, if12_branch(branch)?)),
+                _ => return None,
+            },
+        },
+        [code @ "binding_conflict", exit @ "5", kind, value] => If12Expected::Refused {
+            code,
+            exit: exit.parse().ok()?,
+            witness: match *kind {
+                "tree" => If12Witness::Tree(if12_tree(value)?),
+                "branch" => If12Witness::Branch(if12_branch(value)?),
+                _ => return None,
+            },
+        },
+        _ => return None,
+    };
+    Some((binding, replace, expected))
+}
+
+fn if12_tree(token: &str) -> Option<&'static str> {
+    match token {
+        "A" => Some(TREE),
+        "B" => Some(IF12_OTHER_TREE),
+        _ => None,
+    }
+}
+
+fn if12_branch(token: &str) -> Option<&'static str> {
+    match token {
+        "main" => Some("main"),
+        "topic" => Some("lane/topic"),
+        _ => None,
+    }
+}
+
 /// `Check` ([API §12.7]): the pinned commit of a measurement against the bound worktree's tip; a commit the history
 /// does not hold is `unknown`; no commit and no key.
 #[test]
