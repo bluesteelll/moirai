@@ -1,0 +1,37 @@
+r4c25-ordinary-anchor-window-cap-v1
+
+%% case over-cap-occurrence-present
+%% captured-lines 16*pad 1*pin 16*pad 1*pin 16*pad
+%% capture-span 34 34
+%% stored-occurrence 2
+%% current-lines 17*pad 1*pin 16*pad 1*pin 990*pad
+%% max-line-hashes 1024
+%% expect unverified unverified size 58 - -
+%% end
+
+%% case over-cap-occurrence-absent
+%% captured-lines 16*pad 1*pin 16*pad
+%% capture-span 17 17
+%% stored-occurrence -
+%% current-lines 17*pad 1*pin 16*pad 1*pin 990*pad
+%% max-line-hashes 1024
+%% expect unverified unverified size 58 - -
+%% end
+
+%% case at-cap-occurrence-present
+%% captured-lines 16*pad 1*pin 16*pad 1*pin 16*pad
+%% capture-span 34 34
+%% stored-occurrence 2
+%% current-lines 17*pad 1*pin 16*pad 1*pin 990*pad
+%% max-line-hashes 1025
+%% expect moved ok - - 35 35
+%% end
+
+%% case at-cap-occurrence-absent
+%% captured-lines 16*pad 1*pin 16*pad
+%% capture-span 17 17
+%% stored-occurrence -
+%% current-lines 17*pad 1*pin 16*pad 1*pin 990*pad
+%% max-line-hashes 1025
+%% expect ambiguous stale-anchor anchor-ambiguous 64 - -
+%% end
