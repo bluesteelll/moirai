@@ -4,16 +4,20 @@
 //! invariant checks (WR-009 to WR-011) and the context resolution's warnings (CX-7).
 
 use super::*;
-use crate::api::{Data, Door, Meta, RuntimeSnap, SnapNode, Snapshot, normalize_message};
+use crate::api::{
+    Data, Door, Meta, QueryInput, RuntimeSnap, SnapNode, Snapshot, normalize_message,
+};
 use crate::dag::{Commit, MoveReason, Provenance, Ref, RefKind, RefMove};
 use crate::derived::Index;
 use crate::err::Kv;
-use crate::lq::ctx::Value as P;
+use crate::links::{EnvGitCommit, EnvHead};
+use crate::lq::ctx::{Params, Value as P};
 use crate::lq::eval::view::{Ev, ViewKind};
-use crate::lq::eval::{Ablations, at_rev};
+use crate::lq::eval::{Ablations, Mode, V, at_rev};
 use crate::markers::MKind;
+use crate::r4::tree::TreeOp;
 use crate::state::{Aspect, EdgeKey, EdgeProps, KState, KVal, Key, State, Tomb};
-use crate::value::{Uid, Value, blake3_128};
+use crate::value::{Algo, Uid, Value, blake3_128};
 
 fn code(r: &Reply) -> Option<&str> {
     r.error.as_ref().map(|e| e.code.as_str())
@@ -5029,6 +5033,535 @@ fn ip3_parent_adjacency_matches_across_visible_versions() {
         inverse.sort_unstable();
         assert_eq!(children, inverse, "{phase} parent inverse");
     });
+}
+
+const IF3_FIXTURE: &str = "if3-anchor-adjacency-v1";
+const IF3_TITLE: &str = "I-F3 synthetic Task";
+const IF3_PATH: &str = "anchor.txt";
+const IF3_RENDERED_PATH: &str = "project:anchor.txt";
+const IF3_HINT: (u32, u32) = (2, 3);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum If3Label {
+    A,
+    B,
+}
+
+impl If3Label {
+    const ALL: [Self; 2] = [Self::A, Self::B];
+
+    fn parse(record: &I5Record<'_>, token: &str) -> Self {
+        match token {
+            "a" => Self::A,
+            "b" => Self::B,
+            _ => panic!(
+                "{} line {}: unknown anchor label {token:?}",
+                record.fixture, record.line
+            ),
+        }
+    }
+
+    fn kind(self) -> &'static str {
+        match self {
+            Self::A => "file",
+            Self::B => "lines",
+        }
+    }
+}
+
+struct If3Expected {
+    phase: &'static str,
+    keys: Vec<(If3Label, If3Label)>,
+    adjacent: bool,
+}
+
+impl If3Expected {
+    fn read() -> [Self; 3] {
+        let input = read_i5_fixture(
+            "if3-anchor-adjacency-v1.cases",
+            IF3_FIXTURE,
+            256,
+            "IF3_ANCHOR_ADJACENCY_INPUT_ABSENT",
+        );
+        let records = i5_records(IF3_FIXTURE, &input);
+        let [
+            header,
+            roles,
+            link,
+            initial_keys,
+            initial_adjacency,
+            unlink_a,
+            partial_keys,
+            partial_adjacency,
+            unlink_b,
+            final_keys,
+            final_adjacency,
+        ] = records.as_slice()
+        else {
+            panic!(
+                "{IF3_FIXTURE}: expected 11 records, found {}",
+                records.len()
+            );
+        };
+        header.fields::<0>(&[IF3_FIXTURE]);
+        roles.fields::<0>(&["roles", "S", "D"]);
+        link.fields::<0>(&["link", "S", "at", "D", "a", "b"]);
+        unlink_a.fields::<0>(&["unlink", "S", "at", "D", "a"]);
+        unlink_b.fields::<0>(&["unlink", "S", "at", "D", "b"]);
+
+        [
+            Self::phase("initial", initial_keys, initial_adjacency),
+            Self::phase("partial", partial_keys, partial_adjacency),
+            Self::phase("final", final_keys, final_adjacency),
+        ]
+    }
+
+    fn phase(phase: &'static str, key_row: &I5Record<'_>, adjacency_row: &I5Record<'_>) -> Self {
+        let keys = match key_row.tail(&[phase, "keys"]) {
+            ["-"] => Vec::new(),
+            [] => panic!("{IF3_FIXTURE} line {}: missing keys", key_row.line),
+            tokens => tokens
+                .iter()
+                .map(|token| {
+                    let (disc, owner) = token
+                        .strip_prefix("S:at:D:")
+                        .and_then(|row| row.split_once('='))
+                        .unwrap_or_else(|| {
+                            panic!("{IF3_FIXTURE} line {}: invalid key {token:?}", key_row.line)
+                        });
+                    (
+                        If3Label::parse(key_row, disc),
+                        If3Label::parse(key_row, owner),
+                    )
+                })
+                .collect(),
+        };
+        assert!(
+            keys.windows(2).all(|pair| pair[0].0 < pair[1].0),
+            "{IF3_FIXTURE} line {}: discriminators must be strictly ascending",
+            key_row.line
+        );
+        let [adjacency] = adjacency_row.fields(&[phase, "adjacency"]);
+        let adjacent = match adjacency {
+            "S:at:D" => true,
+            "-" => false,
+            _ => panic!(
+                "{IF3_FIXTURE} line {}: invalid adjacency {adjacency:?}",
+                adjacency_row.line
+            ),
+        };
+        Self {
+            phase,
+            keys,
+            adjacent,
+        }
+    }
+}
+
+fn if3_bind_tree(s: &mut S) -> Ctx {
+    const TREE: &str = "C:/work/if3-witness";
+    const HEAD: &str = "sha1:3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c";
+    const BLOB: &str = "sha1:4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d";
+    s.ok(
+        Cmd::EnvTree {
+            tree: TREE.into(),
+            volume: Some("C".into()),
+            caps: None,
+            ops: vec![TreeOp::Write {
+                path: IF3_PATH.into(),
+                // Lines 2–3 are trivial, with nontrivial context on each side.
+                bytes: b"Synthetic leading context.\n\n\nSynthetic trailing context.\n".to_vec(),
+                btime_ns: None,
+            }],
+        },
+        Ctx::default(),
+    );
+    s.ok(
+        Cmd::EnvGit {
+            repo: "if3-witness".into(),
+            algo: Some(Algo::Sha1),
+            commits: vec![EnvGitCommit {
+                id: HEAD.into(),
+                parents: Vec::new(),
+                committer_time: 1_789_999_000,
+                author_time: 1_789_999_000,
+                tree: vec![(IF3_PATH.into(), BLOB.into())],
+            }],
+            refs: vec![("refs/heads/main".into(), Some(HEAD.into()))],
+            heads: vec![(TREE.into(), EnvHead::Ref("refs/heads/main".into()))],
+        },
+        Ctx::default(),
+    );
+    s.ok(
+        Cmd::WorktreeBind {
+            dir: TREE.into(),
+            ref_: "main".into(),
+            replace: false,
+        },
+        orch(),
+    );
+    Ctx {
+        tree: Some(TREE.into()),
+        ..orch()
+    }
+}
+
+struct If3Yield<'a> {
+    file: Nid,
+    handle: &'a str,
+    kind: &'a str,
+}
+
+fn if3_yields<'a>(reply: &'a Reply, verb: &str, created: bool) -> Vec<If3Yield<'a>> {
+    let [yielded] = reply.yields.as_slice() else {
+        panic!("{verb}: expected one yield");
+    };
+    assert_eq!(yielded.proc, verb);
+    yielded
+        .rows
+        .iter()
+        .map(|row| {
+            let [
+                (file_col, file),
+                (path_col, path),
+                (anchor_col, handle),
+                (kind_col, kind),
+                (created_col, actual_created),
+            ] = row.as_slice()
+            else {
+                panic!("{verb}: expected a complete anchor yield row, found {row:?}");
+            };
+            assert_eq!(
+                [
+                    file_col.as_str(),
+                    path_col.as_str(),
+                    anchor_col.as_str(),
+                    kind_col.as_str(),
+                    created_col.as_str()
+                ],
+                ["file", "path", "anchor", "kind", "created"],
+                "{verb}: yield columns"
+            );
+            assert_eq!(path, IF3_RENDERED_PATH, "{verb}: path");
+            assert_eq!(
+                actual_created,
+                if created { "true" } else { "false" },
+                "{verb}: created"
+            );
+            let Some(Target::Id(file)) = crate::tx::parse_node(file) else {
+                panic!("{verb}: expected a file node ID, got {file:?}");
+            };
+            assert!(
+                handle.strip_prefix('a').is_some_and(|number| {
+                    !number.starts_with('0')
+                        && number.bytes().all(|byte| byte.is_ascii_digit())
+                        && number.parse::<u32>().is_ok_and(|n| n < u32::MAX)
+                }),
+                "{verb}: invalid anchor handle {handle:?}"
+            );
+            If3Yield { file, handle, kind }
+        })
+        .collect()
+}
+
+fn if3_live(snapshot: &Snapshot, id: Nid) -> &SnapNode {
+    snapshot
+        .nodes
+        .iter()
+        .find(|row| row.id == id && row.node.live())
+        .unwrap_or_else(|| panic!("I-F3 {:?}: missing live node {id}", snapshot.commit))
+}
+
+fn if3_check_tip(snapshot: &Snapshot, seq: u64, source: (Nid, Uid), artifact: (Nid, Uid)) {
+    assert_eq!(snapshot.ref_.as_deref(), Some("main"));
+    assert_eq!(snapshot.commit, Some(seq), "I-F3 main tip");
+    let task = &if3_live(snapshot, source.0).node;
+    assert_eq!(task.uid, source.1, "s{seq}: Task UID");
+    assert_eq!(task.kind, "task", "s{seq}: source kind");
+    assert_eq!(task.text("title"), Some(IF3_TITLE), "s{seq}: Task title");
+    let file = &if3_live(snapshot, artifact.0).node;
+    assert_eq!(file.uid, artifact.1, "s{seq}: artifact UID");
+    assert_eq!(file.kind, "artifact", "s{seq}: destination kind");
+    let Some(Value::Path(path)) = file.fields.get("path") else {
+        panic!("s{seq}: artifact {} has no path", artifact.0);
+    };
+    assert_eq!(
+        (path.root.as_str(), path.text.as_str()),
+        ("project", IF3_PATH),
+        "s{seq}: artifact path"
+    );
+}
+
+fn if3_owner(props: &EdgeProps, phase: &str, direction: &str) -> If3Label {
+    let anchor = props
+        .anchor
+        .as_deref()
+        .unwrap_or_else(|| panic!("{phase} {direction}: missing anchor property"));
+    match (anchor.kind.as_str(), anchor.hint, anchor.window.is_empty()) {
+        ("file", None, _) => If3Label::A,
+        ("lines", Some(IF3_HINT), false) => If3Label::B,
+        _ => panic!("{phase} {direction}: unexpected anchor signature {anchor:?}"),
+    }
+}
+
+fn if3_check_keys<'a>(
+    expected: &If3Expected,
+    direction: &str,
+    endpoints: [Nid; 2],
+    initial: [(&EdgeKey, &EdgeProps); 2],
+    edges: impl Iterator<Item = (Nid, &'a EdgeKey, &'a EdgeProps)>,
+) {
+    let phase = expected.phase;
+    let mut keys = Vec::new();
+    for (src, key, props) in edges {
+        assert_eq!([src, key.dst], endpoints, "{phase} {direction}: endpoints");
+        assert_eq!(key.kind, "at", "{phase} {direction}: kind");
+        assert!(!props.flagged, "{phase} {direction}: retained key");
+        let disc = key
+            .disc
+            .unwrap_or_else(|| panic!("{phase} {direction}: missing discriminator"));
+        let owner = if3_owner(props, phase, direction);
+        let (label, (_, original)) = If3Label::ALL
+            .into_iter()
+            .zip(initial)
+            .find(|(_, (original, _))| original.disc == Some(disc))
+            .unwrap_or_else(|| panic!("{phase} {direction}: unfamiliar discriminator {disc:?}"));
+        assert_eq!(
+            props, original,
+            "{phase} {direction}: property block for {label:?}"
+        );
+        assert!(
+            !keys
+                .iter()
+                .any(|&(seen_disc, seen_owner)| seen_disc == label || seen_owner == owner),
+            "{phase} {direction}: duplicate discriminator or owner"
+        );
+        keys.push((label, owner));
+    }
+    keys.sort_unstable();
+    assert_eq!(keys, expected.keys, "{phase} {direction}: keyed owners");
+}
+
+fn if3_check_neighbors(
+    s: &mut S,
+    expected: &If3Expected,
+    seq: u64,
+    from: Nid,
+    to: Nid,
+    direction: &str,
+) {
+    let phase = expected.phase;
+    let reply = s.ok(
+        Cmd::Query {
+            input: QueryInput::Lq(format!(
+                "CALL neighbors({from}, depth: 1, types: ['AT']) YIELD node, dir RETURN node, dir"
+            )),
+            params: Params::new(),
+            at: Some(format!("s{seq}")),
+            mode: Mode::Run,
+            strict_gql: false,
+            ablations: Ablations::default(),
+        },
+        orch(),
+    );
+    assert_eq!(
+        (reply.outcome, reply.exit),
+        (Outcome::Ok, 0),
+        "{phase} {direction}: Query"
+    );
+    let Data::Query(query) = reply.data else {
+        panic!("{phase} {direction}: expected Query data");
+    };
+    let [view] = query.views.as_slice() else {
+        panic!("{phase} {direction}: expected a single Query view");
+    };
+    assert_eq!(
+        (view.commit, view.kind),
+        (Some(seq), ViewKind::AsOf),
+        "{phase} {direction}: Query view"
+    );
+    let neighbors = if expected.adjacent {
+        vec![vec![V::Node(to), V::text(direction)]]
+    } else {
+        Vec::new()
+    };
+    assert_eq!(
+        query.rows, neighbors,
+        "{phase} {direction}: logical neighbors"
+    );
+}
+
+#[test]
+fn if3_anchor_adjacency_matches_across_visible_versions() {
+    let expected = If3Expected::read();
+    let mut s = S::base();
+    s.ok(tx(vec![task("source", IF3_TITLE)]), orch());
+    let setup = i4_view(&mut s, "main");
+    let sources: Vec<_> = setup
+        .nodes
+        .iter()
+        .filter(|row| {
+            row.node.live() && row.node.kind == "task" && row.node.text("title") == Some(IF3_TITLE)
+        })
+        .collect();
+    let [source] = sources.as_slice() else {
+        panic!("I-F3: expected a unique live source Task");
+    };
+    let (src, src_uid) = (source.id, source.node.uid);
+
+    let ctx = if3_bind_tree(&mut s);
+    let parent = i4_view(&mut s, "main").commit.expect("I-F3 setup commit");
+    let (first, last) = IF3_HINT;
+    let linked = s.ok(
+        Cmd::LinkFile {
+            node: Target::Id(src),
+            specs: vec![IF3_PATH.into(), format!("{IF3_PATH}:{first}-{last}")],
+            watch: None,
+            planned: false,
+            quote: None,
+            end: None,
+        },
+        ctx.clone(),
+    );
+    let initial_seq = i4_depth_landed(&s, "main", &linked, Some(parent));
+    let created = if3_yields(&linked, "tx.link_file", true);
+    assert_eq!(created.len(), 2, "I-F3: created anchor count");
+    let selected = If3Label::ALL.map(|label| {
+        let rows: Vec<_> = created
+            .iter()
+            .filter(|row| row.kind == label.kind())
+            .collect();
+        let [row] = rows.as_slice() else {
+            panic!("I-F3: expected one created anchor of kind {}", label.kind());
+        };
+        *row
+    });
+    let [file, lines] = selected;
+    assert_ne!(file.handle, lines.handle, "I-F3: distinct handles");
+    assert_eq!(file.file, lines.file, "I-F3: shared destination");
+    let dst = file.file;
+    assert_ne!(src, dst, "I-F3: distinct endpoints");
+    let initial_tip = i4_view(&mut s, "main");
+    let dst_uid = if3_live(&initial_tip, dst).node.uid;
+    if3_check_tip(&initial_tip, initial_seq, (src, src_uid), (dst, dst_uid));
+
+    let mut parent = initial_seq;
+    let [(partial_seq, removed_a), (final_seq, removed_b)] = selected.map(|selected| {
+        let removed = s.ok(
+            Cmd::UnlinkFile {
+                node: Target::Id(src),
+                anchor: Some(selected.handle.into()),
+                path: None,
+            },
+            ctx.clone(),
+        );
+        let seq = i4_depth_landed(&s, "main", &removed, Some(parent));
+        let yielded = if3_yields(&removed, "tx.unlink_file", false);
+        let [row] = yielded.as_slice() else {
+            panic!("s{seq}: expected one unlinked anchor");
+        };
+        assert_eq!(
+            (row.file, row.handle, row.kind),
+            (dst, selected.handle, selected.kind),
+            "s{seq}: unlinked anchor"
+        );
+        if3_check_tip(
+            &i4_view(&mut s, "main"),
+            seq,
+            (src, src_uid),
+            (dst, dst_uid),
+        );
+        parent = seq;
+        (seq, removed)
+    });
+
+    let revisions = [initial_seq, partial_seq, final_seq];
+    {
+        let reader = orch();
+        let caller = s.st.resolve(&reader, false).expect("I-F3 reader resolves");
+        let world = s.st.world(&caller, &reader, Ablations::default(), None);
+        let open = |seq| {
+            let at = at_rev(&s.st, &format!("s{seq}")).expect("I-F3 revision parses");
+            let view = world.open(Some(&at)).expect("I-F3 view opens");
+            assert_eq!(
+                (view.commit, view.kind),
+                (Some(seq), ViewKind::AsOf),
+                "I-F3 s{seq} view"
+            );
+            view
+        };
+
+        // Bind the opaque discriminators by the two input signatures before classifying either direction.
+        let first = open(initial_seq);
+        let initial_out = &first.st.live(src).expect("initial live Task").out;
+        let initial = If3Label::ALL.map(|label| {
+            let matching: Vec<_> = initial_out
+                .iter()
+                .filter(|(key, props)| {
+                    key.kind == "at" && if3_owner(props, "initial", "out") == label
+                })
+                .collect();
+            let [edge] = matching.as_slice() else {
+                panic!("initial out: expected one keyed record for {label:?}");
+            };
+            *edge
+        });
+        assert_ne!(
+            initial[0].0.disc, initial[1].0.disc,
+            "initial: distinct anchor discriminators"
+        );
+        for (expected, seq) in expected.iter().zip(revisions) {
+            let view = open(seq);
+            let task = view.st.live(src).expect("I-F3 visible Task");
+            let artifact = view.st.live(dst).expect("I-F3 visible artifact");
+            assert_eq!(
+                (task.uid, artifact.uid),
+                (src_uid, dst_uid),
+                "{}: visible UIDs",
+                expected.phase
+            );
+            let ev = Ev::new(&world, &view);
+            if3_check_keys(
+                expected,
+                "out",
+                [src, dst],
+                initial,
+                task.out
+                    .iter()
+                    .filter(|(key, _)| key.kind == "at")
+                    .map(|(key, props)| (src, key, props)),
+            );
+            if3_check_keys(
+                expected,
+                "in",
+                [src, dst],
+                initial,
+                ev.ix().in_edges(dst, "at"),
+            );
+        }
+
+        for (removed, (key, props)) in [removed_a, removed_b].iter().zip(initial) {
+            assert_eq!(
+                removed.diff.len(),
+                1,
+                "unlink {:?}: single changed key",
+                removed.commit
+            );
+            assert_eq!(
+                removed.diff.get(&Key::Node(src, Aspect::Edge(key.clone()))),
+                Some(&(
+                    KState::Plain(Some(KVal::Edge(props.clone()))),
+                    KState::ABSENT
+                )),
+                "unlink {:?}: exact anchor removal",
+                removed.commit
+            );
+        }
+    }
+    for (expected, seq) in expected.iter().zip(revisions) {
+        if3_check_neighbors(&mut s, expected, seq, src, dst, "out");
+        if3_check_neighbors(&mut s, expected, seq, dst, src, "in");
+    }
 }
 
 const I4_DEPTH_FIXTURE: &str = "i4-parent-depth-v1";
