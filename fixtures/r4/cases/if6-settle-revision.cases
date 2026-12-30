@@ -1,0 +1,42 @@
+if6-settle-revision-v1
+
+%% case if6-stale-a-keeps-b
+%% source F18 2.6; F13 3.9/EP-ST; Store API 12.6; [40] 4.2
+%% branch lane/settle-cas
+%% root project
+%% tree writer-no-git
+%% seed A src/a-old.txt a0
+%% seed B src/b-old.txt b0
+%% prepare S
+%% proposal A a0 src/a-old.txt src/a-moved.txt exact file-id fresh quiescent
+%% proposal B b0 src/b-old.txt src/b-moved.txt exact file-id fresh quiescent
+%% intervene A set-abstract newer-a a1
+%% before-resume A src/a-old.txt newer-a a1 eligible
+%% before-resume B src/b-old.txt - b0 eligible
+%% resume S
+%% expect-land s1 after a1
+%% expect-rebind B src/b-old.txt src/b-moved.txt
+%% expect-file A src/a-old.txt newer-a a1 preserve
+%% expect-file B src/b-moved.txt - s1
+%% end
+
+%% case if6-both-revisions-unchanged
+%% source F18 2.6; F13 3.9/EP-ST; Store API 12.6; [40] 4.2
+%% branch lane/settle-cas
+%% root project
+%% tree writer-no-git
+%% seed A src/a-old.txt a0
+%% seed B src/b-old.txt b0
+%% prepare S
+%% proposal A a0 src/a-old.txt src/a-moved.txt exact file-id fresh quiescent
+%% proposal B b0 src/b-old.txt src/b-moved.txt exact file-id fresh quiescent
+%% intervene none
+%% before-resume A src/a-old.txt - a0 eligible
+%% before-resume B src/b-old.txt - b0 eligible
+%% resume S
+%% expect-land s1 after b0
+%% expect-rebind A src/a-old.txt src/a-moved.txt
+%% expect-rebind B src/b-old.txt src/b-moved.txt
+%% expect-file A src/a-moved.txt - s1
+%% expect-file B src/b-moved.txt - s1
+%% end
