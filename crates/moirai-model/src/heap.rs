@@ -8,12 +8,14 @@
 //! the cost of a node filled to its minimum of 5 of its 11 slots, the worst a Rust B-tree leaves outside its root.
 
 use crate::canon::Anchor;
-use crate::dag::Commit;
+use crate::dag::{Commit, RetainedImage, RetainedOp};
 use crate::schema::{Ends, Item, ItemKey};
 use crate::state::{Aspect, Body, Conflict, EdgeKey, EdgeProps, KState, KVal, Key, Node, State};
 use crate::value::{Oid, PathVal, Value};
+use std::alloc::Layout;
 use std::collections::BTreeMap;
 use std::mem::size_of;
+use std::rc::Rc;
 
 /// A B-tree entry costs its slot times `BTREE_SLOT_NUM / BTREE_SLOT_DEN`: 11 slots per node, at least 5 of them used.
 pub const BTREE_SLOT_NUM: usize = 11;
@@ -65,6 +67,35 @@ no_heap!(
 impl Heap for String {
     fn heap(&self) -> usize {
         self.capacity()
+    }
+}
+
+impl Heap for RetainedImage {
+    fn heap(&self) -> usize {
+        self.values.heap()
+    }
+}
+
+impl Heap for RetainedOp {
+    fn heap(&self) -> usize {
+        match self {
+            Self::Delete { reason, before, .. } => reason.heap() + before.heap(),
+            Self::Undelete { reason, image, .. } => reason.heap() + image.heap(),
+            Self::SetStatus { old, new, .. } => old.heap() + new.heap(),
+        }
+    }
+}
+
+impl Heap for Rc<[RetainedOp]> {
+    fn heap(&self) -> usize {
+        // The map accounts for the wide pointer. Each allocation holds strong and weak counts
+        // followed by the inline slice, with padding for the elements' alignment.
+        let slice =
+            Layout::array::<RetainedOp>(self.len()).expect("the retained slice is allocated");
+        let (allocation, _) = Layout::new::<[usize; 2]>()
+            .extend(slice)
+            .expect("the retained slice and Rc counters are allocated");
+        allocation.pad_to_align().size() + self.iter().map(Heap::heap).sum::<usize>()
     }
 }
 

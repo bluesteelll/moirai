@@ -3957,12 +3957,8 @@ impl Store {
                 key.map(|(k, _)| (k, payload)),
                 affected.into_iter().collect(),
                 complete,
+                resolves,
             );
-            // The keys its `Resolve` ops name with their choices; unhashed, as the canonical form records values only
-            // ([F06 §7.7]).
-            if let Some(c) = self.dag.commits.get_mut(&seq) {
-                c.resolves = resolves;
-            }
             self.rows.insert(seq, child_rows);
             self.prune_rows();
             commit_seq = Some(seq);
@@ -4127,6 +4123,7 @@ impl Store {
         idem: Option<([u8; 16], [u8; 16])>,
         affected: Vec<Nid>,
         affected_complete: bool,
+        resolves: Vec<(Key, u8)>,
     ) -> u64 {
         let parents: Vec<u64> = self
             .dag
@@ -4143,6 +4140,8 @@ impl Store {
         c.idem = idem;
         c.affected = affected;
         c.affected_complete = affected_complete;
+        // Exact Resolve provenance is available during operation classification. The F07 form records only values.
+        c.resolves = resolves;
         self.append_on(caller, &caller.branch.clone(), c, st)
     }
 
@@ -4191,13 +4190,24 @@ impl Store {
         let before = self.dag.state_at(parent, &self.alloc);
         self.dag
             .identify(&mut c, &before, &st, &|n: Nid| self.alloc.uid(n));
-        self.publish_commit(c, st, ref_seq + 1);
+        let ops = crate::history::retained_local_operations(&c, &before, &st);
+        self.publish_with_retained(c, st, ref_seq + 1, ops);
         seq
     }
 
     /// Publishes an identified commit and its implied ref move. The caller sets both clocks and
     /// prepares the landing ref's next sequence before this shared append.
     pub(crate) fn publish_commit(&mut self, c: Commit, st: Rc<State>, next_ref_seq: u64) {
+        self.publish_with_retained(c, st, next_ref_seq, Vec::new());
+    }
+
+    fn publish_with_retained(
+        &mut self,
+        c: Commit,
+        st: Rc<State>,
+        next_ref_seq: u64,
+        ops: Vec<crate::dag::RetainedOp>,
+    ) {
         let seq = c.seq;
         self.commit_seq = seq;
         let r = self
@@ -4214,7 +4224,7 @@ impl Store {
             actor: c.actor.clone(),
             hlc: c.append_hlc,
         });
-        self.dag.insert(c);
+        self.dag.insert_with_retained(c, ops);
         self.markers.record_commit(&self.dag, &st, seq);
         self.feed.commit(&self.dag, &st, seq);
         self.dag.remember(seq, st);
@@ -4457,6 +4467,7 @@ impl Store {
             key.map(|(k, _)| (k, payload)),
             Vec::new(),
             true,
+            Vec::new(),
         );
         let entries =
             self.markers
@@ -6172,6 +6183,7 @@ mod tests {
             None,
             vec![],
             true,
+            Vec::new(),
         );
         assert_eq!(held, s.st.dag.state_at(Some(seq), &s.st.alloc));
         assert_eq!(*held, s.st.dag.state_from_scratch(Some(seq), &s.st.alloc));
@@ -7206,6 +7218,7 @@ mod tests {
             None,
             vec![],
             true,
+            Vec::new(),
         );
         let before = s.st.clone();
         let replay = s.ok(cmd, ctx);
