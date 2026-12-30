@@ -12,7 +12,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use moirai_format_oracle::fixture::{self, FileName, Fragment, Kind, Sealed};
-use moirai_format_oracle::head::{Choice, HeadSlot, Refusal};
+use moirai_format_oracle::head::{Choice, HeadFile, HeadSlot, Refusal, SlotClass};
 use moirai_format_oracle::log::{Payload, Scan, Stop};
 use moirai_format_oracle::runtime::{self, FV, SegKind, Table};
 use moirai_format_oracle::segment;
@@ -73,6 +73,8 @@ enum Expect {
     ReservedCodec(Kind, &'static [u8]),
     /// A `HEAD`: decode, re-encode every slot that can be, and select.
     Head(Sel),
+    /// A standalone `HEAD` with exact P04 values in slots A and B.
+    HeadP04(Sel, u32, u32),
     /// Log extents scanned with the `HEAD` their store publishes (path of that `HEAD`, then the other extents), where
     /// the scan ends, and what lies after it.
     Log(&'static str, &'static [&'static str], End, Tail),
@@ -240,6 +242,22 @@ fn table() -> Vec<(&'static str, Expect)> {
             "fragments/values/op-values.bin",
             Fragment(Fragment::OpValues),
         ),
+        (
+            "head-parameters/p04-agreed.bin",
+            HeadP04(Sel::B, 8_192, 8_192),
+        ),
+        (
+            "head-parameters/p04-below-range.bin",
+            HeadP04(Sel::Fatal(Choice::B, 5), 8_192, 4_095),
+        ),
+        (
+            "head-parameters/p04-above-range.bin",
+            HeadP04(Sel::Fatal(Choice::B, 5), 8_192, 1_048_577),
+        ),
+        (
+            "head-parameters/p04-init-mismatch.bin",
+            HeadP04(Sel::InitMismatch, 4_096, 8_192),
+        ),
         ("head/absent-zero.bin", Head(Sel::A)),
         ("head/fatal/equal-seq.bin", Head(Sel::EqualSeq)),
         ("head/fatal/format-2.bin", Head(Sel::Fatal(Choice::B, 3))),
@@ -400,6 +418,42 @@ pub(super) fn scan_of(
     Ok((slot, lc, ext))
 }
 
+/// Check the exact typed P04 values and the slot conditions shared by the standalone HEAD fixtures.
+fn check_p04(h: &HeadFile, sel: Sel, expected_a: u32, expected_b: u32) -> Result<(), String> {
+    let SlotClass::Valid(a) = &h.a else {
+        return Err(format!("expected valid slot A, got {:?}", h.a));
+    };
+    let b = match (&h.b, sel) {
+        (SlotClass::Valid(slot), Sel::B | Sel::InitMismatch) => slot,
+        (SlotClass::Fatal(fault, Some(slot)), Sel::Fatal(Choice::B, 5))
+            if fault.check == 5 && fault.reason.contains("hist_frame_bytes") =>
+        {
+            slot
+        }
+        (got, _) => return Err(format!("slot B classification {got:?}, expected {sel:?}")),
+    };
+    let values = (a.init.hist_frame_bytes, b.init.hist_frame_bytes);
+    if values != (expected_a, expected_b) {
+        return Err(format!(
+            "hist_frame_bytes (A, B) {values:?}, expected ({expected_a}, {expected_b})"
+        ));
+    }
+    if b.slot_seq <= a.slot_seq {
+        return Err(format!(
+            "slot B must be newer: A={}, B={}",
+            a.slot_seq, b.slot_seq
+        ));
+    }
+    let mut b_init = b.init;
+    b_init.hist_frame_bytes = a.init.hist_frame_bytes;
+    if a.init != b_init || a.project_oid_algo != b.project_oid_algo {
+        return Err(
+            "slots must agree on every other init parameter and on the project algorithm".into(),
+        );
+    }
+    Ok(())
+}
+
 fn check(path: &str, expect: &Expect) -> Result<(), String> {
     let base = family("hex");
     let b = read(&base.join(path));
@@ -431,17 +485,29 @@ fn check(path: &str, expect: &Expect) -> Result<(), String> {
                 return Err(format!("expected reserved codec {values:?}, got {e}"));
             }
         }
-        Head(sel) => {
+        Head(sel) | HeadP04(sel, _, _) => {
             let h = fixture::check_head(&b).map_err(|e| e.to_string())?;
-            match (h.choose(), sel) {
+            let chosen = h.choose();
+            match (&chosen, sel) {
                 (Ok((Choice::A, _)), Sel::A | Sel::Some)
                 | (Ok((Choice::B, _)), Sel::B | Sel::Some)
                 | (Err(Refusal::NoValidSlot), Sel::None)
                 | (Err(Refusal::EqualSeq), Sel::EqualSeq)
                 | (Err(Refusal::InitMismatch), Sel::InitMismatch) => {}
                 (Err(Refusal::Fatal(c, f)), Sel::Fatal(want_c, want_check))
-                    if c == *want_c && f.check == *want_check => {}
+                    if c == want_c && f.check == *want_check => {}
                 (got, _) => return Err(format!("selection {got:?}, the fixture states {sel:?}")),
+            }
+            if let HeadP04(_, expected_a, expected_b) = expect {
+                check_p04(&h, *sel, *expected_a, *expected_b)?;
+                if let Ok((_, slot)) = chosen
+                    && slot.init.hist_frame_bytes != *expected_b
+                {
+                    return Err(format!(
+                        "selected hist_frame_bytes {}, expected {expected_b}",
+                        slot.init.hist_frame_bytes
+                    ));
+                }
             }
         }
         Log(head, more, end, tail) => {
