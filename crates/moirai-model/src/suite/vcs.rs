@@ -17958,31 +17958,90 @@ fn retained_stage_fixture() -> (S, u64, u64, crate::api::Reply) {
     (s, origin, d0, staged)
 }
 
-fn retained_stage_image(s: &mut S, seq: u64, score: i64, missing: &str) -> crate::dag::Commit {
-    let c = retained_history_commit(s, seq);
-    let p =
+fn retained_stage_image(s: &mut S, seq: u64, score: i64, missing: &str) {
+    use crate::dag::{RetainedImage, RetainedOp};
+    use crate::{canon, state};
+
+    let written = retained_history_commit(s, seq);
+    let alloc = &s.st.alloc;
+    let parent =
         s.st.dag
-            .state_from_scratch(c.parents.first().copied(), &s.st.alloc);
-    let q = s.st.dag.state_from_scratch(Some(seq), &s.st.alloc);
-    let n = Nid(1);
-    assert!(p.nodes[&n].tomb.is_some());
-    assert_eq!(p.nodes[&n].uid, q.live(n).unwrap().uid);
-    assert_ne!(
-        p.kstate(&Key::Node(n, Aspect::Existence)),
-        q.kstate(&Key::Node(n, Aspect::Existence))
-    );
-    let [crate::dag::RetainedOp::Undelete { owner, image, .. }] =
-        s.st.retained_operations(&c.id).expect(missing)
-    else {
-        panic!("one retained Undelete at the written ID");
-    };
-    assert_eq!(*owner, n);
+            .state_from_scratch(written.parents.first().copied(), alloc);
+    let landed = s.st.dag.state_from_scratch(Some(written.seq), alloc);
+    let owner = Nid(1);
+    let original_uid = alloc.uid(owner);
+    let uid = |n| alloc.uid(n);
+    let existence = Key::Node(owner, Aspect::Existence);
+    let reason = Some("superseded".into());
+    let deleted = KState::Plain(Some(KVal::Deleted {
+        kind: "task".into(),
+        reason: reason.clone(),
+        replaced_by: None,
+    }));
+    let live = KState::Plain(Some(KVal::Live("task".into())));
+    assert_eq!(parent.kstate(&existence), deleted);
+    assert_eq!(landed.kstate(&existence), live);
+    assert_eq!(parent.nodes[&owner].uid, original_uid);
+    let node = landed.live(owner).unwrap();
+    assert_eq!(node.uid, original_uid);
+
+    let fields = [
+        ("title".into(), Value::Text("task a".into())),
+        ("restore_score".into(), Value::Int(score)),
+    ];
     assert_eq!(
-        image.values[&Aspect::Field("restore_score".into())],
-        KVal::Value(Value::Int(score)),
+        node.fields,
+        std::collections::BTreeMap::from(fields.clone())
+    );
+    assert_eq!(
+        Some(node.status.as_str()),
+        landed.schema.initial_status("task").as_deref()
+    );
+    assert_eq!(node.resolution, "none");
+    assert!(node.body.is_none());
+
+    let key = canon::CKey::Node {
+        uid: original_uid,
+        class: 1,
+        name: String::new(),
+        dst: None,
+        disc: None,
+    };
+    let p_value = canon::kstate_cval(&Aspect::Existence, &deleted, &uid).unwrap();
+    let q_value = canon::kstate_cval(&Aspect::Existence, &live, &uid).unwrap();
+    let expected_entry = canon::entry(&key, Some(&p_value), Some(&q_value));
+    let p = canon::canonical_state(&parent, &uid);
+    let q = canon::canonical_state(&landed, &uid);
+    assert_eq!(p.get(&key), Some(&p_value), "CONTINUE_CANONICAL_PARENT");
+    assert_eq!(q.get(&key), Some(&q_value), "CONTINUE_CANONICAL_LANDING");
+    let entries = canon::entries(&p, &q);
+    assert!(
+        entries.contains(&expected_entry),
+        "CONTINUE_CANONICAL_EXISTENCE"
+    );
+    assert_eq!(written.changeset, state::diff(&parent, &landed));
+    assert_eq!(written.digest, canon::digest_of(&entries));
+    assert_eq!(
+        written.id,
+        canon::commit_id(&s.st.dag.header(&written), &written.digest)
+    );
+
+    let ops = s.st.retained_operations(&written.id).expect(missing);
+    assert_eq!(
+        ops,
+        [RetainedOp::Undelete {
+            owner,
+            reason,
+            replaced_by: None,
+            image: RetainedImage {
+                values: fields
+                    .map(|(name, value)| (Aspect::Field(name), KVal::Value(value)))
+                    .into(),
+                body: None,
+            },
+        }],
         "CONTINUE_STALE_RETAINED_IMAGE"
     );
-    c
 }
 
 #[test]
@@ -18122,8 +18181,31 @@ fn a_live_staged_revert_reads_a_privately_retained_pruned_origin() {
         "STAGED_ORIGIN_PAYLOAD_MISSING",
     );
     retained_stage_image(&mut s, first, 8, "STAGED_ORIGIN_PAYLOAD_MISSING");
-    let reply = resolved.ok(resolve("#1.restore_score", Take::Theirs), fresh_on(g));
-    let written = retained_history_commit(&mut resolved, reply.commit.unwrap());
+    let resolve_key = "wp91-pruned-origin-resolve";
+    let before = tip(&resolved, g).unwrap();
+    let watermark = resolved.st.commit_seq;
+    let reply = resolved.ok(
+        resolve("#1.restore_score", Take::Theirs),
+        Ctx {
+            key: Some(resolve_key.into()),
+            ..orch_on(g)
+        },
+    );
+    let seq = reply.commit.unwrap();
+    assert_eq!(reply.outcome, Outcome::Ok);
+    assert_eq!(reply.branch.as_deref(), Some(g));
+    assert_eq!(reply.rev, Some(before));
+    assert_eq!(reply.rev_new, Some(seq));
+    assert!(seq > watermark);
+    assert_eq!(tip(&resolved, g), Some(seq));
+    let written = retained_history_commit(&mut resolved, seq);
+    assert_eq!(written.parents, [before]);
+    assert_eq!(
+        written.idem.map(|(key, _)| key),
+        Some(crate::idem::explicit_key(resolve_key)),
+        "STAGED_RESOLVE_KEY_MISSING"
+    );
+    assert_eq!(reply.key.as_deref(), Some(resolve_key));
     let key = Key::Node(Nid(1), Aspect::Field("restore_score".into()));
     assert_eq!(written.resolves, [(key.clone(), 1)]);
     assert_eq!(
@@ -18508,6 +18590,82 @@ fn retained_operations_follow_commit_history_lifecycle() {
     retained_compound_sync();
 }
 
+fn retained_budget_entry_bytes(ops: &[crate::dag::RetainedOp], n: Nid, inverse: bool) -> usize {
+    use crate::dag::RetainedOp;
+    use crate::heap::{BTREE_ENTRY_EXTRA, BTREE_SLOT_DEN, BTREE_SLOT_NUM};
+    use std::{alloc::Layout, mem::size_of, rc::Rc};
+
+    let (owner, reason, replacement, image) = match ops {
+        [
+            RetainedOp::Delete {
+                owner,
+                reason,
+                replaced_by,
+                before,
+            },
+        ] if !inverse => (owner, reason, replaced_by, before),
+        [
+            RetainedOp::Undelete {
+                owner,
+                reason,
+                replaced_by,
+                image,
+            },
+        ] if inverse => (owner, reason, replaced_by, image),
+        _ => panic!(
+            "one {} for {n:?}",
+            if inverse { "Undelete" } else { "Delete" }
+        ),
+    };
+    assert_eq!(*owner, n);
+    assert_eq!(*replacement, None);
+    let reason = reason.as_ref().unwrap();
+    assert_eq!(reason, "superseded");
+    assert!(image.body.is_some());
+    assert_eq!(image.values.len(), 3);
+
+    let expected_title = format!("retained task {}", n.0);
+    let mut field_buffers = 0;
+    let mut value_buffers = 0;
+    for (aspect, value) in &image.values {
+        let Aspect::Field(name) = aspect else {
+            panic!("the budget fixture stores only ordinary fields");
+        };
+        field_buffers += name.capacity();
+        match (name.as_str(), value) {
+            ("title", KVal::Value(Value::Text(text))) => {
+                assert_eq!(*text, expected_title);
+                value_buffers += text.capacity();
+            }
+            ("priority", KVal::Value(Value::Enum(priority))) => {
+                assert_eq!(priority, "P1");
+                value_buffers += priority.capacity();
+            }
+            ("estimate", KVal::Value(Value::Int(estimate))) => {
+                assert_eq!(*estimate, i64::from(n.0));
+            }
+            _ => panic!("unexpected field in the budget fixture: {name} = {value:?}"),
+        }
+    }
+    assert!(reason.capacity() > 0 && field_buffers > 0 && value_buffers > 0);
+
+    let btree_slot = |key_and_value_size| {
+        key_and_value_size * BTREE_SLOT_NUM / BTREE_SLOT_DEN + BTREE_ENTRY_EXTRA
+    };
+    let index_slot = btree_slot(size_of::<u64>() + size_of::<Rc<[RetainedOp]>>());
+    let (slice_allocation, _) = Layout::new::<[usize; 2]>()
+        .extend(Layout::new::<RetainedOp>())
+        .unwrap();
+    let image_slots = image.values.len() * btree_slot(size_of::<Aspect>() + size_of::<KVal>());
+    // The body digest is inline in the operation. Only the image map and its owned buffers add heap bytes.
+    index_slot
+        + slice_allocation.pad_to_align().size()
+        + reason.capacity()
+        + image_slots
+        + field_buffers
+        + value_buffers
+}
+
 #[test]
 fn retained_value_images_count_toward_the_model_budget() {
     use crate::dag::RetainedOp;
@@ -18527,7 +18685,7 @@ fn retained_value_images_count_toward_the_model_budget() {
                 retained_body(n, &format!("{n}\n{text}")),
                 set(
                     n,
-                    &[("estimate", P::Int(i64::from(n))), ("priority", P::Int(2))],
+                    &[("estimate", P::Int(i64::from(n))), ("priority", P::Int(1))],
                 ),
             ]),
             fresh_on("main"),
@@ -18585,9 +18743,18 @@ fn retained_value_images_count_toward_the_model_budget() {
     // Baseline must finish the same transient workload before asserting the absent payload.
     assert_eq!(count, NODES as usize, "RETAINED_MEMORY_MISSING");
     assert!(shares_allocation);
-    assert!(delta >= (NODES as usize + 1) * size_of::<RetainedOp>());
-    assert!(without_before > without_after);
-    assert!(matches!(s.st.dag.retained_at(inverse),
-        Some([RetainedOp::Undelete { owner, image, .. }])
-            if *owner == Nid(NODES) && image.body.is_some() && !image.values.is_empty()));
+    let delete_bytes = (1..=NODES)
+        .zip(deletes)
+        .map(|(n, seq)| {
+            retained_budget_entry_bytes(s.st.dag.retained_at(seq).unwrap(), Nid(n), false)
+        })
+        .sum::<usize>();
+    let inverse_bytes =
+        retained_budget_entry_bytes(s.st.dag.retained_at(inverse).unwrap(), Nid(NODES), true);
+    assert_eq!(delta, delete_bytes + inverse_bytes, "RETAINED_NESTED_BYTES");
+    assert_eq!(
+        without_before - without_after,
+        delete_bytes,
+        "RETAINED_CLONE_NESTED_BYTES"
+    );
 }
