@@ -3430,6 +3430,460 @@ fn if12_branch(token: &str) -> Option<&'static str> {
     }
 }
 
+/// An ordinary directory binding covers only its own Git top-level ([F18 §§3.4–3.6], I-F12).
+#[test]
+fn ordinary_if12_nested_worktree_writer_designation_from_fixture() {
+    use crate::heads::{HeadKind, Target as HeadTarget};
+    use crate::links::designated_tree;
+    use crate::r4::git::Head;
+    use std::fs::File;
+    use std::io::{ErrorKind, Read};
+    use std::path::Path;
+
+    const REPO: &str = "if12-nested";
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/canonical/if12-nested-writer-designation-v1.cases");
+    let file = File::open(&path).unwrap_or_else(|error| {
+        if error.kind() == ErrorKind::NotFound {
+            panic!(
+                "IF12_NESTED_FIXTURE_INPUT_ABSENT: File::open {}: {error}",
+                path.display()
+            );
+        }
+        panic!("open {}: {error}", path.display());
+    });
+    let mut bytes = Vec::new();
+    file.take((IF12_FIXTURE_CAP + 1) as u64)
+        .read_to_end(&mut bytes)
+        .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+    let (trees, steps) = if12_nested_fixture(&bytes);
+
+    let mut s = S::base();
+    let reply = s.run(
+        tx(vec![node(
+            "if12",
+            "task",
+            &[("title", t("I-F12 fork point")), ("priority", t("P1"))],
+        )]),
+        orch(),
+    );
+    assert_eq!(
+        reply.outcome,
+        Outcome::Ok,
+        "I-F12 nested fork point: {reply:?}"
+    );
+    assert_eq!(reply.branch.as_deref(), Some("main"));
+    let fork = reply
+        .commit
+        .expect("I-F12 nested setup must commit on main");
+    for (name, qualified) in IF12_NESTED_REFS {
+        let reply = s.run(
+            Cmd::BranchCreate {
+                name: name.into(),
+                from: Some("main".into()),
+                kind: None,
+            },
+            orch(),
+        );
+        assert_eq!(
+            reply.outcome,
+            Outcome::Ok,
+            "I-F12 nested {name} ref: {reply:?}"
+        );
+        let Data::BranchCreate(branch, _, kind, commit) = reply.data else {
+            panic!(
+                "I-F12 nested setup expected BranchCreate data: {:?}",
+                reply.data
+            );
+        };
+        assert_eq!(
+            (branch.as_str(), kind, commit),
+            (qualified, crate::dag::RefKind::Work, Some(fork))
+        );
+    }
+
+    for &If12NestedTreeRecord { line, root, .. } in &trees {
+        let reply = s.run(
+            Cmd::EnvTree {
+                tree: root.into(),
+                volume: None,
+                caps: None,
+                ops: Vec::new(),
+            },
+            Ctx::default(),
+        );
+        assert_eq!(
+            reply.outcome,
+            Outcome::Ok,
+            "I-F12 nested record {line} register {root}: {reply:?}"
+        );
+        let Data::Tree(data) = reply.data else {
+            panic!(
+                "I-F12 nested record {line} expected EnvTree data for {root}: {:?}",
+                reply.data
+            );
+        };
+        assert_eq!(data.tree, root, "I-F12 nested record {line} canonical root");
+    }
+    let [parent, child] = &trees;
+    assert_ne!(
+        parent.root, child.root,
+        "I-F12 nested roots must be distinct"
+    );
+    let mut child_components = child.root.split('/');
+    assert!(
+        parent
+            .root
+            .split('/')
+            .all(|part| child_components.next() == Some(part))
+            && child_components.next().is_some(),
+        "I-F12 nested roots: {} must be a strict component-wise descendant of {}",
+        child.root,
+        parent.root
+    );
+
+    let reply = s.run(
+        Cmd::EnvGit {
+            repo: REPO.into(),
+            algo: Some(Algo::Sha1),
+            commits: vec![EnvGitCommit {
+                id: parent.git.base.into(),
+                parents: Vec::new(),
+                committer_time: 1_789_999_000,
+                author_time: 1_789_999_000,
+                tree: Vec::new(),
+            }],
+            refs: vec![(parent.git.full_ref(), Some(parent.git.base.into()))],
+            heads: trees
+                .iter()
+                .map(|tree| (tree.root.into(), EnvHead::Ref(tree.git.full_ref())))
+                .collect(),
+        },
+        Ctx::default(),
+    );
+    assert_eq!(
+        reply.outcome,
+        Outcome::Ok,
+        "I-F12 nested Git setup: {reply:?}"
+    );
+    let Data::Git(repo_name, commits) = reply.data else {
+        panic!("I-F12 nested setup expected EnvGit data: {:?}", reply.data);
+    };
+    assert_eq!((repo_name.as_str(), commits), (REPO, 1));
+    let git = &s.st.files.git;
+    for &If12NestedTreeRecord {
+        line,
+        root,
+        git: expected,
+    } in &trees
+    {
+        let Some((repo, Head::Ref(head))) = git.heads.get(root) else {
+            panic!("I-F12 nested record {line} expected symbolic HEAD at exact root {root}");
+        };
+        assert_eq!(repo, REPO, "I-F12 nested record {line} Git repository");
+        assert_eq!(
+            head.as_bytes(),
+            expected.full_ref().as_bytes(),
+            "I-F12 nested record {line} symbolic HEAD"
+        );
+        let (repo, head) = git
+            .of_tree(root)
+            .unwrap_or_else(|| panic!("I-F12 nested record {line} expected Git at {root}"));
+        let base = repo
+            .head_commit(head)
+            .map(|id| format!("{}:{id}", repo.algo.name()));
+        assert_eq!(
+            base.as_deref(),
+            Some(expected.base),
+            "I-F12 nested record {line} Git base"
+        );
+    }
+
+    let check_row = |s: &mut S, root: &str, expected: Option<If12NestedRow>, observation: &str| {
+        let reply = s.run(Cmd::Runtime, Ctx::default());
+        assert_eq!(
+            reply.outcome,
+            Outcome::Ok,
+            "{observation} Runtime: {reply:?}"
+        );
+        let Data::Runtime(snapshot) = reply.data else {
+            panic!("{observation} expected Runtime data: {:?}", reply.data);
+        };
+        let row = snapshot
+            .heads
+            .iter()
+            .find(|row| row.kind == HeadKind::Directory && row.key == root);
+        if let Some(expected) = expected {
+            let row = row
+                .unwrap_or_else(|| panic!("{observation} missing exact directory row for {root}"));
+            assert_eq!(
+                row.target,
+                HeadTarget::Ref(expected.branch.into()),
+                "{observation} target"
+            );
+            assert_eq!(
+                row.designated, expected.designated,
+                "{observation} designated"
+            );
+            assert_eq!(
+                row.expected_ref.as_deref(),
+                Some(expected.git.head),
+                "{observation} expected_ref"
+            );
+            assert_eq!(
+                row.base.as_deref(),
+                Some(expected.git.base),
+                "{observation} base"
+            );
+        } else {
+            assert!(
+                row.is_none(),
+                "{observation} unexpected exact directory row for {root}: {row:?}"
+            );
+        }
+    };
+    assert!(
+        designated_tree(&s.st.conf).is_none(),
+        "I-F12 nested setup files.main-tree"
+    );
+    for tree in &trees {
+        check_row(
+            &mut s,
+            tree.root,
+            None,
+            &format!("I-F12 nested initial row at record {}", tree.line),
+        );
+    }
+
+    for step in steps {
+        let root = match step.tree {
+            If12NestedTree::Parent => parent.root,
+            If12NestedTree::Child => child.root,
+        };
+        let observation = format!("I-F12 nested fixture record {}", step.line);
+        match step.operation {
+            If12NestedOperation::Bind(branch) => {
+                let reply = s.run(
+                    Cmd::WorktreeBind {
+                        dir: root.into(),
+                        ref_: branch.into(),
+                        replace: false,
+                    },
+                    orch(),
+                );
+                assert_eq!(reply.outcome, Outcome::Ok, "{observation} bind: {reply:?}");
+            }
+            If12NestedOperation::Row(expected) => check_row(&mut s, root, expected, &observation),
+            If12NestedOperation::Writer { branch, expected } => {
+                let ctx = Ctx {
+                    branch: Some(branch.into()),
+                    tree: Some(root.into()),
+                    ..Ctx::default()
+                };
+                let caller = s.st.resolve(&ctx, false).unwrap_or_else(|error| {
+                    panic!("{observation} resolve explicit caller: {error:?}")
+                });
+                assert_eq!(caller.branch, branch, "{observation} caller branch");
+                assert_eq!(
+                    caller.tree.as_deref(),
+                    Some(root),
+                    "{observation} caller tree"
+                );
+                let tree =
+                    s.st.tree_ctx(&caller, &ctx)
+                        .unwrap_or_else(|| panic!("{observation} missing tree context"));
+                assert_eq!(tree.root, root, "{observation} exact context root");
+                assert_eq!(tree.writer, expected, "{observation} writer");
+            }
+        }
+    }
+}
+
+const IF12_NESTED_REFS: [(&str, &str); 2] = [("topic", "lane/topic"), ("review", "lane/review")];
+
+#[derive(PartialEq, Eq)]
+enum If12NestedTree {
+    Parent,
+    Child,
+}
+
+#[derive(Clone, Copy)]
+struct If12NestedGit {
+    head: &'static str,
+    base: &'static str,
+}
+
+impl If12NestedGit {
+    fn full_ref(self) -> String {
+        format!("refs/heads/{}", self.head)
+    }
+}
+
+struct If12NestedTreeRecord<'a> {
+    line: usize,
+    root: &'a str,
+    git: If12NestedGit,
+}
+
+struct If12NestedRow {
+    branch: &'static str,
+    designated: bool,
+    git: If12NestedGit,
+}
+
+enum If12NestedOperation {
+    Bind(&'static str),
+    Row(Option<If12NestedRow>),
+    Writer {
+        branch: &'static str,
+        expected: bool,
+    },
+}
+
+struct If12NestedStep {
+    line: usize,
+    tree: If12NestedTree,
+    operation: If12NestedOperation,
+}
+
+fn if12_nested_fixture(bytes: &[u8]) -> ([If12NestedTreeRecord<'_>; 2], Vec<If12NestedStep>) {
+    const OPERATIONS: [&str; 11] = [
+        "bind", "row", "row", "writer", "writer", "bind", "row", "row", "writer", "writer",
+        "writer",
+    ];
+    assert!(
+        bytes.len() <= IF12_FIXTURE_CAP,
+        "IF12_NESTED_FIXTURE_GRAMMAR: input exceeds {IF12_FIXTURE_CAP} bytes"
+    );
+    let body = bytes
+        .strip_suffix(b"\n")
+        .expect("IF12_NESTED_FIXTURE_GRAMMAR: missing terminal LF");
+    let records = body
+        .split(|&byte| byte == b'\n')
+        .enumerate()
+        .map(|(index, record)| {
+            let line = index + 1;
+            assert!(
+                (1..=64).contains(&record.len())
+                    && record.iter().all(|byte| (b' '..=b'~').contains(byte)),
+                "IF12_NESTED_FIXTURE_GRAMMAR: expected 1 to 64 printable ASCII bytes on record {line}"
+            );
+            std::str::from_utf8(record).expect("validated ASCII")
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        records.len(),
+        14,
+        "IF12_NESTED_FIXTURE_GRAMMAR: record count"
+    );
+    assert_eq!(
+        records[0], "if12-nested-writer-designation-v1",
+        "IF12_NESTED_FIXTURE_GRAMMAR: version on record 1"
+    );
+
+    let tree_record = |line: usize| {
+        let fields = records[line - 1].split(' ').collect::<Vec<_>>();
+        let &["tree", symbol, root, head, base] = fields.as_slice() else {
+            panic!("IF12_NESTED_FIXTURE_GRAMMAR: invalid tree on record {line}");
+        };
+        let symbol = if12_nested_tree(symbol).unwrap_or_else(|| {
+            panic!("IF12_NESTED_FIXTURE_GRAMMAR: invalid tree symbol on record {line}")
+        });
+        let valid_root = root.strip_prefix('/').is_some_and(|path| {
+            path.split('/').all(|part| {
+                !part.is_empty()
+                    && !part.starts_with('-')
+                    && !part.ends_with('-')
+                    && part
+                        .bytes()
+                        .all(|byte| byte.is_ascii_lowercase() || byte == b'-')
+            })
+        });
+        assert!(
+            valid_root,
+            "IF12_NESTED_FIXTURE_GRAMMAR: invalid root on record {line}"
+        );
+        let git = if12_nested_git(head, base).unwrap_or_else(|| {
+            panic!("IF12_NESTED_FIXTURE_GRAMMAR: invalid Git values on record {line}")
+        });
+        (symbol, If12NestedTreeRecord { line, root, git })
+    };
+    let (first_symbol, first) = tree_record(2);
+    let (second_symbol, second) = tree_record(3);
+    assert!(
+        first_symbol != second_symbol,
+        "IF12_NESTED_FIXTURE_GRAMMAR: expected distinct tree symbols on records 2 and 3"
+    );
+    let trees = match first_symbol {
+        If12NestedTree::Parent => [first, second],
+        If12NestedTree::Child => [second, first],
+    };
+
+    let steps = records[3..]
+        .iter()
+        .zip(OPERATIONS)
+        .enumerate()
+        .map(|(index, (record, operation))| {
+            let line = index + 4;
+            let fields = record.split(' ').collect::<Vec<_>>();
+            assert_eq!(
+                fields[0], operation,
+                "IF12_NESTED_FIXTURE_GRAMMAR: operation on record {line}"
+            );
+            let (tree, operation) = if12_nested_operation(&fields).unwrap_or_else(|| {
+                panic!("IF12_NESTED_FIXTURE_GRAMMAR: invalid {operation} on record {line}")
+            });
+            If12NestedStep {
+                line,
+                tree,
+                operation,
+            }
+        })
+        .collect();
+    (trees, steps)
+}
+
+fn if12_nested_operation(fields: &[&str]) -> Option<(If12NestedTree, If12NestedOperation)> {
+    let [kind, tree, args @ ..] = fields else {
+        return None;
+    };
+    let branch = |token| {
+        IF12_NESTED_REFS
+            .iter()
+            .find_map(|&(name, qualified)| (token == name).then_some(qualified))
+    };
+    let operation = match (*kind, args) {
+        ("bind", [ref_]) => If12NestedOperation::Bind(branch(*ref_)?),
+        ("row", ["-"]) => If12NestedOperation::Row(None),
+        ("row", [ref_, designated, head, base]) => If12NestedOperation::Row(Some(If12NestedRow {
+            branch: branch(*ref_)?,
+            designated: designated.parse().ok()?,
+            git: if12_nested_git(head, base)?,
+        })),
+        ("writer", [ref_, expected]) => If12NestedOperation::Writer {
+            branch: branch(*ref_)?,
+            expected: expected.parse().ok()?,
+        },
+        _ => return None,
+    };
+    Some((if12_nested_tree(tree)?, operation))
+}
+
+fn if12_nested_tree(token: &str) -> Option<If12NestedTree> {
+    match token {
+        "parent" => Some(If12NestedTree::Parent),
+        "child" => Some(If12NestedTree::Child),
+        _ => None,
+    }
+}
+
+fn if12_nested_git(head: &str, base: &str) -> Option<If12NestedGit> {
+    (head == "shared-head" && base == "shared-base").then_some(If12NestedGit {
+        head: "shared-head",
+        base: HEAD,
+    })
+}
+
 /// `Check` ([API §12.7]): the pinned commit of a measurement against the bound worktree's tip; a commit the history
 /// does not hold is `unknown`; no commit and no key.
 #[test]
