@@ -326,6 +326,78 @@ mod tests {
     }
 
     #[test]
+    fn if8_lexical_paths_and_moves() {
+        let project = FileNode {
+            aliases: vec!["notes/old-card.md".into()],
+            ..node(1, "notes/card.md", FileStatus::Present)
+        };
+        let project_origin = "drafts/card.md";
+        let project_moves = [PathMove {
+            hlc: 1,
+            class: MoveClass::Explicit,
+            from: PathVal {
+                root: "project".into(),
+                text: "drafts/".into(),
+            },
+            to: PathVal {
+                root: "project".into(),
+                text: "notes/".into(),
+            },
+            git: None,
+        }];
+        assert!(
+            if8_path_rules(&project, project_origin, &project_moves, "project"),
+            "Valid project control"
+        );
+        assert!(
+            !if8_path_rules(&project, "drafts//card.md", &project_moves, "project"),
+            "Bad origin"
+        );
+
+        let bad_alias = FileNode {
+            aliases: vec!["notes//old-card.md".into()],
+            ..project.clone()
+        };
+        assert!(
+            !if8_path_rules(&bad_alias, project_origin, &project_moves, "project"),
+            "Bad alias"
+        );
+
+        let mut wrong_root_moves = project_moves.clone();
+        wrong_root_moves[0].from.root = "archive".into();
+        assert!(
+            !if8_path_rules(&project, project_origin, &wrong_root_moves, "project"),
+            "Wrong move root"
+        );
+
+        let mut bad_prefix_moves = project_moves.clone();
+        bad_prefix_moves[0].to.text = "notes".into();
+        assert!(
+            !if8_path_rules(&project, project_origin, &bad_prefix_moves, "project"),
+            "Bad move prefix"
+        );
+
+        let abs = FileNode {
+            root: "abs".into(),
+            aliases: vec!["/example/notes/old-card.md".into()],
+            ..node(2, "/example/notes/card.md", FileStatus::Present)
+        };
+        let abs_origin = "/example/drafts/card.md";
+        assert!(
+            if8_path_rules(&abs, abs_origin, &[], "abs"),
+            "Valid `abs` control"
+        );
+
+        let mut abs_moves = project_moves;
+        abs_moves[0].from.root = "abs".into();
+        abs_moves[0].to.root = "abs".into();
+        assert!(
+            !if8_path_rules(&abs, abs_origin, &abs_moves, "abs"),
+            "Move on `abs`"
+        );
+    }
+
+    #[test]
     fn the_invariants_find_their_violations() {
         let a = node(1, "a.md", FileStatus::Present);
         let b = node(2, "a.md", FileStatus::Planned);
