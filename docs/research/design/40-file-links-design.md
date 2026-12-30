@@ -1042,9 +1042,15 @@ This runs once the file resolved (`ok`/`moved-auto`) and its content changed sin
    - One hit → `moved` (or `fresh` at the hint).
    - Several hits:
      1. score each hit by exact prefix/suffix agreement, and keep a unique best with margin ≥ 0.1;
-     2. otherwise score by window alignment (LCS of the stored window against the ±16 lines around each hit), and keep a unique best with margin ≥ 0.15;
-     3. otherwise use `occurrence` within the scope if one was recorded;
-     4. otherwise `ambiguous`.
+     2. If both sides of the stored window are absent or empty, continue to occurrence. Otherwise, if the current
+        content has more lines than `files.max-line-hashes`, the step is `Unavailable(size)` ([F20 §2.4]).
+        Ordinary live resolution ends this anchor with `unverified`, reason `size` ([F18 §4.6], detail 58).
+        The capture uniqueness check continues to occurrence when the window is unavailable ([F20 §§6.1–6.2]).
+        Window alignment, when evaluated, decides on a unique best with margin ≥ `WINDOW_MARGIN` (draft 0.15,
+        [F20 §§6.2–6.3]). An inconclusive score continues to occurrence.
+     3. Use the recorded `occurrence`, if any, to select the hit at that 1-based index in offset order within
+        the search region.
+     4. Otherwise `ambiguous`.
    - Nearest-to-hint is **never** a tie-break. It picked the wrong one of 8 duplicates where a line diff was right [M, 11 §2.3].
 4. **Fuzzy quote.** Myers bit-parallel matching with k ≤ ⌊0.25·|quote|⌋, first within ±16 KB of the hint, then in the scope, then in the whole file (0.17–0.69 ms windowed; ≤ 8.6 ms for a whole file [M, 11 §2.8]). Score = (50·quote + 20·prefix + 20·suffix + 10·window) / 100. Accept a quote similarity ≥ 0.75 with a top-2 margin ≥ 0.02 → `edited`, else `ambiguous`. **For a `symbol` or `heading` anchor whose scope did not resolve**, only headers of the same item kind (a `fn` for a `fn`, an ATX heading of the same level) are candidates, and the top-2 margin must be ≥ 0.1; a renamed `acquire` with a sibling `acquire_shared` therefore ends `ambiguous`, not pinned to the sibling [41 m8]. The `len/2` error budget is rejected, because it turned orphans into silent matches [M, 11 §2.7].
 5. **Scope only.** The symbol or heading still resolves uniquely while the quote does not → `edited` (coarse).
