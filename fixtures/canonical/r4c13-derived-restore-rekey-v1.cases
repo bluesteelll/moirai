@@ -1,0 +1,119 @@
+r4c13-derived-restore-rekey-v1
+common-input
+root project
+tasks seed anchor mention
+common-expect
+tasks 1 2 3
+root 4 721354ad0f367138746bf0429056d772 area project root:project
+case ud-007-derived-file-revert
+input
+tree main main
+file N docs/notes.md
+add main N 6e6f7465730a
+delete main N fixture-restore -
+revert main delete-N
+expect
+inventory before 0 0
+add-result main N 5 true
+inventory registered 1 0
+row registered 5 004caca4a3cae15bd59b80c02191245e artifact present project docs/notes.md - docs/notes.md
+inventory deleted 0 1
+tomb deleted 5 004caca4a3cae15bd59b80c02191245e artifact docs/notes.md fixture-restore -
+existence delete-N 5 Delete live deleted
+existence revert-N 5 Undelete deleted live
+reverted main delete-N landed 0 0 - 5
+marker delete-N deleted 5 main delete-N ops -
+marker revert-N cleared 5 main delete-N ops -
+inventory restored 1 0
+row restored 5 004caca4a3cae15bd59b80c02191245e artifact present project docs/notes.md - docs/notes.md
+tree-result main N same-bytes
+end
+case xb-007-engine-deleted
+input
+fork lane/x main
+fork lane/y main
+tree lane/x x
+tree lane/y y
+file F docs/f.md
+file G docs/g.md
+add lane/x F 6566660a
+add lane/x G 6765650a
+anchor lane/x 2 F file
+mention lane/x 3 G
+add lane/y G 6765650a
+add lane/y F 6566660a
+delete lane/y F fixture-delete-f -
+delete lane/y G fixture-delete-g -
+merge A lane/x lane/y
+merge B lane/y lane/x
+expect
+inventory lca 0 0
+add-result lane/x F 5 true
+add-result lane/x G 6 true
+add-result lane/y G 6 true
+add-result lane/y F 5 true
+inventory x-parent 2 0
+row x-parent 5 749b5aae06b83cb707359e692ea90f45 artifact present project docs/f.md - docs/f.md
+row x-parent 6 524a9f2de4736daa6a026e224e9104ea artifact present project docs/g.md - docs/g.md
+edge x-parent 2 at 5 captured-file
+edge x-parent 3 mentions 6 empty
+inventory y-before-deletes 2 0
+row y-before-deletes 5 749b5aae06b83cb707359e692ea90f45 artifact present project docs/f.md - docs/f.md
+row y-before-deletes 6 524a9f2de4736daa6a026e224e9104ea artifact present project docs/g.md - docs/g.md
+inventory y-parent 0 2
+tomb y-parent 5 749b5aae06b83cb707359e692ea90f45 artifact docs/f.md fixture-delete-f -
+tomb y-parent 6 524a9f2de4736daa6a026e224e9104ea artifact docs/g.md fixture-delete-g -
+edge-count y-parent 0
+existence delete-F 5 Delete live deleted
+existence delete-G 6 Delete live deleted
+landing A lane/x lane/y landed 0 0 -
+landing B lane/y lane/x landed 0 0 -
+inventory landed 2 2
+tomb landed 5 749b5aae06b83cb707359e692ea90f45 artifact docs/f.md fixture-delete-f -
+tomb landed 6 524a9f2de4736daa6a026e224e9104ea artifact docs/g.md fixture-delete-g -
+row landed 7 031e9f5ca2c2ec8824c098f9d9ff1dfb artifact present project docs/g.md 6 docs/g.md
+row landed 8 f43c34926e2ff65a98fb98c9af20588a artifact present project docs/f.md 5 docs/f.md
+edge landed 2 at 8 same-anchor-block
+edge landed 3 mentions 7 empty
+end
+case xb-007-status-removed
+input
+fork lane/x main
+fork lane/y main
+tree lane/x x
+tree lane/y y
+file F docs/f.md
+add lane/x F 6566660a
+mention lane/x 3 F
+add lane/y F 6566660a
+file-rm lane/y F fixture-remove - yes no-trash
+add lane/y F 6e6577206566660a
+merge C lane/x lane/y
+expect
+inventory lca 0 0
+add-result lane/x F 5 true
+add-result lane/y F 5 true
+add-result lane/y F 6 true
+inventory x-parent 1 0
+row x-parent 5 749b5aae06b83cb707359e692ea90f45 artifact present project docs/f.md - docs/f.md
+edge x-parent 3 mentions 5 empty
+inventory y-before-rm 1 0
+row y-before-rm 5 749b5aae06b83cb707359e692ea90f45 artifact present project docs/f.md - docs/f.md
+rm-result lane/y F done
+tree-result lane/y F absent-after-rm
+status file-rm-F 5 present removed
+inventory y-after-rm 1 0
+row y-after-rm 5 749b5aae06b83cb707359e692ea90f45 artifact removed project docs/f.md - docs/f.md
+inventory y-parent 2 0
+row y-parent 5 749b5aae06b83cb707359e692ea90f45 artifact removed project docs/f.md - docs/f.md
+row y-parent 6 f43c34926e2ff65a98fb98c9af20588a artifact present project docs/f.md 5 docs/f.md
+edge-count y-parent 0
+landing C lane/x lane/y landed 2 0 -
+inventory landed 3 0
+row landed 5 749b5aae06b83cb707359e692ea90f45 artifact removed project docs/f.md - docs/f.md
+row landed 6 f43c34926e2ff65a98fb98c9af20588a artifact present project docs/f.md 5 docs/f.md
+row landed 7 3f9560657cf044a60c508401e18e2c07 artifact present project docs/f.md 6 docs/f.md
+edge landed 3 mentions 7 empty
+conflict PathClaim #6.observation
+conflict PathClaim #7.observation
+end

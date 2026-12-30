@@ -1287,6 +1287,7 @@ impl Engine<'_, '_> {
     /// RK-001 to RK-011: every file-node uid created on one side while the other side ended it moves, on that side, to
     /// `uid_file(root, origin_path, U)` — re-derived while the result names a node of b, o or t — with every edge
     /// that side added to U re-pointed, and U keeps the other side's state ([F12 §7.6]).
+    // spec: [F12 §7.6]
     // rule: RK-001, RK-002, RK-003, RK-004, RK-005, RK-006, RK-007, RK-008, RK-009, RK-010, RK-011
     fn rekey(&mut self) {
         let mut ids: BTreeSet<Nid> = self.st(1).nodes.keys().copied().collect();
