@@ -1,3 +1,5 @@
+mod settle_revision_fixture;
+
 use super::*;
 use crate::api::{Cmd, Outcome};
 use crate::clock::EnvClock;
