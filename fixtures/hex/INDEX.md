@@ -4,7 +4,7 @@
 |---|---|
 | Title | The hand-written byte fixtures of format version 1: every record kind, op, value type, segment section and sealed-file header; `LOCK` and `HEAD` with a torn slot, the nine two-slot states and the fatal slots; Unknown-boot; the log chain cases (first group, chained group, `Noop` pad and `ExtentHead`, a wrong-position record of the same epoch, a lost lazy tail, corruption below `durable_lsn`, an epoch re-roll); codec `none` payloads in full, opaque compressed payloads and reserved-codec refusals; store F (spec sync 3): presence bit 19 and its provenance group, the class-12 `model` symbol, `BodyDrop` and `Harvest` records, the `DROPPED` and `HARVEST` sections, dropped `BlobRef`s and a `hist` record without a dropped body's entry |
 | Work package | WP-20 (R-FIX; [PLAN §3.2] item 1) |
-| Acceptance | E3: WP-95's format oracle rejects the six reserved-codec files of §3.10 for their codec values and decodes and re-encodes every other `.bin` byte-identically, compressed payloads opaque ([PLAN §6.2] R3); `.hex`/`.bin` parity applies to both verdicts; WP-20b replaces the files that depend on a filled hole (§4) |
+| Acceptance | E3: WP-95's format oracle checks the declared HEAD outcomes in §3.3, including the reasons for selection refusal and any independently specified valid-slot observations. It rejects the six reserved-codec files of §3.10 for their codec values. It decodes and re-encodes admitted `.bin` fixtures byte-identically, with compressed payloads opaque ([PLAN §6.2] R3). `.hex`/`.bin` parity applies to all fixtures. WP-20b replaces the files that depend on a filled hole (§4) |
 | Separation | S1 ([PLAN §3.1]): written from the specification text only. The author read no line of `moirai-format-oracle`, `moirai-model`, `moirai-toylog` or any product crate. The only project code run was `cargo xtask hex`, the generic assembler (R-HARN's; it knows no structure). Throw-away scripts that implement only what the chapters say wrote the `.hex` text and a byte model of each file; their BLAKE3 was checked against the canonical fixtures' derivations and their XXH3 against the assembler's directives on random inputs, and every assembled `.bin` was compared with the model byte for byte, hash outputs included. Candidate-codec payloads were decoded back with `lz4_flex` 0.14.0 and `ruzstd` 0.9.0, the pure-Rust decoders of [90 §11.2] (§3.10) |
 | Sources | [F01]–[F11], [F17], [F18 §3], [F19 §12], [F20 §2.6–§2.8], [OS/clock §3], [OS/proc §4–§5] (normative for every byte here); [60 §2.5] and `docs/spec/COVERAGE.md` for §5; `docs/spec/HOLES.md` for §4 |
 | Status | Written against the specification after review pass 1 (owner answers of 2026-09-28) and spec sync 2a (`docs/spec/reviews/spec-sync-2a.md`); updated for spec sync 2b (`docs/spec/reviews/spec-sync-2b.md`): store A's promoted-field sections and `IDEM` results (S2B-R-1, S2B-R-6), g44 (S2B-P-24), §2's commit ids (S2B-F-14), the frames appended to `fragments/ops/variants.hex` (a `Resolve` with `choice` 5 `drop`, `Schema` ops of the item classes 1–4 and 6; S2B-F-10, S2B-F-13, S2B-F-21), the class-6 item appended to `fragments/schema/items.hex` (S2B-F-21), and §3.9, §5.1 and §6 with them (bit 18 `stage` stays uncovered, S2B-F-1); updated for spec sync 3 (`docs/spec/reviews/spec-sync-3.md`): §2's commit-order citations (S3-F-11) and store F, `hex/store-f/` (§3.11: S3-F-11, S3-F-13, S3-P-2, S3-P-4, S3-R-1, S3-R-2, S3-R-5, S3-R-7, S3-R-8), with §1, §2, §5 and §6. A specification change that moves a byte updates the files it touches (commit subject `WP-20:`, `WP-20b:` or `WP-73:`) |
@@ -41,6 +41,7 @@ R-ORA (S1). Every value is synthetic: no owner data, no real paths, users, hosts
 | `hex/store-a/` | 11 | store A: log extent 1 and ten sealed files (§3.1) |
 | `hex/store-b/` | 7 | store B: two extents, rotation, retirement, a gc rewrite, its `HEAD` (§3.2) |
 | `hex/head/` | 19 | store A's `HEAD`: `init`, the nine two-slot states, the other durable publishes, fatal slots (§3.3) |
+| `hex/head-parameters/` | 4 | standalone synthetic P04 admission examples (§3.3) |
 | `hex/lock/` | 2 | store A's `LOCK` as `init` creates it and in use (§3.4) |
 | `hex/chain/` | 8 | stores C, D, E and the re-rolled store A: log validity and the end of the log (§3.5, §3.6) |
 | `hex/unknown-boot/` | 3 | store U, used in Unknown-boot mode (§3.7) |
@@ -64,7 +65,7 @@ R-ORA (S1). Every value is synthetic: no owner data, no real paths, users, hosts
 | Node uids | store A: small fixed patterns (`1a00…0001`), except #4 = the root-node derivation of `project` and #5 = the file derivation of `project:docs/storage/lock.md` ([F08 §11.2]–[F08 §11.3]); store B: `b0…0n`; store F: `f0…01`–`f0…03` | `Create`, `UID`, `ALLOC`, `UIDX` |
 | Boot identities | [OS/proc §4.2]'s derivations over fixed inputs: Windows counter 7 (and 8 after a reboot) with MachineGuid `00000000-0000-4000-8000-00000000000a`; Linux boot uuid `…00b1`; macOS `…00c1`; `boot_hash` = low 64 bits with bit 0 set ([OS/proc §4.3]) | `HEAD.boot_id`, `ProcId`, `Anchor`, `Stamp` |
 | Session identities | `claude:5e551070-0000-4000-8000-000000000001` (and `…002` after `/clear`), `codex:0199aa00-0000-7000-8000-000000000009`; session hash = BLAKE3-128 of the identity ([F03 §9]) | `SlotRec`, `Anchor`, `LEASES`, `HEADS`, cursors |
-| Parameters | the test profile of [F17 §12]: P01 `log_extent_bytes` 65,536, P03 4, P04 4,096 in `InitParams`; tunable values as the test profile gives them (P18 = 16 rows) | every `HEAD`, extent sizes, `hist` frames |
+| Parameters | the store collection uses the test profile of [F17 §12]: P01 `log_extent_bytes` 65,536, P03 4, P04 4,096 in `InitParams`; tunable values as the test profile gives them (P18 = 16 rows). The standalone `HEAD` examples vary P04 (§3.3) | `HEAD`, extent sizes, `hist` frames |
 
 ## 3. The fixture sets
 
@@ -188,9 +189,9 @@ A Linux store with a SHA-256 project root (`project_oid_algo` 2).
 - `HEAD.hex`: after log.2: `active_log` 2, `checkpoint_lsn` in extent 2, the main set {seg.d3}, a Linux `boot_id`; both
   slots equal after a durable publish.
 
-### 3.3 `HEAD` (`hex/head/`)
+### 3.3 `HEAD` (`hex/head/`, `hex/head-parameters/`)
 
-All of store A, E = 65,536.
+The files in `hex/head/` use store A, E = 65,536.
 
 - `init.hex`: the file `init` writes ([F04 §10], [F16] P-88): both slots hold the fold of g1–g2, slot_seq 1 and 2.
 - `two-slot/<a>-<b>.hex`, the **nine two-slot states** of [F04 §8.2]: a durable publish that turns `quiet` on writes N1
@@ -203,6 +204,18 @@ All of store A, E = 65,536.
 - `fatal/*.hex`: a slot with `format` 2, a reserved flag bit, equal `slot_seq` with different bytes, `InitParams` that
   differ between the slots (IP-3), and `checkpoint_lsn` above `durable_lsn`: each exit 7 ([F04 §7], §8.1).
 - `absent-zero.hex`: slot B never written (4,096 zeros): slot A is used.
+
+The standalone synthetic files in `hex/head-parameters/` use the `init.hex` layout with slot sequences 1 and 2.
+Both slots share P01, P03 and the synthetic store ID, and carry valid checksums in all four files.
+
+| File | Slot A P04 (bytes) | Slot B P04 (bytes) | Admission and selection |
+|---|---:|---:|---|
+| `p04-agreed.hex` | 8,192 | 8,192 | Both slots are valid and their init blocks agree. Select slot B with P04 = 8,192. |
+| `p04-below-range.hex` | 8,192 | 4,095 | A is independently valid. B fails P04's lower bound after checksum validation ([F04 §7] check 5, IP-2). Refuse selection without falling back to A. |
+| `p04-above-range.hex` | 8,192 | 1,048,577 | A is independently valid. B fails P04's upper bound after checksum validation ([F04 §7] check 5, IP-2). Refuse selection without falling back to A. |
+| `p04-init-mismatch.hex` | 4,096 | 8,192 | Both slots are independently valid. Refuse selection because their init blocks disagree on P04 ([F04 §8.1], IP-3). |
+
+The IP-2 and IP-3 refusals exit 7 and name `HEAD` and `moirai doctor --fsck` ([F17 §2.2]).
 
 ### 3.4 `LOCK` (`hex/lock/`)
 
@@ -383,7 +396,7 @@ hole's value: they use codec 0, no dictionary and values valid under every candi
 | `F20-window-lines` (`WIN`) | 16: one anchor's window has 16 hashes on each side | `hex/fragments/anchors/records.hex` | with `WIN` 8 that window becomes invalid and is shortened |
 | `F20-btime-ntfs` | store A's NTFS `VolumeCaps.btime` is 1 `tunneled-not-copied` | `hex/store-a/log.1.hex` (`TreeReg`), `TREES` sections | if the class is `absent`, the value becomes 0 |
 | `OS-win-boot-source` | the Windows boot identity of [OS/proc §4.2]'s current text (counter `B` with MachineGuid) | store A's `boot_id`s, `ProcId`s, anchors | a different source changes only the synthetic inputs |
-| `F17-*` production values | none: every store uses the test profile ([F17 §12]) | — | WP-20b adds a `HEAD` with production `InitParams` |
+| `F17-*` production values | none: every store uses the test profile ([F17 §12]). The standalone P04 values in §3.3 are synthetic examples | — | WP-20b adds a `HEAD` with production `InitParams` |
 
 ## 5. The rows of [60 §2.5]
 
@@ -478,7 +491,7 @@ item instead; "outside `hex/`" names the fixture family that holds it.
 |---|---|
 | 60-PA-(a), (c), (g), (h), (i) | not byte structures (protocol rules; their byte results as in §5.2) |
 | 60-PA-(b) | `hex/chain/lazy-tail/`, `hex/chain/corrupt/` |
-| 60-PA-NewParams | not byte structures (config keys); P03/P04 in `InitParams` |
+| 60-PA-NewParams | partial: P04 placement, range and two-slot agreement (§3.3). The other eight members are tunable `config` keys. P03 shares `InitParams` with P04 and sits outside the nine-member set. |
 
 ### 5.5 R4 and R5 reservations
 
@@ -565,7 +578,7 @@ item instead; "outside `hex/`" names the fixture family that holds it.
 | `LOCK` records | `LockHdr`, `WriterDiag`, `LeaderRec`, `SlotRec` kinds 1 and 2 (the only valid ones, [F03 §8.2]), an absent record | — |
 | `OsFileId`, `VolumeCaps`, `FsTime` ([F11 §12.1]–§12.3) | `OsFileId` kinds 0–4; five `VolumeCaps` classes besides store A's NTFS; `FsTime` exponents 0, 2, 9 and absent | — |
 | `Anchor` kinds ([F03 §10]) | 0, 1, 2, 4 | 3 `leader`: made only by the optional leader for its own records; no v1 record holds it |
-| `HEAD` | every field; flags 0–3 and a reserved bit; nine two-slot states; torn slots; five fatal cases | `SegRef` kind 3 (`dict`): hole-dependent (§4) |
+| `HEAD` | every field; flags 0–3 and a reserved bit; nine two-slot states; torn slots; eight fatal cases | `SegRef` kind 3 (`dict`): hole-dependent (§4) |
 | Log chain | first group, chained group, `Noop` pad, `ExtentHead` (epoch start, extent start, re-roll), wrong position, lost lazy tail, corruption | — |
 | `Checkpoint` bits ([F05 §9.9]) | 0–9 | — |
 | `RefUpdate` reasons, `ClientHead` ops and row kinds, `Lease` events, `Marker` kinds, `Pin` ops and holders | every value | `Lease` release reasons other than 1 and 2, marker causes other than a commit and a fork: values of one byte, no other layout |
