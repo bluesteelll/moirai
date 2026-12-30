@@ -1789,6 +1789,164 @@ fn window_tie_break_and_unavailable_window() {
     );
 }
 
+fn exact_window_boundary_fixture(first_before: usize, first_score: u128) -> (Anchor, String) {
+    let seed = format!("{}pin\n{}", "a\n".repeat(10), "b\n".repeat(10));
+    let mut anchor = cap(seed.as_bytes(), Form::Lines(span(11, 11))).unwrap();
+    assert_eq!(anchor.kind, AnchorKind::Quote);
+    assert_eq!(anchor.mode, Mode::Live);
+    assert_eq!(anchor.watch, Watch::Span);
+    assert_eq!(anchor.hint, Some(span(11, 11)));
+    assert_eq!(anchor.span_hash, Some(xxh3_64(b"pin")));
+    assert!(anchor.scope.is_none() && anchor.marker.is_none());
+
+    let stored = rf::text(seed.as_bytes()).unwrap().window(11, 11);
+    assert_eq!(stored.0, [0x4e1f; 10]);
+    assert_eq!(stored.1, [0x843f; 10]);
+    let window = anchor.window.unwrap();
+    assert_eq!(window.before(), stored.0);
+    assert_eq!(window.after(), stored.1);
+
+    let Some(Texts::Held {
+        quote,
+        prefix,
+        suffix,
+        end,
+    }) = &mut anchor.texts
+    else {
+        panic!("expected held quote and contexts");
+    };
+    assert_eq!(quote.as_slice(), b"pin");
+    assert!(end.is_none());
+    prefix.clear();
+    suffix.clear();
+    anchor.occurrence = NonZeroU16::new(1);
+
+    // Keep each hit and its 16 neighbors on either side within one block.
+    let before = |matching| format!("{}{}", "a\n".repeat(matching), "z\n".repeat(16 - matching));
+    let after = format!("{}{}", "b\n".repeat(10), "z\n".repeat(6));
+    let current = format!(
+        "{}pin\n{after}{}pin\n{after}",
+        before(first_before),
+        before(10)
+    );
+    let text = rf::text(current.as_bytes()).unwrap();
+    assert_eq!(text.m(), 66);
+    assert!((1..=text.m()).all(|line| !text.trivial(line)));
+    assert_eq!(text.st(11, 11), b"z");
+    assert_eq!(text.wh(11), 0xadb0);
+    assert_ne!(Some(xxh3_64(text.st(11, 11))), anchor.span_hash);
+
+    let hits = rf::hits(&text, quote, None);
+    let [first, second] = hits.as_slice() else {
+        panic!("expected two exact hits, got {hits:?}");
+    };
+    for (hit, line, numerator) in [(first, 17, first_score), (second, 50, 20)] {
+        assert_eq!((hit.qs, hit.qe), (line, line));
+        let rf::Q(n, d) = rf::ctx(&text, hit, prefix, suffix);
+        assert_eq!((n, d), (2, 2));
+        let candidate = text.window(hit.qs, hit.qe);
+        assert_eq!((candidate.0.len(), candidate.1.len()), (16, 16));
+        let rf::Q(n, d) = rf::wscore(&stored, &candidate);
+        assert_eq!((n, d), (numerator, 20));
+    }
+    (anchor, current)
+}
+
+fn resolve_exact_window_boundary(
+    anchor: &Anchor,
+    current: &str,
+    max_line_hashes: u32,
+) -> Resolution {
+    res_with(
+        anchor,
+        current.as_bytes(),
+        b"a.txt",
+        ScannerRule::CURRENT,
+        ReadParams {
+            max_line_hashes,
+            ..params()
+        },
+    )
+}
+
+fn exact_window_moved(line: u32) -> Resolution {
+    Resolution {
+        state: AnchorState::Moved,
+        span: Some(span(line, line)),
+        score: None,
+        scope_only: false,
+        reason: None,
+    }
+}
+
+#[test]
+fn exact_nonempty_window_at_and_over_line_hash_cap() {
+    let (anchor, current) = exact_window_boundary_fixture(6, 16);
+    assert_eq!(
+        resolve_exact_window_boundary(&anchor, &current, 66),
+        exact_window_moved(50),
+        "the full window is available at the line-hash cap",
+    );
+    assert_eq!(
+        resolve_exact_window_boundary(&anchor, &current, 65),
+        Resolution {
+            state: AnchorState::Unverified,
+            span: None,
+            score: None,
+            scope_only: false,
+            reason: Some(UnverifiedReason::Unavailable(Unavailable::Size)),
+        },
+        "a capped nonempty window stops before occurrence",
+    );
+}
+
+#[test]
+fn exact_empty_window_occurrence_at_and_over_line_hash_cap() {
+    let (mut anchor, current) = exact_window_boundary_fixture(6, 16);
+    for window in [Some(Window::EMPTY), None] {
+        anchor.window = window;
+        for cap in [66, 65] {
+            assert_eq!(
+                resolve_exact_window_boundary(&anchor, &current, cap),
+                exact_window_moved(17),
+                "window {window:?}, line-hash cap {cap}",
+            );
+        }
+    }
+}
+
+#[test]
+fn exact_window_margin_equality_beats_occurrence() {
+    let (anchor, current) = exact_window_boundary_fixture(7, 17);
+    // The lead of 3/20 is exactly the draft window margin.
+    assert_eq!(
+        resolve_exact_window_boundary(&anchor, &current, 67),
+        exact_window_moved(50),
+    );
+}
+
+#[test]
+fn exact_window_just_below_margin_falls_through() {
+    let (mut anchor, current) = exact_window_boundary_fixture(8, 18);
+    // The lead of 2/20 is one token below the draft window margin.
+    let with_occurrence = resolve_exact_window_boundary(&anchor, &current, 67);
+    anchor.occurrence = None;
+    let without_occurrence = resolve_exact_window_boundary(&anchor, &current, 67);
+    assert_eq!(
+        (with_occurrence, without_occurrence),
+        (
+            exact_window_moved(17),
+            Resolution {
+                state: AnchorState::Ambiguous,
+                span: None,
+                score: None,
+                scope_only: false,
+                reason: None,
+            },
+        ),
+    );
+}
+
 #[test]
 fn reads_that_disagree_and_budgets() {
     // A source whose bytes change after the first read: unverified (unstable).
