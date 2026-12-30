@@ -2988,6 +2988,26 @@ fn links_supplied_r16_unverified_guess_composition_bytes() {
 }
 
 #[test]
+fn links_r16_moved_needs_confirm_state_bytes() {
+    let row = supplied_link(
+        LinksHandle::File(712),
+        LinksState::MovedNeedsConfirm,
+        "notes/r16/old.md",
+        Some("notes/r16/new.md"),
+        &[(15, "similar 0.81, runner-up 0.22")],
+        Some(LinksAction::Evidence),
+    );
+    let witness = typed_links(1464, LinksSource::Standalone, vec![row]);
+    let want = concat!(
+        "branch: lane/links | rev 1464 | 1 row\n",
+        "#712  moved-needs-confirm   notes/r16/old.md -> notes/r16/new.md",
+        "  similar 0.81, runner-up 0.22 | verify #712\n",
+        "verify #N: moirai file where N --evidence\n",
+    );
+    assert_rendered_text("moved-needs-confirm Links state", &render(&witness), want);
+}
+
+#[test]
 fn links_supplied_r16_detail_bytes() {
     let rows = vec![
         supplied_link(
