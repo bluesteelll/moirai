@@ -1353,6 +1353,59 @@ mod tests {
     }
 
     #[test]
+    fn trivial_span_capture_requires_window_in_both_modes() {
+        let with_context = b"one line\n}\n\ntwo line\n";
+        let without_context = b"}\n}\n\n}\n";
+        let (first, last) = (2, 3);
+        let commit = oid(Algo::Sha1, b"synthetic I-F9 capture commit");
+        let forms = [
+            (Mode::Live, Form::Lines(first, last)),
+            (Mode::Pinned, Form::Pinned(commit, first, last)),
+        ];
+
+        for (mode, form) in forms {
+            let capture_span = |content: &[u8]| {
+                capture(
+                    SRC,
+                    FILE,
+                    &form,
+                    Some(content),
+                    None,
+                    None,
+                    Algo::Sha1,
+                    &[],
+                    &Consts::DRAFT,
+                )
+            };
+
+            let (anchor, _) = capture_span(with_context)
+                .unwrap_or_else(|refusal| panic!("{mode:?} contextual capture: {refusal:?}"));
+            assert_eq!(
+                (anchor.mode, anchor.kind),
+                (mode, Kind::Lines),
+                "{mode:?} contextual capture mode and kind"
+            );
+            let side_counts = parse_window(&anchor.window, Consts::DRAFT.win)
+                .map(|(before, after)| (before.len(), after.len()));
+            assert_eq!(
+                side_counts,
+                Some((1, 1)),
+                "{mode:?} contextual capture window side counts"
+            );
+
+            let refusal = capture_span(without_context).err();
+            let refusal = refusal
+                .as_ref()
+                .map(|refusal| (refusal.code.as_str(), refusal.exit, refusal.get_str("case")));
+            assert_eq!(
+                refusal,
+                Some(("anchor_spec", 2, Some("no-window"))),
+                "{mode:?} context-free capture refusal"
+            );
+        }
+    }
+
+    #[test]
     fn refusals_follow_f20_6_1() {
         let e = |form: Form, b: &[u8]| {
             capture(
