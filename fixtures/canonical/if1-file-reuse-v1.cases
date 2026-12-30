@@ -1,0 +1,9 @@
+if1-file-reuse-v1
+seed R exact.txt
+live 0
+add
+reply true A
+live 1 A
+add
+reply false A
+live 1 A
