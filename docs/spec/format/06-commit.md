@@ -1465,10 +1465,11 @@ changing any width or presence rule: [F10]'s codec-byte values (the `codec` byte
     lands a lane's `Create` on `main` has the orchestrator as its actor. The op therefore stores `c_actor` and `c_role`
     (store-local, unhashed), which merges, syncs, cherry-picks and native imports keep. [F09] (the `CREATOR` column) and
     [F08] should confirm. A re-key keeps U's creator for uid′ (§7.4; W3D-SF-7).
-13. **`Undelete` carries the restored image; conflict sides may carry a snapshot.** [AR §4.3] gives `Undelete` only a
-    before-image; the restored values need a home, and NF-4 folds them into the op as it folds a `Create`'s. For
-    `DeleteVsModify` under `delete-wins`, a `live` side carries its node image (§6.2), which settles [RULES/merge-table]
-    open point 5 (c) inside the closed set; how the image shows it (point 5 (d)) is [F14]'s.
+13. **`Undelete` carries the restored image; live sides of existence conflicts carry snapshots.** [AR §4.3] gives
+    `Undelete` only a before-image; the restored values need a home, and NF-4 folds them into the op as it folds a
+    `Create`'s. Each `live` existence-conflict side (`base`, `ours`, or `theirs`) carries `snap` = 1 and that side's
+    node image (§6.2), which settles [RULES/merge-table] open point 5 (c) inside the closed set. For the image
+    representation (point 5 (d)), see [F14].
 14. **`SetEdgeProps` is general.** [AR §4.3] introduces it for R4's repins and pins. The same op records a `pinned_commit`
     re-pin ("re-confirm re-pins the edge", [AR §3.5]) and the `flagged` bit a delete policy sets, so every props change
     of an existing edge has one form.

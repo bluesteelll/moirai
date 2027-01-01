@@ -1,0 +1,3 @@
+r4c12-removal-pair-v1
+rm-confirm W ok 0 - - - - removed retired absent same 1 done
+rm-reader R refused 5 not_writer_tree R W main present - same same 0 same
