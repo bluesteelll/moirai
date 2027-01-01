@@ -335,6 +335,13 @@ These replace or add items in [60 §2.5]'s fault model.
 - **The 16-writer last-acknowledgement gate** stays at p99 ≤ 50 ms on Windows. For the ports it becomes p99 ≤ max(50 ms, 3 × flush p99 + 5 ms), with the flush floor re-measured in the same run ([AR §8.3] per-OS notes).
 - **The writer-byte hold** stays at p99 ≤ 5 ms and max ≤ 20 ms.
 - **Thirteen seeded group-commit bugs**, added to [AR §8.2] and [60 §3.1 item 4]: (1) acknowledge before a covering flush; (2) publish `committed_lsn` past a pending durable group; (3) flush without re-writing a dead predecessor's range; (4) wait for the flush byte while holding the writer byte; (5) publish a smaller `durable_lsn`; (6) acknowledge an idempotent replay of a pending group before its durability; (7) acknowledge by position, without the identity check; (8) scan or re-write the pending range outside the writer byte; (9) accept a group whose predecessor differs (no chain check); (10) replay a pending group into a read overlay; (11) publish from a stale `HEAD` snapshot instead of a read-modify-write of the newest slot; (12) cover a `Checkpoint` without publishing its segment set, or run the barrier before it is published; (13) leave a lazy group stranded behind a dead writer's pending durable group.
+
+  E4 and WP-40 acceptance count G5 (item 5) through the existing `ig6` detector unit test.
+  The flush byte masks G5 in every reachable toy state ([F16 §17.3] P-45).
+
+  A catalogue bug that another rule masks in every reachable toy state has a written disposition in its
+  [F16 §17.3] row, accepted at WP-80. The disposition may assign it to a milestone gate, re-form it
+  into a reachable bug, or cover it with a unit test of its detector. P-59 and P-79 stay at M1.
 - **GT1 and GT3** enumerate crash points between append, scan, re-write, flush, publish, identity check and release, for several concurrent pending groups, for a flush holder that dies before or after its flush and with a failed flush, and for **a failed flush followed by reverted, invalidated or evicted pages while ≥ 3 live writers are pending and appends and idempotent retries continue** (fault-model items 3 and 11). The reference model gains the invariant "every acknowledged group is in the final log behind the prefix it was validated against".
 
 ### 2.5 Mapping policy (one policy for every OS)
