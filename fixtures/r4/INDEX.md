@@ -21,6 +21,7 @@ NFD(X) = X for every other scalar value. Every value is synthetic: no owner data
 | `cases/predecessor.cases` | 15 | Registration of a file node over a stated view ([F08 §11.2] steps 1–5): existing nodes, candidates, the greatest-uid order, tombstones, the dead-uid loop, roots and exact bytes. Capture of an anchor ([F08 §11.4] steps 1–4): reuse, a repinned collision, the predecessor chain |
 | `cases/paths.cases` | 137 | P1–P12 of [OS/path §3] over data: `RelPath` and `AbsPath` grammars with their `PathError`, P12's lexical form, the CLI boundary, P3's stored spelling, P7, P5's portability issues, `representable` per OS, P8's symlink `oid`, P9's keys and lookup order, P11 (a) query file names and P11 (b) ref-name rules |
 | `cases/fold.cases` | 37 | `fold_v1` over the examples of [F20 §3.1] and the Unicode edge cases (folding that changes a combining class, canonical ordering, singletons, Hangul, supplementary planes, unassigned code points); `ceq` |
+| [`cases/r4c25-ordinary-anchor-window-cap-v1.cases`](cases/r4c25-ordinary-anchor-window-cap-v1.cases) | 4 | Ordinary live resolution of tied exact quotes with a stored window, over and at `files.max-line-hashes`, with and without a stored occurrence |
 
 `.gitattributes` gives `fixtures/** -text`: every byte of these files is kept as written.
 
@@ -187,6 +188,7 @@ The fixture column of these rows can cite (R-SPEC fills the column):
 | R-12 (I-F2, I-F8) | `fixtures/r4/cases/predecessor.cases`, `fixtures/r4/cases/paths.cases` (`relpath-*`). The R4C-21 expected results for I-F8 are in `fixtures/r4/cases/paths.cases` (`abspath-01` … `abspath-19`, `lexical-01` … `lexical-07`, `cli-01` … `cli-17`, `p7-01` … `p7-03`, `p5-01` … `p5-22`, `representable-windows`, `representable-linux`, `representable-macos`) and `fixtures/r4/cases/fold.cases` (all 32 `fold_v1` cases and five `ceq` cases). |
 | R-12 (I-F8, R4C-23 ordinary stored paths and moves) | [`fixtures/r4/if8-stored-path-moves-v1.cases`](if8-stored-path-moves-v1.cases) (11 typed cases, F18 §2.8 and F08 §§5.4.1–5.4.2) |
 | R-12 (I-F9, R4C-24 ordinary anchor capture) | [Case corpus](#case-corpus) in `fixtures/r4/INDEX.md` (16 typed cases, F18 §2.9). Strict whole-child coverage awaits acceptance of the required observations and reader evidence. |
+| R-12 (I-F10, R4C-25 ordinary anchor window cap) | [Ordinary anchor window cap](#ordinary-anchor-window-cap-r4c-25) and [`fixtures/r4/cases/r4c25-ordinary-anchor-window-cap-v1.cases`](cases/r4c25-ordinary-anchor-window-cap-v1.cases) (four typed cases, F20 §6.2 and F18 §§4.3–4.4, 4.6). |
 
 ## 4. Findings and gaps
 
@@ -544,6 +546,93 @@ r4c24-ordinary-anchor-capture-v1
 ```
 
 <!-- r4c24-ordinary-anchor-capture-v1:end -->
+
+## Ordinary anchor window cap (R4C-25)
+
+The [standalone fixture](cases/r4c25-ordinary-anchor-window-cap-v1.cases) covers
+the ordinary live exact-quote window-cap step of R-12/I-F10 (F20 §6.2 and F18
+§§4.3–4.4, 4.6). The input is one eligible, bound simulated project tree
+with no Git and one present, readable regular file at `project:window.txt`.
+Capture a `live`, `span`-watched `quote` anchor with held text and no end,
+marker or scope. Replace the captured bytes in place under the same file ID
+and read with resolver version 1, sufficient read budgets and no result
+cached for the current bytes (Store API §§5.4, 6.5, 12.1 and 12.3). The file
+cascade reaches `ok` under F20 §5.4. The current text has 4,100 bytes, below
+`files.max-read-bytes = 128KiB`.
+
+### Window-cap fixture grammar
+
+The fixture is ASCII without a BOM, using LF and one final LF. Its first line
+is `r4c25-ordinary-anchor-window-cap-v1`. One blank line precedes each case.
+Each directive appears once, in the order below, with single ASCII spaces.
+Numeric fields use positive canonical decimal.
+
+| Directive | Value |
+|---|---|
+| `%% case` | One of the four case IDs in the table below. Each ID occurs exactly once. |
+| `%% captured-lines` | Recipe for the captured file bytes. |
+| `%% capture-span` | 1-based inclusive first and last capture line. |
+| `%% stored-occurrence` | Expected stored 1-based exact-hit occurrence, or `-` for absence. |
+| `%% current-lines` | Recipe for the current file bytes. |
+| `%% max-line-hashes` | Exact numeric value of `files.max-line-hashes` for the case. |
+| `%% expect` | Anchor state, link state, principal anchor detail token and code, and selected 1-based inclusive first and last line, in that order. Each `-` marks an absent field. |
+| `%% end` | Case terminator with no value. |
+
+A recipe is a space-separated list of `count*line` tokens. Expand each token
+in order to `count` copies of the ASCII literal `pad` or `pin`, each followed
+by byte `0A`. Each recipe admits at most 1,025 lines. Readers reject malformed
+records and account for all four named rows exactly once.
+
+### Pre-fill profile and derivation
+
+The selector provenance and ties use the published F20 §6 pre-fill draft
+profile. The quote limits are 4 non-trivial lines and 128 bytes. Initial
+context is 32 bytes per side and widened context is 64 bytes per side. The
+window uses 16 non-trivial lines per side. The context margin is 1/10 and
+the window margin is 15/100. F20 §2.7.3 gives the independent decoder bound
+of 16 tokens per side.
+
+The 33-line capture has a single three-byte `pin` hit at line 17 and
+requires no stored occurrence. The 50-line capture has hits at lines 17 and
+34. Each matches 64 adjacent bytes of context and 16 adjacent non-trivial
+`pad` lines on each side. The context and window scores tie at 1, so capture
+of line 34 records occurrence 2. Both captures yield a non-empty window.
+
+In the current text, the original hint lines 17 and 34 contain `pad` and
+miss the `pin` span hash. The only exact hits are at lines 18 and 35. Both
+match the stored context in full. At the cap, both evaluated windows match
+the stored window in full, so the tie continues to occurrence. The same
+reasoning covers the listed F20 §6 alternatives. The one-line, three-byte
+quote fits all listed quote limits. The initial context candidates of 16
+and 32 bytes and widened candidates of 48 and 64 bytes fit the matching
+64 bytes on each side. The 8- and 16-line window candidates fit the 16
+matching neighbors on each side. Equal scores give no unique best at any
+listed margin.
+
+`files.max-line-hashes` admits the tested values 1024 and 1025 (Config
+§10.4). F20 §§2.4 and 6.2 cap the line-hash array only when the current line
+count is strictly greater than the configured value. With 1,025 lines and
+a cap of 1024, the required window is unavailable and ordinary live
+resolution ends at `unverified` with reason `size` before occurrence.
+With a cap of 1025, the evaluated tie lets occurrence 2 select line 35.
+Without an occurrence the same tie returns `ambiguous`.
+
+| Case | Cap | Stored occurrence | Anchor state | Link state | Principal anchor detail | Selected span |
+|---|---:|---:|---|---|---|---|
+| `over-cap-occurrence-present` | 1024 | 2 | `unverified` | `unverified` | `size` (58) | Absent |
+| `over-cap-occurrence-absent` | 1024 | Absent | `unverified` | `unverified` | `size` (58) | Absent |
+| `at-cap-occurrence-present` | 1025 | 2 | `moved` | `ok` | Absent | 35–35 |
+| `at-cap-occurrence-absent` | 1025 | Absent | `ambiguous` | `stale-anchor` | `anchor-ambiguous` (64) | Absent |
+
+The absent anchor detail in `at-cap-occurrence-present` leaves file-level
+changed-content detail unconstrained.
+
+Before carrying this evidence forward under the accepted measured profile,
+revalidate legal capture, actual stored occurrence (including omission)
+and non-empty window, hint miss, both exact hits, the context tie, the
+evaluated window tie at the cap and all four typed outcomes. If any of
+those checks fail, stop the carry-forward and return the evidence to R-FIX
+for a new approved cut.
 
 ## R4C-11 ordinary settle revision guard
 
