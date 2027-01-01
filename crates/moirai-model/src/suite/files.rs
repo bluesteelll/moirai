@@ -19,6 +19,8 @@ use crate::tx::Take;
 use crate::value::{Algo, MoveClass, PathVal, Uid, Value};
 use std::collections::BTreeMap;
 
+mod r4c25_ordinary_window_cap;
+
 const TREE: &str = "C:/work/moirai";
 const HEAD: &str = "sha1:3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c";
 const API_TEXT: &str = "# API\n\n## Commands\n\nTx, Mutation and Apply.\n";
