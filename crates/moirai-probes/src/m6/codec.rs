@@ -230,6 +230,7 @@ fn lz4_length(bytes: &mut &[u8], mut len: usize) -> Result<usize, String> {
 #[cfg(test)]
 fn lz4_wire(mut bytes: &[u8], raw_len: usize) -> Result<Wire, String> {
     let (mut output, mut max_offset) = (0usize, 0u16);
+    let mut last_match_start = None;
     loop {
         let &[token] = take_wire(&mut bytes).ok_or("missing LZ4 sequence")?;
         let literals = lz4_length(&mut bytes, usize::from(token >> 4))?;
@@ -242,6 +243,20 @@ fn lz4_wire(mut bytes: &[u8], raw_len: usize) -> Result<Wire, String> {
             if output != raw_len {
                 return Err("LZ4 decoded length differs from the descriptor".into());
             }
+            // The final token describes literals only. The block end conditions
+            // below apply only when an earlier sequence contained a match.
+            if let Some(start) = last_match_start {
+                if literals < 5 {
+                    return Err(
+                        "LZ4 final sequence has fewer than five literals after a match".into(),
+                    );
+                }
+                if output - start < 12 {
+                    return Err(
+                        "LZ4 last match starts fewer than twelve bytes before the end".into(),
+                    );
+                }
+            }
             return Ok(Wire::Lz4 { max_offset });
         }
         let offset = u16::from_le_bytes(*take_wire(&mut bytes).ok_or("truncated LZ4 offset")?);
@@ -249,6 +264,7 @@ fn lz4_wire(mut bytes: &[u8], raw_len: usize) -> Result<Wire, String> {
             return Err("LZ4 offset is outside this body's history".into());
         }
         max_offset = max_offset.max(offset);
+        last_match_start = Some(output);
         let length = lz4_length(&mut bytes, usize::from(token & 15))?;
         output = output
             .checked_add(length)

@@ -1519,6 +1519,40 @@ mod tests {
     fn lz4_window_qualification_binds_exact_encoder_mode() {
         let codec = PlacementCodec::Lz4;
         let identity = Identity::synthetic(codec);
+
+        let boundary = [0x13, b'x', 1, 0, 0x50, b'a', b'b', b'c', b'd', b'e'];
+        let mut unused_final_nibble = boundary;
+        unused_final_nibble[4] |= 0x0f;
+        for block in [&boundary, &unused_final_nibble] {
+            assert_eq!(
+                qualify(codec, Some(identity), Use::Synthetic, block, 13),
+                Ok(Wire::Lz4 { max_offset: 1 })
+            );
+        }
+        assert_eq!(codec.inspect(&[0], 0), Ok(Wire::Lz4 { max_offset: 0 }));
+        assert_eq!(
+            codec.inspect(&[0x4f, b'a', b'b', b'c', b'd'], 4),
+            Ok(Wire::Lz4 { max_offset: 0 })
+        );
+
+        let short_literals = [0x18, b'x', 1, 0, 0];
+        let late_match = [0x12, b'x', 1, 0, 0x50, b'a', b'b', b'c', b'd', b'e'];
+        let malformed = [(short_literals.as_slice(), 13), (late_match.as_slice(), 12)];
+        assert_eq!(
+            malformed.map(|(block, raw_len)| qualify(
+                codec,
+                Some(identity),
+                Use::Synthetic,
+                block,
+                raw_len
+            )),
+            [
+                Err("LZ4 final sequence has fewer than five literals after a match".into()),
+                Err("LZ4 last match starts fewer than twelve bytes before the end".into()),
+            ],
+            "independent qualification must reject both malformed endings"
+        );
+
         let raw = b"dictionary-free independent body ".repeat(1900);
         let mut encoder = codec.encoder(raw.len());
         let encoded = encoder.encode(&raw).unwrap().to_vec();
