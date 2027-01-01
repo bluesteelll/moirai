@@ -1,8 +1,9 @@
 use super::*;
-use crate::dag::RefKind;
+use crate::dag::{MoveReason, RefKind};
+use crate::r4::cascade::TreeRow;
 use crate::r4::strings::evidence_token;
 use crate::r4::tree::Stat;
-use crate::state::KState;
+use crate::state::{Changeset, KState};
 use std::fs::File;
 use std::io::{ErrorKind, Read};
 use std::path::Path;
@@ -357,6 +358,199 @@ struct PreparedFile {
     destination: Stat,
     before: FileObs,
     proposed: FileObs,
+}
+
+struct CapturedRebind {
+    proposal: Rebind,
+    revision: u64,
+    state: LState,
+    evidence: &'static str,
+    fileobs: FileObs,
+}
+
+fn capture_rebinds(prepared: &PreparedSettle, scope: &[Nid]) -> BTreeMap<Nid, CapturedRebind> {
+    let out = &prepared.out;
+    assert_eq!(scope.len(), 2);
+    assert_eq!(prepared.revisions.len(), scope.len());
+    assert!(
+        out.conditional_fileobs
+            .iter()
+            .copied()
+            .eq(scope.iter().map(|n| n.0))
+    );
+    let mut captured = BTreeMap::new();
+    for proposal in &out.rebinds {
+        let n = Nid(proposal.n);
+        let result = &out.results[&n.0];
+        let (evidence, how) = result.evidence.expect("prepared exact evidence");
+        let evidence = evidence_token(evidence);
+        assert_eq!((how, evidence), ("lazy", "file-id"));
+        assert_eq!(proposal.relink, "lazy/file-id");
+        assert!(proposal.observed_git.is_none() && proposal.observed_blob.is_none());
+        let mut rows = out
+            .fileobs
+            .iter()
+            .filter(|((id, tree), _)| *id == n.0 && *tree == prepared.tree.root);
+        let (_, row) = rows.next().expect("prepared conditional FILEOBS row");
+        assert!(
+            rows.next().is_none(),
+            "duplicate prepared FILEOBS row for {n}"
+        );
+        let input = CapturedRebind {
+            proposal: proposal.clone(),
+            revision: prepared.revisions[&n],
+            state: result.state,
+            evidence,
+            fileobs: row.clone(),
+        };
+        assert!(
+            captured.insert(n, input).is_none(),
+            "duplicate prepared rebind for {n}"
+        );
+    }
+    assert!(captured.keys().copied().eq(scope.iter().copied()));
+    captured
+}
+
+struct ExpectedSettle {
+    seq: u64,
+    commit_hlc: u64,
+    diff: Changeset,
+    state: State,
+    fileobs: BTreeMap<(u32, String), FileObs>,
+    revisions: BTreeMap<Nid, u64>,
+    yield_: Yield,
+    tree_row: TreeRow,
+}
+
+// Freeze the reference before resume using only the captured inputs and cold parent history.
+fn expected_settle(
+    s: &S,
+    parent: &State,
+    parent_seq: u64,
+    tree: &str,
+    captured: BTreeMap<Nid, CapturedRebind>,
+    case: &str,
+) -> ExpectedSettle {
+    let seq = s.st.commit_seq + 1;
+    let mut state = parent.clone();
+    let mut diff = Changeset::new();
+    let mut revisions = BTreeMap::new();
+    let mut fileobs_updates = BTreeMap::new();
+    let mut rebound = Vec::new();
+    let mut states = BTreeMap::new();
+    for (n, input) in captured {
+        let current = revision(s, parent_seq, n);
+        let admit = input.revision == current;
+        let status = if admit { LState::Ok } else { input.state };
+        *states.entry(status.name().to_owned()).or_insert(0) += 1;
+        revisions.insert(n, if admit { seq } else { current });
+
+        let before = parent.live(n).expect("prepared file is live at resume");
+        assert_eq!(before.kind, "artifact", "{case}: prepared file {n}");
+        let row_key = (n.0, tree.to_owned());
+        assert!(
+            s.st.files.rt.fileobs.contains_key(&row_key),
+            "{case}: parent FILEOBS row for {n}"
+        );
+        if !admit {
+            continue;
+        }
+
+        let root = before.text("root").expect("prepared file has a root");
+        let proposal = input.proposal;
+        let old_path = Value::Path(PathVal {
+            root: root.into(),
+            text: proposal.from.clone(),
+        });
+        let new_path = Value::Path(PathVal {
+            root: root.into(),
+            text: proposal.to.clone(),
+        });
+        assert_eq!(
+            before.fields.get("path"),
+            Some(&old_path),
+            "{case}: parent path for {n}"
+        );
+        let observation = KVal::Observation(vec![
+            Some(new_path),
+            Some(Value::Oid(proposal.oid.expect("prepared file has content"))),
+            Some(Value::Int(i64::try_from(proposal.bytes).unwrap())),
+            None,
+            None,
+            Some(Value::Text(proposal.relink)),
+        ]);
+        let mut aliases = match before.fields.get("aliases") {
+            None => Vec::new(),
+            Some(Value::Set(paths)) => paths.clone(),
+            Some(other) => panic!("{case}: {n} has non-set aliases {other:?}"),
+        };
+        aliases.push(old_path);
+        let aliases = KVal::Value(Value::set(aliases).unwrap());
+        let node = state.nodes.get_mut(&n).unwrap();
+        for (aspect, value) in [
+            (Aspect::Observation, observation),
+            (Aspect::Field("aliases".into()), aliases),
+        ] {
+            let old = before.kstate(&parent.schema, &aspect);
+            assert!(
+                matches!(old, KState::Plain(_)),
+                "{case}: conflict on {n} {aspect:?}"
+            );
+            node.put_value(&parent.schema, &aspect, Some(value.clone()));
+            diff.insert(Key::Node(n, aspect), (old, KState::Plain(Some(value))));
+        }
+        fileobs_updates.insert(row_key, input.fileobs);
+        rebound.push(Cj::Obj(vec![
+            ("file".into(), Cj::Str(n.to_string())),
+            ("from".into(), Cj::Str(format!("{root}:{}", proposal.from))),
+            ("to".into(), Cj::Str(format!("{root}:{}", proposal.to))),
+            ("evidence".into(), Cj::Str(input.evidence.into())),
+        ]));
+    }
+
+    let mut fileobs = s.st.files.rt.fileobs.clone();
+    fileobs.extend(fileobs_updates);
+    let mut tree_row = s.st.files.rt.trees.get(tree).cloned().unwrap_or_default();
+    let mut clock = s.st.hlc;
+    let wall_ms = s.st.env.wall_ms;
+    let commit_hlc = clock.commit(wall_ms);
+    let epoch_hlc = clock.peek(wall_ms);
+    tree_row.first_settle_done = true;
+    tree_row.last_settle_hlc = epoch_hlc;
+    tree_row
+        .epochs
+        .retain(|(kind, _)| *kind != EpochKind::Partial);
+    tree_row.epochs.push((EpochKind::Partial, epoch_hlc));
+    let yield_ = Yield {
+        index: 0,
+        proc: "tx.links_sync".into(),
+        rows: vec![vec![
+            ("rebound".into(), Cj::Arr(rebound).text()),
+            ("pending".into(), "0".into()),
+            (
+                "states".into(),
+                Cj::Map(
+                    states
+                        .into_iter()
+                        .map(|(name, count)| (name, Cj::Int(count)))
+                        .collect(),
+                )
+                .text(),
+            ),
+            ("commit".into(), format!("s{seq}")),
+        ]],
+    };
+    ExpectedSettle {
+        seq,
+        commit_hlc,
+        diff,
+        state,
+        fileobs,
+        revisions,
+        yield_,
+        tree_row,
+    }
 }
 
 struct Scenario<'a> {
@@ -765,6 +959,7 @@ impl Scenario<'_> {
         assert_eq!(self.tip(), prepared_tip);
         assert_eq!(self.s.st.commit_seq, initial_seq);
         let prepared_files = self.check_prepared(&prepared);
+        let captured = capture_rebinds(&prepared, &ids);
         let designation = self.s.st.designation();
         self.intervene(&prepared);
         let parent_seq = self.tip();
@@ -803,11 +998,17 @@ impl Scenario<'_> {
         let prior_ref = st.dag.live(self.case.branch).unwrap().clone();
         let prior_keys: BTreeSet<_> = st.dag.commits.keys().copied().collect();
         let prior_seq = st.commit_seq;
+        let case = self.case.name;
+        let expected = expected_settle(&self.s, &parent, parent_seq, &self.tree, captured, case);
         let (reply, landed) = self
             .s
             .st
             .apply_settle(&caller, &self.ctx, prepared, None, [0; 16], "LinksSync")
             .unwrap();
+        assert_eq!(
+            reply.diff, expected.diff,
+            "{case}: R4C-11 comparator Reply.diff"
+        );
         let st = &self.s.st;
         let lane = st.dag.live(self.case.branch).unwrap();
         let child_seq = lane.tip.expect("the fixture lane has a head after resume");
@@ -824,14 +1025,21 @@ impl Scenario<'_> {
         );
         assert!(prior_keys.is_subset(&keys));
         assert_eq!(child_seq, st.commit_seq);
+        assert_eq!(child_seq, expected.seq);
         assert_eq!(lane.id, prior_ref.id);
+        assert_eq!((&lane.name, lane.kind), (&prior_ref.name, RefKind::Work));
         assert_eq!(lane.ref_seq_next, prior_ref.ref_seq_next + 1);
         assert_eq!(lane.moves.len(), prior_ref.moves.len() + 1);
+        assert_eq!(
+            &lane.moves[..prior_ref.moves.len()],
+            prior_ref.moves.as_slice()
+        );
         let movement = lane.moves.last().unwrap();
         assert_eq!(
             (movement.old, movement.new),
             (Some(parent_seq), Some(child_seq))
         );
+        assert_eq!(movement.reason, MoveReason::Commit);
         let commit = &st.dag.commits[&child_seq];
         assert_eq!(commit.seq, child_seq);
         assert_eq!(commit.parents, [self.revisions[self.case.parent_rev]]);
@@ -839,6 +1047,7 @@ impl Scenario<'_> {
         assert_eq!(commit.kind, "ordinary");
         assert_eq!(commit.ref_id, prior_ref.id);
         assert_eq!(commit.ref_seq, prior_ref.ref_seq_next);
+        assert_eq!(commit.hlc, expected.commit_hlc);
         assert!(commit.git.is_none());
         assert_eq!(reply.outcome, Outcome::Ok);
         assert_eq!(reply.branch.as_deref(), Some(self.case.branch));
@@ -851,11 +1060,48 @@ impl Scenario<'_> {
         assert_eq!(reply.rev_new, Some(child_seq));
         assert_eq!(landed, Some(child_seq));
         assert_eq!(reply.diff, commit.changeset);
+        assert_eq!(
+            commit.changeset, expected.diff,
+            "{case}: R4C-11 landed changeset"
+        );
+        assert_eq!(
+            reply.yields.as_slice(),
+            [expected.yield_],
+            "{case}: R4C-11 settle yield"
+        );
         self.revisions.insert(self.case.child_rev, child_seq);
         self.check_yield(&reply, child_seq);
 
         let child = cold(&self.s, child_seq);
         let live = st.dag.state_at(lane.tip, &st.alloc);
+        assert_eq!(child, expected.state, "{case}: R4C-11 cold child state");
+        assert_eq!(
+            live.as_ref(),
+            &expected.state,
+            "{case}: R4C-11 live child state"
+        );
+        let live_revisions = st.dag.local_seqs_all(Some(child_seq));
+        for (&n, &rev) in &expected.revisions {
+            assert_eq!(
+                live_revisions.get(&n).map(|local| local.0),
+                Some(rev),
+                "{case}: R4C-11 live revision for {n}"
+            );
+            assert_eq!(
+                revision(&self.s, child_seq, n),
+                rev,
+                "{case}: R4C-11 cold revision for {n}"
+            );
+        }
+        assert_eq!(
+            st.files.rt.fileobs, expected.fileobs,
+            "{case}: R4C-11 FILEOBS rows"
+        );
+        assert_eq!(
+            st.files.rt.trees.get(&self.tree),
+            Some(&expected.tree_row),
+            "{case}: R4C-11 settle epoch"
+        );
         assert_eq!(live.nodes, child.nodes);
         self.check_delta(&reply, &parent, &child);
         for (&file, (expected, preserve)) in &self.case.after {
