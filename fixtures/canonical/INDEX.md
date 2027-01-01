@@ -1457,3 +1457,122 @@ parent. Preserve the entry History with no new non-commit ref moves and compare 
 content with the entry, allowing only the declared effects. The edit control establishes that the
 unchanged edit and repair succeed. The matched Schema control establishes that the fresh declaration
 itself is valid. Compare each parsed record to its typed reply, State or History observations.
+
+## 26. R4C-12 matched writer and reader file removal
+
+[`r4c12-removal-pair-v1.cases`](r4c12-removal-pair-v1.cases) is a standalone synthetic WP-21
+semantic shard of two cases for ordinary typed Store calls through the CLI door. The later
+R4C-12 status-door inventory includes these two cases once via this shard.
+
+### 26.1 Fixture grammar
+
+Read at most 2,049 bytes and require EOF within 2,048 bytes. Require exactly three nonempty
+printable ASCII lines of at most 96 bytes each, each ending in LF. The first line is the
+literal `r4c12-removal-pair-v1`. Each subsequent line has exactly 14 tokens separated by one
+ASCII space. Reject a missing final LF, leading or trailing padding, CR, BOM, tabs, comments,
+blank lines, extra records and values outside the following shapes.
+
+| Column | Typed domain and spelling |
+| --- | --- |
+| 1. Case ID | `rm-confirm` for row 1 and `rm-reader` for row 2. |
+| 2. Invocation tree | `W` or `R`, the exact canonical paths `/r4c12/w` and `/r4c12/r`. |
+| 3. Outcome | `ok` or `refused`. |
+| 4. Logical exit | The exact single digit `0` for `ok`, or `5` for `refused`. |
+| 5. Error reason | `-` for `ok`, or the exact lowercase `not_writer_tree` for `refused`. |
+| 6. Error `tree` | `-` for `ok`, or `W` or `R` for `refused`, using the column 2 aliases. |
+| 7. Error `writer_tree` | `-` for `ok`, or `W` or `R` for `refused`, using the column 2 aliases. |
+| 8. Error `ref` | `-` for `ok`, or the literal `main` for `refused`. |
+| 9. Stored artifact status | `present` or `removed`. |
+| 10. Stored removal reason | `-` for `present`. For `removed`, one lowercase ASCII word matching `[a-z]{1,32}`. |
+| 11. W working map | `same` or `absent`. |
+| 12. R working map | `same` or `absent`. |
+| 13. Added ref commits | The exact single digit `0` or `1`. |
+| 14. Runtime intent delta | `same` or `done`. |
+
+Only columns 5–8 and 10 admit `-`, in the combinations listed. Signed and zero-padded
+numbers are invalid. The outcome governs exit and refusal fields, and the stored status
+governs the removal reason. Accept all other combinations of in-domain values for comparison
+with observations. The two refusal diagnostic aliases may be equal, and the invocation
+alias is independent of them. Both `retired` and `different` are valid reasons with
+`removed`. Both `R W main` and `R R main` are valid diagnostic payload shapes with
+`refused 5 not_writer_tree`. The case ID and fixed setup determine the actual request and
+invocation tree. Compare the parsed expectations to the typed result and independent
+readback, including the resolved invocation tree. Logical exit `0` denotes typed success.
+The native success envelope omits `exit`.
+[Store API §§2.3, 3.4 and 12.4](../../docs/spec/store-api.md),
+[F19 §§7.3, 8.2, 8.6 and 10.2–10.3](../../docs/spec/format/19-errors-and-output.md).
+
+For working maps, `same` means equality of the independently captured full maps. `absent`
+means exactly the entry map with `old.txt` deleted. For Runtime, `same` means equality of the
+complete observed intent sets. `done` means exactly one additional completed removal intent
+for the exact source, joined to the reported intent ID, with every earlier intent preserved.
+
+### 26.2 Matched setup and observations
+
+1. Use independent fresh Stores for the W and R replays, with the same fixed seed and
+   boot, clock and slot values. In each, create repository-free simulated trees W and R on
+   the same volume with the same supported directory-flush capabilities. In each tree put
+   bytes `retire me\n` in `old.txt` and `keep me\n` in `keep.txt`, with one trailing LF
+   per file and the same input order and bytes in both replays. Use `Init(tree=W)` to
+   designate W as the no-git writer for the ordinary `main` Work ref. Verify the effective
+   binding and that W is the sole qualifying writer. R has no designation for `main`
+   and is eligible as an explicitly named exact tree. Check both distinct canonical roots.
+2. In each Store, use ordinary CLI-door WM-005 `Claim(role="orchestrator", session=true)`
+   for the same synthetic main Claude session, with session-role mint enabled and an
+   `EnvSlots`-held slot. Supply no subagent, dispatched-worker or narrowing inputs.
+   Match the returned lease ID, fencing token and holder to the live `Runtime.leases`
+   row for that session role. Keep the lease live and present it explicitly on setup and
+   action calls. From W, use ordinary leased `FileAdd` on `main` to register only
+   `project:old.txt`. Identify A from its actual State identity and file observation.
+   Keep the deletion-inference default. A is live and `present` in a live `project`
+   root area and has no referrers, anchors, replacement or associated glob.
+3. Before either action, independently match the full entry State across the replays,
+   including the root row and A's UID, local ID, observation and metadata. Match the
+   actual `main` ref identity, tip, sequence and History, binding and live lease facts.
+   Match both full working maps, each with exactly two entries and their bytes, and the
+   relevant volume and capability facts. File identity is stable across corresponding
+   replay trees and distinct between W and R in each replay. Require empty entry intent
+   sets. In each replay invoke fresh typed `FileRm(paths=["old.txt"], reason="retired",
+   yes=true, trash=false, recursive=false)`, with no `replaced_by`, `ctx.door=cli`,
+   `ctx.branch=main` and the held lease. Use no explicit idempotency key and use
+   `no_dedupe` where applicable. Keep cwd and all other inputs fixed and change only
+   `ctx.tree` between the requests. Independently check exact invocation-tree resolution.
+   A precondition, lease, role, scope or tree-resolution failure fails the case.
+
+**`rm-confirm` (`r4c12_rm_confirm`).** From W, require fresh typed success with exactly one
+completed `project:old.txt` item, no destination and a reported intent ID. Read the full
+maps independently. W contains just the original `keep.txt` with its exact bytes and R
+retains both original entries and bytes. Use the actual `main` ref and History to establish
+one new commit whose sole parent is the entry tip. Join the action receipt to that actual
+landing through the typed result fields. Independently observe one additional completed
+`rm` intent for the source, with the reported intent ID and no pending or aborted addition.
+
+In both tests, independently read all three State parts for the writer control at the landed
+`main` tip. Match the view's ref and commit to the independently observed actual ref and History.
+Construct the exact expected State from the independently read entry State, the `rm-confirm`
+observations and the actual joined sequence. In `content`, set only A's `status` to `removed` and
+add A's `fields.reason` with the expected reason. A remains live with its UID and observation.
+Its replacement and tombstone remain absent. In `local`, set only A's `rev` and `updated` to
+the joined sequence. Preserve its `created`, UID, local ID, creator and anchors and every other
+local row. Preserve `derived` in full. Compare the independently read stored reason to the
+fixture reason first, then compare the full expected parts, including the root row, all fields,
+edges, schema and conflicts. The State digests summarize the compared parts.
+
+**`rm-reader` (`r4c12_rm_reader`).** Repeat the successful W control in its own Store, using
+the same recipe and assertions. Compare its entry observations with the independent R replay's
+entry observations. From R, require the typed `not_writer_tree` refusal, exit `5` and exact
+structured values `tree=/r4c12/r`, `writer_tree=/r4c12/w` and `ref=main`. Independently read
+both complete file maps, all committed State parts, actual ref/tip/sequence, History and the
+complete Runtime intent set after the refusal. Require exact pre/post equality for each.
+
+The observations cover the typed writer-tree comparison for DR-009, TR-050 and logical removal
+intent. Product Store and driver evidence is due at M6, process CLI evidence at M8 and actual
+write-enabled MCP evidence at M10.
+[Store API §§4.1–4.3, 6.3, 6.5, 7, 8.1, 10.1, 12.2–12.4 and 15](../../docs/spec/store-api.md),
+[WM-005 and WV-029/031](../../docs/spec/rules/role-write-policy.md),
+[TR-050, DR-009 and DE-025](../../docs/spec/rules/status-machines.md),
+[F08 §9.3](../../docs/spec/format/08-data-model.md),
+[F13 §6.2](../../docs/spec/format/13-invariants.md),
+[F18 §§3.4–3.6](../../docs/spec/format/18-file-links.md),
+[F19 §§7 and 10](../../docs/spec/format/19-errors-and-output.md),
+[design 40 §§3.5, 5.1 and 5.3](../../docs/research/design/40-file-links-design.md).
