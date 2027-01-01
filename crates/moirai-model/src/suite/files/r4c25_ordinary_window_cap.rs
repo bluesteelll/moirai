@@ -61,6 +61,8 @@ struct Case {
 struct Expected {
     anchor: AResult,
     link: LinkState,
+    anchor_name: String,
+    link_name: String,
     principal: Option<(&'static str, u8)>,
 }
 
@@ -103,27 +105,30 @@ fn span(first: &str, last: &str) -> Grammar<(u32, u32)> {
 }
 
 fn expectation(field: &str) -> Grammar<Expected> {
-    let [anchor, link, token, code, first, last] = field.split(' ').collect::<Vec<_>>()[..] else {
+    let [anchor_name, link_name, token, code, first, last] =
+        field.split(' ').collect::<Vec<_>>()[..]
+    else {
         return Err("expected six fields");
     };
-    let (state, link, principal, selected) = match (anchor, link, token, code, first, last) {
-        ("unverified", "unverified", "size", "58", "-", "-") => (
-            AState::Unverified(58),
-            LinkState::Unverified,
-            Some(("size", 58)),
-            None,
-        ),
-        ("ambiguous", "stale-anchor", "anchor-ambiguous", "64", "-", "-") => (
-            AState::Ambiguous,
-            LinkState::StaleAnchor,
-            Some(("anchor-ambiguous", 64)),
-            None,
-        ),
-        ("moved", "ok", "-", "-", first, last) => {
-            (AState::Moved, LinkState::Ok, None, Some(span(first, last)?))
-        }
-        _ => return Err("invalid expected state, principal detail or span"),
-    };
+    let (state, link, principal, selected) =
+        match (anchor_name, link_name, token, code, first, last) {
+            ("unverified", "unverified", "size", "58", "-", "-") => (
+                AState::Unverified(58),
+                LinkState::Unverified,
+                Some(("size", 58)),
+                None,
+            ),
+            ("ambiguous", "stale-anchor", "anchor-ambiguous", "64", "-", "-") => (
+                AState::Ambiguous,
+                LinkState::StaleAnchor,
+                Some(("anchor-ambiguous", 64)),
+                None,
+            ),
+            ("moved", "ok", "-", "-", first, last) => {
+                (AState::Moved, LinkState::Ok, None, Some(span(first, last)?))
+            }
+            _ => return Err("invalid expected state, principal detail or span"),
+        };
     Ok(Expected {
         anchor: AResult {
             state,
@@ -132,6 +137,8 @@ fn expectation(field: &str) -> Grammar<Expected> {
             details: vec![],
         },
         link,
+        anchor_name: anchor_name.into(),
+        link_name: link_name.into(),
         principal,
     })
 }
@@ -375,21 +382,29 @@ fn assert_link(
 ) {
     let (state, details) = link::link_state(file, stored, result);
     assert_eq!(state, expected.link, "{id}: typed link state");
-    let expected_details = match expected.principal {
-        None => file.details.clone(),
-        Some((token, code)) => {
-            assert_eq!(detail(code).token, token, "{id}: principal detail token");
-            let mut parts = vec![Detail::code(code)];
-            if code == 64 {
-                parts.push(Detail {
-                    quote: b"pin".to_vec(),
-                    ..Detail::code(66)
-                });
-            }
-            parts
-        }
+    let Some((token, code)) = expected.principal else {
+        assert_eq!(details, file.details, "{id}: inherited file details");
+        return;
     };
+
+    let expected_detail = |code, quote: &[u8]| Detail {
+        code,
+        paths: Vec::new(),
+        scores: Vec::new(),
+        git: Vec::new(),
+        n: None,
+        quote: quote.to_vec(),
+    };
+    let mut expected_details = vec![expected_detail(code, b"")];
+    if code == 64 {
+        expected_details.push(expected_detail(66, b"pin"));
+    }
     assert_eq!(details, expected_details, "{id}: typed link details");
+    assert_eq!(
+        detail(details[0].code).token,
+        token,
+        "{id}: principal detail token"
+    );
 }
 
 fn run(id: &str) {
@@ -629,8 +644,8 @@ fn run(id: &str) {
         vec![vec![
             V::Node(task),
             V::Node(file),
-            V::text(case.expected.link.name()),
-            V::text(case.expected.anchor.state.name()),
+            V::text(&case.expected.link_name),
+            V::text(&case.expected.anchor_name),
             V::text("ok"),
         ]],
         "{id}: ordinary live query row"
