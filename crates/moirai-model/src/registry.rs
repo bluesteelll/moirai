@@ -249,7 +249,7 @@ pub const DEFS: &[Def] = &[
         V,
     )
     .scope(UserQ),
-    // §10.2 Store parameters ([F17 §3] P01–P35; HOLEs read the design figure in [F17]'s brackets).
+    // §10.2 Store parameters ([F17 §3] P01–P36; HOLEs read the design figure in [F17]'s brackets).
     def(
         "store.log-extent-bytes",
         Ty::SizePow2(1 << 16, 1 << 30),
@@ -460,6 +460,7 @@ pub const DEFS: &[Def] = &[
         I,
     )
     .test("lz4"),
+    def("maintenance.stall-after", Ty::Duration(S, D), Val("5m"), I).test("1s"),
     // §10.3 Durability, quiet mode, maintenance, leases.
     def(
         "durability.lazy-kinds",

@@ -729,7 +729,7 @@ section and [F17]'s); **scope**
 
 ### 10.2 Store parameters
 
-[F17] is normative for each key's meaning, valid range (by its row P01–P35), decision point, test-profile value and class
+[F17] is normative for each key's meaning, valid range (by its row P01–P36), decision point, test-profile value and class
 ([F17 §1.2]); this table registers them. All are store-scope. Holes are [F17]'s, except `HOLE(F10-hist-codec)`, P35's
 default, which is [F10]'s (the orchestrator's rulings R-69 of 2026-10-14 and R-74 of 2026-10-15).
 
@@ -770,6 +770,7 @@ default, which is [F10]'s (the orchestrator's rulings R-69 of 2026-10-14 and R-7
 | `gc.fileobs-idle-expire` | P33; `duration` | `30d` | hot | I | each `gc` run ([F17 §11.3]) | `moirai-store` gc |
 | `gc.delete-grace` | P34; `duration` | `1m` (60 s) | hot | I | each deletion decision ([F17 §11.4]); registered here as [F17] OP-17-03 asks | `moirai-store` maintenance, gc |
 | `store.hist-codec` | P35; `enum(lz4\|zstd)` | `HOLE(F10-hist-codec)` | hot | I | each `hist` frame a writer starts: retirement, the `gc` rewrite and the purge rewrite ([F17 §4.5], [F10 §3.4]) | `moirai-store` retirement, gc |
+| `maintenance.stall-after` | P36; `duration` | `5m` | hot | I | each `Busy` try of the maintenance byte while C1 holds, including the quiet cap ([F17 §5.2]; [F03 §13.3] MD-4, MD-6) | `moirai-store` maintenance |
 
 Constraints C-1 to C-4 are [F17 §3]'s; §5.3 applies them.
 
