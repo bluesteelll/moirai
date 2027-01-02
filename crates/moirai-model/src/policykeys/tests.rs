@@ -2049,6 +2049,92 @@ fn observe_admission(key: &str, token: &str) -> Vec<AdmissionCall> {
     calls
 }
 
+const KY080_INSTANCE: &str = "query.safelist.developer";
+
+struct Ky080Init<'a> {
+    command: Cmd,
+    reply: Reply,
+    issuing_store: &'a Store,
+}
+
+fn ky080_init(issuing_store: &mut Store, seed: u64, params: Vec<String>) -> Ky080Init<'_> {
+    let command = Cmd::Init {
+        seed,
+        params,
+        default_branch: None,
+        tree: None,
+    };
+    let reply = issuing_store.run(&command, &Ctx::default());
+    Ky080Init {
+        command,
+        reply,
+        issuing_store,
+    }
+}
+
+fn check_ky080_init(
+    witness: &Ky080Init<'_>,
+    store: &Store,
+    raw: &str,
+    canonical: &str,
+    expected_named_only: bool,
+) -> Result<(), &'static str> {
+    let reply = &witness.reply;
+    if (reply.outcome, reply.exit) != (Outcome::Ok, 0) {
+        return Err("Init did not succeed");
+    }
+    let Data::Init(reply_store_id, _, config) = &reply.data else {
+        return Err("Init reply was not typed");
+    };
+    let reply_value = config
+        .get(KY080_INSTANCE)
+        .ok_or("missing keyed Init reply")?;
+    if reply_value.as_str() != canonical {
+        return Err("wrong canonical Init reply");
+    }
+
+    let inited = store.inited.as_ref().ok_or("Store was not initialized")?;
+    let actual_store_id = inited.store_id;
+    if *reply_store_id != actual_store_id {
+        return Err("Init reply/Store identity mismatch");
+    }
+    if !std::ptr::eq(witness.issuing_store, store) {
+        return Err("Init reply/Store object mismatch");
+    }
+    let explicit = store
+        .conf
+        .store
+        .get(KY080_INSTANCE)
+        .ok_or("missing explicit Store key")?;
+    if explicit.as_str() != canonical {
+        return Err("wrong explicit Store token");
+    }
+    let (effective, source) = store
+        .conf
+        .effective(KY080_INSTANCE, Proc::Cli)
+        .ok_or("missing effective Store key")?;
+    if effective != canonical || source != crate::registry::Source::Store {
+        return Err("wrong effective Store token or origin");
+    }
+    let named_only = crate::profile::read_safelist(&store.conf, "developer");
+    if named_only != expected_named_only {
+        return Err("wrong developer safelist predicate");
+    }
+
+    let Cmd::Init { params, .. } = &witness.command else {
+        return Err("wrong command for Init witness");
+    };
+    if params.as_slice() != [format!("{KY080_INSTANCE}={raw}")] {
+        return Err("wrong explicit Init argument");
+    }
+    eprintln!(
+        "KY-080 {KY080_INSTANCE} raw={raw:?} submitted={params:?} reply={reply_value:?} \
+         explicit={explicit:?} effective={effective:?} origin={source:?} \
+         named_only={named_only} reply_store={reply_store_id:?} observed_store={actual_store_id:?}"
+    );
+    Ok(())
+}
+
 /// Every allowed value of every key ([RULES/policy-keys] §2; [CFG §9.5]): through its function, or, for a key the
 /// model reads nowhere, by the invariance of the reference stream. The values of pending rows are counted apart.
 #[test]
@@ -2152,6 +2238,18 @@ fn every_allowed_value_of_every_key() {
     assert!(tested > 400, "{tested} values tested");
     // Reported apart: 9 values of the 4 pending key rows.
     assert_eq!(pending, 9, "the values of the pending key rows");
+
+    for (raw, canonical, named_only) in [("off", "off", false), ("named-only", "named-only", true)]
+    {
+        let params = vec![format!("{KY080_INSTANCE}={raw}")];
+        let mut store = Store::new();
+        let witness = ky080_init(&mut store, 42, params);
+        assert_eq!(
+            check_ky080_init(&witness, witness.issuing_store, raw, canonical, named_only),
+            Ok(()),
+            "KY-080 {KY080_INSTANCE}={raw}"
+        );
+    }
 }
 
 // ----- policy data ----------------------------------------------------------------------------------------------------
