@@ -614,10 +614,29 @@ fn unstable_attempts_recipe_only() {
 }
 
 fn file_result(state: State, codes: &[u8], at: Option<&str>) -> FileResult {
+    let details = codes
+        .iter()
+        .map(|&code| Detail {
+            code,
+            paths: Vec::new(),
+            scores: Vec::new(),
+            git: Vec::new(),
+            n: None,
+            quote: Vec::new(),
+        })
+        .collect();
     FileResult {
-        fresh: true,
+        state,
+        details,
         at: at.map(str::to_owned),
-        ..FileResult::of(state, codes.iter().copied().map(Detail::code).collect())
+        evidence: None,
+        proposals: Vec::new(),
+        candidates: Vec::new(),
+        fresh: true,
+        committed: false,
+        committed_moves: Vec::new(),
+        guess: None,
+        sibling_exact: Vec::new(),
     }
 }
 
@@ -780,6 +799,30 @@ fn context(content: &[u8], offset: usize, width: usize) -> (&[u8], &[u8]) {
     )
 }
 
+// The fixture admits only unpadded, nontrivial ASCII lines with CRLF framing.
+fn captured_window(raw: &[u8], span: (u32, u32), width: usize) -> Vec<u8> {
+    let lines: Vec<_> = raw
+        .split_inclusive(|&byte| byte == b'\n')
+        .map(|line| line.strip_suffix(b"\r\n").expect("R4C25 raw CRLF line"))
+        .collect();
+    assert!(lines.iter().all(|&line| line == FILLER || line == NEEDLE));
+    let first = span.0 as usize - 1;
+    let last = span.1 as usize;
+    let before = &lines[first.saturating_sub(width)..first];
+    let after = &lines[last..lines.len().min(last + width)];
+
+    let mut encoded = Vec::new();
+    for side in [before, after] {
+        let count = u16::try_from(side.len()).expect("R4C25 bounded window side");
+        encoded.extend_from_slice(&count.to_le_bytes());
+    }
+    for line in before.iter().chain(after) {
+        let hash = xxhash_rust::xxh3::xxh3_64(line) as u16;
+        encoded.extend_from_slice(&hash.to_le_bytes());
+    }
+    encoded
+}
+
 fn check_selectors(
     case: &Window,
     captured: &[u8],
@@ -818,8 +861,11 @@ fn check_selectors(
     assert!(prefix.ends_with(b"\n") && suffix.starts_with(b"\n"));
     assert_eq!(stored.span_hash, Some(xxhash_rust::xxh3::xxh3_64(NEEDLE)));
 
-    let (before, after) = text::parse_window(&stored.window, consts.win).expect("stored window");
-    assert_eq!((before.len(), after.len()), (consts.win, consts.win));
+    assert_eq!(
+        stored.window,
+        captured_window(captured, case.capture_span, consts.win),
+        "R4C25 independently derived captured window sides"
+    );
     let current_hits = hits(&current);
     assert_eq!(
         current_hits
