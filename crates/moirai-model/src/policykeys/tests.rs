@@ -1821,10 +1821,177 @@ fn rights(role: &str, data: PolicyData) -> Rights {
     }
 }
 
-/// Every value of every policy-data row ([RULES/policy-keys] §6), each set by a `Schema` write on `main` (§2); the view
-/// without the row's item takes its default.
+/// Observes one Section B token on fresh selected and control branch views after its inherited effect check.
+fn check_branch_policy_row(id: &str, instance: &str, token: &str) {
+    use crate::schema::{Item, ItemKey, PolicyItem, Schema};
+
+    let trace = format!("{id} {instance} = {token}");
+    let (expected_instance, default) = match id {
+        "PV-001" => ("policy.self-claim-roles", "developer,tester"),
+        "PV-002" => ("policy.mint.role-lease", "orchestrator,owner"),
+        "PV-004" => ("policy.role.developer.mcp-write", "no"),
+        "PV-005" => ("policy.role.owner.tx", "per-statement"),
+        "PV-006" => ("policy.role.developer.fields", "files_owned"),
+        "PV-007" => ("policy.role.orchestrator.define-query", "yes"),
+        "PV-008" => ("policy.role.orchestrator.authority-owner", "yes"),
+        "PV-009" => ("edges.blocks.on-src-deleted", "flag"),
+        "PV-010" => ("edges.gates.on-src-deleted", "flag"),
+        "PV-011" => ("merge.policy.task", "none"),
+        _ => panic!("{trace}: unexpected Section B row"),
+    };
+    let (selected, control) = if id == "PV-011" {
+        ("lane/x", "main")
+    } else {
+        ("main", "lane/x")
+    };
+    assert_eq!(
+        instance, expected_instance,
+        "{trace}: {selected} before Schema: policy instance"
+    );
+    let requested = value_text(token)
+        .unwrap_or_else(|| panic!("{trace}: {selected} before Schema: expected a present token"));
+    let expected = if token == "(empty)" { "" } else { token };
+    let kind = if id == "PV-008" { "note" } else { "task" };
+
+    let mut store = store_params(&[], &[]);
+    run_ok(&mut store, tx(vec![create(kind, "trace")]), &orch());
+    run_ok(
+        &mut store,
+        Cmd::BranchCreate {
+            name: "x".into(),
+            from: Some("main".into()),
+            kind: None,
+        },
+        &orch(),
+    );
+
+    let tip = |store: &Store, branch: &str, phase: &str| {
+        store
+            .dag
+            .live(branch)
+            .and_then(|branch| branch.tip)
+            .unwrap_or_else(|| panic!("{trace}: {branch} {phase}: expected a branch tip"))
+    };
+    let key = ItemKey::Policy(instance.into());
+    let check_absent = |schema: &Schema, branch: &str, phase: &str| {
+        assert!(
+            !schema.items.contains_key(&key),
+            "{trace}: {branch} {phase}: expected raw key absence"
+        );
+    };
+    let check_effective = |schema: &Schema, branch: &str, phase: &str, expected: &str| {
+        let effective = schema
+            .policy(instance)
+            .map(str::to_owned)
+            .or_else(|| crate::policy::default_policy(instance));
+        assert_eq!(
+            effective.as_deref(),
+            Some(expected),
+            "{trace}: {branch} {phase}: effective policy"
+        );
+    };
+
+    let selected_before = tip(&store, selected, "before Schema");
+    let control_before = tip(&store, control, "before Schema");
+    for (branch, before) in [(selected, selected_before), (control, control_before)] {
+        let view = store.dag.state_at(Some(before), &store.alloc);
+        check_absent(&view.schema, branch, "before Schema");
+        check_effective(&view.schema, branch, "before Schema", default);
+    }
+
+    let reply = store.run(
+        &policy_schema(instance, requested),
+        &Ctx {
+            branch: Some(selected.into()),
+            ..orch()
+        },
+    );
+    assert_eq!(
+        reply.outcome,
+        Outcome::Ok,
+        "{trace}: {selected} Schema receipt: outcome"
+    );
+    let Data::Schema(keys) = reply.data else {
+        panic!("{trace}: {selected} Schema receipt: expected Data::Schema");
+    };
+    assert_eq!(
+        keys,
+        [format!("schema:policy:{instance}")],
+        "{trace}: {selected} Schema receipt: keys"
+    );
+    assert_eq!(
+        reply.branch.as_deref(),
+        Some(selected),
+        "{trace}: {selected} Schema receipt: branch"
+    );
+    let selected_after = tip(&store, selected, "after Schema");
+    let control_after = tip(&store, control, "after Schema");
+    assert_eq!(
+        reply.commit,
+        Some(selected_after),
+        "{trace}: {selected} Schema receipt: commit at selected tip"
+    );
+    assert_ne!(
+        selected_after, selected_before,
+        "{trace}: {selected} after Schema: selected tip did not advance"
+    );
+    assert_eq!(
+        control_after, control_before,
+        "{trace}: {control} after Schema: control tip changed"
+    );
+
+    let control_view = store.dag.state_at(Some(control_after), &store.alloc);
+    let selected_view = store.dag.state_at(Some(selected_after), &store.alloc);
+    check_absent(&control_view.schema, control, "after Schema");
+    check_effective(&control_view.schema, control, "after Schema", default);
+    if expected == default {
+        check_absent(
+            &selected_view.schema,
+            selected,
+            "after Schema default elision",
+        );
+    } else {
+        let held = Item::Policy(PolicyItem {
+            name: instance.into(),
+            value: Some(expected.into()),
+        });
+        assert_eq!(
+            selected_view.schema.items.get(&key),
+            Some(&held),
+            "{trace}: {selected} after Schema: exact raw policy item"
+        );
+    }
+    check_effective(&selected_view.schema, selected, "after Schema", expected);
+
+    if id == "PV-006" {
+        assert_eq!(
+            PolicyData::of(&control_view.schema).developer_fields,
+            ["files_owned"],
+            "{trace}: {control} after Schema: typed absent-view fields"
+        );
+    }
+    if id == "PV-008" {
+        let authority = crate::value::Value::Enum("owner".into());
+        for (branch, view, allowed) in [
+            (selected, &selected_view, expected == "yes"),
+            (control, &control_view, true),
+        ] {
+            let permits_owner = rights("orchestrator", PolicyData::of(&view.schema))
+                .value(1, view, Nid(1), "authority", &authority)
+                .is_ok();
+            assert_eq!(
+                permits_owner, allowed,
+                "{trace}: {branch} after Schema: attested note authority"
+            );
+        }
+    }
+}
+
+/// Exercises every policy-data token ([RULES/policy-keys] §6). The inherited Section B effects write on `main` (§2).
+/// The direct traces compare branch-local views. PV-003 and the PV-011 traces write on `lane/x`.
 #[test]
 fn every_value_of_every_policy_row() {
+    let mut complete_traces = 0;
     for (id, name, instance, _, values) in policy_rows() {
         for v in &values {
             let text = words(v).join(",");
@@ -2131,8 +2298,13 @@ fn every_value_of_every_policy_row() {
                 other => panic!("{id}: no test for {other}"),
             };
             assert!(ok, "{id} {name} = {v}");
+            if id != "PV-003" {
+                check_branch_policy_row(&id, &instance, v);
+                complete_traces += 1;
+            }
         }
     }
+    assert_eq!(complete_traces, 26, "complete Section B policy traces");
 }
 
 /// A `Data::Config` result names the new value; `ConfigSet` and `Init` agree on a key's effective value.
