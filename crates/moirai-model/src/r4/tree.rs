@@ -1084,6 +1084,9 @@ impl Tree {
     /// `stat` of a root-relative path under the directories' equivalence ([OS/project §5.1], §5.3).
     // spec: [OS/project §5.1]; [OS/project §5.3]
     pub fn stat(&self, path: &str) -> StatOut {
+        #[cfg(test)]
+        crate::r4::cascade::r16_ordinary_tests::record_stat(path);
+
         let Some(disk) = self.disk_spelling(path) else {
             return StatOut::Absent;
         };
