@@ -886,7 +886,7 @@ body-placement hole (measurement 6). P35's production value is `HOLE(F10-hist-co
     that run no MCP server.
   - In quiet mode the multiplier is 1 for every process kind, so the hard cap is the same everywhere.
 
-  [AR §4.5] step 12 does not say either.
+  The original [AR §4.5] step 12 omitted both distinctions.
 - **OP-17-09 (rollup measure).** "Deltas exceed 25 % of the base" ([AR §4.9]) is read as the sum of the deltas' `total_len`
   against the base's `total_len`. An alternative is rows. Bytes are what the rollup rewrites and what the page cache holds.
 - **OP-17-10 (clock basis).** Retention windows and the deletion grace are measured on the store HLC, from the `append_hlc` of
