@@ -2550,6 +2550,69 @@ mod tests {
     }
 
     #[test]
+    fn root_exited_keeps_command_end_without_drain_or_span() {
+        let mut packet = private_packet(false);
+        packet.body.extend(pair_values().into_iter().take(6));
+        let drained = analyze(&packet.bytes(), InputKind::Fixture)
+            .expect("all-drained synthetic packet parses");
+        assert_eq!(drained["lanes"][0]["owned_drain"], "confirmed");
+        assert_eq!(drained["lanes"][0]["drain"]["attributed"], true);
+        let drained_a = &drained["sources"][0];
+        assert_eq!(drained_a["id"], "pa");
+        assert_eq!(drained_a["coverage"]["span"][0], 20);
+        assert_eq!(drained_a["coverage"]["span"][1], 90);
+
+        packet.lane_a.observation = "root_exited";
+        packet.lane_a.drain_proof = "-";
+        packet.lane_a.drain = no_time("missing");
+        let summary = analyze(&packet.bytes(), InputKind::Fixture)
+            .expect("root-only synthetic packet parses");
+        let lane_a = &summary["lanes"][0];
+        assert_eq!(lane_a["terminal_bound"], true);
+        assert_eq!(lane_a["native_agreement"], "agree");
+        assert_eq!(lane_a["command_exit_claim"], 0);
+        assert_eq!(
+            lane_a["command_end"]["attributed"], true,
+            "root-only endpoint remains attributed"
+        );
+        assert_eq!(lane_a["command_end"]["reported_ns"], json!([70, 70]));
+        assert_eq!(lane_a["command_duration_ns"], json!([50, 50]));
+        assert_eq!(summary["command_overlap_ns"], json!([20, 20]));
+        assert_eq!(lane_a["collector_observation"], "root_exited");
+        assert_eq!(lane_a["owned_drain"], "root_exited");
+        assert_eq!(lane_a["drain"]["status"], "missing");
+        assert_eq!(lane_a["drain"].get("reported_ns"), Some(&json!(null)));
+        assert_eq!(lane_a["drain"]["attributed"], false);
+
+        let source_a = &summary["sources"][0];
+        assert_eq!(source_a["id"], "pa");
+        let coverage_a = &source_a["coverage"];
+        assert_eq!(coverage_a["samples"], json!([2, 2, 0, 0, 0, 0]));
+        assert_eq!(
+            coverage_a["span"],
+            json!([null, null, null, null, null, null, null, null]),
+            "root-only lane has no required span"
+        );
+        assert_eq!(coverage_a["reason_codes"], json!([0]));
+        assert_eq!(
+            summary["coverage_reason_codes"][0],
+            "missing_begin_or_drain"
+        );
+
+        let lane_b = &summary["lanes"][1];
+        assert_eq!(lane_b["owned_drain"], "confirmed");
+        assert_eq!(lane_b["drain"]["attributed"], true);
+        assert_eq!(lane_b["drain"]["reported_ns"], json!([110, 110]));
+        assert_eq!(lane_b["command_duration_ns"], json!([45, 45]));
+        assert_eq!(lane_b, &drained["lanes"][1]);
+        let source_b = &summary["sources"][1];
+        assert_eq!(source_b["id"], "pb");
+        assert_eq!(source_b["coverage"]["span"][0], 50);
+        assert_eq!(source_b["coverage"]["span"][1], 110);
+        assert_eq!(source_b["coverage"], drained["sources"][1]["coverage"]);
+    }
+
+    #[test]
     fn cutoff_survivor_pending_and_unreadable_remain_open() {
         let mut packet = Packet::new(true);
         packet.end = "budget_cutoff";
