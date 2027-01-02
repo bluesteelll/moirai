@@ -1,5 +1,8 @@
 //! Synthetic F04/F05/F16 publication fixtures and their paired native replay probes.
 
+#[cfg(test)]
+mod placement;
+
 use super::*;
 use crate::arm::{Arm, ArmError, Ticker};
 use crate::condition::Condition;
@@ -837,7 +840,7 @@ impl Drop for ReaderCloseMarker {
 
 struct ScratchDir {
     path: PathBuf,
-    files: Vec<&'static str>,
+    files: Vec<String>,
     #[cfg(test)]
     deletion_trace: Option<CleanupTrace>,
 }
@@ -866,13 +869,13 @@ impl ScratchDir {
         }
     }
 
-    fn create_file(&mut self, name: &'static str) -> io::Result<File> {
+    fn create_file(&mut self, name: &str) -> io::Result<File> {
         let file = OpenOptions::new()
             .create_new(true)
             .read(true)
             .write(true)
             .open(self.path.join(name))?;
-        self.files.push(name);
+        self.files.push(name.to_owned());
         Ok(file)
     }
 }
