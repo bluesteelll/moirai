@@ -372,3 +372,77 @@ pub(crate) fn runs(text: &str, write: bool) -> Result<(), String> {
         _ => Err(format!("does not run on the fixture store: {:?}", r.error)),
     }
 }
+
+#[test]
+fn card_2_returns_canonical_query_identity() {
+    use super::{QueryReq, view::ViewKind};
+    use crate::lq::catalog::Ty;
+
+    let st = store();
+    let context = ctx();
+    let main_tip = st
+        .dag
+        .live("main")
+        .and_then(|r| r.tip)
+        .expect("A2-2 fixture main tip");
+
+    let read = |label: &str, text: &str| {
+        let out = st
+            .query(&QueryReq::lq(text), &context)
+            .unwrap_or_else(|error| panic!("A2-2 {label} query setup failed: {error:?}"));
+        assert_eq!(out.exit, 0, "A2-2 {label} query exit");
+        assert!(
+            matches!(out.cols.as_slice(), [column] if column.as_str() == "x"),
+            "A2-2 {label} expected the single column x"
+        );
+        assert!(
+            matches!(out.types.as_slice(), [Ty::Node(_)]),
+            "A2-2 {label} expected a typed node column"
+        );
+        let [view] = out.views.as_slice() else {
+            panic!("A2-2 {label} expected one query view");
+        };
+        assert_eq!(view.kind, ViewKind::Tip, "A2-2 {label} expected a tip view");
+        assert_eq!(view.ref_name, "main", "A2-2 {label} expected the main ref");
+        assert_eq!(
+            view.branch.as_deref(),
+            Some("main"),
+            "A2-2 {label} expected main branch"
+        );
+        assert_eq!(
+            view.commit,
+            Some(main_tip),
+            "A2-2 {label} expected actual main tip"
+        );
+        eprintln!("A2-2 {label} qualified main tip {main_tip}, exit 0 and typed node column x");
+        out
+    };
+
+    let lq = read(
+        "LQ one-or-more",
+        "MATCH (x:task)-[:BLOCKS*1..]->(#51) WHERE x.unfinished RETURN x",
+    );
+    let gql = read(
+        "GQL plus",
+        "MATCH (x:task)-[:BLOCKS]->+(#51) WHERE x.unfinished RETURN x",
+    );
+    let changed_bound = read(
+        "GQL two-or-more",
+        "MATCH (x:task)-[:BLOCKS]->{2,}(#51) WHERE x.unfinished RETURN x",
+    );
+
+    assert_eq!(lq.types, gql.types, "A2-2 equivalent typed columns");
+    assert_eq!(
+        lq.types, changed_bound.types,
+        "A2-2 changed-bound typed columns"
+    );
+    assert_eq!(
+        lq.hash, gql.hash,
+        "A2-2 positive full returned query identity"
+    );
+    assert_eq!(lq.rows, gql.rows, "A2-2 equivalent typed rows");
+    assert_ne!(
+        lq.hash, changed_bound.hash,
+        "A2-2 changed bound must return a distinct full query identity"
+    );
+}
