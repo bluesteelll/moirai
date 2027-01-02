@@ -1782,19 +1782,19 @@ fn words(v: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
+fn policy_schema(name: &str, value: &str) -> Cmd {
+    Cmd::Schema {
+        items: vec![crate::schema::Item::Policy(crate::schema::PolicyItem {
+            name: name.into(),
+            value: Some(value.into()),
+        })],
+        message: String::new(),
+    }
+}
+
 /// Sets a policy-data row on `main` by a `Schema` write ([RULES/policy-keys] §2; [API §9.8]; [F08 §8.5.6]).
 fn set_policy(s: &mut Store, name: &str, value: &str) {
-    run_ok(
-        s,
-        Cmd::Schema {
-            items: vec![crate::schema::Item::Policy(crate::schema::PolicyItem {
-                name: name.into(),
-                value: Some(value.into()),
-            })],
-            message: String::new(),
-        },
-        &orch(),
-    );
+    run_ok(s, policy_schema(name, value), &orch());
 }
 
 /// The policy data of `main`'s view.
@@ -1878,10 +1878,89 @@ fn every_value_of_every_policy_row() {
                     (r.outcome == Outcome::Ok) == words(v).contains(&"orchestrator".to_string())
                 }
                 "policy.hook-label" => {
-                    v == "narrow"
-                        && crate::policy::narrowing_label("developer", true, Some("tester"))
-                            .as_deref()
-                            == Some("tester")
+                    let trace = format!("{id} {instance} = {v}");
+                    assert_eq!(v, "narrow", "{trace}: default token");
+                    let mut s = store_params(&[], &[]);
+                    run_ok(&mut s, tx(vec![create("task", "t")]), &orch());
+                    run_ok(
+                        &mut s,
+                        Cmd::BranchCreate {
+                            name: "x".into(),
+                            from: Some("main".into()),
+                            kind: None,
+                        },
+                        &orch(),
+                    );
+
+                    let tip = |store: &Store, branch: &str| {
+                        store
+                            .dag
+                            .live(branch)
+                            .and_then(|r| r.tip)
+                            .expect("seeded branch tip")
+                    };
+                    let main_before = tip(&s, "main");
+                    let lane_before = tip(&s, "lane/x");
+                    let key = crate::schema::ItemKey::Policy(instance.clone());
+                    let receipt_key = "schema:policy:policy.hook-label";
+                    let check_absent =
+                        |schema: &crate::schema::Schema, branch: &str, phase: &str| {
+                            assert!(
+                                !schema.items.contains_key(&key),
+                                "{trace}: {branch} {phase} holds {receipt_key}"
+                            );
+                        };
+                    for (branch, before) in [("main", main_before), ("lane/x", lane_before)] {
+                        let view = s.dag.state_at(Some(before), &s.alloc);
+                        check_absent(&view.schema, branch, "before Schema");
+                    }
+
+                    let reply = s.run(
+                        &policy_schema(&instance, v),
+                        &Ctx {
+                            branch: Some("lane/x".into()),
+                            ..orch()
+                        },
+                    );
+                    assert_eq!(reply.outcome, Outcome::Ok, "{trace}: Schema outcome");
+                    let Data::Schema(keys) = reply.data else {
+                        panic!("{trace}: expected Schema receipt for {receipt_key}");
+                    };
+                    assert_eq!(keys, [receipt_key], "{trace}: Schema receipt keys");
+                    assert_eq!(
+                        reply.branch.as_deref(),
+                        Some("lane/x"),
+                        "{trace}: Schema reply branch"
+                    );
+                    let lane_after = tip(&s, "lane/x");
+                    let main_after = tip(&s, "main");
+                    assert_eq!(
+                        reply.commit,
+                        Some(lane_after),
+                        "{trace}: Schema commit is the lane tip"
+                    );
+                    assert_ne!(lane_after, lane_before, "{trace}: lane tip advanced");
+                    assert_eq!(main_after, main_before, "{trace}: main tip");
+
+                    let lane_view = s.dag.state_at(Some(lane_after), &s.alloc);
+                    let main_view = s.dag.state_at(Some(main_after), &s.alloc);
+                    check_absent(&lane_view.schema, "lane/x", "after Schema");
+                    check_absent(&main_view.schema, "main", "after Schema");
+                    for (branch, view) in [("lane/x", lane_view), ("main", main_view)] {
+                        let effective = view
+                            .schema
+                            .policy(&instance)
+                            .map(str::to_owned)
+                            .or_else(|| crate::policy::default_policy(&instance));
+                        assert_eq!(
+                            effective.as_deref(),
+                            Some("narrow"),
+                            "{trace}: {branch} effective after Schema"
+                        );
+                    }
+
+                    crate::policy::narrowing_label("developer", true, Some("tester")).as_deref()
+                        == Some("tester")
                 }
                 "policy.role.<role>.mcp-write" => {
                     let mut s = store_params(&[], &[]);
