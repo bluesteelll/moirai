@@ -5,6 +5,8 @@
 //! any kind (u21 cut §3.7: the `Checkpoint` record of [`super::ckpt`]).
 
 use super::commit::Commit;
+#[cfg(test)]
+use super::commit::PlacementBodies;
 use super::enc::{DecodeError, Reader, put_u32, put_u64, put_uvar, put_vstr};
 use super::rt::{RowBatch, TreeReg};
 use super::{
@@ -317,7 +319,7 @@ pub struct Record<'a> {
     pub payload: Payload<'a>,
 }
 
-impl Record<'_> {
+impl<'a> Record<'a> {
     /// The record kind.
     pub fn kind(&self) -> u8 {
         match self.payload {
@@ -346,6 +348,14 @@ impl Record<'_> {
 
     /// Appends the payload bytes (the `SymDefs` block first).
     pub fn encode_payload(&self, out: &mut Vec<u8>) -> Result<(), String> {
+        self.encode_payload_with(out, Commit::encode)
+    }
+
+    fn encode_payload_with(
+        &self,
+        out: &mut Vec<u8>,
+        encode_commit: impl FnOnce(&Commit<'a>, &mut Vec<u8>) -> Result<(), String>,
+    ) -> Result<(), String> {
         if !self.symdefs.is_empty() {
             if matches!(self.payload, Payload::Noop(_) | Payload::ExtentHead(_)) {
                 return Err("a Noop or an ExtentHead carries no SymDefs block".into());
@@ -355,11 +365,20 @@ impl Record<'_> {
         match &self.payload {
             Payload::ExtentHead(h) => h.encode(out),
             Payload::Noop(n) => out.resize(out.len() + *n as usize, 0),
-            Payload::Commit(c) => c.encode(out)?,
+            Payload::Commit(c) => encode_commit(c, out)?,
             Payload::TreeReg(t) => t.encode(out),
             Payload::FileObs(b) => b.encode(out)?,
         }
         Ok(())
+    }
+
+    #[cfg(test)]
+    pub(super) fn placement_len(&self, bodies: &PlacementBodies) -> Result<u64, String> {
+        let mut payload = Vec::new();
+        self.encode_payload_with(&mut payload, |commit, out| {
+            commit.encode_placement(bodies, out)
+        })?;
+        Ok(record_len(payload.len(), self.group_end))
     }
 
     /// The record's length: header, payload and the trailer of a group's last record.
@@ -390,9 +409,20 @@ fn write_record(
     group_start: usize,
     seed: u64,
 ) -> Result<Option<u64>, String> {
+    write_record_with(rec, epoch, out, group_start, seed, Record::encode_payload)
+}
+
+fn write_record_with<'a>(
+    rec: &Record<'a>,
+    epoch: u64,
+    out: &mut Vec<u8>,
+    group_start: usize,
+    seed: u64,
+    encode: impl FnOnce(&Record<'a>, &mut Vec<u8>) -> Result<(), String>,
+) -> Result<Option<u64>, String> {
     let at = out.len();
     out.extend_from_slice(&[0u8; REC_HDR_LEN]);
-    rec.encode_payload(out)?;
+    encode(rec, out)?;
     let len = out.len() - at + if rec.group_end { TRAILER_LEN } else { 0 };
     let len32 = u32::try_from(len).map_err(|_| format!("a record of {len} bytes"))?;
     let hdr = RecHdr {
@@ -586,6 +616,26 @@ impl Appender {
     /// Writes `group` (records with their lsns, the last ending the group), first writing the pad and extent heads G-3
     /// asks for. The group's first lsn must be the one [`Appender::slot`] gave for its length. Returns the prelude.
     pub fn append(&mut self, group: &[Record<'_>]) -> Result<Prelude, String> {
+        self.append_with(group, Record::encode_payload)
+    }
+
+    /// Place one already-compressed Commit using the common group, extent and checksum writer.
+    #[cfg(test)]
+    pub(super) fn append_placement(
+        &mut self,
+        commit: &Record<'_>,
+        bodies: &PlacementBodies,
+    ) -> Result<Prelude, String> {
+        self.append_with(std::slice::from_ref(commit), |rec, out| {
+            rec.encode_payload_with(out, |commit, out| commit.encode_placement(bodies, out))
+        })
+    }
+
+    fn append_with<'a>(
+        &mut self,
+        group: &[Record<'a>],
+        encode: impl Fn(&Record<'a>, &mut Vec<u8>) -> Result<(), String>,
+    ) -> Result<Prelude, String> {
         let mut prelude = Prelude::new();
         let Some(first) = group.first() else {
             return Err("an empty group".into());
@@ -630,7 +680,7 @@ impl Appender {
                     self.pos()
                 ));
             }
-            if let Some(c) = write_record(rec, self.epoch, &mut self.out, gs, seed)? {
+            if let Some(c) = write_record_with(rec, self.epoch, &mut self.out, gs, seed, &encode)? {
                 self.chain = c;
             }
         }

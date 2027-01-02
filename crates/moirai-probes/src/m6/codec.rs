@@ -166,6 +166,185 @@ impl<'a> Codec<'a> for Zstd<'a> {
     }
 }
 
+/// Wire tags used by the dictionary-free synthetic placement experiment.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum PlacementCodec {
+    Lz4 = 1,
+    Zstd = 3,
+}
+
+#[cfg(test)]
+impl PlacementCodec {
+    pub(crate) fn tag(self) -> u8 {
+        self as u8
+    }
+
+    pub(crate) fn encoder<'a>(self, max_input: usize) -> Box<dyn Codec<'a> + 'a> {
+        let kind = match self {
+            Self::Lz4 => CodecKind::Lz4,
+            Self::Zstd => CodecKind::Zstd,
+        };
+        make(kind, &[], max_input)
+    }
+
+    pub(crate) fn inspect(self, data: &[u8], raw_len: usize) -> Result<Wire, String> {
+        match self {
+            Self::Lz4 => lz4_wire(data, raw_len),
+            Self::Zstd => zstd_wire(data, raw_len),
+        }
+    }
+}
+
+/// What an independent walk of the stored bytes can substantiate.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Wire {
+    Lz4 { max_offset: u16 },
+    Zstd { window: u64 },
+}
+
+#[cfg(test)]
+fn take_wire<'a, const N: usize>(bytes: &mut &'a [u8]) -> Option<&'a [u8; N]> {
+    let (head, rest) = bytes.split_first_chunk()?;
+    *bytes = rest;
+    Some(head)
+}
+
+#[cfg(test)]
+fn lz4_length(bytes: &mut &[u8], mut len: usize) -> Result<usize, String> {
+    if len == 15 {
+        loop {
+            let &[byte] = take_wire(bytes).ok_or("truncated LZ4 length")?;
+            len = len
+                .checked_add(usize::from(byte))
+                .ok_or("LZ4 length overflow")?;
+            if byte != 255 {
+                break;
+            }
+        }
+    }
+    Ok(len)
+}
+
+#[cfg(test)]
+fn lz4_wire(mut bytes: &[u8], raw_len: usize) -> Result<Wire, String> {
+    let (mut output, mut max_offset) = (0usize, 0u16);
+    let mut last_match_start = None;
+    loop {
+        let &[token] = take_wire(&mut bytes).ok_or("missing LZ4 sequence")?;
+        let literals = lz4_length(&mut bytes, usize::from(token >> 4))?;
+        bytes = bytes.get(literals..).ok_or("truncated LZ4 literals")?;
+        output = output.checked_add(literals).ok_or("LZ4 length overflow")?;
+        if output > raw_len {
+            return Err("LZ4 decoded length exceeds the descriptor".into());
+        }
+        if bytes.is_empty() {
+            if output != raw_len {
+                return Err("LZ4 decoded length differs from the descriptor".into());
+            }
+            // The final token describes literals only. The block end conditions
+            // below apply only when an earlier sequence contained a match.
+            if let Some(start) = last_match_start {
+                if literals < 5 {
+                    return Err(
+                        "LZ4 final sequence has fewer than five literals after a match".into(),
+                    );
+                }
+                if output - start < 12 {
+                    return Err(
+                        "LZ4 last match starts fewer than twelve bytes before the end".into(),
+                    );
+                }
+            }
+            return Ok(Wire::Lz4 { max_offset });
+        }
+        let offset = u16::from_le_bytes(*take_wire(&mut bytes).ok_or("truncated LZ4 offset")?);
+        if offset == 0 || usize::from(offset) > output {
+            return Err("LZ4 offset is outside this body's history".into());
+        }
+        max_offset = max_offset.max(offset);
+        last_match_start = Some(output);
+        let length = lz4_length(&mut bytes, usize::from(token & 15))?;
+        output = output
+            .checked_add(length)
+            .and_then(|n| n.checked_add(4))
+            .ok_or("LZ4 length overflow")?;
+    }
+}
+
+#[cfg(test)]
+fn zstd_wire(mut bytes: &[u8], raw_len: usize) -> Result<Wire, String> {
+    let magic = u32::from_le_bytes(*take_wire(&mut bytes).ok_or("truncated zstd magic")?);
+    if (0x184d_2a50..=0x184d_2a5f).contains(&magic) {
+        return Err("skippable zstd frame".into());
+    }
+    if magic != 0xfd2f_b528 {
+        return Err("wrong zstd frame magic".into());
+    }
+    let &[descriptor] = take_wire(&mut bytes).ok_or("missing zstd frame descriptor")?;
+    if descriptor & 0x18 != 0 {
+        return Err("reserved zstd frame descriptor bits".into());
+    }
+    let single_segment = descriptor & 0x20 != 0;
+    let window = if single_segment {
+        None
+    } else {
+        let &[descriptor] = take_wire(&mut bytes).ok_or("missing zstd window descriptor")?;
+        let base = 1u64 << (10 + (descriptor >> 3));
+        Some(base + base / 8 * u64::from(descriptor & 7))
+    };
+    let dictionary_len = [0, 1, 2, 4][usize::from(descriptor & 3)];
+    let (dictionary, rest) = bytes
+        .split_at_checked(dictionary_len)
+        .ok_or("truncated zstd dictionary ID")?;
+    if dictionary.iter().any(|&byte| byte != 0) {
+        return Err("nonzero zstd dictionary ID".into());
+    }
+    bytes = rest;
+    let size_len = match descriptor >> 6 {
+        0 => usize::from(single_segment),
+        1 => 2,
+        2 => 4,
+        _ => 8,
+    };
+    if size_len != 0 {
+        let (size, rest) = bytes
+            .split_at_checked(size_len)
+            .ok_or("truncated zstd content size")?;
+        bytes = rest;
+        let mut content = [0; 8];
+        content[..size_len].copy_from_slice(size);
+        let content = u64::from_le_bytes(content) + if size_len == 2 { 256 } else { 0 };
+        if content != raw_len as u64 {
+            return Err("zstd frame content size differs from the descriptor".into());
+        }
+    }
+    loop {
+        let &[a, b, c] = take_wire(&mut bytes).ok_or("truncated zstd block header")?;
+        let header = u32::from_le_bytes([a, b, c, 0]);
+        let size = (header >> 3) as usize;
+        let stored = match (header >> 1) & 3 {
+            0 | 2 => size,
+            1 => 1,
+            _ => return Err("reserved zstd block type".into()),
+        };
+        bytes = bytes.get(stored..).ok_or("truncated zstd block")?;
+        if header & 1 != 0 {
+            break;
+        }
+    }
+    if descriptor & 4 != 0 {
+        bytes = bytes.get(4..).ok_or("truncated zstd content checksum")?;
+    }
+    if !bytes.is_empty() {
+        return Err("trailing bytes after one zstd frame".into());
+    }
+    Ok(Wire::Zstd {
+        window: window.unwrap_or(raw_len as u64),
+    })
+}
+
 /// A codec of `kind` for inputs of at most `max_input` bytes; `lz4d` takes `dict`.
 pub fn make<'a>(kind: CodecKind, dict: &[u8], max_input: usize) -> Box<dyn Codec<'a> + 'a> {
     match kind {
