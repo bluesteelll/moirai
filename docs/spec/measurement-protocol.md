@@ -55,11 +55,13 @@ Normative words are [F01 §2.1]'s. This file is cited `[MP §x]` (open point 13)
 
 | Host kind | What it is | What it may decide |
 |---|---|---|
-| `laptop` | the owner's machine ([60 §5.1]): Ryzen 9 5900HS, 16 GB, consumer NVMe without power-loss protection, NTFS, Windows 11, Defender real-time protection on | every timing, memory and Windows-behaviour gate, every M0 decision of [60 §5.2] and every exit decision |
+| `laptop` | the owner's designated reference machine ([60 §5.1]): Ryzen 9 9950X3D desktop, 32 GB RAM, Windows 11, NTFS measurement volume, Defender real-time protection on | every timing, memory and Windows-behaviour gate, every M0 decision of [60 §5.2] and every exit decision |
 | `hosted` | a GitHub-hosted Windows runner (`noise.yml`, [PLAN §3.2] WP-51) | nothing: its noise band is reported, and a hosted runner never decides a timing gate ([60 §5.1]); `pr.yml` runs no timing, RAM, floor, crash or kill gate ([PLAN §3.2] WP-04) |
 
 Laptop runs are made in windows agreed with the owner ([PLAN §5] V4), never during the owner's benchmark windows
 ([60 §5.1], [02 §9]).
+
+The `laptop` host kind remains the record and runner identifier for the owner's designated reference machine. Historical runs on the Ryzen 9 5900HS laptop (16 GB, consumer NVMe without power-loss protection) retain that physical provenance.
 
 ### 2.2 The Windows build and the Defender versions
 
