@@ -815,7 +815,7 @@ SQLite would have been an independent implementation; the model is written from 
 
 ### 5.1 Conditions, instruments and the measurement protocol
 
-The owner's machine [05 §2]: Ryzen 9 5900HS, 16 GB (≈ 1.8 GB free with 16 agent processes resident [M]), consumer NVMe without power-loss protection, NTFS, Windows 11, Defender real-time on. The **measurement protocol** below is written and frozen at M0 [61 M-6]; every exit criterion that concerns time, memory or Windows behaviour is measured under it on the owner's machine, in windows agreed with the owner and never during his benchmark windows [02 §9]; nightly regression runs use the same protocol on the same machine, in owner-granted agent-free windows (profile L, [AR §11] #34).
+The current reference host for deciding measurements is the owner's designated machine in [MP §2.1]. The earlier Ryzen 9 5900HS laptop [05 §2] had 16 GB of RAM and consumer NVMe without power-loss protection, used NTFS and Windows 11, and ran with Defender real-time protection on. It had ≈ 1.8 GB free with 16 agent processes resident [M]. The **measurement protocol** below is written and frozen at M0 [61 M-6]; every exit criterion that concerns time, memory or Windows behaviour is measured under it on the owner's machine, in windows agreed with the owner and never during his benchmark windows [02 §9]; nightly regression runs use the same protocol on the same machine, in owner-granted agent-free windows (profile L, [AR §11] #34).
 
 | Element | Protocol |
 |---|---|
@@ -826,7 +826,7 @@ The owner's machine [05 §2]: Ryzen 9 5900HS, 16 GB (≈ 1.8 GB free with 16 age
 | **RSS** | Peak private bytes (`GetProcessMemoryInfo`, `PeakPagefileUsage`) read at process exit, with the heap-only high-water mark reported beside it; for the MCP server also the **steady state** at the end of a scripted session; aggregates summed over every moirai process in the 16-session fixture; a VMMap breakdown (private, page tables, shareable) per process kind at M0 and M11; peak working set reported, not gated ([71 RAM-M2, RAM-m9]). |
 | **Counts** | Flushes per commit, bytes read on open and log bytes appended by read verbs are counted by the `Vfs` instrumentation, not inferred from time. |
 | **Spawn** | `hyperfine -N --warmup 5`, direct and through the agent's Git-Bash wrapper. |
-| **Noise band** | For every gated quantity, the run-to-run spread of the 5 repetitions on the laptop and on the hosted runners is measured at M0 (item 16); a nightly regression beyond the band blocks; an exit decision uses the laptop's value (a hosted runner never decides a timing gate). |
+| **Noise band** | For every gated quantity, the run-to-run spread of the 5 repetitions on the designated reference host in [MP §2.1] and on the hosted runners is measured at M0 (item 16); a nightly regression beyond the band blocks; an exit decision uses the qualifying value from the designated reference host in [MP §2.1] (a hosted runner never decides a timing gate). |
 
 ### 5.2 M0 measurements and what each decides
 
