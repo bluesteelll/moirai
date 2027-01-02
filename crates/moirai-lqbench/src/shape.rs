@@ -6,7 +6,7 @@ use crate::input::{
     AcrossBody, BlockersBody, Body, ChangesBody, ConflictBody, DeletionDisplay, DetailBody,
     DetailField, DetailRow, DiffBody, DiffChange, DiffDisplayContent, DiffDropped, DropReason,
     Flag, HistoryBody, HistoryDisplayContent, HistoryPrefix, HistoryRows, LinksAction, LinksBody,
-    LoadResult, NodeRow, Row, Shape, Value, ViolationBody, kind_keys,
+    LinksState, LoadResult, NodeRow, Row, Shape, Value, ViolationBody, kind_keys,
 };
 use crate::value::{
     contains_display_control, quote, quote_compact_title, render_text, render_value, write_marked,
@@ -695,6 +695,14 @@ fn render_changes(changes: &ChangesBody) -> String {
     out
 }
 
+fn r16_missing_principal_text(state: LinksState, code: u64) -> Option<&'static str> {
+    match (state, code) {
+        (LinksState::Missing, 44) => Some("not representable on this OS"),
+        (LinksState::Missing, 45) => Some("unrepresentable path"),
+        _ => None,
+    }
+}
+
 fn render_links(links: &LinksBody) -> String {
     let mut out = String::new();
     let mut has_evidence = false;
@@ -712,7 +720,11 @@ fn render_links(links: &LinksBody) -> String {
             if index != 0 {
                 out.push_str(" | ");
             }
-            out.push_str(&part.text);
+            if let Some(text) = r16_missing_principal_text(row.state, part.code) {
+                out.push_str(text);
+            } else {
+                out.push_str(&part.text);
+            }
         }
         match row.action {
             None => {}
