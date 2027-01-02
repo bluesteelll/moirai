@@ -3133,6 +3133,37 @@ fn links_supplied_r16_detail_bytes() {
     );
 }
 
+fn assert_r16_missing_detail(code: u64, supplied: &str, principal: &str) {
+    let row = supplied_link(
+        LinksHandle::File(705),
+        LinksState::Missing,
+        "notes/r16/on-this-os.md",
+        None,
+        &[(code, supplied), (46, "nothing written")],
+        None,
+    );
+    let result = render(&typed_links(1461, LinksSource::Standalone, vec![row]));
+    let expected = format!(
+        "branch: lane/links | rev 1461 | 1 row\n\
+         #705  missing               notes/r16/on-this-os.md  {principal} | nothing written\n"
+    );
+    assert_rendered_text(&format!("R-16 Missing part {code}"), &result, &expected);
+}
+
+#[test]
+fn links_r16_missing_detail_44_overrides_45_text() {
+    let supplied = "unrepresentable path";
+    assert_r16_missing_detail(44, supplied, "not representable on this OS");
+    assert_r16_missing_detail(45, supplied, "unrepresentable path");
+}
+
+#[test]
+fn links_r16_missing_detail_45_overrides_44_text() {
+    let supplied = "not representable on this OS";
+    assert_r16_missing_detail(45, supplied, "unrepresentable path");
+    assert_r16_missing_detail(44, supplied, "not representable on this OS");
+}
+
 #[test]
 fn links_supplied_r16_trash_detail_golden_bytes() {
     let spellings = ["in the Recycle Bin", "in the trash"];
