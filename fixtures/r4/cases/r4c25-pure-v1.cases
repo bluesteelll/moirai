@@ -1,0 +1,70 @@
+r4c25-pure-v1
+
+%% case stable-split-crlf-bom-final-sub
+%% kind content-read
+%% body hex EF BB BF 61 0D 0A 62 0D 0A 1A
+%% stat-size 10
+%% limits 131072 1024
+%% attempt1-meta 10 100 10 100
+%% plans whole split 1 1 1 2 1 2 1 1
+%% trace 1 2 1 8
+%% expect available text
+%% stats 2 0 0 5 0
+%% norm hex EF BB BF 61 0A 62 0A 1A
+%% atext hex 61 0A 62 0A 1A
+%% lines 3 3
+%% end
+
+%% case two-unstable-attempts
+%% kind content-read
+%% body-ref stable-split-crlf-bom-final-sub
+%% stat-size 10
+%% limits 131072 1024
+%% attempt1-meta 10 100 10 101
+%% attempt2-meta 10 200 10 201
+%% plans whole split 1 1 1 2 1 2 1 1
+%% trace 2 2 1 8
+%% expect unavailable unstable
+%% end
+
+%% case frontier-budget-propagation
+%% kind file-fallback
+%% own-path absent
+%% lookup linux e3 eligible
+%% frontier exhausted work-pending no-found no-exclusion
+%% source e3 unavailable budget
+%% other-sources none
+%% trace 0 0 0 0
+%% expect unverified budget 53
+%% end
+
+%% case content-byte-limit-exceeded
+%% kind content-admission
+%% body repeat 131073 78
+%% stat-size 131073
+%% limits 131072 1024
+%% trace 0 0 0 0
+%% expect unavailable size
+%% end
+
+%% case available-window-wins-no-occurrence
+%% kind anchor-resolution
+%% path project:r4c25-window-choice.txt
+%% limits 131072 1024
+%% capture-body lines 70*w 1*needle 16*w
+%% capture-stat-size 5684
+%% capture-meta 5684 100 5684 100
+%% capture-plans whole byte
+%% capture-trace 1 2 1 5684
+%% capture-span 71 71
+%% stored-occurrence -
+%% current-body lines 1*w 1*needle 33*w 1*needle 32*w 1*needle 1*w
+%% current-stat-size 4446
+%% current-meta 4446 200 4446 200
+%% current-plans whole byte
+%% current-trace 1 2 1 4446
+%% exact-hits 2 36 69
+%% context-scores 1 1 1
+%% window-outcome decisive 36
+%% expect moved ok - - 36 36
+%% end

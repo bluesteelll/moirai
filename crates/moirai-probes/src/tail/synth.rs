@@ -1084,6 +1084,28 @@ fn group_measures(group: &[Record<'_>]) -> Result<(u64, u64, u64, u64, u64, u64)
 
 /// Generates the tail of `t`; keeps every record when `keep` is set.
 pub fn generate(t: &Target, keep: bool) -> Result<Tail, String> {
+    generate_with_bodies(t, keep, None)
+}
+
+/// Build one immutable logical workload with the stock base, operations, runtime cadence and placement.
+/// The ordered text source sets the number of commits and bypasses the m10 grid's C2 admission.
+#[cfg(test)]
+pub(super) fn generate_placement(t: &Target, texts: &[&str]) -> Result<Tail, String> {
+    if texts.is_empty() || t.clause != Clause::Body {
+        return Err("placement needs a nonempty body-family workload".into());
+    }
+    let bodies = texts
+        .iter()
+        .map(|text| Commit::normalize_placement_text(text))
+        .collect::<Result<Vec<_>, _>>()?;
+    generate_with_bodies(t, true, Some(&bodies))
+}
+
+fn generate_with_bodies(
+    t: &Target,
+    keep: bool,
+    bodies: Option<&[Vec<u8>]>,
+) -> Result<Tail, String> {
     let p = t.params;
     let geo = p.geometry();
     let mut rng = Rng(t.seed ^ 0x6D31_305F_7461_696C);
@@ -1183,7 +1205,41 @@ pub fn generate(t: &Target, keep: bool) -> Result<Tail, String> {
         let plan = if settle {
             None
         } else {
-            Some(g.plan(hdr, ops_left))
+            let mut plan = g.plan(hdr, ops_left);
+            if let Some(bodies) = bodies {
+                let data = &bodies[g.commits as usize];
+                let hash = blake3_16(data);
+                let existing = plan
+                    .ops
+                    .iter()
+                    .position(|op| matches!(op, Planned::SetBody { .. }));
+                if let Some(i) =
+                    existing.filter(|&i| g.node(plan.ops[i].owner()).body != Some(hash))
+                {
+                    plan.ops[i] = Planned::SetBody {
+                        id: plan.ops[i].owner(),
+                        data: data.clone(),
+                    };
+                } else {
+                    let id = (1..g.next_id)
+                        .find(|&id| {
+                            g.live(id)
+                                && g.node(id).body != Some(hash)
+                                && plan.ops.iter().all(|op| op.owner() != id)
+                        })
+                        .ok_or("no live owner for synthetic placement body")?;
+                    let op = Planned::SetBody {
+                        id,
+                        data: data.clone(),
+                    };
+                    if let Some(i) = existing {
+                        plan.ops[i] = op;
+                    } else {
+                        plan.ops.push(op);
+                    }
+                }
+            }
+            Some(plan)
         };
         let creates = plan.as_ref().map_or(0, |p| {
             p.ops
@@ -1257,7 +1313,7 @@ pub fn generate(t: &Target, keep: bool) -> Result<Tail, String> {
         };
         // A tail holds at least one commit: when the first alone passes the threshold, the tail is that commit
         // (a writer's own commit may take a tail past its threshold, [F17 §5.2]).
-        if over && m.commits > 0 {
+        if bodies.is_none() && over && m.commits > 0 {
             refused = Some(next);
             break;
         }
@@ -1276,10 +1332,14 @@ pub fn generate(t: &Target, keep: bool) -> Result<Tail, String> {
             records.extend(prelude);
             records.extend(group);
         }
-        let done = match t.clause {
-            Clause::Ops => m.ops >= t.threshold,
-            Clause::Body => m.body_bytes >= t.threshold,
-            _ => false,
+        let done = if let Some(bodies) = bodies {
+            m.commits == bodies.len() as u64
+        } else {
+            match t.clause {
+                Clause::Ops => m.ops >= t.threshold,
+                Clause::Body => m.body_bytes >= t.threshold,
+                _ => false,
+            }
         };
         if done {
             break;
@@ -1290,7 +1350,7 @@ pub fn generate(t: &Target, keep: bool) -> Result<Tail, String> {
             ));
         }
     }
-    if m.rt_bytes > t.rt_cap() {
+    if bodies.is_none() && m.rt_bytes > t.rt_cap() {
         return Err(format!(
             "rt_bytes {} would pass C2's bound {} (F17 §5.2): the generator refuses this target",
             m.rt_bytes,

@@ -45,6 +45,9 @@ pub use inv::*;
 mod props;
 
 #[cfg(test)]
+mod r4c25_pure;
+
+#[cfg(test)]
 mod replays;
 
 #[cfg(test)]

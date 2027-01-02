@@ -22,6 +22,7 @@ NFD(X) = X for every other scalar value. Every value is synthetic: no owner data
 | `cases/paths.cases` | 137 | P1–P12 of [OS/path §3] over data: `RelPath` and `AbsPath` grammars with their `PathError`, P12's lexical form, the CLI boundary, P3's stored spelling, P7, P5's portability issues, `representable` per OS, P8's symlink `oid`, P9's keys and lookup order, P11 (a) query file names and P11 (b) ref-name rules |
 | `cases/fold.cases` | 37 | `fold_v1` over the examples of [F20 §3.1] and the Unicode edge cases (folding that changes a combining class, canonical ordering, singletons, Hangul, supplementary planes, unassigned code points); `ceq` |
 | [`cases/r4c25-ordinary-anchor-window-cap-v1.cases`](cases/r4c25-ordinary-anchor-window-cap-v1.cases) | 4 | Ordinary live resolution of tied exact quotes with a stored window, over and at `files.max-line-hashes`, with and without a stored occurrence |
+| [`cases/r4c25-pure-v1.cases`](cases/r4c25-pure-v1.cases) | 5 | Four finite typed projections and one grammar-only case for R-12/I-F10. The case records carry declarative source recipes. |
 
 `.gitattributes` gives `fixtures/** -text`: every byte of these files is kept as written.
 
@@ -189,6 +190,7 @@ The fixture column of these rows can cite (R-SPEC fills the column):
 | R-12 (I-F8, R4C-23 ordinary stored paths and moves) | [`fixtures/r4/if8-stored-path-moves-v1.cases`](if8-stored-path-moves-v1.cases) (11 typed cases, F18 §2.8 and F08 §§5.4.1–5.4.2) |
 | R-12 (I-F9, R4C-24 ordinary anchor capture) | [Case corpus](#case-corpus) in `fixtures/r4/INDEX.md` (16 typed cases, F18 §2.9). Strict whole-child coverage awaits acceptance of the required observations and reader evidence. |
 | R-12 (I-F10, R4C-25 ordinary anchor window cap) | [Ordinary anchor window cap](#ordinary-anchor-window-cap-r4c-25) and [`fixtures/r4/cases/r4c25-ordinary-anchor-window-cap-v1.cases`](cases/r4c25-ordinary-anchor-window-cap-v1.cases) (four typed cases, F20 §6.2 and F18 §§4.3–4.4, 4.6). |
+| R-12 (I-F10, R4C-25 finite pure assertions) | [Finite pure assertions](#r4c-25-finite-pure-assertions) and [`fixtures/r4/cases/r4c25-pure-v1.cases`](cases/r4c25-pure-v1.cases) (four finite typed projections and one grammar-only case). |
 
 ## 4. Findings and gaps
 
@@ -633,6 +635,32 @@ and non-empty window, hint miss, both exact hits, the context tie, the
 evaluated window tie at the cap and all four typed outcomes. If any of
 those checks fail, stop the carry-forward and return the evidence to R-FIX
 for a new approved cut.
+
+## R4C-25 finite pure assertions
+
+[`cases/r4c25-pure-v1.cases`](cases/r4c25-pure-v1.cases) contains five synthetic cases for R-12/I-F10. Paired WP-92 evidence covers four finite typed observations and one grammar check. Source sizes, metadata, delivery plans and traces in the file are declarative recipes for a future read-boundary check.
+
+### Fixture grammar
+
+- ASCII without a BOM, LF only and one final LF. The header is `r4c25-pure-v1`. Exactly one blank line precedes each of the five `%% case` records in file order. Each directive occurs once with the order and arity given in the checked-in record. Each field boundary is one ASCII space. There is no padding, tab, comment, escape or trailing record. Reject unknown or duplicate cases or fields, noncanonical framing and trailing bytes. Bound the file to 4,096 bytes and each physical line to 128 bytes before parsing.
+- All decimal fields are canonical unsigned decimal with up to six digits and no leading zero except `0`. Stat sizes, handle sizes, byte counts and expanded raw bodies are bounded by 131,073 bytes. Both configuration limits are fixed within these records, `131072 1024` in the order `files.max-read-bytes files.max-line-hashes`. Metadata times are seconds from the same clock, in `0..255`. A `*-meta` tuple supplies size and last-write time before pass 1 and size and last-write time after pass 2. A `stat-size` field declares a separate size input in the source recipe.
+- `hex` takes up to ten bytes, each written as two uppercase hex digits. `repeat` takes one positive count and one hex byte. `lines` takes up to seven `count*token` components, each with a positive count at most 87, checked total at most 87. Expand `w` to 64 ASCII `w` bytes and `needle` to those six ASCII bytes, appending `0D 0A` to every line. The only `body-ref` is the backward reference from `two-unstable-attempts` to `stable-split-crlf-bom-final-sub`. The referencing row has its own metadata and plans. Check bounded counts, expanded lengths, stat agreement and plan length before allocating a body or creating a delivery schedule.
+- `whole` declares one delivery of the body per pass. `split` declares the eight positive lengths in the records, each at most two, whose checked sum equals the body length. `byte` declares one byte per delivery in raw offset order. A `*-trace` or `trace` tuple declares attempts, passes per attempt, nonempty whole deliveries per pass and nonempty segmented deliveries per pass, bounded by `2 2 1 5684`. Its all-zero form declares no content attempt. The paired grammar checks interpret these fields as recipe data.
+- `stats` lists CRLF, lone CR, NUL, printable and nonprintable counts in that order, each in `0..10`. `lines` used for an expectation lists total then non-trivial line counts, each in `0..10`. `capture-span` and a present selected span use 1-based inclusive endpoints in `1..87`. The only optional-field marker is `-`. `exact-hits` and `context-scores` each supply three values in hit-offset order. The context scores are the closed tuple `1 1 1`. File budget detail is decimal `53`. Kind, lookup, own-path, frontier, source, other-sources, window-outcome and expectation token forms are closed to the forms in the five records. The anchor expectation orders anchor state, link state, principal anchor detail token and code, and selected first and last line.
+
+### Paired finite observations
+
+| Case | Asserted observation |
+| --- | --- |
+| `stable-split-crlf-bom-final-sub` | Whole ten-byte input gives stats `2 0 0 5 0`, text classification, normalized bytes `EF BB BF 61 0A 62 0A 1A`, anchor text `61 0A 62 0A 1A`, and three total and three non-trivial lines. The split lengths are a checked recipe. |
+| `two-unstable-attempts` | Grammar only. Check the ten-byte backward reference, both size and timestamp tuples, whole/split plans and declared trace `2 2 1 8`. `unavailable unstable` is the declared future source outcome. |
+| `frontier-budget-propagation` | With the own path absent, an eligible Linux E3 lookup and no other deciding source, supply typed E3 `Unavailable(budget)` from the declared frontier. Assert the typed result `unverified`, principal detail `budget` (53), and absent candidate, target, rebind or proposal where represented. The completed/no-match control yields `missing` with applicable reasons `no-candidate` (37) and `nothing-written` (46). |
+| `content-byte-limit-exceeded` | The resident 131,073-byte input at limit 131,072 yields typed `size` (58). A relaxed cap admits the same resident input and returns the exact full `78` byte sequence. The independent stat and all-zero trace are recipe fields. |
+| `available-window-wins-no-occurrence` | Use selectors from canonical capture of the ordinary live span-watched quote at line 71. Resolve the whole current file with its original identity and without Git. Assert anchor `moved`, span 36–36, absent score and principal anchor detail, link `ok`, file detail `changed` (1) and exactly one outward row for the captured task/file with states `ok,moved,ok`. |
+
+Capture uses 5,684 raw bytes across 87 lines and one exact quote at line 71, with a nonempty stored window and absent occurrence. Current uses 4,446 raw bytes across 70 lines, so its original hint misses. Exact hits 2, 36 and 69 tie at context score 1. Their before/after LCS lengths are `(1, WIN)`, `(WIN, WIN)` and `(WIN, 1)`. The middle score is 1 and the margin over the runner-up is 7/16 at `WIN=8` or 15/32 at `WIN=16`. Both clear 1/5. Carry-forward requires the owning revalidation of capture, stored selectors, context tie, caps and winner under the accepted WP-76/WP-81a profile. The existing [over-cap absent-occurrence case](#ordinary-anchor-window-cap-r4c-25) uses distinct bodies and observes `unverified`, `size` (58) and an absent span when 1,025 current lines exceed the cap of 1,024.
+
+The remaining evidence covers actual segmented delivery and stable metadata, retry and source-side instability, independent admission before opening or reading content, production of the typed E3 exhaustion and separately identified generated totality. F20 §1.5 and F18 §§4.3–4.4 and 4.6 state the normative anchor reason mappings. The two content-boundary recipes supply no observation of those mappings. The full I-F10 join remains open.
 
 ## R4C-11 ordinary settle revision guard
 
