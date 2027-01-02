@@ -650,6 +650,75 @@ impl RootPrep<'_> {
     }
 }
 
+enum RelativeRequest<'a> {
+    Planned,
+    Conflict(&'a [Side; 2]),
+    PathClaim,
+    Ordinary,
+}
+
+enum ResolutionRoute<'a, 'fs> {
+    Status(State, u8),
+    Absolute,
+    Unrepresentable,
+    Relative {
+        dir: &'a str,
+        tree: &'fs Tree,
+        request: RelativeRequest<'a>,
+    },
+}
+
+fn resolution_route<'a, 'fs>(
+    f: &'a FileNode,
+    fs: &'fs Fs,
+    tree_root: &'a str,
+    p: &'a Params,
+) -> ResolutionRoute<'a, 'fs> {
+    // Step 0: eligibility and status.
+    if f.tombstone {
+        return ResolutionRoute::Status(State::Deleted, 31);
+    }
+    if f.status == FileStatus::Removed {
+        return ResolutionRoute::Status(State::Deleted, 30);
+    }
+    if !p.eligible {
+        return ResolutionRoute::Status(State::Unverified, 56);
+    }
+    let dir = match f.root.as_str() {
+        "project" => tree_root,
+        "abs" => return ResolutionRoute::Absolute,
+        name => match p.named_roots.get(name) {
+            Some(dir) => dir,
+            None => return ResolutionRoute::Status(State::Unverified, 60),
+        },
+    };
+    let Some(tree) = fs.trees.get(dir) else {
+        return ResolutionRoute::Status(State::Unverified, 56);
+    };
+    let request = if f.status == FileStatus::Planned {
+        RelativeRequest::Planned
+    } else if let Some(sides) = f.conflict.as_deref() {
+        RelativeRequest::Conflict(sides)
+    } else if f.path_claim {
+        RelativeRequest::PathClaim
+    } else {
+        // [F20 §4.9]: deny an unrepresentable ordinary path before preparing the root.
+        if !f
+            .path
+            .split('/')
+            .all(|segment| representable(tree.os, segment))
+        {
+            return ResolutionRoute::Unrepresentable;
+        }
+        RelativeRequest::Ordinary
+    };
+    ResolutionRoute::Relative { dir, tree, request }
+}
+
+fn ordinary_path_denial() -> FileResult {
+    FileResult::of(State::Missing, vec![Detail::code(44), Detail::code(46)])
+}
+
 /// The shared inputs of the resolutions of one command in one tree ([`RootPrep`] per root): the view, the trees, the git
 /// history with its memo ([`Hist`]) and the tree's HEAD, and the runtime rows.
 pub struct Prep<'a> {
@@ -697,24 +766,18 @@ impl<'a> Prep<'a> {
         (self.hist.as_ref(), self.head)
     }
 
-    /// The prepared root `name` whose tree is `dir`; `None` when the tree does not exist.
-    fn root(&self, name: &str, dir: &str) -> Option<Rc<RootPrep<'a>>> {
+    /// The prepared root `name` bound to the tree at `dir`.
+    fn root(&self, name: &str, dir: &str, tree: &'a Tree) -> Rc<RootPrep<'a>> {
         let key = (name.to_string(), dir.to_string());
         if let Some(r) = self.roots.borrow().get(&key) {
-            return Some(Rc::clone(r));
+            return Rc::clone(r);
         }
-        let tree = self.fs.trees.get(dir)?;
         let git = name == "project" && self.hist.is_some();
         let tau = match (git, &self.hist, self.head) {
             (true, Some(h), Some(head)) => Some(h.repo.tau(head)),
             _ => None,
         };
-        let ignore: BTreeMap<String, Vec<u8>> = tree
-            .files
-            .iter()
-            .filter(|(k, _)| k.as_str() == ".gitignore" || k.ends_with("/.gitignore"))
-            .map(|(k, v)| (k.clone(), v.bytes.clone()))
-            .collect();
+        let ignore = ignore_inputs(tree);
         let mut holders: BTreeMap<String, Vec<u32>> = BTreeMap::new();
         let mut id_holders: BTreeMap<FileId, Vec<u32>> = BTreeMap::new();
         for g in self.view.files.iter().filter(|g| {
@@ -742,33 +805,31 @@ impl<'a> Prep<'a> {
             moves: RefCell::new(BTreeMap::new()),
         });
         self.roots.borrow_mut().insert(key, Rc::clone(&r));
-        Some(r)
+        r
     }
 
     /// Resolves one file node ([`resolve_file`]) with the prepared inputs.
     // spec: [40 §4.3]; [40 §4.4]; [40 §5.2]; [F20 §5]; [F18 §2.10] I-F10
     pub fn resolve(&self, f: &FileNode, p: &Params) -> FileResult {
-        // Step 0: eligibility and status.
-        if f.tombstone {
-            return FileResult::of(State::Deleted, vec![Detail::code(31)]);
-        }
-        if f.status == FileStatus::Removed {
-            return FileResult::of(State::Deleted, vec![Detail::code(30)]);
-        }
-        if !p.eligible {
-            return FileResult::of(State::Unverified, vec![Detail::code(56)]);
-        }
-        let root = match f.root.as_str() {
-            "project" => self.tree_root.to_string(),
-            "abs" => return resolve_abs(f, self.fs, p),
-            name => match p.named_roots.get(name) {
-                Some(r) => r.clone(),
-                None => return FileResult::of(State::Unverified, vec![Detail::code(60)]),
-            },
+        let route = resolution_route(f, self.fs, self.tree_root, p);
+        self.resolve_routed(f, p, route)
+    }
+
+    fn resolve_routed(
+        &self,
+        f: &FileNode,
+        p: &Params,
+        route: ResolutionRoute<'_, 'a>,
+    ) -> FileResult {
+        let (dir, tree, request) = match route {
+            ResolutionRoute::Status(state, code) => {
+                return FileResult::of(state, vec![Detail::code(code)]);
+            }
+            ResolutionRoute::Absolute => return resolve_abs(f, self.fs, p),
+            ResolutionRoute::Unrepresentable => return ordinary_path_denial(),
+            ResolutionRoute::Relative { dir, tree, request } => (dir, tree, request),
         };
-        let Some(pre) = self.root(&f.root, &root) else {
-            return FileResult::of(State::Unverified, vec![Detail::code(56)]);
-        };
+        let pre = self.root(&f.root, dir, tree);
         let cx = Cx {
             f,
             view: self.view,
@@ -777,15 +838,27 @@ impl<'a> Prep<'a> {
             hist: if pre.git { self.hist.as_ref() } else { None },
             head: if pre.git { self.head } else { None },
             rt: self.rt,
-            obs: self.rt.fileobs.get(&(f.n, root.clone())),
+            obs: self.rt.fileobs.get(&(f.n, dir.to_owned())),
             p,
             pre: &pre,
             stamp_ns: self.stamp_ns,
             window: OnceCell::new(),
             chain_p: OnceCell::new(),
         };
-        cx.resolve()
+        cx.resolve(request)
     }
+}
+
+fn ignore_inputs(tree: &Tree) -> BTreeMap<String, Vec<u8>> {
+    tree.files
+        .iter()
+        .filter(|(path, _)| path.as_str() == ".gitignore" || path.ends_with("/.gitignore"))
+        .map(|(path, file)| {
+            #[cfg(test)]
+            r16_ordinary_tests::record_ignore(path);
+            (path.clone(), file.bytes.clone())
+        })
+        .collect()
 }
 
 /// The inputs of one resolution, borrowed.
@@ -1112,38 +1185,38 @@ pub fn resolve_file(
     tree_root: &str,
     p: &Params,
 ) -> FileResult {
-    Prep::new(view, fs, git, rt, tree_root, p).resolve(f, p)
+    match resolution_route(f, fs, tree_root, p) {
+        ResolutionRoute::Unrepresentable => ordinary_path_denial(),
+        route => Prep::new(view, fs, git, rt, tree_root, p).resolve_routed(f, p, route),
+    }
 }
 
 impl Cx<'_> {
     /// Steps 0–5 once the root's tree is known ([40 §4.3]).
-    fn resolve(&self) -> FileResult {
+    fn resolve(&self, request: RelativeRequest<'_>) -> FileResult {
         let f = self.f;
-        if f.status == FileStatus::Planned {
-            return resolve_planned(self);
-        }
-        // A composite conflict renders `ambiguous (merge conflict: a | b)` until a settle resolves it ([40 §5.3]).
-        // rule: LV-002
-        if let Some(sides) = &f.conflict {
-            let mut r = FileResult::of(
-                State::Ambiguous,
-                vec![Detail {
-                    paths: vec![sides[0].path.clone(), sides[1].path.clone()],
-                    ..Detail::code(25)
-                }],
-            );
-            r.candidates = vec![sides[0].path.clone(), sides[1].path.clone()];
-            r.fresh = freshness(self);
-            return r;
-        }
-        if f.path_claim {
-            let mut r = FileResult::of(State::Ambiguous, vec![Detail::code(28)]);
-            r.fresh = freshness(self);
-            return r;
-        }
-        // [F20 §4.9]: a path this OS cannot represent is decided with no OS call.
-        if !f.path.split('/').all(|s| representable(self.tree.os, s)) {
-            return FileResult::of(State::Missing, vec![Detail::code(44), Detail::code(46)]);
+        match request {
+            RelativeRequest::Planned => return resolve_planned(self),
+            // A composite conflict renders `ambiguous (merge conflict: a | b)` until a settle resolves it ([40 §5.3]).
+            // rule: LV-002
+            RelativeRequest::Conflict(sides) => {
+                let mut r = FileResult::of(
+                    State::Ambiguous,
+                    vec![Detail {
+                        paths: vec![sides[0].path.clone(), sides[1].path.clone()],
+                        ..Detail::code(25)
+                    }],
+                );
+                r.candidates = vec![sides[0].path.clone(), sides[1].path.clone()];
+                r.fresh = freshness(self);
+                return r;
+            }
+            RelativeRequest::PathClaim => {
+                let mut r = FileResult::of(State::Ambiguous, vec![Detail::code(28)]);
+                r.fresh = freshness(self);
+                return r;
+            }
+            RelativeRequest::Ordinary => {}
         }
         let mut r = match self.tree.stat(&f.path) {
             StatOut::Denied => FileResult::of(State::Unverified, vec![Detail::code(59)]),
@@ -5690,6 +5763,155 @@ mod tests {
         assert_eq!(
             (r.state, r.candidates.clone()),
             (State::Ambiguous, vec!["y1.rs".to_string()])
+        );
+    }
+}
+
+#[cfg(test)]
+pub(super) mod r16_ordinary_tests {
+    use super::*;
+    use crate::r4::tree::{TreeOp, VolumeCaps};
+
+    #[derive(Debug, Default, PartialEq, Eq)]
+    struct Attempts {
+        stat: Vec<String>,
+        ignore: Vec<String>,
+    }
+
+    thread_local! {
+        static ATTEMPTS: RefCell<Option<Attempts>> = const { RefCell::new(None) };
+    }
+
+    struct AttemptGuard(Option<Attempts>);
+
+    impl Drop for AttemptGuard {
+        fn drop(&mut self) {
+            ATTEMPTS.with(|slot| {
+                slot.replace(self.0.take());
+            });
+        }
+    }
+
+    fn observe_attempts(resolve: impl FnOnce() -> FileResult) -> (FileResult, Attempts) {
+        let _guard = AttemptGuard(ATTEMPTS.with(|slot| slot.replace(Some(Attempts::default()))));
+        let result = resolve();
+        let attempts = ATTEMPTS.with(|slot| slot.take().expect("resolver observation is armed"));
+        (result, attempts)
+    }
+
+    pub(in crate::r4) fn record_stat(path: &str) {
+        ATTEMPTS.with(|slot| {
+            if let Some(attempts) = slot.borrow_mut().as_mut() {
+                attempts.stat.push(path.to_owned());
+            }
+        });
+    }
+
+    pub(super) fn record_ignore(path: &str) {
+        ATTEMPTS.with(|slot| {
+            if let Some(attempts) = slot.borrow_mut().as_mut() {
+                attempts.ignore.push(path.to_owned());
+            }
+        });
+    }
+
+    const OWN_PATH: &str = "a:b";
+    const IGNORE_PATH: &str = ".gitignore";
+
+    fn filesystem(tree_root: &str, volume: &str, caps: VolumeCaps, os: Os) -> Fs {
+        let mut fs = Fs::default();
+        fs.ensure_tree(tree_root, volume, caps, os);
+        fs.apply(
+            tree_root,
+            &TreeOp::Write {
+                path: IGNORE_PATH.into(),
+                bytes: b"ignored/\n".to_vec(),
+                btime_ns: None,
+            },
+            1_000,
+        )
+        .expect("seed root ignore file");
+        fs
+    }
+
+    fn resolve_ordinary(fs: &Fs, tree_root: &str) -> (FileResult, Attempts) {
+        let view = View {
+            files: vec![FileNode {
+                n: 1,
+                root: "project".into(),
+                path: OWN_PATH.into(),
+                oid: None,
+                bytes: None,
+                observed_git: None,
+                observed_blob: None,
+                relink: None,
+                aliases: Vec::new(),
+                status: FileStatus::Present,
+                artifact_kind: None,
+                tombstone: false,
+                obs_hlc: 0,
+                conflict: None,
+                path_claim: false,
+            }],
+            ..View::default()
+        };
+        let git = Git::default();
+        let rt = Runtime::default();
+        let params = Params::default();
+        observe_attempts(|| resolve_file(&view.files[0], &view, fs, &git, &rt, tree_root, &params))
+    }
+
+    #[test]
+    fn windows_own_path_denial_precedes_preparation() {
+        let tree_root = "C:/r16";
+        let fs = filesystem(tree_root, "C", VolumeCaps::NTFS, Os::Windows);
+        let (result, attempts) = resolve_ordinary(&fs, tree_root);
+
+        assert_eq!(result.state, State::Missing);
+        let codes: Vec<_> = result.details.iter().map(|detail| detail.code).collect();
+        assert_eq!(codes, [44, 46]);
+        assert_eq!(
+            attempts,
+            Attempts::default(),
+            "ordinary Windows own-path denial must precede preparation"
+        );
+    }
+
+    #[test]
+    fn linux_representable_own_path_reaches_stat() {
+        let tree_root = "/r16";
+        let mut fs = filesystem(tree_root, "ext4", VolumeCaps::EXT4, Os::Linux);
+        fs.apply(
+            tree_root,
+            &TreeOp::Write {
+                path: OWN_PATH.into(),
+                bytes: b"file\n".to_vec(),
+                btime_ns: None,
+            },
+            2_000,
+        )
+        .expect("seed the legal Linux own path");
+        fs.apply(
+            tree_root,
+            &TreeOp::Deny {
+                path: OWN_PATH.into(),
+                on: true,
+            },
+            3_000,
+        )
+        .expect("deny stat of the existing Linux file");
+        let (result, attempts) = resolve_ordinary(&fs, tree_root);
+
+        assert_eq!(result.state, State::Unverified);
+        let codes: Vec<_> = result.details.iter().map(|detail| detail.code).collect();
+        assert_eq!(codes, [59]);
+        assert!(
+            attempts.stat.iter().any(|path| path == OWN_PATH),
+            "{attempts:?}"
+        );
+        assert!(
+            attempts.ignore.iter().any(|path| path == IGNORE_PATH),
+            "{attempts:?}"
         );
     }
 }
