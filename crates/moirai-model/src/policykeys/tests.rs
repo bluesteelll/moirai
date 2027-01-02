@@ -25,6 +25,14 @@ fn store_with(key: &str, value: &str) -> Store {
 }
 
 fn store_params(init: &[String], user: &[(String, String)]) -> Store {
+    store_params_observed(init, user, None)
+}
+
+fn store_params_observed(
+    init: &[String],
+    user: &[(String, String)],
+    observed: Option<&mut Vec<AdmissionCall>>,
+) -> Store {
     let mut s = Store::new();
     s.run(
         &Cmd::EnvSlots(EnvSlots {
@@ -33,7 +41,8 @@ fn store_params(init: &[String], user: &[(String, String)]) -> Store {
         }),
         &Ctx::default(),
     );
-    let r = s.run(
+    let r = observed_command(
+        &mut s,
         &Cmd::Init {
             seed: 42,
             params: init.to_vec(),
@@ -41,6 +50,7 @@ fn store_params(init: &[String], user: &[(String, String)]) -> Store {
             tree: None,
         },
         &Ctx::default(),
+        observed,
     );
     assert_eq!(r.outcome, Outcome::Ok, "Init {init:?}: {:?}", r.error);
     for (k, v) in user {
@@ -766,7 +776,7 @@ fn pending_rows_are_the_later_packages() {
 
 /// One value of one row through its function; `Err` names the failure. A pending row's value runs through the
 /// invariance of the reference stream (DT-2: the model reads its key nowhere yet).
-fn check(r: &KeyRow, v: &str, base: &str) -> Result<(), String> {
+fn check(r: &KeyRow, v: &str, base: &str, legacy: &mut LegacyAdmission) -> Result<(), String> {
     let key = r.instance.as_str();
     let f = r.function.as_str();
     if f == "invariance" || !landed(f) {
@@ -786,7 +796,7 @@ fn check(r: &KeyRow, v: &str, base: &str) -> Result<(), String> {
         // CX-2's last step.
         "context::resolve_branch" => {
             // The ref need not exist ([F12 §2.5] IN-4); it is created first so the session claim resolves.
-            let mut s = store_params(&[], &[]);
+            let mut s = store_params_observed(&[], &[], Some(&mut legacy.calls));
             run_ok(&mut s, tx(vec![create("note", "n")]), &orch());
             run_ok(
                 &mut s,
@@ -797,15 +807,22 @@ fn check(r: &KeyRow, v: &str, base: &str) -> Result<(), String> {
                 },
                 &orch(),
             );
-            run_ok(
+            let configured = observed_command(
                 &mut s,
-                Cmd::ConfigSet {
+                &Cmd::ConfigSet {
                     key: key.into(),
                     value: v.into(),
                     scope: FileScope::Store,
                 },
                 &Ctx::default(),
+                Some(&mut legacy.calls),
             );
+            if !matches!(
+                configured.outcome,
+                Outcome::Ok | Outcome::Replayed | Outcome::Dry
+            ) {
+                return fail(format!("ConfigSet: {:?}", configured.error));
+            }
             let got = s
                 .resolve(&Ctx::default(), false)
                 .map_err(|e| e.detail)?
@@ -971,7 +988,7 @@ fn check(r: &KeyRow, v: &str, base: &str) -> Result<(), String> {
         }
         // What a crash may lose.
         "crash::survives" => {
-            let c = conf_with(key, v);
+            let c = effect_conf(key, v, legacy);
             let set = c.text(key);
             for k in crate::crash::KINDS {
                 let lazy = set.split(',').any(|x| x == k);
@@ -1362,12 +1379,12 @@ fn check(r: &KeyRow, v: &str, base: &str) -> Result<(), String> {
             }
         }
         "pack::notice_mode" => {
-            if pack::notice_mode(&conf_with(key, v)).0 != v {
+            if pack::notice_mode(&effect_conf(key, v, legacy)).0 != v {
                 return fail("notice mode".into());
             }
         }
         "hooks::installed" => {
-            let c = conf_with(key, v);
+            let c = effect_conf(key, v, legacy);
             let (harness, hook, want) = match key {
                 "files.hooks.evidence" => ("claude", "mv-rm-evidence", v == "true"),
                 "files.hooks.edit-evidence" => ("claude", "write-edit-evidence", v != "off"),
@@ -1741,6 +1758,297 @@ fn links_arm(f: &str, key: &str, v: &str) -> Result<(), String> {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum AdmissionRoute {
+    Init,
+    UserSet,
+}
+
+type AdmissionLiteral = (&'static str, &'static str, &'static str);
+
+struct AdmissionRow {
+    id: &'static str,
+    key: &'static str,
+    route: AdmissionRoute,
+    // Registry token, exact submitted text, independently expected canonical reply.
+    literals: &'static [AdmissionLiteral],
+}
+
+impl AdmissionRow {
+    const fn init(
+        id: &'static str,
+        key: &'static str,
+        literals: &'static [AdmissionLiteral],
+    ) -> Self {
+        Self {
+            id,
+            key,
+            route: AdmissionRoute::Init,
+            literals,
+        }
+    }
+}
+
+const ADMISSION_BOOLS: &[AdmissionLiteral] =
+    &[("true", "true", "true"), ("false", "false", "false")];
+const ADMISSION_ROWS: &[AdmissionRow] = &[
+    AdmissionRow::init(
+        "KY-002",
+        "default-branch",
+        &[("main", "main", "main"), ("lane/x", "lane/x", "lane/x")],
+    ),
+    AdmissionRow::init(
+        "KY-041",
+        "durability.lazy-kinds",
+        &[
+            (
+                "heartbeat,cursor,session-mark",
+                "heartbeat,cursor,session-mark",
+                "heartbeat,cursor,session-mark",
+            ),
+            ("(empty)", "", ""),
+            ("heartbeat", "heartbeat", "heartbeat"),
+            ("cursor", "cursor", "cursor"),
+            ("session-mark", "session-mark", "session-mark"),
+        ],
+    ),
+    AdmissionRow::init("KY-103", "files.hooks.evidence", ADMISSION_BOOLS),
+    AdmissionRow::init(
+        "KY-104",
+        "files.hooks.edit-evidence",
+        &[
+            ("auto", "auto", "auto"),
+            ("on", "on", "on"),
+            ("off", "off", "off"),
+        ],
+    ),
+    AdmissionRow {
+        id: "KY-105",
+        key: "hooks.transport",
+        route: AdmissionRoute::UserSet,
+        literals: &[
+            ("auto", "auto", "auto"),
+            ("mcp", "mcp", "mcp"),
+            ("command", "command", "command"),
+        ],
+    },
+    AdmissionRow::init("KY-106", "hooks.session-start.enabled", ADMISSION_BOOLS),
+    AdmissionRow::init(
+        "KY-107",
+        "hooks.user-prompt-submit.enabled",
+        ADMISSION_BOOLS,
+    ),
+    AdmissionRow::init("KY-108", "hooks.subagent-start.enabled", ADMISSION_BOOLS),
+    AdmissionRow::init("KY-109", "hooks.agent-launched.enabled", ADMISSION_BOOLS),
+    AdmissionRow::init("KY-110", "hooks.subagent-stop.enabled", ADMISSION_BOOLS),
+    AdmissionRow::init("KY-111", "hooks.stamp.enabled", ADMISSION_BOOLS),
+    AdmissionRow::init(
+        "KY-129",
+        "pack.staleness-notice",
+        &[
+            ("lines", "lines", "lines"),
+            ("off", "off", "off"),
+            ("ids", "ids", "ids"),
+        ],
+    ),
+];
+
+#[derive(Debug)]
+enum AdmissionArgs {
+    Init(Vec<String>),
+    Set(String, String, FileScope),
+}
+
+#[derive(Debug)]
+enum AdmissionData {
+    Init(std::collections::BTreeMap<String, String>),
+    Set(String, FileScope, Option<String>),
+    Absent,
+}
+
+#[derive(Debug)]
+struct AdmissionCall {
+    args: AdmissionArgs,
+    ok: bool,
+    data: AdmissionData,
+}
+
+fn observed_command(
+    store: &mut Store,
+    command: &Cmd,
+    ctx: &Ctx,
+    observed: Option<&mut Vec<AdmissionCall>>,
+) -> Reply {
+    let Some(observed) = observed else {
+        return store.run(command, ctx);
+    };
+    let args = match command {
+        Cmd::Init { params, .. } => AdmissionArgs::Init(params.clone()),
+        Cmd::ConfigSet { key, value, scope } => {
+            AdmissionArgs::Set(key.clone(), value.clone(), *scope)
+        }
+        _ => unreachable!("only configured-key command arguments are observed"),
+    };
+    let reply = store.run(command, ctx);
+    let data = match &reply.data {
+        Data::Init(_, _, config) => AdmissionData::Init(config.clone()),
+        Data::Config(data) => AdmissionData::Set(data.key.clone(), data.scope, data.value.clone()),
+        _ => AdmissionData::Absent,
+    };
+    observed.push(AdmissionCall {
+        args,
+        ok: reply.outcome == Outcome::Ok,
+        data,
+    });
+    reply
+}
+
+#[derive(Debug, Default)]
+struct LegacyAdmission {
+    calls: Vec<AdmissionCall>,
+    detached_effective: Option<String>,
+}
+
+fn effect_conf(key: &str, value: &str, legacy: &mut LegacyAdmission) -> Conf {
+    let config = conf_with(key, value);
+    legacy.detached_effective = Some(config.text(key));
+    config
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum AdmissionFault {
+    Missing,
+    WrongRoute,
+    WrongRequest,
+    WrongReply,
+}
+
+fn check_init(
+    call: &AdmissionCall,
+    key: &str,
+    raw: &str,
+    canonical: &str,
+) -> Result<(), AdmissionFault> {
+    let AdmissionArgs::Init(params) = &call.args else {
+        return Err(AdmissionFault::WrongRoute);
+    };
+    if params.as_slice() != [format!("{key}={raw}")] {
+        return Err(AdmissionFault::WrongRequest);
+    }
+    match &call.data {
+        AdmissionData::Init(config)
+            if call.ok && config.get(key).map(String::as_str) == Some(canonical) =>
+        {
+            Ok(())
+        }
+        _ => Err(AdmissionFault::WrongReply),
+    }
+}
+
+fn check_set(
+    call: &AdmissionCall,
+    key: &str,
+    raw: &str,
+    canonical: &str,
+    scope: FileScope,
+) -> Result<(), AdmissionFault> {
+    let AdmissionArgs::Set(actual_key, value, actual_scope) = &call.args else {
+        return Err(AdmissionFault::WrongRoute);
+    };
+    if *actual_scope != scope {
+        return Err(AdmissionFault::WrongRoute);
+    }
+    if actual_key != key || value != raw {
+        return Err(AdmissionFault::WrongRequest);
+    }
+    match &call.data {
+        AdmissionData::Set(returned_key, returned_scope, value)
+            if call.ok
+                && returned_key == key
+                && *returned_scope == scope
+                && value.as_deref() == Some(canonical) =>
+        {
+            Ok(())
+        }
+        _ => Err(AdmissionFault::WrongReply),
+    }
+}
+
+fn init_setup(call: &AdmissionCall) -> bool {
+    matches!(&call.args, AdmissionArgs::Init(params) if params.is_empty())
+        && call.ok
+        && matches!(&call.data, AdmissionData::Init(_))
+}
+
+fn legacy_route_matches(
+    legacy: &LegacyAdmission,
+    row: &AdmissionRow,
+    raw: &str,
+    canonical: &str,
+) -> bool {
+    if row.id == "KY-002" {
+        return match legacy.calls.as_slice() {
+            [init, set] => {
+                legacy.detached_effective.is_none()
+                    && init_setup(init)
+                    && check_set(set, row.key, raw, canonical, FileScope::Store).is_ok()
+            }
+            _ => false,
+        };
+    }
+    legacy.calls.is_empty() && legacy.detached_effective.as_deref() == Some(canonical)
+}
+
+fn check_admission(
+    calls: &[AdmissionCall],
+    row: &AdmissionRow,
+    raw: &str,
+    canonical: &str,
+) -> Result<(), AdmissionFault> {
+    match (row.route, calls) {
+        (_, []) => Err(AdmissionFault::Missing),
+        (AdmissionRoute::Init, [init]) => check_init(init, row.key, raw, canonical),
+        (AdmissionRoute::UserSet, [init]) if init_setup(init) => Err(AdmissionFault::Missing),
+        (AdmissionRoute::UserSet, [init, set]) if init_setup(init) => {
+            check_set(set, row.key, raw, canonical, FileScope::User)
+        }
+        _ => Err(AdmissionFault::WrongRoute),
+    }
+}
+
+fn observe_admission(key: &str, token: &str) -> Vec<AdmissionCall> {
+    let (params, user) = settings(key, token);
+    let mut store = Store::new();
+    let mut calls = Vec::new();
+    let ctx = Ctx::default();
+    let init = observed_command(
+        &mut store,
+        &Cmd::Init {
+            seed: 42,
+            params,
+            default_branch: None,
+            tree: None,
+        },
+        &ctx,
+        Some(&mut calls),
+    );
+    if init.outcome == Outcome::Ok {
+        for (key, value) in user {
+            observed_command(
+                &mut store,
+                &Cmd::ConfigSet {
+                    key,
+                    value,
+                    scope: FileScope::User,
+                },
+                &ctx,
+                Some(&mut calls),
+            );
+        }
+    }
+    calls
+}
+
 /// Every allowed value of every key ([RULES/policy-keys] §2; [CFG §9.5]): through its function, or, for a key the
 /// model reads nowhere, by the invariance of the reference stream. The values of pending rows are counted apart.
 #[test]
@@ -1748,6 +2056,19 @@ fn every_allowed_value_of_every_key() {
     let base = reference(store_params(&[], &[]));
     let mut failures = Vec::new();
     let (mut tested, mut pending) = (0, 0);
+    let expected: BTreeSet<_> = ADMISSION_ROWS
+        .iter()
+        .flat_map(|row| {
+            row.literals
+                .iter()
+                .map(|&(token, _, _)| (row.id, row.key, token))
+        })
+        .collect();
+    let mut seen = BTreeSet::new();
+    let mut missing = BTreeSet::new();
+    let mut invalid = Vec::new();
+    let mut duplicates = Vec::new();
+    let mut legacy_qualified = Vec::new();
     for r in key_rows() {
         for v in &r.values {
             assert!(
@@ -1756,7 +2077,51 @@ fn every_allowed_value_of_every_key() {
                 r.id,
                 r.instance
             );
-            if let Err(e) = check(&r, v, &base) {
+            let mut legacy = LegacyAdmission::default();
+            let effect = check(&r, v, &base, &mut legacy);
+            if let Some(row) = ADMISSION_ROWS
+                .iter()
+                .find(|row| row.id == r.id || row.key == r.instance)
+            {
+                if let Some(&(token, raw, canonical)) =
+                    row.literals.iter().find(|&&(token, _, _)| {
+                        row.id == r.id && row.key == r.instance && token == v.as_str()
+                    })
+                {
+                    let case = (row.id, row.key, token);
+                    if !seen.insert(case) {
+                        duplicates.push(case);
+                    }
+                    if !legacy_route_matches(&legacy, row, raw, canonical) {
+                        invalid.push(format!("{case:?}: unexpected legacy route or evidence"));
+                    }
+                    if legacy.calls.iter().any(|call| {
+                        check_admission(std::slice::from_ref(call), row, raw, canonical).is_ok()
+                    }) || check_admission(&legacy.calls, row, raw, canonical).is_ok()
+                    {
+                        legacy_qualified.push(case);
+                    }
+                    let companion = observe_admission(row.key, token);
+                    let result = check_admission(&companion, row, raw, canonical);
+                    match result {
+                        Err(AdmissionFault::Missing) => {
+                            missing.insert(case);
+                        }
+                        Err(fault) => invalid.push(format!("{case:?}: {fault:?}")),
+                        Ok(()) => {}
+                    }
+                    eprintln!(
+                        "configured-key admission {case:?} route={:?} effect={effect:?} legacy={legacy:?} companion={companion:?} receipt={result:?}",
+                        row.route
+                    );
+                } else {
+                    invalid.push(format!(
+                        "unexpected configured-key tuple: {} {} {v}",
+                        r.id, r.instance
+                    ));
+                }
+            }
+            if let Err(e) = effect {
                 failures.push(e);
             }
             if r.function != "invariance" && !landed(&r.function) {
@@ -1766,7 +2131,24 @@ fn every_allowed_value_of_every_key() {
             }
         }
     }
-    assert!(failures.is_empty(), "{failures:#?}");
+    // Score once after the inherited effects and command observations have completed.
+    let unobserved: Vec<_> = expected.difference(&seen).collect();
+    assert!(
+        expected.len()
+            == ADMISSION_ROWS
+                .iter()
+                .map(|row| row.literals.len())
+                .sum::<usize>()
+            && unobserved.is_empty()
+            && missing.is_empty()
+            && invalid.is_empty()
+            && duplicates.is_empty()
+            && legacy_qualified.is_empty()
+            && failures.is_empty(),
+        "configured-key admission aggregate: {}/{} observed; unobserved={unobserved:?}; missing={missing:?}; invalid={invalid:?}; duplicates={duplicates:?}; legacy_qualified={legacy_qualified:?}; effects={failures:?}",
+        seen.len(),
+        expected.len()
+    );
     assert!(tested > 400, "{tested} values tested");
     // Reported apart: 9 values of the 4 pending key rows.
     assert_eq!(pending, 9, "the values of the pending key rows");
