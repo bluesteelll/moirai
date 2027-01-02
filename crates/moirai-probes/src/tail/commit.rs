@@ -417,6 +417,20 @@ impl Op<'_> {
         }
     }
 
+    /// Rebase a physical previous-record delta when repacking a synthetic stream.
+    #[cfg(test)]
+    pub(super) fn set_prev(&mut self, delta: u64) {
+        match self {
+            Op::Create { prev, .. }
+            | Op::Delete { prev, .. }
+            | Op::SetField { prev, .. }
+            | Op::SetStatus { prev, .. }
+            | Op::SetBody { prev, .. }
+            | Op::Move { prev, .. } => *prev = delta,
+            Op::AddEdge(e) | Op::RemoveEdge(e) => e.prev = delta,
+        }
+    }
+
     /// The op-order key of [F06 §7.9]: (owner, rank, detail), the rank the key class
     /// (existence 1, status 2, hierarchy 3, field 4, edge 7, body 8), the detail the field name or the edge's
     /// (`ekind`, `dst`, `dflag`). Two ops with equal keys have the same key (NF-1).
@@ -778,8 +792,9 @@ fn encode_bodies<'a>(
     Ok(())
 }
 
-fn decode_bodies<'a, T, const ALLOW_LZ4: bool>(
+fn decode_bodies<'a, T>(
     mut r: Reader<'a>,
+    accepts_codec: impl Fn(u8) -> bool,
     project: impl Fn(StoredBody<'a>) -> T,
 ) -> Result<Vec<T>, DecodeError> {
     let n_bodies = r.uvar32()?;
@@ -791,7 +806,7 @@ fn decode_bodies<'a, T, const ALLOW_LZ4: bool>(
             return Err(r.err("bodies are not strictly ascending by hash (BD-1)"));
         }
         let codec = r.u8()?;
-        if codec != 0 && !(ALLOW_LZ4 && codec == 1) {
+        if codec != 0 && !accepts_codec(codec) {
             return Err(subset(&r, format_args!("body codec {codec}")));
         }
         let raw_len = r.uvar32()?;
@@ -955,6 +970,10 @@ impl Commit<'_> {
 
     fn encode_with<K: SpanSink>(&self, out: &mut Vec<u8>, sink: &mut K) -> Result<(), String> {
         self.encode_prefix(out, sink)?;
+        self.encode_raw_bodies(out)
+    }
+
+    fn encode_raw_bodies(&self, out: &mut Vec<u8>) -> Result<(), String> {
         encode_bodies(
             self.bodies.iter().map(|b| StoredBody {
                 hash: b.hash,
@@ -966,7 +985,7 @@ impl Commit<'_> {
         )
     }
 
-    fn encode_prefix<K: SpanSink>(&self, out: &mut Vec<u8>, sink: &mut K) -> Result<(), String> {
+    fn encode_prefix<K: SpanSink>(&self, out: &mut Vec<u8>, sink: &mut K) -> Result<usize, String> {
         let start = out.len();
         put_u32(out, self.presence());
         out.extend_from_slice(&self.commit_id);
@@ -1055,6 +1074,7 @@ impl Commit<'_> {
             }
         }
         out.extend_from_slice(&self.changeset_digest);
+        let changeset_at = out.len();
         put_uvar(out, self.ops.len() as u64);
         let mut scratch = Vec::new();
         let mut j = 0;
@@ -1091,7 +1111,7 @@ impl Commit<'_> {
                 self.form
             ));
         }
-        Ok(())
+        Ok(changeset_at)
     }
 
     /// Decodes a payload of the subset in the night's form; the fields fill it exactly ([F06 §4.1], V).
@@ -1118,10 +1138,14 @@ impl Commit<'_> {
         sink: &mut K,
     ) -> Result<Commit<'p>, DecodeError> {
         let (mut commit, r) = Self::decode_prefix(payload, form, sink)?;
-        commit.bodies = decode_bodies::<_, false>(r, |entry| Body {
-            hash: entry.hash,
-            data: Cow::Borrowed(entry.data),
-        })?;
+        commit.bodies = decode_bodies(
+            r,
+            |_| false,
+            |entry| Body {
+                hash: entry.hash,
+                data: Cow::Borrowed(entry.data),
+            },
+        )?;
         Ok(commit)
     }
 
@@ -1353,7 +1377,7 @@ impl Commit<'_> {
         sink: &mut impl SpanSink,
     ) -> Result<(Commit<'p>, Vec<StoredBody<'p>>), DecodeError> {
         let (commit, r) = Self::decode_prefix(payload, form, sink)?;
-        let bodies = decode_bodies::<_, true>(r, |entry| entry)?;
+        let bodies = decode_bodies(r, |codec| codec == 1, |entry| entry)?;
         Ok((commit, bodies))
     }
 
@@ -1397,6 +1421,91 @@ impl Commit<'_> {
     }
 }
 
+/// Pre-encoded F06 `bodies` block. Group placement can rebuild the physical Commit
+/// prefix without recompressing the same immutable plaintext.
+#[cfg(test)]
+#[derive(Debug)]
+pub(super) struct PlacementBodies(Vec<u8>);
+
+#[cfg(test)]
+impl Commit<'_> {
+    /// Normalize once before constructing either physical arm.
+    pub(super) fn normalize_placement_text(text: &str) -> Result<Vec<u8>, String> {
+        let raw = text.replace("\r\n", "\n").replace('\r', "\n").into_bytes();
+        if raw.is_empty() || raw.len() > BODY_RAW_CAP as usize {
+            return Err("placement body must have 1 through 65,536 normalized bytes".into());
+        }
+        Ok(raw)
+    }
+
+    pub(super) fn placement_bodies<'a>(
+        &'a self,
+        codec: crate::m6::codec::PlacementCodec,
+        mut compress: impl FnMut(&'a [u8]) -> Result<Vec<u8>, String>,
+    ) -> Result<PlacementBodies, String> {
+        let mut stored = Vec::with_capacity(self.bodies.len());
+        for body in &self.bodies {
+            let raw = body.data.as_ref();
+            let encoded = compress(raw)?;
+            if encoded.is_empty() {
+                return Err("placement codec emitted an empty body".into());
+            }
+            let (tag, data) = if encoded.len() < raw.len() {
+                (codec.tag(), Cow::Owned(encoded))
+            } else {
+                (0, Cow::Borrowed(raw))
+            };
+            stored.push((body.hash, raw.len() as u32, tag, data));
+        }
+        let mut out = Vec::new();
+        encode_bodies(
+            stored
+                .iter()
+                .map(|(hash, raw_len, codec, data)| StoredBody {
+                    hash: *hash,
+                    codec: *codec,
+                    raw_len: *raw_len,
+                    data,
+                }),
+            &mut out,
+        )?;
+        Ok(PlacementBodies(out))
+    }
+
+    pub(super) fn encode_placement(
+        &self,
+        bodies: &PlacementBodies,
+        out: &mut Vec<u8>,
+    ) -> Result<(), String> {
+        self.encode_prefix(out, &mut NoSpans)?;
+        out.extend_from_slice(&bodies.0);
+        Ok(())
+    }
+
+    pub(super) fn raw_changeset_len(&self) -> Result<u64, String> {
+        let mut out = Vec::new();
+        let at = self.encode_prefix(&mut out, &mut NoSpans)?;
+        self.encode_raw_bodies(&mut out)?;
+        Ok((out.len() - at) as u64)
+    }
+
+    /// Separate admission policy for the selected arm; no other Decode entry point permits tag 3.
+    pub(super) fn decode_placement<'p>(
+        payload: &'p [u8],
+        form: Locator,
+        sink: &mut impl SpanSink,
+        codec: Option<crate::m6::codec::PlacementCodec>,
+    ) -> Result<(Commit<'p>, Vec<StoredBody<'p>>), DecodeError> {
+        let (commit, r) = Self::decode_prefix(payload, form, sink)?;
+        let bodies = decode_bodies(
+            r,
+            |tag| codec.is_some_and(|codec| tag == codec.tag()),
+            |entry| entry,
+        )?;
+        Ok((commit, bodies))
+    }
+}
+
 #[derive(Debug, Eq, PartialEq)]
 pub(super) enum BodyVerification {
     Codec(String),
@@ -1405,6 +1514,45 @@ pub(super) enum BodyVerification {
 }
 
 impl<'a> StoredBody<'a> {
+    /// Read and verify the actual stored data into reused caller scratch.
+    #[cfg(test)]
+    pub(super) fn verify_placement<'codec, 's>(
+        self,
+        decoder: Option<&mut (dyn crate::m6::codec::Codec<'codec> + 'codec)>,
+        scratch: &'s mut [u8],
+    ) -> Result<&'s [u8], BodyVerification>
+    where
+        'a: 's,
+    {
+        let declared = self.raw_len as usize;
+        let raw = if self.codec == 0 {
+            self.data
+        } else {
+            let out = scratch
+                .get_mut(..declared)
+                .ok_or_else(|| BodyVerification::Codec("body scratch is short".into()))?;
+            let decoder = decoder
+                .ok_or_else(|| BodyVerification::Codec("missing placement decoder".into()))?;
+            let decoded = decoder
+                .decode(self.data, out)
+                .map_err(BodyVerification::Codec)?;
+            if decoded != declared {
+                return Err(BodyVerification::Length { declared, decoded });
+            }
+            out
+        };
+        if raw.len() != declared {
+            return Err(BodyVerification::Length {
+                declared,
+                decoded: raw.len(),
+            });
+        }
+        if blake3_16(raw) != self.hash {
+            return Err(BodyVerification::Hash);
+        }
+        Ok(raw)
+    }
+
     /// Explicit integrity verification, outside the scanner's metadata walk.
     pub(super) fn verify(
         self,
