@@ -5,8 +5,10 @@
 
 use super::*;
 use crate::api::{Data, Outcome};
+use crate::clock::EnvClock;
 use crate::links::{EnvGitCommit, EnvHead};
 use crate::lq::diag::Code;
+use crate::lq::eval::{Input, QueryError, QueryReq};
 use crate::r4::tree::TreeOp;
 use crate::value::{Algo, Nid};
 
@@ -31,6 +33,10 @@ fn in_tree() -> Ctx {
 /// A store with three tasks, a tree holding `docs/api.md` committed at HEAD, `main` bound to it, and task `#2` linked
 /// to line 3 of the file (file node `#5`, root node `#4`, anchor a1).
 fn linked() -> Store {
+    linked_with_body(b"# API\n\n## Commands\n\nTx, Mutation and Apply.\n")
+}
+
+fn linked_with_body(body: &[u8]) -> Store {
     let mut s = S::base();
     s.ok(
         tx(vec![
@@ -52,7 +58,7 @@ fn linked() -> Store {
                 },
                 TreeOp::Write {
                     path: "docs/api.md".into(),
-                    bytes: b"# API\n\n## Commands\n\nTx, Mutation and Apply.\n".to_vec(),
+                    bytes: body.to_vec(),
                     btime_ns: None,
                 },
             ],
@@ -197,6 +203,208 @@ fn link_states_follow_the_tree() {
         &orch(),
     );
     assert_eq!(code(&e), Some("E302"));
+}
+
+#[test]
+fn r16_links_broken_without_tree_refuses() {
+    const NAME: &str = "links_broken";
+
+    let mut st = linked();
+    let moved = st.run(
+        &Cmd::EnvTree {
+            tree: TREE.into(),
+            volume: None,
+            caps: None,
+            ops: vec![TreeOp::Mv {
+                from: "docs/api.md".into(),
+                to: "docs/moved.md".into(),
+            }],
+        },
+        &Ctx::default(),
+    );
+    assert_eq!(moved.outcome, Outcome::Ok, "{:?}", moved.error);
+    let tip = st.dag.live("main").expect("main branch").tip;
+    assert!(tip.is_some(), "linked graph tip");
+
+    let named = Cmd::Query {
+        input: QueryInput::Named(NAME.into()),
+        params: Params::new(),
+        at: None,
+        mode: Mode::Run,
+        strict_gql: false,
+        ablations: Ablations::default(),
+    };
+    let reply = st.run(&named, &in_tree());
+    assert_eq!(reply.exit, 0, "{:?}", reply.error);
+    assert_eq!(reply.commit, tip);
+    let result = out(reply, NAME);
+    let [row] = result.rows.as_slice() else {
+        panic!("expected one bound links_broken row: {:?}", result.rows);
+    };
+    let [file, V::Edge(edge), state] = row.as_slice() else {
+        panic!("expected file, AT edge and link state: {row:?}");
+    };
+    assert_eq!(file, &n(5));
+    assert_eq!(
+        (edge.src, edge.kind.as_str(), edge.dst),
+        (Nid(2), "at", Nid(5))
+    );
+    assert_eq!(
+        edge.disc
+            .and_then(|uid| st.files.anchors.get(&uid))
+            .map_or(V::Absent, |handle| V::text(format!("a{handle}"))),
+        V::text("a1"),
+    );
+    assert_eq!(state, &V::text("moved-auto"));
+
+    let unbound = orch();
+    let refused = st.run(&named, &unbound);
+    assert_eq!(refused.outcome, Outcome::Refused);
+    assert_eq!(refused.exit, 2);
+    assert_eq!(code(&refused), Some("E302"));
+    assert!(matches!(refused.data, Data::None));
+    let reason = refused
+        .error
+        .as_ref()
+        .expect("ordinary named-query refusal");
+    assert!(reason.detail.contains("needs a resolved tree"));
+
+    let request = QueryReq {
+        input: Input::Named(NAME),
+        params: Params::new(),
+        at: None,
+        mode: Mode::Run,
+        strict_gql: false,
+        ablations: Ablations::default(),
+    };
+    let Err(QueryError::Text(diagnostics)) = st.query_full(&request, &unbound) else {
+        panic!("expected the named binder diagnostic");
+    };
+    let diagnostic = diagnostics.first().expect("named binder diagnostic");
+    assert_eq!(diagnostic.code, Code::E302);
+    assert!(diagnostic.span.is_none());
+    assert!(diagnostic.message.contains("needs a resolved tree"));
+    assert_eq!(
+        diagnostic.help.as_deref(),
+        Some("pass --tree DIR (the query tool: tree)")
+    );
+    assert_eq!(st.dag.live("main").expect("main branch").tip, tip);
+}
+
+#[test]
+fn r16_settled_replacement_leaves_anchor_unresolved() {
+    const PATH: &str = "docs/api.md";
+    const OLD: &[u8] =
+        b"fn a() {}\nfn b() {}\nfn c() {}\nfn d() {}\nfn e() {}\nfn f() {}\nfn g() {}\n";
+    const NEW: &[u8] = b"entirely\ndifferent\ncontent\nof\nthis\nfile\nnow\n";
+    const QUERY: &str =
+        "MATCH (n)-[a:AT]->(f) RETURN n, f, a.anchor, f.state, link_state(a), a.state";
+
+    let mut st = linked_with_body(OLD);
+    let ctx = in_tree();
+    let settle = |store: &mut Store, expected_state: &str| {
+        let reply = store.run(
+            &Cmd::LinksSync {
+                scope: Some(Target::Id(Nid(2))),
+                budget_ms: None,
+                since: None,
+                deep: false,
+                all: false,
+                force: false,
+            },
+            &ctx,
+        );
+        assert_eq!(reply.outcome, Outcome::Ok, "{:?}", reply.error);
+        assert_eq!(reply.exit, 0);
+        let [yield_] = reply.yields.as_slice() else {
+            panic!("expected one links_sync yield: {:?}", reply.yields);
+        };
+        assert_eq!(yield_.proc, "tx.links_sync");
+        let [row] = yield_.rows.as_slice() else {
+            panic!("expected one links_sync row: {:?}", yield_.rows);
+        };
+        let field = |name: &str| {
+            row.iter()
+                .find(|(column, _)| column == name)
+                .map(|(_, text)| text.as_str())
+        };
+        let states = format!("{{\"{expected_state}\":1}}");
+        assert_eq!(field("states"), Some(states.as_str()), "{row:?}");
+        assert_eq!(field("rebound"), Some("[]"), "{row:?}");
+    };
+    let read = |store: &mut Store| {
+        out(
+            q_with(store, QUERY, Params::new(), Ablations::default(), &ctx),
+            QUERY,
+        )
+    };
+
+    // LinkFile seeded the observation. The first settle refreshes it and supplies the reference fingerprint.
+    settle(&mut st, "ok");
+    let baseline = read(&mut st);
+    assert_eq!(
+        baseline.rows,
+        vec![vec![
+            n(2),
+            n(5),
+            V::text("a1"),
+            V::text("ok"),
+            V::text("ok"),
+            V::text("fresh"),
+        ]],
+        "baseline live anchor"
+    );
+
+    let clock = st.run(
+        &Cmd::EnvClock(EnvClock {
+            advance_ms: Some(1_000),
+            ..EnvClock::default()
+        }),
+        &Ctx::default(),
+    );
+    assert_eq!(clock.outcome, Outcome::Ok, "{:?}", clock.error);
+    let replaced = st.run(
+        &Cmd::EnvTree {
+            tree: TREE.into(),
+            volume: None,
+            caps: None,
+            ops: vec![
+                TreeOp::Rm { path: PATH.into() },
+                TreeOp::Write {
+                    path: PATH.into(),
+                    bytes: NEW.to_vec(),
+                    btime_ns: None,
+                },
+            ],
+        },
+        &Ctx::default(),
+    );
+    assert_eq!(replaced.outcome, Outcome::Ok, "{:?}", replaced.error);
+
+    let before_settle = read(&mut st);
+    let [row] = before_settle.rows.as_slice() else {
+        panic!(
+            "expected the linked row before the second settle: {:?}",
+            before_settle.rows
+        );
+    };
+    assert_eq!(row.len(), 6);
+    assert_eq!(&row[..4], &[n(2), n(5), V::text("a1"), V::text("ok")]);
+
+    settle(&mut st, "replaced");
+    let after_settle = read(&mut st);
+    assert_eq!(
+        after_settle.rows,
+        vec![vec![
+            n(2),
+            n(5),
+            V::text("a1"),
+            V::text("replaced"),
+            V::text("replaced"),
+            V::text("unresolved"),
+        ]],
+        "ordinary read of the settled replacement and live anchor"
+    );
 }
 
 /// Both artifact projections reflect recorded-path access changes at the same graph revision.
